@@ -1,0 +1,557 @@
+use std::{collections::BTreeMap, io, mem};
+
+use crate::{
+    Engine, Entity, EntityRecord, Error, Mutation, Result, Version, View,
+    delta::{Delta, Item},
+    series::{self, reported},
+    store::Group,
+};
+use datamodel::{
+    block::{self, *},
+    block_codec::{CORE_FIELD, REPORTED_FIELD, stream_hash},
+    entities::core::{NonEmptyBytes, PositiveU32, PositiveU64},
+    materialised::{Acceptance, Authorship, AuthorshipSession, WriteMetadata},
+};
+use sha2::{Digest, Sha256};
+
+#[derive(Debug)]
+pub struct Operation {
+    pub header: EventHeader,
+    pub changes: Vec<Mutation>,
+    pub signature: Option<NonEmptyBytes>,
+}
+
+#[derive(Debug)]
+pub struct Proposal {
+    pub block_seq: PositiveU64,
+    pub epoch: u64,
+    pub time: i64,
+    pub core: StreamHead,
+    pub reported: StreamHead,
+}
+
+/// The caller owns keys, replication and the durable tenant log.
+/// Successful append means the whole block is recoverable.
+pub trait BlockLog {
+    fn sign(&mut self, proposal: &Proposal) -> io::Result<NonEmptyBytes>;
+    fn append(&mut self, block: &Block) -> io::Result<()>;
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct PendingBlock {
+    pub time: i64,
+    core: Vec<WriteEvent>,
+    reported: Vec<WriteEvent>,
+    versions: BTreeMap<(u32, u64, u32), Version<Entity>>,
+    next: BTreeMap<u32, u64>,
+}
+
+/// Exclusive operation context. The engine owns the accepted batch between calls.
+#[derive(Debug)]
+pub struct OpenBlock<'a> {
+    pub(crate) engine: &'a mut Engine,
+    pub(crate) seq: u64,
+    epoch: u64,
+    pub(crate) now: i64,
+    pending: PendingBlock,
+    discard_on_drop: bool,
+    pub(crate) aborted: bool,
+}
+
+impl<'a> OpenBlock<'a> {
+    pub(crate) fn new(engine: &'a mut Engine, epoch: u64, now: i64) -> Self {
+        let seq = engine.head().map_or(1, |b| b.block_seq.0 + 1);
+        let pending = engine.pending.take().unwrap_or_else(|| PendingBlock {
+            time: now,
+            ..Default::default()
+        });
+        Self {
+            engine,
+            seq,
+            epoch,
+            now,
+            pending,
+            discard_on_drop: true,
+            aborted: false,
+        }
+    }
+
+    pub(crate) fn retain(mut self) {
+        if !self.aborted {
+            if !self.is_empty() {
+                self.engine.pending = Some(mem::take(&mut self.pending));
+            }
+            self.discard_on_drop = false;
+        }
+    }
+
+    pub fn block_seq(&self) -> u64 {
+        self.seq
+    }
+    pub fn time(&self) -> i64 {
+        self.pending.time
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.pending.versions.is_empty()
+    }
+
+    pub fn view(&self) -> View<'_> {
+        static EMPTY: std::sync::LazyLock<Delta> = std::sync::LazyLock::new(Delta::default);
+        View {
+            open: self,
+            operation: &EMPTY,
+        }
+    }
+
+    pub(crate) fn staged(&self, s: u32, id: u64) -> Option<&Version<Entity>> {
+        self.pending
+            .versions
+            .range((s, id, 0)..=(s, id, u32::MAX))
+            .next_back()
+            .map(|(_, v)| v)
+    }
+
+    pub fn exists(&self, s: u32, id: u64) -> bool {
+        match self.staged(s, id) {
+            Some(v) => v.value.is_some(),
+            None => self.engine.indexes().trees.live(s, id),
+        }
+    }
+
+    pub fn latest<T: EntityRecord>(&self, id: u64) -> Result<Option<Version<T>>> {
+        match self.staged(T::TYPE as u32, id) {
+            Some(v) => Ok(Some(typed(v))),
+            None => self.engine.latest(id),
+        }
+    }
+
+    pub fn version<T: EntityRecord>(&self, id: u64, version: u32) -> Result<Option<Version<T>>> {
+        match self.pending.versions.get(&(T::TYPE as u32, id, version)) {
+            Some(v) => Ok(Some(typed(v))),
+            None => self.engine.version(id, version),
+        }
+    }
+
+    pub fn next_id(&self, series: u32) -> u64 {
+        self.pending.next.get(&series).copied().unwrap_or_else(|| {
+            // The proxy on every node uses deployment and instance ID 1.
+            let first = match series {
+                series::DEPLOYMENT | series::INSTANCE => 2,
+                _ => 1,
+            };
+            self.engine
+                .series_facts(series)
+                .next_entity_id
+                .map_or(first, |n| n.0)
+        })
+    }
+
+    /// Trusted producers supply the IDs for creates, including space zero.
+    pub fn operate(
+        &mut self,
+        header: EventHeader,
+        build: impl FnOnce(&Self) -> Result<Vec<Mutation>>,
+    ) -> Result<Vec<MutationHeader>> {
+        let changes = build(self)?;
+        if changes.is_empty() {
+            return Ok(vec![]);
+        }
+        let delta = self.prepare_changes(changes)?;
+        self.accept_entities(header, None, delta)
+    }
+
+    pub(crate) fn view_of<'b>(&'b self, delta: &'b Delta) -> View<'b> {
+        View {
+            open: self,
+            operation: delta,
+        }
+    }
+
+    /// Resolve a typed batch. Each handler decides which IDs to assign
+    /// and whether multiple versions of a subject are permitted.
+    pub(crate) fn prepare_changes(
+        &self,
+        changes: impl IntoIterator<Item = Mutation>,
+    ) -> Result<Delta> {
+        let mut delta = Delta::default();
+        for change in changes {
+            use MutationKind::*;
+            let (kind, series, id, version, source_id, value) = match change {
+                Mutation::Create(v) => (Create, v.series(), v.id(), 1, 0, Some(v)),
+                Mutation::Update { entity: v, version } => {
+                    (Update, v.series(), v.id(), version, 0, Some(v))
+                }
+                Mutation::Delete {
+                    entity_type,
+                    id,
+                    version,
+                } => (Delete, entity_type as u32, id, version, 0, None),
+                Mutation::Clone {
+                    entity: v,
+                    source_id,
+                } => (Clone, v.series(), v.id(), 1, source_id, Some(v)),
+            };
+            if kind == Clone && (source_id == 0 || !self.exists(series, source_id)) {
+                return Err(Error::Missing {
+                    series,
+                    id: source_id,
+                });
+            }
+            let h = MutationHeader {
+                kind,
+                entity_type: series,
+                entity_id: id,
+                version,
+                source_id,
+            };
+            let first = !delta.last.contains_key(&(series, id));
+            let item = self.push(&mut delta, h, value)?;
+            if first && matches!(kind, Update | Delete) {
+                item.before = Some(match self.staged(series, id) {
+                    Some(v) => v.value.clone().unwrap(),
+                    None => self.engine.previous(series, id)?,
+                });
+            }
+        }
+        Ok(delta)
+    }
+
+    pub(crate) fn push<'b>(
+        &self,
+        delta: &'b mut Delta,
+        header: MutationHeader,
+        value: Option<Entity>,
+    ) -> Result<&'b mut Item> {
+        let MutationHeader {
+            entity_type: s,
+            entity_id: id,
+            version,
+            kind,
+            ..
+        } = header;
+        let key = (s, id);
+        let staged = self.staged(s, id);
+        let earlier = delta.last.get(&key).map(|&pos| &delta.items[pos]);
+        let current = earlier
+            .map(|v| v.header.version)
+            .or_else(|| staged.map(|v| v.metadata.authorship.version.0))
+            .or_else(|| self.engine.indexes().trees.versions.get(&key).copied());
+        let valid = match kind {
+            MutationKind::Create | MutationKind::Clone => current.is_none() && version == 1,
+            MutationKind::Update | MutationKind::Delete => {
+                current.and_then(|n| n.checked_add(1)) == Some(version)
+                    && earlier.map_or_else(|| self.exists(s, id), |v| v.value.is_some())
+            }
+        };
+        if !valid {
+            return Err(Error::Version {
+                series: s,
+                id,
+                current,
+                proposed: version,
+            });
+        }
+        if current.is_none() {
+            if id == 0 && s != series::SPACE
+                || id == 1 && matches!(s, series::INSTANCE | series::DEPLOYMENT)
+            {
+                return Err(Error::Invalid("reserved entity ID"));
+            }
+            let next = delta.next.entry(s).or_insert_with(|| self.next_id(s));
+            *next = (*next).max(
+                id.checked_add(1)
+                    .ok_or(Error::Invalid("ID space exhausted"))?,
+            );
+        }
+        delta.last.insert(key, delta.items.len());
+        delta.items.push(Item {
+            header,
+            before: None,
+            value,
+        });
+        Ok(delta.items.last_mut().unwrap())
+    }
+
+    /// A failed proposal discards only the keys added since the last
+    /// accepted operation. IDs, versions and events have not advanced yet.
+    pub(crate) fn stage(
+        &mut self,
+        header: EventHeader,
+        signature: Option<NonEmptyBytes>,
+        delta: Delta,
+        check: impl FnOnce(&View<'_>) -> Result<()>,
+    ) -> Result<Vec<MutationHeader>> {
+        self.accept_delta(&delta, check)?;
+        Ok(self.record_operation(header, signature, delta))
+    }
+
+    fn accept_delta(
+        &mut self,
+        delta: &Delta,
+        check: impl FnOnce(&View<'_>) -> Result<()>,
+    ) -> Result<()> {
+        if self.aborted {
+            return Err(Error::BlockAborted);
+        }
+        self.engine.db.indexes.laws.stage_operation(delta);
+        if let Err(error) = check(&self.view_of(delta)) {
+            self.engine.db.indexes.laws.discard_operation();
+            return Err(error);
+        }
+        self.engine.db.indexes.laws.accept_operation();
+        Ok(())
+    }
+
+    // Apply each decision to the open view immediately. All decisions in
+    // this pass share a single primary event and hence a write sequence.
+    pub(crate) fn schedule_instance(
+        &mut self,
+        event: &mut WriteEvent,
+        change: Mutation,
+    ) -> Result<()> {
+        let delta = self.prepare_changes([change])?;
+        crate::validation::validate_change(&delta.items[0])?;
+        self.accept_delta(&delta, crate::validation::validate_proposal)?;
+        self.pending.next.extend(delta.next);
+        for item in delta.items {
+            event.mutations.push(self.record_item(&event.header, item));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn finish_schedule(&mut self, event: WriteEvent) {
+        if !event.mutations.is_empty() {
+            self.pending.core.push(event);
+        }
+    }
+
+    fn record_item(&mut self, event: &EventHeader, item: Item) -> block::Mutation {
+        let body = MutationBody {
+            payload: item.value.as_ref().map(Entity::encoded),
+        };
+        self.record(event, &item.header, item.value);
+        block::Mutation {
+            header: item.header,
+            body,
+        }
+    }
+
+    fn record_operation(
+        &mut self,
+        header: EventHeader,
+        signature: Option<NonEmptyBytes>,
+        delta: Delta,
+    ) -> Vec<MutationHeader> {
+        self.pending.next.extend(delta.next);
+        let mut headers = Vec::with_capacity(delta.items.len());
+        let mut core = vec![];
+        let mut reports = vec![];
+        for item in delta.items {
+            let stream = if reported(item.header.entity_type) {
+                &mut reports
+            } else {
+                &mut core
+            };
+            headers.push(item.header.clone());
+            stream.push(self.record_item(&header, item));
+        }
+        for (stream, mutations) in [
+            (&mut self.pending.core, core),
+            (&mut self.pending.reported, reports),
+        ] {
+            if !mutations.is_empty() {
+                stream.push(WriteEvent {
+                    header: header.clone(),
+                    mutations,
+                    signature: signature.clone(),
+                });
+            }
+        }
+        headers
+    }
+
+    fn record(&mut self, event: &EventHeader, h: &MutationHeader, value: Option<Entity>) {
+        let s = h.entity_type;
+        let r = reported(s);
+        let count = if r {
+            self.pending.reported.len()
+        } else {
+            self.pending.core.len()
+        };
+        let seq = self.engine.stream(r).write_seq + count as u64 + 1;
+        let metadata = metadata(event, h.version, self.seq, seq, self.pending.time);
+        self.pending
+            .versions
+            .insert((s, h.entity_id, h.version), Version { metadata, value });
+    }
+
+    pub(crate) fn replay_event(&mut self, event: &WriteEvent, reported: bool, delta: Delta) {
+        self.pending.next.extend(delta.next);
+        for item in delta.items {
+            self.record(&event.header, &item.header, item.value);
+        }
+        let stream = if reported {
+            &mut self.pending.reported
+        } else {
+            &mut self.pending.core
+        };
+        stream.push(event.clone());
+    }
+
+    fn head(&self, is_report: bool, groups: &BTreeMap<u32, Group>) -> StreamHead {
+        let mut head = self.engine.stream(is_report);
+        let (field, events) = if is_report {
+            (REPORTED_FIELD, &self.pending.reported)
+        } else {
+            (CORE_FIELD, &self.pending.core)
+        };
+        if events.is_empty() {
+            return head;
+        }
+        head.write_seq += events.len() as u64;
+        head.hash = stream_hash(&head.hash, field, self.seq, self.pending.time, events);
+        let mut hash = Sha256::new();
+        for spec in series::series()
+            .into_iter()
+            .filter(|s| reported(s.id) == is_report)
+        {
+            let stored;
+            let facts = match groups.get(&spec.id) {
+                Some(group) => &group.facts,
+                None => {
+                    stored = self.engine.series_facts(spec.id);
+                    &stored
+                }
+            };
+            if let Some(sum) = &facts.group_hash {
+                hash.update(spec.id.to_be_bytes());
+                hash.update(&sum.0);
+            }
+        }
+        head.state_root = hash.finalize().into();
+        head
+    }
+
+    fn prepare(&mut self) -> Result<(Proposal, BTreeMap<u32, Group>)> {
+        if self.aborted {
+            return Err(Error::BlockAborted);
+        }
+        if self.pending.versions.is_empty() {
+            return Err(Error::Invalid("empty block"));
+        }
+        let mut groups = BTreeMap::new();
+        for event in self.pending.core.iter().chain(&self.pending.reported) {
+            for mutation in &event.mutations {
+                let h = &mutation.header;
+                let s = h.entity_type;
+                let version = &self.pending.versions[&(s, h.entity_id, h.version)];
+                let group = groups
+                    .entry(s)
+                    .or_insert_with(|| Group::new(self.engine.series_facts(s)));
+                group.add(
+                    h.entity_id,
+                    &version.metadata,
+                    mutation.body.payload.as_deref(),
+                );
+            }
+        }
+        Ok((
+            Proposal {
+                block_seq: PositiveU64(self.seq),
+                epoch: self.epoch,
+                time: self.pending.time,
+                core: self.head(false, &groups),
+                reported: self.head(true, &groups),
+            },
+            groups,
+        ))
+    }
+
+    pub(crate) fn commit(mut self, log: &mut impl BlockLog) -> Result<Block> {
+        let (proposal, groups) = self.prepare()?;
+        let signature = log.sign(&proposal)?;
+        if signature.0.is_empty() {
+            return Err(Error::Invalid("missing block signature"));
+        }
+        let block = Block {
+            block_seq: proposal.block_seq,
+            epoch: proposal.epoch,
+            time: proposal.time,
+            core: take_stream(&mut self.pending.core),
+            reported: take_stream(&mut self.pending.reported),
+            seal: BlockSeal {
+                core: proposal.core,
+                reported: proposal.reported,
+                signature,
+            },
+        };
+        self.engine.recovery_required = true;
+        log.append(&block)?;
+        self.engine.publish(&block, groups)?;
+        self.discard_on_drop = false;
+        Ok(block)
+    }
+
+    pub(crate) fn finish_replay(mut self, block: &Block, apply: bool) -> Result<()> {
+        let (proposal, groups) = self.prepare()?;
+        if proposal.core != block.seal.core || proposal.reported != block.seal.reported {
+            return Err(Error::Chain("block does not reproduce its stream heads"));
+        }
+        self.discard_on_drop = false;
+        if apply {
+            self.engine.publish(block, groups)?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for OpenBlock<'_> {
+    fn drop(&mut self) {
+        // A successful commit already cleared staging inside MatDB's callback.
+        if self.discard_on_drop && (!self.is_empty() || self.aborted) {
+            self.engine.discard_staging(self.now);
+        }
+    }
+}
+
+fn typed<T: EntityRecord>(v: &Version<Entity>) -> Version<T> {
+    Version {
+        metadata: v.metadata.clone(),
+        value: v.value.as_ref().map(|v| T::borrow(v).clone()),
+    }
+}
+
+fn take_stream(events: &mut Vec<WriteEvent>) -> Option<StreamBlock> {
+    (!events.is_empty()).then(|| StreamBlock {
+        events: mem::take(events),
+    })
+}
+
+fn metadata(
+    header: &EventHeader,
+    version: u32,
+    block_seq: u64,
+    write_seq: u64,
+    time: i64,
+) -> WriteMetadata {
+    let session = header.session.as_ref().map(|session| match *session {
+        EventHeaderSession::UserSessionId(id) => AuthorshipSession::UserSessionId(id),
+        EventHeaderSession::AgentSessionId(id) => AuthorshipSession::AgentSessionId(id),
+        EventHeaderSession::InstanceSessionId(id) => AuthorshipSession::InstanceSessionId(id),
+    });
+    WriteMetadata {
+        acceptance: Acceptance {
+            block_seq,
+            write_seq,
+            time,
+        },
+        authorship: Authorship {
+            author_kind: header.author_kind,
+            author: header.author,
+            session,
+            version: PositiveU32(version),
+            time: header.author_time,
+        },
+    }
+}

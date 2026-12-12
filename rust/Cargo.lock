@@ -39,9 +39,12 @@ version = "0.1.0"
 dependencies = [
  "datamodel",
  "serde",
- "sha2",
  "toml",
 ]
+
+[[package]]
+name = "codec"
+version = "0.1.0"
 
 [[package]]
 name = "cpufeatures"
@@ -75,6 +78,10 @@ dependencies = [
 [[package]]
 name = "datamodel"
 version = "0.1.0"
+dependencies = [
+ "codec",
+ "sha2",
+]
 
 [[package]]
 name = "digest"
@@ -84,6 +91,15 @@ checksum = "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292"
 dependencies = [
  "block-buffer",
  "crypto-common",
+]
+
+[[package]]
+name = "engine"
+version = "0.1.0"
+dependencies = [
+ "datamodel",
+ "matstate",
+ "sha2",
 ]
 
 [[package]]
@@ -175,8 +191,8 @@ dependencies = [
 name = "matstate"
 version = "0.1.0"
 dependencies = [
+ "codec",
  "crc-fast",
- "datamodel",
 ]
 
 [[package]]

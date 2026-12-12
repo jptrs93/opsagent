@@ -100,9 +100,7 @@ Proposed on 2026-11-29 and not confirmed.
   A key for each tenant was not explored.
 - The id is in the header of an outer block, to place each block. That copy
   is not signed. A wrong one sends a block to a tenant whose checks it fails.
-- The state store can key its rows by a short number that is local to the
-  process, with a table from that number to the id. The first form of this
-  note had `tenant_id: u64` as the id itself.
+- The host uses the tenant id to select that tenant's MatDB file.
 
 ### Blocks and tenants
 
@@ -118,13 +116,9 @@ block is whole, with its seal. The definition is in
 `datamodel/block/outer_block.dm`. Earlier text calls the outer
 block a write block.
 
-- A block is the unit the leader writes with one sync and sends to the
-  standby. It holds the writes of several tenants. The leader signs each
-  tenant block in it separately.
-- A block is atomic in three places. On disk it is one write and one sync
-  under one checksum. On the connection the standby stores it whole. In the
-  interim shared SQLite store it is one transaction. The Rust store
-  publishes a write within one tenant file.
+- The leader signs each tenant block separately, then writes and syncs
+  the outer block as a unit. The standby stores it whole. Once the log
+  is durable, each tenant block gets one MatDB commit in its own file.
 - A block has no number and no hash chain of its own. Grouping tenants into a
   block is a concern of the write and of replication. Nothing outside the
   block log and the connection between the leader and the standby refers to a
@@ -160,8 +154,8 @@ tenant and a number of that tenant instead.
 
 | Use | Refers to |
 |---|---|
-| Applied marker | The last block and stream heads for the tenant, carried in the Rust file facts or the interim SQLite tenant row (see [State store](#state-store)) |
-| Replay after a crash | A tenant block is applied when its block number is past the row of its tenant |
+| Applied marker | The last block and stream heads in the tenant's [MatDB file facts](#state-store) |
+| Replay after a crash | Apply the tenant blocks after the position in the recovered root |
 | Void blocks on a leader that was replaced | A tenant block past the fork point of its tenant, under an older epoch, is void. A worker applies the same rule |
 | Boundary of a compacted file | The `write_seq` of the stream |
 | Position of the standby | The block number it holds for each tenant |
@@ -170,8 +164,7 @@ tenant and a number of that tenant instead.
 - The compacted files of a tenant are a function of its chain alone. A tenant
   that moves to another shard, or to a self-hosted cluster, has identical
   files.
-- Recovery is for one tenant. A mismatch in the state of one tenant is
-  repaired by deleting and replaying the rows of that tenant.
+- Each tenant's state file can be rebuilt independently.
 - No single number gives a position in the log. The standby sends a block
   number for each tenant when it connects, about 16 bytes for each. During a
   connection it acknowledges by a counter local to the connection.
@@ -865,8 +858,8 @@ The outer block:
   No checksum covers the whole.
 - An outer block is whole when its header and every record it lists are
   valid. A torn outer block is truncated at its header, with the records of
-  it that are whole. None of them was acknowledged, and the state store holds
-  one transaction for the outer block.
+  it that are whole. None of them was acknowledged. Materialisation
+  starts only after the log sync succeeds.
 - The header is needed for that rule. Pages of one write call can reach the
   disk out of order, so a bad record followed by a good one inside the last
   write call is a torn write and not damage. The header marks where the call
@@ -937,8 +930,8 @@ Start runs these steps.
 2. Stop at the first record that fails. If no valid record follows it,
    truncate there and sync.
 3. Write the last good block again and sync.
-4. Apply each tenant block whose block number is past the row of its tenant
-   in the state store.
+4. For each tenant, verify the position in its recovered state file
+   against the log and apply the subsequent tenant blocks.
 
 A scan backwards from the head, and an offset in the marker to start the scan
 from, were discussed and set aside. The bytes at the end are the ones that
@@ -958,32 +951,25 @@ Applying a committed block folds the logged mutations in order. It never
 repeats an operation or runs the scheduler. A read or validation must see
 accepted writes even if the materialised file is behind the log.
 
-The [Rust store](refining-the-engine.md#the-layers-of-the-storage) uses
-one file per tenant. Application indexes support queries and law checks.
-The file can carry its last applied block and seal in caller facts.
-[Replay](../../rust/db/replay/src/entity.rs) writes these with the
-corresponding series changes. Connecting the tenant engine, the durable
-block log and the handover from SQLite remains work.
+The [Rust tenant engine](refining-the-engine.md#from-an-open-block-to-committed-state)
+will use MatDB directly, with one file per tenant. Each accepted tenant
+block gets one commit covering the changed series, the applied block
+and its stream heads. [Replay](../../rust/db/replay/src/entity.rs)
+already writes the block metadata with the series changes. Integrating
+the tenant engine with the durable block log and migrating the current
+Go service remain work.
 
-The interim design for hosting several tenants on SQLite uses one
-database per shard in WAL mode with `synchronous=NORMAL`. Shared tables
-lead each primary key and index with `tenant_id`. Bind it in
-`pq.Queries`, keep counters per tenant and test each query with a second
-tenant present. A self-hosted cluster would use one fixed tenant ID.
-Conversion would rebuild from the log.
-
-In that interim design, the transaction applying the block also records
-each tenant's last block, epoch and stream heads. A replaced leader can
-hold state beyond the fork point. If its position is beyond the fork or
-the saved heads disagree with the log, rebuild that tenant's state.
-Periodic snapshots could shorten the rebuild.
+If a replaced leader's saved position is beyond the fork or the saved
+heads disagree with the log, rebuild that tenant's state. A verified
+snapshot can shorten the rebuild.
 
 ### Slower sync of derived state
 
-The log establishes durability. Materialising several blocks in a single
-write can reduce repeated work. A restart then replays blocks after the
-saved position. Choose a cadence that bounds restart time and lets a
-standby keep up with the leader.
+Several MatDB commits can share one state file sync. Each commit makes
+the block visible to the next operation. Sync publishes the latest root
+for recovery. A restart replays the log after the position in the root
+that MatDB opens. Choose a cadence that bounds restart time and space
+held by retired pages and lets a standby keep up with the leader.
 
 The [index recovery contract](refining-the-engine.md#recovery-and-persistence-of-query-indexes)
 allows an index to lag its source while it can recover from live
@@ -1025,6 +1011,9 @@ describes it. Not built from the sketch:
   error stops the process.
 
 ### Commit and the block
+
+The following transaction lifecycle describes the current Go engine.
+The Rust engine follows the [MatDB commit sequence](refining-the-engine.md#from-an-open-block-to-committed-state).
 
 - A write returns to its caller once the block that holds it is durable and
   published.
@@ -1104,25 +1093,25 @@ triggers are removed, and the scheduler is a step of the engine's cut.
   scheduler returns no error and the guard is removed. The user's reasoning:
   the scheduler's logic is deterministic and cannot be rejected.
 - With SQLite as the state store, a storage call can fail at a validation
-  read, inside `b.Apply`, in the scheduler and at the commit. With the state
-  held in memory the sync of a block is the one storage call.
-- State held in memory, such as the projection tree, can then be edited by a
-  mutation with no undo record. A process that stops rebuilds it at start.
+  read, inside `b.Apply`, in the scheduler and at the commit. MatDB can
+  also perform I/O during reads and commits between state file syncs.
+- The Go engine edits the projection tree in memory as it applies
+  mutations. The Rust engine stages the open block's changes until
+  acceptance. Both can rebuild derived state on restart.
 
 ### Validation against staged state
 
-This is a stated direction and not planned work.
+The Rust engine keeps tentative versions in the open block. Each index
+[stages its own keys](state-engine-iteration.md#3-each-index-owns-its-provisional-keys).
+Validation sees the proposed operation, earlier accepted operations in
+the block and committed state. The following optimisation for checks
+started before taking the lock remains open.
 
-- Validation before the lock runs against the committed state at a block S.
-- A check under the lock then reads only the staged state of the open block.
-  A value that must be unique, and that passed the check before the lock,
-  needs a lookup in the staged state alone.
-- The staged state needs a formal definition first.
-- Blocks can commit between the read at S and the lock. The check under the
-  lock therefore also covers the writes committed after S. A window in memory
-  of the keys that recent blocks touched, indexed by block number, would serve
-  that. A write whose S has left the window validates again in full. This
-  point was raised in the discussion and is a proposal.
+- Validate against committed state at block S before taking the lock.
+- Under the lock, check the open block's delta and any intervening
+  commits. For a uniqueness check, a window of keys changed since S
+  could avoid a second full lookup. If S has left the window, repeat
+  the full check.
 
 ### What cuts a block
 
@@ -1154,8 +1143,9 @@ A second proposal followed.
    reconcile (see [The scheduler](#the-scheduler)).
 1. Hash the projection tree of each tenant in the block and sign each tenant
    block.
-2. Append the block and sync.
-3. Commit the state store transaction, with the rows of the tenants.
+2. Append the block and sync the log.
+3. Apply each tenant block in one commit to its MatDB file. The state
+   files can sync later.
 4. Send the block to the standby. In the withheld mode, wait for its reply.
 5. Publish to workers and release the callers.
 
@@ -1163,17 +1153,15 @@ A write marks what it changed in the projection tree. The hashes are computed
 once at the cut.
 
 The state store commits before the standby replies, because the block is
-accepted locally once the sync returns.
+accepted locally once the log sync returns. The sync in the following
+failure cases is the log sync.
 
 | Failure | Standing of the block | Action |
 |---|---|---|
-| Before the append | It does not exist | Roll back the transaction, fail the callers, continue |
+| Before the append | It does not exist | Discard the open block's delta and fail the callers |
 | During the append or the sync | Unknown | Stop the process |
 | After the sync returned | Accepted | Never roll back. Stop the process and replay at start |
 
-- A block that is abandoned before the append has already edited the
-  projection trees of its tenants. Rolling back the transaction does not undo
-  those edits. Whether the trees are rebuilt or the process stops is open.
 - The standby cannot hold a block whose sync failed on the leader, because
   the leader sends after the sync.
 - A caller of a block that was in the second row gets an unknown outcome, and
@@ -1183,8 +1171,8 @@ accepted locally once the sync returns.
 - At start a complete block is kept. A failed sync whose bytes reached the
   disk looks the same as a sync that returned before a crash, and that block
   can have been sent on.
-- A failed commit of the state store, such as a full disk, leaves the log
-  right and the tables behind. The log is never truncated to match the tables.
+- If MatDB cannot apply an accepted block, stop advancing the affected
+  tenant and recover from the log. Keep the accepted block in the log.
 - A failed sync usually means a failing disk. The elector will often promote
   the standby while the node is down, and the control entry then decides which
   blocks stand.
@@ -1199,9 +1187,8 @@ accepted locally once the sync returns.
 
 - The replication and storage path is the code with the most risk. One
   implementation is tested by both kinds of deployment.
-- The tenant runtime does not know that other tenants exist. The host hands it
-  only its own committed writes, and a `Queries` value that is bound to its
-  tenant.
+- The host hands each tenant runtime its own committed writes and
+  access to its own state file.
 - Tenant management is a separate binary that links the same packages.
 - The shared layers differ in who signs the control stream. A self-hosted
   cluster with no elector has only the admin's signature.
@@ -1246,10 +1233,9 @@ and a request number that makes a retried request apply once.
   a copy that is further behind can void blocks that were already compacted.
 - Does a block hold one write in a self-hosted cluster, or are status writes
   batched there too?
-- When do the tenant writes and law checks move to the
-  [Rust state store](#state-store), and which changes stay staged?
-- What abandons a block before the append, and is the projection tree then
-  rebuilt or does the process stop?
+- How will the Go service migrate its tenant writes and law checks to
+  the [Rust state store](#state-store)?
+- What abandons a block before the append?
 - How does the author's signature name the key that made it?
 - Is the window for a create confirmed, and how long is it (see
   [The replay of a create](#the-replay-of-a-create))?

@@ -8,7 +8,7 @@ publish.workspace = true
 clustersim = { path = "../../sim/clustersim" }
 datamodel = { path = "../../crates/datamodel" }
 libsqlite3-sys = { version = "0.40", features = ["bundled"] }
-matstate = { path = "../matstate" }
+matstate = { path = "../../crates/matstate" }
 rusqlite = { version = "0.43", features = ["bundled", "fallible_uint"] }
 sha2 = "0.10"
 

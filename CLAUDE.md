@@ -60,9 +60,9 @@ Product:
 Future work. Read the relevant note before changing its area. The state engine notes distinguish implementation, agreed design and open work. Other notes may also record the origin of each proposal.
 
 - [docs/future-work/one-write-endpoint.md](docs/future-work/one-write-endpoint.md) — The one write and its operation groups: the decisions behind each built group, the writers that stay queued operations, what is not built, and open points.
-- [docs/future-work/refining-the-engine.md](docs/future-work/refining-the-engine.md) — The Rust state store, batch and index contracts, compaction, tenant integration, state hashes, snapshots, delivery and open design questions.
+- [docs/future-work/refining-the-engine.md](docs/future-work/refining-the-engine.md) — The Rust tenant engine, the open block delta, one MatDB commit per accepted block, index contracts, compaction, state hashes, snapshots and delivery.
 - [docs/future-work/cluster-simulator.md](docs/future-work/cluster-simulator.md) — Synthetic block logs for replay, configuration, workload calibration, historical benchmarks and planned live simulation.
-- [docs/future-work/state-file-page-buffer.md](docs/future-work/state-file-page-buffer.md) — Format 3 page views, buffer ownership, write slots, allocation, commit, sync, recovery and reader lifetimes in Rust.
+- [docs/future-work/state-file-page-buffer.md](docs/future-work/state-file-page-buffer.md) — Format 5 page views, buffer ownership, write slots, allocation, commit, sync, recovery, reader lifetimes and plans for deferred data page writes.
 - [docs/future-work/entity-state-trees.md](docs/future-work/entity-state-trees.md) — Core and reported state, write metadata, viewer scope, history descriptors and open projection questions.
 - [docs/future-work/node-projection-tree.md](docs/future-work/node-projection-tree.md) — Unbuilt directions for the node projection tree and its scale. Consult before changing `lib/projection`, `nodepublisher` or the node projection messages.
 - [docs/future-work/event-log-storage.md](docs/future-work/event-log-storage.md) — Block and stream design, the Go log, replication, derived state and planned integration with the Rust store.

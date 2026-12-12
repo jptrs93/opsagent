@@ -51,7 +51,14 @@ fn main() -> Result<(), Box<dyn Error>> {
         log.payload_bytes * log.repeats
     );
 
-    for (name, blocks_a_write) in [("matstate", 1), ("matstate-10", 10), ("matstate-100", 100)] {
+    let matstate_runs = [
+        ("matstate", 1, 1),
+        ("matstate-10", 10, 1),
+        ("matstate-100", 100, 1),
+        ("matstate-sync-100", 1, 100),
+        ("matstate-sync-200", 1, 200),
+    ];
+    for (name, blocks_a_write, writes_a_sync) in matstate_runs {
         if !runs(name) {
             continue;
         }
@@ -60,12 +67,18 @@ fn main() -> Result<(), Box<dyn Error>> {
             &state_file,
             page_bytes,
             blocks_a_write,
+            writes_a_sync,
             retention_days,
             compact,
             &log,
         )?;
+        let cadence = if writes_a_sync == 1 {
+            "a sync a write".to_string()
+        } else {
+            format!("a sync every {writes_a_sync} writes")
+        };
         println!(
-            "matstate, a write of {blocks_a_write} blocks and a sync a write: wrote in {time:.2?}, file of {bytes} bytes {after_writes}"
+            "matstate, a write of {blocks_a_write} blocks and {cadence}: wrote in {time:.2?}, file of {bytes} bytes {after_writes}"
         );
     }
     let sqlite_runs = [
@@ -124,6 +137,7 @@ fn replay_matstate(
     file: &Path,
     page_bytes: u32,
     blocks_a_write: usize,
+    writes_a_sync: usize,
     retention_days: Option<f64>,
     compact: bool,
     log: &Log,
@@ -139,6 +153,7 @@ fn replay_matstate(
     let mut compacting = compact.then(Compacting::new);
     let mut positions = entity::Positions::default();
     let (mut time, mut pruning) = (Duration::ZERO, Duration::ZERO);
+    let mut commits = 0;
     for repeat in 0..log.repeats {
         for batch in log.batches(repeat, blocks_a_write)? {
             let batch = batch?;
@@ -158,11 +173,17 @@ fn replay_matstate(
                 if let Some(compacting) = &mut compacting {
                     compacting.after_commit(&mut db)?;
                 }
-                db.sync()?;
+                commits += 1;
+                if commits % writes_a_sync == 0 {
+                    db.sync()?;
+                }
             }
             time += started.elapsed();
         }
     }
+    let started = Instant::now();
+    db.sync()?;
+    time += started.elapsed();
     let state = &db.state;
     println!(
         "matstate: {} pages of {page_bytes} bytes, {} free, root {}",

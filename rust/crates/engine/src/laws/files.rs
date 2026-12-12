@@ -1,0 +1,109 @@
+use super::{Entity, Result, Staged, Staging};
+use datamodel::entities::core::*;
+use std::collections::HashMap;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum VaultEntry {
+    Secret(u64),
+    PlainValue(u64),
+    Directory(u64),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AssetEntry {
+    Asset(u64),
+    Directory(u64),
+}
+
+type Sibling = (SpaceNumber, Option<u64>, FileName);
+type Parent = (SpaceNumber, Option<u64>);
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Files {
+    pub vault: HashMap<Sibling, VaultEntry>,
+    pub assets: HashMap<Sibling, AssetEntry>,
+    pub vault_parents: HashMap<u64, Parent>,
+    pub asset_parents: HashMap<u64, Parent>,
+    vault_changes: Staged<(Sibling, Option<VaultEntry>)>,
+    asset_changes: Staged<(Sibling, Option<AssetEntry>)>,
+    vault_moves: Staged<(u64, Option<Parent>)>,
+    asset_moves: Staged<(u64, Option<Parent>)>,
+}
+
+impl Files {
+    pub(super) fn stages(&mut self) -> [&mut dyn Staging; 4] {
+        [
+            &mut self.vault_changes,
+            &mut self.asset_changes,
+            &mut self.vault_moves,
+            &mut self.asset_moves,
+        ]
+    }
+    pub(super) fn stage_mutation(&mut self, v: &Entity, add: bool) {
+        match v {
+            Entity::Secret(v) => self.vault_changes.entries.push((
+                (v.space_id, v.fs.directory_id, v.fs.key.clone()),
+                add.then_some(VaultEntry::Secret(v.id)),
+            )),
+            Entity::PlainValue(v) => self.vault_changes.entries.push((
+                (v.space_id, v.fs.directory_id, v.fs.key.clone()),
+                add.then_some(VaultEntry::PlainValue(v.id)),
+            )),
+            Entity::Asset(v) => self.asset_changes.entries.push((
+                (v.space_id, v.fs.directory_id, v.fs.key.clone()),
+                add.then_some(AssetEntry::Asset(v.id)),
+            )),
+            Entity::VaultDirectory(v) => {
+                self.vault_changes.entries.push((
+                    (v.space_id, v.parent_id, v.key.clone()),
+                    add.then_some(VaultEntry::Directory(v.id)),
+                ));
+                self.vault_moves
+                    .entries
+                    .push((v.id, add.then_some((v.space_id, v.parent_id))));
+            }
+            Entity::AssetDirectory(v) => {
+                self.asset_changes.entries.push((
+                    (v.space_id, v.parent_id, v.key.clone()),
+                    add.then_some(AssetEntry::Directory(v.id)),
+                ));
+                self.asset_moves
+                    .entries
+                    .push((v.id, add.then_some((v.space_id, v.parent_id))));
+            }
+            _ => {}
+        }
+    }
+
+    pub fn vault_entry(&self, key: &Sibling) -> Option<VaultEntry> {
+        self.vault_changes.get(key, || self.vault.get(key).copied())
+    }
+    pub fn asset_entry(&self, key: &Sibling) -> Option<AssetEntry> {
+        self.asset_changes
+            .get(key, || self.assets.get(key).copied())
+    }
+    pub fn vault_parent(&self, id: u64) -> Option<Parent> {
+        self.vault_moves
+            .get(&id, || self.vault_parents.get(&id).copied())
+    }
+    pub fn asset_parent(&self, id: u64) -> Option<Parent> {
+        self.asset_moves
+            .get(&id, || self.asset_parents.get(&id).copied())
+    }
+
+    pub(crate) fn check_vault_names(&self) -> Result<()> {
+        self.vault_changes
+            .check_unique(|k| self.vault.contains_key(k))
+    }
+    pub(crate) fn check_asset_names(&self) -> Result<()> {
+        self.asset_changes
+            .check_unique(|k| self.assets.contains_key(k))
+    }
+
+    pub(super) fn apply(&mut self) {
+        self.vault_changes.apply_map(&mut self.vault);
+        self.asset_changes.apply_map(&mut self.assets);
+        self.vault_moves.apply_map(&mut self.vault_parents);
+        self.asset_moves.apply_map(&mut self.asset_parents);
+    }
+}

@@ -261,10 +261,15 @@ are about 100 MB of the 236 MB; the payloads are about 110 MB.
 ## Benchmarks
 
 [Replay](../../rust/db/replay/src/main.rs) streams blocks and reads payloads
-on demand. A state file run groups 1, 10 or 100 blocks into a write and
-syncs each write. For new comparisons use 10 or 100 blocks per write
-and the SQLite `NORMAL` cases. Record the transaction sizes, as the
-SQLite `NORMAL` cases currently take one block per transaction.
+on demand. The standard harness groups 1, 10 or 100 blocks into a MatDB
+write and syncs each write. Its SQLite `NORMAL` cases take one block per
+transaction. The runs `matstate-sync-100` and `matstate-sync-200`
+commit each block and sync every 100 or 200 commits. Record blocks per
+write and blocks per sync separately.
+The [Rust tenant engine](refining-the-engine.md#from-an-open-block-to-committed-state)
+will commit each accepted tenant block and share syncs across commits.
+The [local comparison](refining-the-engine.md#performance-and-scale)
+used a temporary harness to vary the write size at a fixed sync interval.
 
 Run from the Rust workspace with a generated input file and a fresh
 output directory.
@@ -386,7 +391,66 @@ Allocation accounted for about 14.5% and positional writes for 9.1%.
 The samples overlap. The current implementation records dead numbers
 in chunk metadata and edits affected pages.
 
+### A commit per block on the current engine
+
+Measured on 12 December 2026 on the flippingcopilot primary with the
+format 5 code as of 15:34 AEDT plus the two `matstate-sync` runs. One
+run each on a loaded node. The log is 120 days from the 400-day config
+(18.4 million blocks, 23.8 million elements, 7.4 GB) with retention of
+30 days. Every store ended with the held set `8ea2c5cbf434db7b`. The
+state file runs used `--compact`. SQLite is by rowid with `NORMAL`, one
+transaction per block and the default checkpoint of 1,000 WAL pages.
+Raw results are in `rust/bench/results/mid-120d/`, which is local.
+
+| Run | Page | Writes | Written to disk | File |
+|---|---|---|---|---|
+| State file, sync every 200 | 16 KiB | 317 s | 35.5 GB | 1.82 GB |
+| State file, sync every 100 | 16 KiB | 314 s | 51.2 GB | 1.82 GB |
+| State file, sync every 200 | 8 KiB | 361 s | 24.8 GB | 1.82 GB |
+| SQLite | 16 KiB | 1,407 s | 1.82 TB | 2.18 GB |
+| SQLite | 8 KiB | 770 s | 0.94 TB | 2.21 GB |
+| SQLite | 4 KiB | 538 s | 0.50 TB | 2.21 GB |
+
+- The sync interval changed write volume and not elapsed time.
+- SQLite at 16 KiB checkpointed about every 190 blocks with three
+  `fsync` calls per checkpoint. It wrote about 103 KB per block, mostly
+  whole pages to the WAL, and spent more time in the kernel than in
+  user code. Its write time fell with the page size.
+- The state file at 8 KiB spent 141 s in compaction against 75 s at
+  16 KiB, with twice the chunks and steps. The remaining write time was
+  lower at 8 KiB.
+- The state file runs at 4 KiB only while series facts are small. A
+  series root has 1,240 fixed bytes and allows 4,096 bytes of facts.
+- Read timings varied by about 30% between runs of the same file
+  layout. Key lookups took 4 to 6 µs on the state file and 10 to 17 µs
+  on SQLite. Scans from a record number took 12 to 15 ms on the state
+  file and 9 to 13 ms on SQLite.
+
+A `perf` profile of the 16 KiB run with a sync every 200 blocks
+(124,000 samples, shares of process CPU, overlapping):
+
+- `Write::publish`: 27.2%. `prepare` is 16.2%, of which dead numbers
+  are 7.0% and the chunk index editor 3.9%. Page checksums are 4.4%.
+- `entity::apply` of the replay: 23.4%. `Write::apply` is 12.6%, of
+  which reading the record of each prune from the file is 8.9%.
+- Compaction: 19.9%. `DeadShare::steps` is 16.3%, nearly all of it
+  building chunk readers on each call after a commit. Reading and
+  rewriting chunks is about 3.4%.
+- The sync: 3.2%, with `fdatasync` 2.2%.
+
+On the 400-day log with the same code, a write of 10 blocks with a
+sync took 857 s without compaction (file 3.54 GB, 0.74 TB written) and
+1,120 s with it (file 3.14 GB). The code before the page buffer took
+1,773 s and 1,607 s. SQLite `FULL` at 10 blocks a transaction took
+1,579 s. The commit-per-block runs on the 400-day log were stopped
+before they finished.
+
 ### Measurements still needed
+
+- Make the compaction check cheap when no chunk qualifies, then repeat
+  the commit-per-block runs. Proposed by the assistant, not confirmed.
+- Tune SQLite before quoting a ratio: a larger checkpoint interval, and
+  the keyed table at 4 KiB. Not measured.
 
 - Repeat the retention workloads with the current engine. Compare
   compaction settings, write volume, allocator cost and history reads.

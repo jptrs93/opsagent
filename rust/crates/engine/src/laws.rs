@@ -1,0 +1,169 @@
+use crate::{
+    Deployments, Entity, Result,
+    delta::Delta,
+    references::References,
+    staging::{Staged, Staging, update},
+};
+use datamodel::entities::core::*;
+use std::collections::HashMap;
+
+mod access;
+mod files;
+mod reports;
+pub use access::Access;
+pub use files::{AssetEntry, Files, VaultEntry};
+pub use reports::Reports;
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct LawIndexes {
+    pub deployments: Deployments,
+    pub files: Files,
+    pub access: Access,
+    pub reports: Reports,
+    pub names: Names,
+    pub references: References,
+}
+
+impl LawIndexes {
+    pub fn referring_to(&self, series: u32, id: u64) -> impl Iterator<Item = (u32, u64)> + '_ {
+        self.references.referring_to(series, id)
+    }
+
+    // Both live validation and MatDB use the same key extraction. Only the
+    // MatDB callback installs entries. It starts with empty staging buffers.
+    pub(crate) fn stage_mutation(&mut self, v: &Entity, add: bool) {
+        self.names.stage_mutation(v, add);
+        self.deployments.stage_mutation(v, add);
+        self.files.stage_mutation(v, add);
+        self.access.stage_mutation(v, add);
+        self.reports.stage_mutation(v, add);
+        self.references.stage_mutation(v, add);
+    }
+
+    pub(crate) fn stage_operation(&mut self, delta: &Delta) {
+        for item in &delta.items {
+            if let Some(old) = &item.before {
+                self.stage_mutation(old, false);
+            }
+        }
+        // An ordered status batch can contain several versions of one subject.
+        for &pos in delta.last.values() {
+            if let Some(value) = &delta.items[pos].value {
+                self.stage_mutation(value, true);
+            }
+        }
+    }
+
+    fn stages(&mut self) -> impl Iterator<Item = &mut dyn Staging> {
+        std::iter::once(&mut self.names.staged as &mut dyn Staging)
+            .chain(self.references.stages())
+            .chain(self.reports.stages())
+            .chain(self.files.stages())
+            .chain(self.access.stages())
+            .chain(self.deployments.stages())
+    }
+
+    pub(crate) fn accept_operation(&mut self) {
+        for stage in self.stages() {
+            stage.accept_operation();
+        }
+    }
+    pub(crate) fn discard_operation(&mut self) {
+        for stage in self.stages() {
+            stage.discard_operation();
+        }
+    }
+    pub(crate) fn discard_block(&mut self) {
+        for stage in self.stages() {
+            stage.discard_block();
+        }
+    }
+
+    /// Install only entries freshly derived from MatDB during open or apply.
+    pub(crate) fn apply_committed(&mut self) {
+        self.names.apply();
+        self.files.apply();
+        self.access.apply();
+        self.reports.apply();
+        self.references.apply();
+        self.deployments.apply();
+    }
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Names {
+    pub spaces: HashMap<Label, u64>,
+    pub nodes: HashMap<Label, u64>,
+    pub node_identifiers: HashMap<String, u64>,
+    pub profiles: HashMap<Label, u64>,
+    pub resets: HashMap<String, u64>,
+    pub issuances: HashMap<Hostname, u64>,
+    staged: Staged<(NameKey, Option<u64>)>,
+}
+
+#[derive(Debug, Hash, PartialEq, Eq)]
+enum NameKey {
+    Space(Label),
+    Node(Label),
+    Identifier(String),
+    Profile(Label),
+    Reset(String),
+    Issuance(Hostname),
+}
+
+impl Names {
+    fn stage_mutation(&mut self, v: &Entity, add: bool) {
+        let owner = add.then(|| v.id());
+        let mut stage = |key| self.staged.entries.push((key, owner));
+        match v {
+            Entity::Space(s) => stage(NameKey::Space(s.name.clone())),
+            Entity::Node(n) => {
+                stage(NameKey::Node(n.operator.name.clone()));
+                stage(NameKey::Identifier(n.reported.identifier.clone()));
+            }
+            Entity::NodeProfile(p) => stage(NameKey::Profile(p.name.clone())),
+            Entity::NixStoreReset(r) => stage(NameKey::Reset(r.repo.clone())),
+            Entity::AcmeIssuanceAttempt(a)
+                if matches!(
+                    a.state,
+                    AcmeIssuanceState::Requested
+                        | AcmeIssuanceState::ChallengePosted
+                        | AcmeIssuanceState::ChallengeReady
+                ) =>
+            {
+                stage(NameKey::Issuance(a.hostname.clone()))
+            }
+            _ => {}
+        }
+    }
+
+    pub fn space(&self, name: &Label) -> Option<u64> {
+        self.staged.get(&NameKey::Space(name.clone()), || {
+            self.spaces.get(name).copied()
+        })
+    }
+
+    pub(crate) fn check_unique(&self) -> Result<()> {
+        self.staged.check_unique(|key| match key {
+            NameKey::Space(k) => self.spaces.contains_key(k),
+            NameKey::Node(k) => self.nodes.contains_key(k),
+            NameKey::Identifier(k) => self.node_identifiers.contains_key(k),
+            NameKey::Profile(k) => self.profiles.contains_key(k),
+            NameKey::Reset(k) => self.resets.contains_key(k),
+            NameKey::Issuance(k) => self.issuances.contains_key(k),
+        })
+    }
+
+    fn apply(&mut self) {
+        for (k, v) in self.staged.entries.drain(..) {
+            match k {
+                NameKey::Space(k) => update(&mut self.spaces, k, v),
+                NameKey::Node(k) => update(&mut self.nodes, k, v),
+                NameKey::Identifier(k) => update(&mut self.node_identifiers, k, v),
+                NameKey::Profile(k) => update(&mut self.profiles, k, v),
+                NameKey::Reset(k) => update(&mut self.resets, k, v),
+                NameKey::Issuance(k) => update(&mut self.issuances, k, v),
+            }
+        }
+    }
+}

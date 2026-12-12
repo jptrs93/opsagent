@@ -1,6 +1,6 @@
 # The page buffer of the state file
 
-The [Rust state store](../../rust/db/matstate/src) uses copy on write.
+The [Rust state store](../../rust/crates/matstate/src) uses copy on write.
 A write prepares pages privately. Commit publishes them to readers.
 Sync publishes a durable root. The two fixed **root slots** in the file
 and the temporary **write slots** in memory have separate lifetimes.
@@ -9,7 +9,7 @@ and the temporary **write slots** in memory have separate lifetimes.
 
 A page stays in its file representation in memory. Handwritten views
 read and change fields at byte offsets. The layout comments and tests in
-[pages](../../rust/db/matstate/src/pages) define format 5. The storage
+[pages](../../rust/crates/matstate/src/pages) define format 5. The storage
 model in `datamodel/storage/` describes the structures for review.
 The page views implement the file encoding.
 
@@ -20,11 +20,11 @@ also tracks the kind in memory to resolve references.
 
 | Page view | Contents |
 |---|---|
-| [RootSlotPage](../../rust/db/matstate/src/pages/root_slot.rs) | Page 0 or 1. Sequence, checksum of written page checksums, format, page size, counts, source series entries, query index root pages, caller facts and the written page list. |
-| [SeriesRootPage](../../rust/db/matstate/src/pages/series_root.rs) | The series counter, key length, up to 8 chunk index pages, 64 direct pages of sealed roots, and the open chunk with up to 32 data pages and 64 dead numbers. The four-byte gap count starts at offset 1,240, the eight-byte dead byte count at 1,244 and the inline bytes at 1,252. Series facts occupy the end of the page, up to 4,096 bytes subject to available space. |
-| [ChunkIndexPage](../../rust/db/matstate/src/pages/chunk_index.rs) | Counts and arrays of child index pages and sealed root pages. A 16 KiB page holds 4,092 references. |
-| [SealedChunkRootsPage](../../rust/db/matstate/src/pages/sealed_chunk_roots.rs) | A count followed by variable-length chunk roots. Each root holds the first and last record numbers, byte length, live count, dead byte count, scheme, data page list, scheme facts and sorted dead numbers. The counts and lengths locate the next root. |
-| [WriteOrderedDataPage](../../rust/db/matstate/src/pages/write_ordered_data.rs) | The offset of the first record starting here, then record bytes from offset 12. The offset equals the page size if no record starts here. |
+| [RootSlotPage](../../rust/crates/matstate/src/pages/root_slot.rs) | Page 0 or 1. Sequence, checksum of written page checksums, format, page size, counts, source series entries, query index root pages, caller facts and the written page list. |
+| [SeriesRootPage](../../rust/crates/matstate/src/pages/series_root.rs) | The series counter, key length, up to 8 chunk index pages, 64 direct pages of sealed roots, and the open chunk with up to 32 data pages and 64 dead numbers. The four-byte gap count starts at offset 1,240, the eight-byte dead byte count at 1,244 and the inline bytes at 1,252. Series facts occupy the end of the page, up to 4,096 bytes subject to available space. |
+| [ChunkIndexPage](../../rust/crates/matstate/src/pages/chunk_index.rs) | Counts and arrays of child index pages and sealed root pages. A 16 KiB page holds 4,092 references. |
+| [SealedChunkRootsPage](../../rust/crates/matstate/src/pages/sealed_chunk_roots.rs) | A count followed by variable-length chunk roots. Each root holds the first and last record numbers, byte length, live count, dead byte count, scheme, data page list, scheme facts and sorted dead numbers. The counts and lengths locate the next root. |
+| [WriteOrderedDataPage](../../rust/crates/matstate/src/pages/write_ordered_data.rs) | The offset of the first record starting here, then record bytes from offset 12. The offset equals the page size if no record starts here. |
 
 The open chunk contains data pages followed by an inline tail. Only
 the last data page can be short. Readers subtract `last_page_gap` from
@@ -41,7 +41,7 @@ can have gaps after compaction and carry an explicit live count.
 
 ## Ownership and reuse
 
-[buffer.rs](../../rust/db/matstate/src/buffer.rs) uses `Arc<[u8]>`
+[buffer.rs](../../rust/crates/matstate/src/buffer.rs) uses `Arc<[u8]>`
 throughout. A write can change bytes only while it owns the allocation
 exclusively. Publishing a page moves the same allocation into the cache.
 
@@ -58,13 +58,13 @@ A temporary reference is a `u32` with bit 31 set. The lower bits index
 the write's slot vector. Slot numbers remain stable for the whole write.
 The file can contain up to 2³¹ pages, or 32 TiB at 16 KiB per page.
 
-[Write::commit](../../rust/db/matstate/src/write.rs) prepares the changes
+[Write::commit](../../rust/crates/matstate/src/write.rs) prepares the changes
 to all series before publishing any of them.
 
 1. Build changed pages in slots, including the paths from changed leaves
    to their series roots. Unchanged subtrees retain their references.
 2. Reuse the file number of a replaced metadata page when its reservation
-   is still unwritten. For other surviving slots, [FreePages](../../rust/db/matstate/src/free.rs)
+   is still unwritten. For other surviving slots, [FreePages](../../rust/crates/matstate/src/free.rs)
    prefers a contiguous run and falls back to the lowest free pages.
    Grow the file when the free count is insufficient. Assign data pages,
    sealed root pages, chunk index pages and series roots in that order.
@@ -84,8 +84,8 @@ earlier version already owns a reference to those bytes.
 
 ## Sync and recovery
 
-[Database::sync](../../rust/db/matstate/src/database.rs) stages requested
-index checkpoints at the current root sequence. [MatState](../../rust/db/matstate/src/state.rs)
+[Database::sync](../../rust/crates/matstate/src/database.rs) stages requested
+index checkpoints at the current root sequence. [MatState](../../rust/crates/matstate/src/state.rs)
 writes the latest unwritten metadata and adds its page numbers and
 checksums to those accumulated since the last sync.
 
@@ -117,7 +117,7 @@ Buffer ownership and file allocation are independent. A uniquely owned
 buffer can return to the pool immediately. Readers can keep older
 metadata alive through `Arc` even when the cache has moved on.
 
-A [ChunkReader](../../rust/db/matstate/src/query.rs) may still need to
+A [ChunkReader](../../rust/crates/matstate/src/query.rs) may still need to
 read file pages named by that metadata. A query that spans commits
 keeps its `QueryMark` from `init_query` until `finish_query`. Each source
 series keeps retired pages with the sequence that replaced them. Both
@@ -127,6 +127,35 @@ reached that sequence before those pages can be allocated again.
 An unused, unwritten metadata reservation can be returned immediately.
 Retired persisted query index pages wait for sync. Current persisted
 indexes store only root facts.
+
+## Deferred data page writes
+
+MatDB currently writes data pages at commit. The agreed direction for
+later is a bounded buffer of unwritten data pages inside MatDB. The
+[tenant engine](refining-the-engine.md#from-an-open-block-to-committed-state)
+will keep the same commit, read and sync interfaces.
+
+- Assign real file page numbers at commit as today. Private slot
+  references expire before publication. Readers look up a page by file
+  number in the buffer before reading the file.
+- Favour the partly filled last page of an open chunk. The next spill
+  can replace it before sync. Discard a superseded unwritten page once
+  no reader needs it, preserving the existing page lifetime rules.
+- Under memory pressure, write buffered pages to the operating system
+  without forcing a sync. At sync, write the remaining live pages and
+  include them in the existing checksum and root publication protocol.
+  Commit can still involve reads, file growth and writes on eviction.
+- Allocate buffers on demand against a shared node budget. A quiet
+  tenant can often append entirely within its inline tail. Account for
+  spare buffers in `PagePool` as well when sizing memory across tenants.
+  The budget and eviction policy still need measurement.
+
+In a separate pass over the [per-block replay](refining-the-engine.md#performance-and-scale),
+1,826 of 6,713 data pages issued by commits were already absent from
+the latest roots at the next sync. The busiest interval issued 86
+pages. Those counts measure opportunities to avoid logical page writes.
+Physical write savings and the effect of long-lived readers remain to
+be measured.
 
 ## Open layout questions
 
@@ -152,5 +181,5 @@ indexes store only root facts.
 
 See [the engine design](refining-the-engine.md#the-layers-of-the-storage)
 for write, compaction and index contracts, and the
-[state file tests](../../rust/db/matstate/tests/state_file.rs) for
+[state file tests](../../rust/crates/matstate/tests/state_file.rs) for
 recovery and reader lifetimes.

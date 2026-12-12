@@ -1,0 +1,58 @@
+//! Entity tags from the model. The version key sorts by entity then version.
+use datamodel::operations::EntityType;
+use matstate::SeriesSpec;
+
+pub const DEPLOYMENT: u32 = EntityType::Deployment as u32;
+pub const INSTANCE: u32 = EntityType::Instance as u32;
+pub const NODE: u32 = EntityType::Node as u32;
+pub const SECRET: u32 = EntityType::Secret as u32;
+pub const PLAIN_VALUE: u32 = EntityType::PlainValue as u32;
+pub const ASSET: u32 = EntityType::Asset as u32;
+pub const NETWORK_POLICY: u32 = EntityType::NetworkPolicy as u32;
+pub const SPACE: u32 = EntityType::Space as u32;
+pub const USER: u32 = EntityType::User as u32;
+pub const VAULT_DIRECTORY: u32 = EntityType::VaultDirectory as u32;
+pub const ASSET_DIRECTORY: u32 = EntityType::AssetDirectory as u32;
+pub const GRANT_TEMPLATE: u32 = EntityType::AuthzGrantTemplate as u32;
+pub const GRANT: u32 = EntityType::AuthzGrant as u32;
+pub const SYSTEM_CONFIG: u32 = EntityType::SystemConfig as u32;
+pub const INSTANCE_STATUS: u32 = EntityType::InstanceStatus as u32;
+pub const NODE_OBSERVED_STATUS: u32 = EntityType::NodeObservedStatus as u32;
+pub const AGENT_SESSION: u32 = EntityType::AgentSession as u32;
+pub const USER_SESSION: u32 = EntityType::UserSession as u32;
+pub const NIX_STORE_RESET: u32 = EntityType::NixStoreReset as u32;
+pub const SECRET_KEYSLOT: u32 = EntityType::SecretKeyslot as u32;
+pub const SPACE_DOMAIN_POLICY: u32 = EntityType::SpaceDomainPolicy as u32;
+pub const NODE_ACCESS_POLICY: u32 = EntityType::NodeAccessPolicy as u32;
+pub const LOG_CHUNK: u32 = EntityType::LogChunk as u32;
+pub const DEPLOYMENT_METRICS: u32 = EntityType::DeploymentMetricsChunk as u32;
+pub const NODE_METRICS: u32 = EntityType::NodeMetricsChunk as u32;
+pub const ACME_ISSUANCE: u32 = EntityType::AcmeIssuanceAttempt as u32;
+pub const USER_INVITE: u32 = EntityType::UserInvite as u32;
+pub const USER_RECOVERY: u32 = EntityType::UserRecovery as u32;
+pub const NODE_INVITE: u32 = EntityType::NodeInvite as u32;
+pub const NODE_PROFILE: u32 = EntityType::NodeProfile as u32;
+pub const NODE_REPORTED_STATUS: u32 = EntityType::NodeReportedStatus as u32;
+pub const SERVICE_ACCOUNT: u32 = EntityType::ServiceAccount as u32;
+pub const INSTANCE_SESSION: u32 = EntityType::InstanceSession as u32;
+pub const ROOT_KEY: u32 = EntityType::RootKey as u32;
+pub const AGENT_INVITE: u32 = EntityType::AgentSessionInvite as u32;
+
+pub fn series() -> [SeriesSpec; EntityType::ALL.len()] {
+    EntityType::ALL.map(|t| SeriesSpec {
+        id: t as u32,
+        key_length: 12,
+    })
+}
+
+pub fn reported(id: u32) -> bool {
+    matches!(
+        id,
+        INSTANCE_STATUS
+            | NODE_OBSERVED_STATUS
+            | NODE_REPORTED_STATUS
+            | LOG_CHUNK
+            | DEPLOYMENT_METRICS
+            | NODE_METRICS
+    )
+}

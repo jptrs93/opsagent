@@ -1,7 +1,7 @@
 # Small chunks and sparse roots pages in the state file
 
 Four causes of one slow case, found on 2026-12-12 in the Rust state file engine
-(`rust/db/matstate`), in the code as it stood at 13:28 AEDT that day
+(`rust/crates/matstate`), in the code as it stood at 13:28 AEDT that day
 (the page views of `src/pages`, the page buffer, the open chunk in the
 series root). Nothing is changed. The fixes at the end are proposed by
 the assistant and not confirmed.

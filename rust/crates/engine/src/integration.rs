@@ -1,0 +1,1322 @@
+use crate::{series::*, *};
+use datamodel::{
+    block::{AuthorKind, Block, EventHeader, EventHeaderSession},
+    block_codec::encode_block,
+    entities::{core::*, reported::*},
+};
+use matstate::PageSize;
+use std::{io, path::PathBuf};
+
+mod scheduler;
+mod wakeup;
+
+struct File(PathBuf);
+impl File {
+    fn create(name: &str) -> (Self, Engine) {
+        let path = std::env::temp_dir().join(format!("engine-{}-{name}.mat", std::process::id()));
+        let mut engine = Engine::create(&path, PageSize::new(16384).unwrap()).unwrap();
+        engine.start_primary(1, 1, 0).unwrap();
+        (Self(path), engine)
+    }
+    fn reopen(&self) -> Engine {
+        Engine::open(&self.0, PageSize::new(16384).unwrap()).unwrap()
+    }
+}
+impl Drop for File {
+    fn drop(&mut self) {
+        std::fs::remove_file(&self.0).unwrap();
+    }
+}
+
+#[derive(Default)]
+struct Log {
+    blocks: Vec<Block>,
+    fail: bool,
+}
+impl BlockLog for Log {
+    fn sign(&mut self, p: &Proposal) -> io::Result<NonEmptyBytes> {
+        Ok(NonEmptyBytes(p.block_seq.0.to_be_bytes().to_vec()))
+    }
+    fn append(&mut self, b: &Block) -> io::Result<()> {
+        self.blocks.push(b.clone());
+        if self.fail {
+            return Err(io::Error::other("lost acknowledgement"));
+        }
+        Ok(())
+    }
+}
+
+fn header() -> EventHeader {
+    EventHeader {
+        author_kind: AuthorKind::User,
+        author: 9,
+        session: Some(EventHeaderSession::UserSessionId(7)),
+        author_time: 23,
+        operation_group_id: 1,
+    }
+}
+fn op(changes: Vec<Mutation>) -> Operation {
+    Operation {
+        header: header(),
+        changes,
+        signature: Some(NonEmptyBytes(vec![4])),
+    }
+}
+fn space(id: u64, name: &str) -> Space {
+    Space {
+        id: SpaceNumber(id),
+        name: Label(name.into()),
+    }
+}
+fn create(name: &str) -> Mutation {
+    Mutation::Create(space(0, name).into())
+}
+fn rename(id: u64, name: &str, version: u32) -> Mutation {
+    Mutation::Update {
+        entity: space(id, name).into(),
+        version,
+    }
+}
+
+#[test]
+fn staged_operations_are_atomic_and_release_claims_on_abort() -> Result<()> {
+    let (_file, mut e) = File::create("staged");
+    let mut b = e.begin(1, 2)?;
+    assert!(matches!(
+        b.submit(op(vec![create("denied")]), |_, _| Err(Error::Denied)),
+        Err(Error::Denied)
+    ));
+    let ids = b.submit(
+        op(vec![create("default"), create("alpha"), create("beta")]),
+        |_, _| Ok(()),
+    )?;
+    assert_eq!(ids[2].entity_id, 3);
+    assert!(
+        b.submit(op(vec![create("gamma"), create("alpha")]), |_, _| Ok(()))
+            .is_err()
+    );
+    assert_eq!(b.next_id(SPACE), 4);
+    assert!(!b.exists(SPACE, 4));
+    assert_eq!(b.view().space(&Label("gamma".into())), None);
+    assert!(matches!(
+        b.submit(op(vec![rename(2, "bad", 3)]), |_, _| Ok(())),
+        Err(Error::Version { .. })
+    ));
+    b.submit(
+        op(vec![rename(2, "beta", 2), rename(3, "alpha", 2)]),
+        |view, _| {
+            assert_eq!(
+                view.latest::<Space>(2)?.unwrap().value,
+                Some(space(2, "alpha"))
+            );
+            Ok(())
+        },
+    )?;
+    assert_eq!(b.view().space(&Label("beta".into())), Some(2));
+    assert!(
+        b.submit(
+            op(vec![rename(2, "alpha", 3), rename(3, "default", 3)]),
+            |_, _| Ok(())
+        )
+        .is_err()
+    );
+    assert_eq!(b.view().space(&Label("alpha".into())), Some(3));
+    drop(b);
+    assert_eq!(e.indexes().laws, LawIndexes::default());
+    assert!(e.latest::<Space>(2)?.is_none());
+    Ok(())
+}
+
+#[test]
+fn history_survives_sync_and_replay_recovers_the_unsynced_tail() -> Result<()> {
+    let (file, mut e) = File::create("history");
+    let mut log = Log::default();
+    let mut b = e.begin(1, 10)?;
+    b.submit(op(vec![create("default"), create("alpha")]), |_, _| Ok(()))?;
+    b.submit(op(vec![rename(2, "beta", 2)]), |_, _| Ok(()))?;
+    let first = b.commit(&mut log)?;
+    assert_eq!(first.seal.core.write_seq, 2);
+    assert_eq!(
+        e.latest::<Space>(2)?.unwrap().metadata.acceptance.write_seq,
+        2
+    );
+    e.sync()?;
+    let mut b = e.begin(2, 20)?;
+    b.operate(header(), |_| {
+        Ok(vec![Mutation::Delete {
+            entity_type: EntityType::Space,
+            id: 2,
+            version: 3,
+        }])
+    })?;
+    let last = b.commit(&mut log)?;
+    let history = e.history::<Space>(2)?;
+    assert_eq!(history.len(), 3);
+    assert_eq!(history[0].value, Some(space(2, "alpha")));
+    assert!(history[2].value.is_none());
+    drop(e);
+    let mut e = file.reopen();
+    assert_eq!(e.head().unwrap().block_seq.0, 1);
+    e.verify_next(&last)?;
+    assert_eq!(e.history::<Space>(2)?.len(), 2);
+    assert!(e.catch_up([&last]).is_err());
+    assert_eq!(e.catch_up(&log.blocks)?, 1);
+    assert_eq!(e.history::<Space>(2)?, history);
+    e.close()?;
+    let e = file.reopen();
+    assert_eq!(&e.head().unwrap().seal, &last.seal);
+    assert_eq!(e.indexes().laws.names.spaces.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn replay_checks_bytes_events_and_roots_before_publishing() -> Result<()> {
+    let (file, mut e) = File::create("replay");
+    let mut b = e.begin(0, 0)?;
+    b.submit(op(vec![create("default")]), |_, _| Ok(()))?;
+    let first = b.commit(&mut Log::default())?;
+    drop(e);
+    let mut e = file.reopen();
+    let mut corrupt = first.clone();
+    corrupt.seal.core.state_root[0] ^= 1;
+    assert!(e.replay(&corrupt).is_err());
+    let mut corrupt = first.clone();
+    corrupt.reported = corrupt.core.take();
+    assert!(e.replay(&corrupt).is_err());
+    let mut bytes = vec![];
+    encode_block(&first, &mut bytes);
+    assert!(e.replay_encoded(&bytes[..bytes.len() - 1]).is_err());
+    assert!(e.head().is_none());
+    assert!(e.indexes().laws.names.spaces.is_empty());
+    e.replay_encoded(&bytes)?;
+    assert!(e.replay(&first).is_err());
+    assert_eq!(e.head().unwrap().seal, first.seal);
+    Ok(())
+}
+
+#[test]
+fn uncertain_append_stops_publication_until_recovery() -> Result<()> {
+    let (file, mut e) = File::create("append");
+    let mut log = Log {
+        fail: true,
+        ..Default::default()
+    };
+    let mut b = e.begin(1, 5)?;
+    b.submit(op(vec![create("default")]), |_, _| Ok(()))?;
+    assert!(matches!(b.commit(&mut log), Err(Error::Log(_))));
+    assert!(e.head().is_none());
+    assert!(e.indexes().laws.names.spaces.is_empty());
+    assert!(matches!(e.begin(1, 10), Err(Error::RecoveryRequired)));
+    drop(e);
+    let mut e = file.reopen();
+    assert_eq!(e.catch_up(&log.blocks)?, 1);
+    assert_eq!(e.indexes().laws.names.spaces.len(), 1);
+    Ok(())
+}
+
+fn node() -> Node {
+    Node {
+        id: 1,
+        status: NodeLifecycleStatus::MemberNormal,
+        operator: NodeOperator {
+            name: Label("primary".into()),
+            roles: vec![NodeRole::Primary],
+            enrolled_time: Some(0),
+        },
+        reported: NodeReported {
+            identifier: "one".into(),
+            underlay_address: NodeReportedUnderlayAddress::IPv4Address(IPv4Address {
+                octets: [127, 0, 0, 1],
+            }),
+            wg_public_key: "public".into(),
+            host_addresses: vec![],
+            architecture: None,
+            capacity: None,
+            agent: None,
+        },
+        invite: None,
+        software: None,
+        profile: None,
+    }
+}
+
+#[test]
+fn scheduler_and_reporters_share_the_block_and_replay_both_streams() -> Result<()> {
+    let (file, mut e) = File::create("scheduler");
+    let mut b = e.begin(1, 100)?;
+    let mut d = crate::tests::deployment(0, 1, 1);
+    b.operate(header(), |_| {
+        Ok(vec![
+            Mutation::Create(space(1, "default").into()),
+            Mutation::Create(node().into()),
+            Mutation::Create(config().into()),
+            Mutation::Create(allow_nodes().into()),
+        ])
+    })?;
+    b.submit(op(vec![Mutation::Create(d.clone().into())]), |_, _| Ok(()))?;
+    b.operate(header(), |view| {
+        assert_eq!(view.view().pins().len(), 1);
+        assert_eq!(
+            view.view().require::<Instance>(2)?.state,
+            InstanceTarget::RunServing
+        );
+        Ok(vec![Mutation::Create(
+            InstanceStatus {
+                instance_id: 2,
+                updated_at: 100,
+                preparer: None,
+                runner: None,
+            }
+            .into(),
+        )])
+    })?;
+    d.id = 2;
+    d.scheduling.restart_generation = 1;
+    b.submit(
+        op(vec![Mutation::Update {
+            entity: d.into(),
+            version: 2,
+        }]),
+        |_, _| Ok(()),
+    )?;
+    let first = b.commit(&mut Log::default())?;
+    assert_eq!(
+        (first.seal.core.write_seq, first.seal.reported.write_seq),
+        (5, 1)
+    );
+    let mut bytes = vec![];
+    encode_block(&first, &mut bytes);
+    drop(e);
+    let mut e = file.reopen();
+    e.replay_encoded(&bytes)?;
+    e.close()?;
+    let mut e = file.reopen();
+    assert_eq!(e.indexes().laws.deployments.pins.len(), 1);
+    assert_eq!(
+        e.latest::<InstanceStatus>(2)?
+            .unwrap()
+            .metadata
+            .acceptance
+            .write_seq,
+        1
+    );
+    let core = e.core_tree()?;
+    let reports = e.reported_tree()?;
+    let (view, reported) = e.deployment_view(2)?.unwrap();
+    assert_eq!(core.spaces[0].deployments[0], view);
+    assert_eq!(reports.spaces[0].deployments[0], reported);
+    assert_eq!(core.counts.deployments.versions_reconciling, 2);
+    assert_eq!(reports.counts.instance_statuses.latest, 1);
+    assert_eq!(view.instances[0].value.state, InstanceTarget::Terminate);
+    e.start_primary(1, 1, 101)?;
+    let mut b = e.begin(1, 101)?;
+    b.operate(header(), |_| {
+        let mut stopped = crate::tests::deployment(2, 1, 1);
+        stopped.scheduling.running = false;
+        stopped.scheduling.restart_generation = 1;
+        let mut ended = view.instances[0].value.clone();
+        ended.state = InstanceTarget::Finalized;
+        ended.ending = Some(InstanceEnding::Confirmed);
+        Ok(vec![
+            Mutation::Update {
+                entity: stopped.into(),
+                version: 3,
+            },
+            Mutation::Update {
+                entity: ended.into(),
+                version: 3,
+            },
+        ])
+    })?;
+    let second = b.commit(&mut Log::default())?;
+    assert_eq!(second.seal.reported, first.seal.reported);
+    let (view, reported) = e.deployment_view(2)?.unwrap();
+    assert!(view.instances.is_empty());
+    assert!(reported.instance_statuses.is_empty());
+    assert_eq!(view.versions.len(), 1);
+    let full = e.core_tree()?;
+    assert_eq!(full.counts.instances.finalised, 1);
+    assert_eq!(full.spaces[0].deployments[0].versions.len(), 3);
+    assert_eq!(e.reported_tree()?.counts.instance_statuses.finalised, 1);
+    let mut b = e.begin(1, 102)?;
+    b.submit(
+        op(vec![Mutation::Delete {
+            entity_type: EntityType::Deployment,
+            id: 2,
+            version: 4,
+        }]),
+        |_, _| Ok(()),
+    )?;
+    b.commit(&mut Log::default())?;
+    assert!(e.deployment_view(2)?.is_none());
+    let core = e.core_tree()?;
+    assert_eq!(core.counts.instances.deleted, 1);
+    assert_eq!(core.counts.deployments.versions_deleted, 4);
+    assert_eq!(e.reported_tree()?.counts.instance_statuses.deleted, 1);
+    Ok(())
+}
+fn config() -> SystemConfig {
+    let flag = BoolSetting {
+        value: BoolSettingValue::Bool(false),
+    };
+    let text = StringSetting {
+        value: StringSettingValue::String(String::new()),
+    };
+    SystemConfig {
+        id: SingletonId(1),
+        network_ula_prefix: [253, 1, 2, 3, 4, 5],
+        settings: ClusterSettings {
+            http_web: HttpWebSettings {
+                enabled: flag.clone(),
+                listen: text.clone(),
+            },
+            https_web: HttpsWebSettings {
+                enabled: flag.clone(),
+                listen: text.clone(),
+                tls_self_managed: flag.clone(),
+                tls_cert_pem: None,
+                acme_hosts: text.clone(),
+                acme_email: text.clone(),
+            },
+            cluster: ClusterListenSettings {
+                listen: text.clone(),
+            },
+            repo: RepoSettings { github_token: None },
+            backup: BackupSettings {
+                enabled: flag.clone(),
+                s3_access_key_id: text.clone(),
+                s3_secret_access_key: None,
+                s3_bucket: text.clone(),
+                s3_path: text.clone(),
+                s3_region: text.clone(),
+                s3_endpoint: text.clone(),
+            },
+            large_assets: LargeAssetsSettings {
+                use_separate_s3: flag.clone(),
+                s3_access_key_id: text.clone(),
+                s3_secret_access_key: None,
+                s3_bucket: text.clone(),
+                s3_path: text.clone(),
+                s3_region: text.clone(),
+                s3_endpoint: text.clone(),
+                keep_local_copy: flag.clone(),
+            },
+            auth: AuthSettings {
+                password_login_enabled: flag.clone(),
+                require_passkey: flag.clone(),
+            },
+            archive: ArchiveSettings {
+                enabled: flag,
+                s3_path: text,
+            },
+        },
+    }
+}
+
+#[test]
+fn directory_laws_see_the_whole_operation() -> Result<()> {
+    let (_file, mut e) = File::create("directories");
+    let mut b = e.begin(1, 2)?;
+    let dir = |id, key: &str, parent_id| {
+        Entity::from(VaultDirectory {
+            id,
+            key: FileName(key.into()),
+            space_id: SpaceNumber(1),
+            parent_id,
+        })
+    };
+    b.submit(
+        op(vec![
+            Mutation::Create(dir(0, "a", None)),
+            Mutation::Create(dir(0, "b", Some(1))),
+            create("default"),
+        ]),
+        |_, _| Ok(()),
+    )?;
+    let cycle = Mutation::Update {
+        entity: dir(1, "a", Some(2)),
+        version: 2,
+    };
+    assert!(matches!(
+        b.submit(op(vec![cycle]), |_, _| Ok(())),
+        Err(Error::Invalid("directory cycle"))
+    ));
+    let delete = Mutation::Delete {
+        entity_type: EntityType::VaultDirectory,
+        id: 1,
+        version: 2,
+    };
+    assert!(matches!(
+        b.submit(op(vec![delete.clone()]), |_, _| Ok(())),
+        Err(Error::Referenced { .. })
+    ));
+    let collision = Mutation::Create(
+        PlainValue {
+            id: 0,
+            fs: PlainValueFs {
+                key: FileName("a".into()),
+                directory_id: None,
+            },
+            space_id: SpaceNumber(1),
+            value: "text".into(),
+        }
+        .into(),
+    );
+    assert!(
+        b.submit(op(vec![collision.clone()]), |_, _| Ok(()))
+            .is_err()
+    );
+    b.submit(
+        op(vec![
+            delete,
+            Mutation::Update {
+                entity: dir(2, "b", None),
+                version: 2,
+            },
+            collision,
+        ]),
+        |_, _| Ok(()),
+    )?;
+    b.commit(&mut Log::default())?;
+    assert!(e.latest::<VaultDirectory>(1)?.unwrap().value.is_none());
+    assert_eq!(e.indexes().laws.files.vault.len(), 2);
+    Ok(())
+}
+fn allow_nodes() -> NodeAccessPolicy {
+    NodeAccessPolicy {
+        id: 1,
+        name: Name("default".into()),
+        disabled: false,
+        builtin: NodeAccessBuiltin::Default,
+        nodes: NodeSelector {
+            exact_nodes: None,
+            all_nodes_excluding: Some(vec![]),
+        },
+        rule: NodeAccessRule {
+            effect: NodeAccessRuleEffect::NodeAccessAllow(NodeAccessAllow {}),
+            selector: NodeAccessSelector {
+                permissions: NodePermissionSelector {
+                    exact_permissions: Some(vec![NodePermission::RunDeployments]),
+                    all_permissions_excluding: None,
+                },
+                spaces: AuthzSpaceSelector {
+                    exact_spaces: None,
+                    all_spaces_excluding: Some(vec![]),
+                },
+            },
+        },
+    }
+}
+
+#[test]
+fn submitted_status_batch_is_ordered_owned_and_atomic() -> Result<()> {
+    let (file, mut e) = File::create("statuses");
+    let mut b = e.begin(1, 10)?;
+    let i = Instance {
+        id: 2,
+        node_id: 1,
+        instance_ordinal: 0,
+        state: InstanceTarget::RunServing,
+        deployment: DeploymentRef {
+            deployment_id: 2,
+            version: PositiveU32(1),
+        },
+        pending_resource: None,
+        ending: None,
+    };
+    b.operate(header(), |_| {
+        Ok(vec![
+            Mutation::Create(space(1, "default").into()),
+            Mutation::Create(node().into()),
+            Mutation::Create(allow_nodes().into()),
+            Mutation::Create(crate::tests::deployment(2, 1, 1).into()),
+            Mutation::Create(i.into()),
+        ])
+    })?;
+    let status = |time| {
+        Entity::from(InstanceStatus {
+            instance_id: 2,
+            updated_at: time,
+            preparer: None,
+            runner: None,
+        })
+    };
+    let operation = |author, version| {
+        let mut request = op(vec![
+            Mutation::Create(status(100)),
+            Mutation::Update {
+                entity: status(110),
+                version,
+            },
+        ]);
+        request.header = EventHeader {
+            author,
+            author_kind: AuthorKind::Node,
+            session: None,
+            author_time: 1,
+            operation_group_id: submission::INSTANCE_STATUSES,
+        };
+        request
+    };
+    assert!(matches!(
+        b.submit(operation(2, 2), |_, _| Ok(())),
+        Err(Error::Denied)
+    ));
+    assert!(matches!(
+        b.submit(operation(1, 3), |_, _| Ok(())),
+        Err(Error::Version { .. })
+    ));
+    assert!(b.latest::<InstanceStatus>(2)?.is_none());
+    b.submit(operation(1, 2), |_, _| Ok(()))?;
+    let block = b.commit(&mut Log::default())?;
+    assert_eq!(block.seal.reported.write_seq, 1);
+    drop(e);
+    let mut e = file.reopen();
+    e.replay(&block)?;
+    assert_eq!(e.history::<InstanceStatus>(2)?.len(), 2);
+    assert_eq!(
+        e.latest::<InstanceStatus>(2)?.unwrap().value,
+        Some(InstanceStatus::borrow(&status(110)).clone())
+    );
+    assert_eq!(
+        e.deployment_view(2)?.unwrap().1.instance_statuses[0]
+            .versions
+            .len(),
+        1
+    );
+    assert_eq!(e.reported_tree()?.counts.instance_statuses.total, 2);
+    Ok(())
+}
+
+#[test]
+fn sealed_secret_survives_a_rename_without_logging_plaintext() -> Result<()> {
+    let (file, mut e) = File::create("secret");
+    let mut b = e.begin(1, 10)?;
+    b.submit(op(vec![create("default")]), |_, _| Ok(()))?;
+    let plaintext = b"example plaintext";
+    let mut secret = Secret {
+        id: 0,
+        space_id: SpaceNumber(1),
+        fs: SecretFs {
+            key: FileName("token".into()),
+            directory_id: None,
+        },
+        value: Some(NonEmptyBytes(plaintext.to_vec())),
+        sealed: None,
+    };
+    let mut request = op(vec![Mutation::Create(secret.clone().into())]);
+    request.header.operation_group_id = submission::SECRET_VALUE;
+    let sealed = SealedSecret {
+        smk_version: PositiveU32(7),
+        ciphertext: NonEmptyBytes(vec![1, 2, 3]),
+        nonce: NonEmptyBytes(vec![4]),
+    };
+    b.submit_secret(
+        request,
+        |_, _| Ok(()),
+        |id, bytes| {
+            assert_eq!(id, 1);
+            assert_eq!(bytes, plaintext);
+            Ok(sealed.clone())
+        },
+    )?;
+    secret.id = 1;
+    secret.value = None;
+    secret.fs.key = FileName("renamed".into());
+    let mut request = op(vec![Mutation::Update {
+        entity: secret.clone().into(),
+        version: 2,
+    }]);
+    request.header.operation_group_id = submission::SECRET_PLACEMENT;
+    b.submit(request, |_, _| Ok(()))?;
+    let block = b.commit(&mut Log::default())?;
+    let mut bytes = vec![];
+    encode_block(&block, &mut bytes);
+    assert!(!bytes.windows(plaintext.len()).any(|w| w == plaintext));
+    drop(e);
+    let mut e = file.reopen();
+    e.replay_encoded(&bytes)?;
+    secret.sealed = Some(sealed);
+    assert_eq!(e.latest::<Secret>(1)?.unwrap().value, Some(secret));
+    Ok(())
+}
+
+fn domain_policy(id: u64) -> SpaceDomainPolicy {
+    SpaceDomainPolicy {
+        id,
+        name: Name("published".into()),
+        disabled: false,
+        rule: SpaceDomainRule {
+            effect: SpaceDomainRuleEffect::SpaceDomainAllow(SpaceDomainAllow {}),
+            selector: SpaceDomainSelector {
+                spaces: AuthzSpaceSelector {
+                    exact_spaces: Some(vec![SpaceNumber(1)]),
+                    all_spaces_excluding: None,
+                },
+                domains: DomainSelector {
+                    exact_domains: Some(vec![DomainPattern("example.org".into())]),
+                    all_domains_excluding: None,
+                },
+            },
+        },
+    }
+}
+
+#[test]
+fn policy_writes_recheck_existing_placements_and_historical_hostnames() -> Result<()> {
+    let (_file, mut e) = File::create("policy");
+    let mut b = e.begin(1, 10)?;
+    let mut d = crate::tests::deployment(0, 1, 1);
+    d.spec.networking.ingress.push(crate::tests::https("/"));
+    let policy = domain_policy(0);
+    b.operate(header(), |_| {
+        Ok(vec![
+            Mutation::Create(space(1, "default").into()),
+            Mutation::Create(node().into()),
+            Mutation::Create(allow_nodes().into()),
+        ])
+    })?;
+    assert!(
+        b.submit(op(vec![Mutation::Create(d.clone().into())]), |_, _| Ok(()))
+            .is_err()
+    );
+    assert_eq!(b.view().deployment_owner(d.space_id, &d.name), None);
+    b.submit(
+        op(vec![
+            Mutation::Create(d.clone().into()),
+            Mutation::Create(policy.into()),
+        ]),
+        |_, _| Ok(()),
+    )?;
+    assert_eq!(b.view().deployment_owner(d.space_id, &d.name), Some(2));
+    assert_eq!(b.view().require::<Instance>(2)?.deployment.deployment_id, 2);
+    d.id = 2;
+    d.spec.networking.ingress.clear();
+    b.submit(
+        op(vec![Mutation::Update {
+            entity: d.into(),
+            version: 2,
+        }]),
+        |_, _| Ok(()),
+    )?;
+    for entity_type in [EntityType::SpaceDomainPolicy, EntityType::NodeAccessPolicy] {
+        assert!(
+            b.submit(
+                op(vec![Mutation::Delete {
+                    entity_type,
+                    id: 1,
+                    version: 2
+                }]),
+                |_, _| Ok(())
+            )
+            .is_err()
+        );
+    }
+    assert!(b.view().can_run(1, SpaceNumber(1))?);
+    assert!(
+        b.view()
+            .can_publish(SpaceNumber(1), &Hostname("example.org".into()))?
+    );
+    b.commit(&mut Log::default())?;
+    Ok(())
+}
+
+#[test]
+fn rebuilding_the_whole_log_matches_incremental_sync_across_pages() -> Result<()> {
+    let (file, mut e) = File::create("multi");
+    let mut log = Log::default();
+    let mut b = e.begin(1, 1)?;
+    b.operate(header(), |_| {
+        Ok(vec![
+            Mutation::Create(space(0, "system").into()),
+            Mutation::Create(space(1, "default").into()),
+            Mutation::Create(config().into()),
+        ])
+    })?;
+    b.commit(&mut log)?;
+    for version in 1..=32 {
+        let mut b = e.begin(1, i64::from(version) + 1)?;
+        let mut changes = vec![];
+        for id in 1..=3 {
+            let value = Entity::from(PlainValue {
+                id: if version == 1 { 0 } else { id },
+                space_id: SpaceNumber(1),
+                fs: PlainValueFs {
+                    key: FileName(format!("entry-{id}")),
+                    directory_id: None,
+                },
+                value: format!("entry-{id}-version-{version}-").repeat(130),
+            });
+            changes.push(if version == 1 {
+                Mutation::Create(value)
+            } else {
+                Mutation::Update {
+                    entity: value,
+                    version,
+                }
+            });
+        }
+        b.submit(op(changes), |_, _| Ok(()))?;
+        b.commit(&mut log)?;
+        if version % 8 == 0 {
+            e.close()?;
+            e = file.reopen();
+            e.start_primary(1, 1, i64::from(version) + 1)?;
+        }
+    }
+    let rebuilt = File(file.0.with_extension("rebuilt"));
+    let other = Engine::rebuild(&rebuilt.0, PageSize::new(16384).unwrap(), &log.blocks)?;
+    drop(other);
+    let mut other = rebuilt.reopen();
+    assert_eq!(other.head(), e.head());
+    assert_eq!(other.indexes().laws, e.indexes().laws);
+    assert_eq!(other.indexes().trees, e.indexes().trees);
+    assert_eq!(other.core_tree()?, e.core_tree()?);
+    assert_eq!(other.history::<PlainValue>(3)?.len(), 32);
+    other.start_primary(1, 1, 50)?;
+    assert_eq!(other.begin(2, 50)?.next_id(PLAIN_VALUE), 4);
+    Ok(())
+}
+
+#[test]
+fn a_file_cannot_be_deleted_while_an_older_deployment_still_runs_it() -> Result<()> {
+    let (_file, mut e) = File::create("pinned-file");
+    let mut b = e.begin(1, 100)?;
+    let file = PlainValue {
+        id: 1,
+        space_id: SpaceNumber(2),
+        fs: PlainValueFs {
+            key: FileName("endpoint".into()),
+            directory_id: None,
+        },
+        value: "db".into(),
+    };
+    let mut d = crate::tests::deployment(2, 2, 1);
+    let DeploymentSpecWorkload::ContainerSpec(spec) = &mut d.spec.workload;
+    spec.runtime.env_vars.insert(
+        EnvKey("DB".into()),
+        ContainerRuntimeEnvVars::PlainValueEnv(PlainValueEnv {
+            plain_value: PlainValueRef {
+                plain_value_id: 1,
+                version: PositiveU32(1),
+            },
+        }),
+    );
+    let mut i = Instance {
+        id: 2,
+        node_id: 1,
+        instance_ordinal: 0,
+        state: InstanceTarget::RunServing,
+        deployment: DeploymentRef {
+            deployment_id: 2,
+            version: PositiveU32(1),
+        },
+        pending_resource: None,
+        ending: None,
+    };
+    b.operate(header(), |_| {
+        Ok(vec![
+            Mutation::Create(space(1, "default").into()),
+            Mutation::Create(space(2, "app").into()),
+            Mutation::Create(config().into()),
+            Mutation::Create(node().into()),
+            Mutation::Create(allow_nodes().into()),
+            Mutation::Create(file.into()),
+            Mutation::Create(d.into()),
+            Mutation::Create(i.clone().into()),
+        ])
+    })?;
+    b.commit(&mut Log::default())?;
+    let mut b = e.begin(1, 200)?;
+    b.submit(
+        op(vec![Mutation::Update {
+            entity: crate::tests::deployment(2, 2, 1).into(),
+            version: 2,
+        }]),
+        |_, _| Ok(()),
+    )?;
+    let delete = Mutation::Delete {
+        entity_type: EntityType::PlainValue,
+        id: 1,
+        version: 2,
+    };
+    assert!(matches!(
+        b.submit(op(vec![delete.clone()]), |_, _| Ok(())),
+        Err(Error::Referenced {
+            series: PLAIN_VALUE,
+            id: 1
+        })
+    ));
+    i.id = 2;
+    i.state = InstanceTarget::Finalized;
+    i.ending = Some(InstanceEnding::Confirmed);
+    b.operate(header(), |_| {
+        Ok(vec![
+            Mutation::Update {
+                entity: i.into(),
+                version: 3,
+            },
+            delete,
+            Mutation::Delete {
+                entity_type: EntityType::Deployment,
+                id: 2,
+                version: 3,
+            },
+            Mutation::Delete {
+                entity_type: EntityType::Space,
+                id: 2,
+                version: 2,
+            },
+        ])
+    })?;
+    b.commit(&mut Log::default())?;
+    let tree = e.core_tree()?;
+    assert_eq!(tree.spaces.len(), 1);
+    assert_eq!(tree.counts.deployments.deleted, 1);
+    assert_eq!(tree.counts.instances.deleted, 1);
+    assert_eq!(tree.counts.plain_values.versions_pruned, 1);
+    Ok(())
+}
+
+#[test]
+fn plain_value_names_follow_versions_across_moves_swaps_and_replay() -> Result<()> {
+    let (file, mut engine) = File::create("rename");
+    let mut log = Log::default();
+    let value = |id, name: &str, directory_id| PlainValue {
+        id,
+        space_id: SpaceNumber(1),
+        fs: PlainValueFs {
+            key: FileName(name.into()),
+            directory_id,
+        },
+        value: "unchanged".into(),
+    };
+    let key = |name: &str, dir| (SpaceNumber(1), dir, FileName(name.into()));
+    let alpha = key("alpha", None);
+    let beta = key("beta", Some(1));
+    let mut b = engine.begin(1, 1)?;
+    b.operate(header(), |_| {
+        Ok(vec![
+            Mutation::Create(space(1, "default").into()),
+            Mutation::Create(
+                VaultDirectory {
+                    id: 1,
+                    space_id: SpaceNumber(1),
+                    parent_id: None,
+                    key: FileName("dir".into()),
+                }
+                .into(),
+            ),
+            Mutation::Create(value(6, "alpha", None).into()),
+            Mutation::Create(value(7, "beta", Some(1)).into()),
+        ])
+    })?;
+    b.commit(&mut log)?;
+    engine.sync()?;
+    let swap = || {
+        op(vec![
+            Mutation::Update {
+                entity: value(6, "beta", Some(1)).into(),
+                version: 2,
+            },
+            Mutation::Update {
+                entity: value(7, "alpha", None).into(),
+                version: 2,
+            },
+        ])
+    };
+    let mut b = engine.begin(1, 2)?;
+    b.submit(swap(), |before, _| {
+        assert_eq!(
+            before.view().vault_entry(&alpha),
+            Some(VaultEntry::PlainValue(6))
+        );
+        Ok(())
+    })?;
+    assert_eq!(
+        b.view().vault_entry(&alpha),
+        Some(VaultEntry::PlainValue(7))
+    );
+    assert_eq!(b.view().vault_entry(&beta), Some(VaultEntry::PlainValue(6)));
+    drop(b);
+    assert_eq!(
+        engine.indexes().laws.files.vault[&alpha],
+        VaultEntry::PlainValue(6)
+    );
+    let mut b = engine.begin(1, 2)?;
+    b.submit(swap(), |_, _| Ok(()))?;
+    let rename = |name: &str| Mutation::Update {
+        entity: value(6, name, Some(1)).into(),
+        version: 3,
+    };
+    let rejected = op(vec![
+        rename("bad"),
+        Mutation::Create(value(0, "orphan", Some(99)).into()),
+    ]);
+    assert!(matches!(
+        b.submit(rejected, |_, _| Ok(())),
+        Err(Error::Missing {
+            series: VAULT_DIRECTORY,
+            id: 99
+        })
+    ));
+    assert_eq!(b.next_id(PLAIN_VALUE), 8);
+    assert_eq!(b.view().vault_entry(&beta), Some(VaultEntry::PlainValue(6)));
+    assert_eq!(b.view().vault_entry(&key("bad", Some(1))), None);
+    b.submit(op(vec![rename("gamma")]), |_, _| Ok(()))?;
+    assert_eq!(b.view().vault_entry(&beta), None);
+    assert_eq!(
+        b.view().vault_entry(&key("gamma", Some(1))),
+        Some(VaultEntry::PlainValue(6))
+    );
+    let second = b.commit(&mut log)?;
+    assert_eq!(second.core.as_ref().unwrap().events.len(), 2);
+    let vault = &engine.indexes().laws.files.vault;
+    assert_eq!(vault[&alpha], VaultEntry::PlainValue(7));
+    assert_eq!(vault[&key("gamma", Some(1))], VaultEntry::PlainValue(6));
+    assert!(!vault.contains_key(&beta));
+    assert_eq!(
+        engine.version::<PlainValue>(6, 1)?.unwrap().value,
+        Some(value(6, "alpha", None))
+    );
+    assert_eq!(
+        engine.version::<PlainValue>(6, 2)?.unwrap().value,
+        Some(value(6, "beta", Some(1)))
+    );
+    let snapshot = File(file.0.with_extension("snapshot"));
+    std::fs::copy(&file.0, &snapshot.0).unwrap();
+    let mut recovered = snapshot.reopen();
+    recovered.verify_next(&second)?;
+    assert_eq!(
+        recovered.indexes().laws.files.vault[&alpha],
+        VaultEntry::PlainValue(6)
+    );
+    recovered.catch_up(&log.blocks)?;
+    assert_eq!(recovered.indexes().laws, engine.indexes().laws);
+    drop(recovered);
+    let mut b = engine.begin(1, 3)?;
+    b.submit(
+        op(vec![Mutation::Update {
+            entity: value(6, "last", None).into(),
+            version: 4,
+        }]),
+        |_, _| Ok(()),
+    )?;
+    b.submit(
+        op(vec![Mutation::Delete {
+            entity_type: EntityType::PlainValue,
+            id: 6,
+            version: 5,
+        }]),
+        |_, _| Ok(()),
+    )?;
+    b.commit(&mut log)?;
+    engine.close()?;
+    let engine = file.reopen();
+    let rebuilt_path = file.0.with_extension("rebuilt");
+    let rebuilt = Engine::rebuild(&rebuilt_path, PageSize::new(16384).unwrap(), &log.blocks)?;
+    assert_eq!(rebuilt.indexes().laws, engine.indexes().laws);
+    assert_eq!(rebuilt.indexes().trees, engine.indexes().trees);
+    assert_eq!(
+        rebuilt.history::<PlainValue>(6)?,
+        engine.history::<PlainValue>(6)?
+    );
+    assert!(engine.latest::<PlainValue>(6)?.unwrap().value.is_none());
+    assert_eq!(engine.indexes().laws.files.vault.len(), 2);
+    std::fs::remove_file(rebuilt_path).unwrap();
+    Ok(())
+}
+
+#[test]
+fn authored_shape_precedes_admission_and_replay_keeps_explicit_clone_ids() -> Result<()> {
+    let (file, mut engine) = File::create("clone");
+    let mut log = Log::default();
+    let mut b = engine.begin(1, 10)?;
+    let source = Mutation::Create(space(3, "old").into());
+    assert!(
+        b.submit(op(vec![source.clone()]), |_, _| panic!(
+            "invalid shape reached admission"
+        ))
+        .is_err()
+    );
+    b.operate(header(), |_| Ok(vec![source]))?;
+    let clone = Mutation::Clone {
+        entity: space(42, "copy").into(),
+        source_id: 3,
+    };
+    b.operate(header(), |_| Ok(vec![clone]))?;
+    let block = b.commit(&mut log)?;
+    drop(engine);
+    let mut e = file.reopen();
+    e.replay(&block)?;
+    assert_eq!(
+        e.latest::<Space>(42)?.unwrap().value,
+        Some(space(42, "copy"))
+    );
+    e.start_primary(1, 1, 11)?;
+    assert_eq!(e.begin(1, 11)?.next_id(SPACE), 43);
+    Ok(())
+}
+
+#[test]
+fn node_reports_can_only_change_the_authors_reported_fields() -> Result<()> {
+    let (_file, mut e) = File::create("node-report");
+    let mut b = e.begin(1, 10)?;
+    b.operate(header(), |_| Ok(vec![Mutation::Create(node().into())]))?;
+    let mut n = node();
+    n.reported.wg_public_key = "new".into();
+    let update = |n: Node| Mutation::Update {
+        entity: n.into(),
+        version: 2,
+    };
+    let report = |author, group, mutation| {
+        let mut r = op(vec![mutation]);
+        r.header.author_kind = AuthorKind::Node;
+        r.header.author = author;
+        r.header.session = None;
+        r.header.operation_group_id = group;
+        r
+    };
+    assert!(
+        b.submit(op(vec![update(n.clone())]), |_, _| Ok(()))
+            .is_err()
+    );
+    assert!(matches!(
+        b.submit(
+            report(2, submission::NODE_REPORT, update(n.clone())),
+            |_, _| Ok(())
+        ),
+        Err(Error::Denied)
+    ));
+    let mut invalid = n.clone();
+    invalid.operator.name = Label("invalid".into());
+    assert!(matches!(
+        b.submit(
+            report(1, submission::NODE_REPORT, update(invalid)),
+            |_, _| Ok(())
+        ),
+        Err(Error::Denied)
+    ));
+    b.submit(
+        report(1, submission::NODE_REPORT, update(n.clone())),
+        |_, _| Ok(()),
+    )?;
+    let status = NodeReportedStatus {
+        node_id: 1,
+        node_version: PositiveU32(2),
+        profile: None,
+        failures: vec![],
+        proxy: None,
+        runtime_versions: "1".into(),
+    };
+    b.submit(
+        report(
+            1,
+            submission::NODE_STATUS,
+            Mutation::Create(status.clone().into()),
+        ),
+        |_, _| Ok(()),
+    )?;
+    b.commit(&mut Log::default())?;
+    assert_eq!(e.latest::<Node>(1)?.unwrap().value, Some(n));
+    assert_eq!(
+        e.latest::<NodeReportedStatus>(1)?.unwrap().value,
+        Some(status)
+    );
+    Ok(())
+}
+
+#[test]
+fn signing_failure_discards_the_block_and_keeps_the_committed_owner() -> Result<()> {
+    struct FailedSigner;
+    impl BlockLog for FailedSigner {
+        fn sign(&mut self, _: &Proposal) -> io::Result<NonEmptyBytes> {
+            Err(io::Error::other("signing failed"))
+        }
+        fn append(&mut self, _: &Block) -> io::Result<()> {
+            unreachable!()
+        }
+    }
+    let (_file, mut e) = File::create("failed-signature");
+    let mut b = e.begin(1, 10)?;
+    b.submit(op(vec![create("default"), create("alpha")]), |_, _| Ok(()))?;
+    b.commit(&mut Log::default())?;
+    let mut b = e.begin(1, 11)?;
+    b.submit(op(vec![rename(2, "beta", 2)]), |_, _| Ok(()))?;
+    b.submit(op(vec![create("alpha")]), |_, _| Ok(()))?;
+    let alpha = Label("alpha".into());
+    let beta = Label("beta".into());
+    assert_eq!(b.view().space(&alpha), Some(3));
+    assert_eq!(b.view().space(&beta), Some(2));
+    assert_eq!(b.engine.indexes().laws.names.spaces[&alpha], 2);
+    assert!(matches!(b.commit(&mut FailedSigner), Err(Error::Log(_))));
+    let mut next = e.begin(1, 12)?;
+    assert_eq!(next.view().space(&alpha), Some(2));
+    assert_eq!(next.view().space(&beta), None);
+    assert_eq!(next.next_id(SPACE), 3);
+    next.submit(op(vec![rename(2, "beta", 2)]), |_, _| Ok(()))?;
+    next.commit(&mut Log::default())?;
+    assert_eq!(e.indexes().laws.names.space(&beta), Some(2));
+    Ok(())
+}
+
+#[test]
+fn primary_not_drained_applies_to_authored_and_internal_node_writes() -> Result<()> {
+    use NodeLifecycleStatus::{MemberDraining, MemberEvicted};
+    let (_file, mut e) = File::create("primary-not-drained");
+    let primary = node();
+    let mut worker = node();
+    worker.id = 2;
+    worker.operator.roles = vec![NodeRole::Secondary];
+    worker.operator.name = Label("worker".into());
+    worker.reported.identifier = "two".into();
+    let mut b = e.begin(1, 10)?;
+    b.operate(header(), |_| {
+        Ok(vec![
+            Mutation::Create(primary.clone().into()),
+            Mutation::Create(worker.clone().into()),
+        ])
+    })?;
+    b.commit(&mut Log::default())?;
+
+    let mut b = e.begin(1, 11)?;
+    let update = |mut node: Node, status| {
+        node.status = status;
+        Mutation::Update {
+            entity: node.into(),
+            version: 2,
+        }
+    };
+    for status in [MemberDraining, MemberEvicted] {
+        let invalid = update(primary.clone(), status);
+        let batch = op(vec![
+            update(worker.clone(), MemberDraining),
+            invalid.clone(),
+        ]);
+        assert!(matches!(
+            b.submit(batch, |_, _| Ok(())),
+            Err(Error::Invalid("primary node cannot drain or be evicted"))
+        ));
+        assert!(matches!(
+            b.operate(header(), |_| Ok(vec![invalid])),
+            Err(Error::Invalid("primary node cannot drain or be evicted"))
+        ));
+        assert!(b.is_empty());
+        assert_eq!(b.view().latest::<Node>(1)?, Some(primary.clone()));
+        assert_eq!(b.view().latest::<Node>(2)?, Some(worker.clone()));
+    }
+    b.submit(op(vec![update(worker, MemberDraining)]), |_, _| Ok(()))?;
+    b.commit(&mut Log::default())?;
+    assert_eq!(e.history::<Node>(1)?.len(), 1);
+    assert_eq!(
+        e.latest::<Node>(2)?.unwrap().value.unwrap().status,
+        MemberDraining
+    );
+    Ok(())
+}
+
+#[test]
+fn deployment_mounts_see_the_complete_proposal_in_both_directions() -> Result<()> {
+    let (_file, mut e) = File::create("deployment-mounts");
+    let mut b = e.begin(1, 100)?;
+    let mut consumer = crate::tests::deployment(2, 1, 1);
+    let mut provider = crate::tests::deployment(3, 1, 1);
+    provider.name = NonEmptyString("data".into());
+    let DeploymentSpecWorkload::ContainerSpec(spec) = &mut consumer.spec.workload;
+    spec.runtime
+        .cross_deployment_mounts
+        .push(CrossDeploymentMount {
+            deployment_id: provider.id,
+            container_path: ContainerPath("/shared".into()),
+            permission: FilePermission::ReadOnly,
+        });
+    b.operate(header(), |_| {
+        Ok(vec![
+            Mutation::Create(space(1, "default").into()),
+            Mutation::Create(node().into()),
+            Mutation::Create(allow_nodes().into()),
+            Mutation::Create(consumer.into()),
+            Mutation::Create(provider.clone().into()),
+        ])
+    })?;
+    b.commit(&mut Log::default())?;
+
+    e.start_primary(1, 1, 101)?;
+    let mut b = e.begin(1, 101)?;
+    let DeploymentSpecWorkload::ContainerSpec(spec) = &mut provider.spec.workload;
+    spec.runtime.default_volume.disabled = true;
+    let disable = Mutation::Update {
+        entity: provider.into(),
+        version: 2,
+    };
+    assert!(matches!(
+        b.submit(op(vec![disable.clone()]), |_, _| Ok(())),
+        Err(Error::Referenced {
+            series: DEPLOYMENT,
+            id: 3
+        })
+    ));
+    let unmount = Mutation::Update {
+        entity: crate::tests::deployment(2, 1, 1).into(),
+        version: 2,
+    };
+    b.submit(op(vec![disable, unmount]), |_, _| Ok(()))?;
+    assert_eq!(
+        b.view().referring_to(DEPLOYMENT, 3).collect::<Vec<_>>(),
+        [(INSTANCE, 3)]
+    );
+    b.commit(&mut Log::default())?;
+    Ok(())
+}
+
+#[test]
+fn a_serving_ordinal_can_change_owners_in_one_operation() -> Result<()> {
+    let (_file, mut e) = File::create("serving-ordinal");
+    let mut b = e.begin(1, 100)?;
+    let mut first = Instance {
+        id: 2,
+        node_id: 1,
+        instance_ordinal: 0,
+        state: InstanceTarget::RunServing,
+        deployment: DeploymentRef {
+            deployment_id: 2,
+            version: PositiveU32(1),
+        },
+        pending_resource: None,
+        ending: None,
+    };
+    b.operate(header(), |_| {
+        Ok(vec![
+            Mutation::Create(space(1, "default").into()),
+            Mutation::Create(node().into()),
+            Mutation::Create(allow_nodes().into()),
+            Mutation::Create(crate::tests::deployment(2, 1, 1).into()),
+            Mutation::Create(first.clone().into()),
+        ])
+    })?;
+
+    let replace = Mutation::Create(
+        Instance {
+            id: 3,
+            ..first.clone()
+        }
+        .into(),
+    );
+    assert!(matches!(
+        b.operate(header(), |_| Ok(vec![replace.clone()])),
+        Err(Error::Invalid("duplicate key"))
+    ));
+    first.state = InstanceTarget::RunDraining;
+    b.operate(header(), |_| {
+        Ok(vec![
+            replace,
+            Mutation::Update {
+                entity: first.into(),
+                version: 2,
+            },
+        ])
+    })?;
+    b.commit(&mut Log::default())?;
+    assert_eq!(e.indexes().laws.deployments.serving[&(2, 0)], 3);
+    Ok(())
+}

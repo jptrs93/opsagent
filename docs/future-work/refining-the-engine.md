@@ -1,12 +1,17 @@
 # Refining the engine
 
 The Go service runs the [state engine](../engineering/api.md#state-trees)
-on SQLite. The [Rust database](../../rust/db/matstate) implements the
+on SQLite. [MatDB](../../rust/crates/matstate), the Rust database, implements the
 page store, writes, queries, indexes, compaction and recovery.
-[Replay](../../rust/db/replay) exercises it with block logs. Integrating
-that store with a Rust implementation of the tenant engine is future work.
+[Replay](../../rust/db/replay) exercises it with block logs. The Rust
+[tenant engine](../../rust/crates/engine/README.md) uses MatDB directly on
+the same thread for authored writes, internal operations, replay and
+state trees.
+MatDB and the data model share a [binary codec](../../rust/crates/codec).
+MatDB has no dependency on the tenant model.
 
 - [Storage and writes](#the-layers-of-the-storage)
+- [From an open block to committed state](#from-an-open-block-to-committed-state)
 - [Queries, indexes and compaction](#series-query-indexes)
 - [Tenant data and retention](#tenant-data-and-retention)
 - [State hashes and snapshots](#the-hash-of-the-minimum-materialised-state)
@@ -24,10 +29,10 @@ values and facts. There is no required partition by space.
 
 | Layer | Responsibility |
 |---|---|
-| [Database](../../rust/db/matstate/src/database.rs) | Owns `MatState` and the configured indexes. Coordinates writes, compaction, sync and full-series scans. |
-| [MatState](../../rust/db/matstate/src/state.rs) | Holds the file, committed metadata, page allocator, active queries and progress since the last sync. |
-| [Series](../../rust/db/matstate/src/series.rs) | Locates chunks through the series root and a map from first record numbers to pages of sealed roots. |
-| [Chunk readers](../../rust/db/matstate/src/query.rs) and [write-ordered writer](../../rust/db/matstate/src/write_ordered.rs) | Read selected records and turn appends or compaction output into data pages and chunk roots. |
+| [Database](../../rust/crates/matstate/src/database.rs) | Owns `MatState` and the configured indexes. Coordinates writes, compaction, sync and full-series scans. |
+| [MatState](../../rust/crates/matstate/src/state.rs) | Holds the file, committed metadata, page allocator, active queries and progress since the last sync. |
+| [Series](../../rust/crates/matstate/src/series.rs) | Locates chunks through the series root and a map from first record numbers to pages of sealed roots. |
+| [Chunk readers](../../rust/crates/matstate/src/query.rs) and [write-ordered writer](../../rust/crates/matstate/src/write_ordered.rs) | Read selected records and turn appends or compaction output into data pages and chunk roots. |
 | [Page buffer](state-file-page-buffer.md) | Owns reusable allocations, immutable cached metadata and private write slots. Resolves page references and writes runs of pages. |
 
 ### The state file of a tenant
@@ -41,18 +46,18 @@ and keeps it when empty, preserving its facts and next record number.
 Pages 0 and 1 are alternate root slots. Each slot names source series
 by `(id, page)` and lists query index root pages separately. A series root
 holds its open chunk and references to sealed chunk roots, directly or
-through chunk index pages. The [chunk index editor](../../rust/db/matstate/src/chunk_index.rs)
+through chunk index pages. The [chunk index editor](../../rust/crates/matstate/src/chunk_index.rs)
 reuses unchanged subtrees. The engine rebuilds the free page bitmap from
 reachable pages at open.
 
 ### The pages, defined by hand
 
-The [page views](../../rust/db/matstate/src/pages) define the byte layouts.
+The [page views](../../rust/crates/matstate/src/pages) define the byte layouts.
 Each view documents its offsets beside the code and tests. Metadata stays
 in that representation in memory. See [the page buffer](state-file-page-buffer.md)
 for capacities, slot references, allocation, checksums and recovery.
 
-The [write-ordered scheme](../../rust/db/matstate/src/pages/write_ordered_data.rs)
+The [write-ordered scheme](../../rust/crates/matstate/src/pages/write_ordered_data.rs)
 is the only scheme implemented. It appends length-prefixed records in
 record number order. The open chunk keeps the newest bytes inline in
 the series root. Only the last external data page can be partially full.
@@ -79,7 +84,7 @@ on a page.
 
 ### One batch per series
 
-[Write::apply](../../rust/db/matstate/src/write.rs) takes all the changes
+[Write::apply](../../rust/crates/matstate/src/write.rs) takes all the changes
 to one series together. A key has exactly one operation in the batch.
 
 | Operation | Required state | Effect |
@@ -88,11 +93,11 @@ to one series together. A key has exactly one operation in the batch.
 | Prune | Key present | Remove the old record from live reads. |
 | Patch | Key present | Prune the old record and append the full replacement under the same key. |
 
-The caller combines changes across blocks first. An add followed by a
-prune can disappear from the batch. An add followed by a patch becomes
-one add with the final value. The write retains the removed records and
-returns a borrowed `Removed` with the pruned and replaced records in
-their respective input orders. The caller can use them to update facts.
+The tenant engine adds one key per entity version, including the version
+of a delete. Multiple updates of one entity in a block produce multiple
+keys. Other MatDB callers can also use prunes and patches. The write
+retains the removed records and returns a borrowed `Removed` with the
+pruned and replaced records in their respective input orders.
 
 The store assigns numbers per series starting at 1. The record body is
 a varint number, the fixed-length key and opaque value bytes. A patch
@@ -106,9 +111,8 @@ length prefixes. The writer has the old records for prunes and patches,
 so updating the count needs no extra read. The writer drops a fully
 dead chunk. Overflow of the open dead list can seal the chunk.
 If a sealed root grows, the writer can move roots to another page.
-If one root cannot fit by itself,
-the writer compacts the surviving records. Pruning does not erase old
-bytes from the file.
+If one root cannot fit by itself, the writer compacts the surviving
+records. Pruning does not erase old bytes from the file.
 
 ### Commit, sync and readers
 
@@ -126,19 +130,43 @@ bytes from the file.
   still reach it. A reader on another thread returns its mark to the
   state owner for completion.
 
-### Engine integration still open
+### From an open block to committed state
 
-The intended execution model has a single writer and stable reader
-views. The engine can pool several blocks in memory for one database
-write. Decide how many blocks or how much time to accumulate and how
-readers see accepted changes before the batch reaches storage.
+The Rust engine makes **one MatDB commit per accepted tenant block**.
+Only the open block needs an entity delta. Between syncs, MatDB's
+committed pages and indexes hold the accepted state. There is no
+separate pool of accepted entity changes to consult on reads.
 
-The target design uses the tenant log as the write-ahead log.
-The state file records the last applied block. Startup replays subsequent
-blocks, and a lost state file can be rebuilt from a snapshot and the log.
-Integrate the [log commit and replay path](event-log-storage.md#state-store)
-with the database, including the case of a new file before the first
-block and recovery of a replaced leader past a fork.
+1. The tenant's single writer builds a typed delta for the open block.
+   Each operation sees committed state plus earlier changes in that
+   block. The block borrows the engine exclusively. MatDB readers that
+   already hold a snapshot keep their committed views.
+2. The engine computes both stream heads. The caller's `BlockLog` signs
+   the proposal and durably appends the block, including any replication
+   needed for acceptance.
+3. The engine issues one MatDB write covering every affected series.
+   The same commit records the applied block and stream heads in the
+   file facts and updates the committed indexes.
+4. The engine returns the accepted block to the caller for publication.
+   The next block starts from that committed state. Publication can
+   precede a MatDB sync.
+
+The caller can share one MatDB sync across many commits and run data
+compaction just before that sync. The production interval remains open.
+Balance replay time and space held by retired pages against sync cost.
+[Buffering data pages](state-file-page-buffer.md#deferred-data-page-writes)
+is a later optimisation internal to MatDB.
+
+The [tenant log](event-log-storage.md#state-store) provides durability.
+If materialisation fails after log acceptance, stop advancing the tenant
+and recover from the log. Between syncs, the newer MatDB root exists
+only in memory. A crash during sync can leave either root valid. On
+open, replay blocks after the position in the selected root. A lost
+file can be rebuilt from a verified snapshot and subsequent blocks.
+[Recovery](../../rust/crates/engine/src/replay.rs) can start from a new
+file or check the log entry at the durable head before applying the
+suffix. Divergence stops recovery. Replacing a leader whose state has
+advanced past a fork still needs an operational procedure.
 
 ## Series query indexes
 
@@ -162,25 +190,24 @@ records in record number order. `range` reads an inclusive range of
 record numbers. `find` iterates matching keys and numbers in key order.
 
 Applications can pass a struct with named indexes to `create_with_indexes`
-or `open_with_indexes`. The [Indexes trait](../../rust/db/matstate/src/index.rs)
+or `open_with_indexes`. The [Indexes trait](../../rust/crates/matstate/src/index.rs)
 enumerates the instances for maintenance and identifies the standard key
 index for each series that has one. Without one, a write scans the series
 once per nonempty batch to resolve removals and check new keys.
 
-The [Index trait](../../rust/db/matstate/src/index.rs) covers maintenance.
+The [Index trait](../../rust/crates/matstate/src/index.rs) covers maintenance.
 Concrete indexes expose their own query methods.
 
 - `open` loads or rebuilds the index. The standard index scans live
   records and builds an ordered set of keys with record numbers.
-- `apply` receives one resolved batch per series with record changes
-  after the whole commit succeeds. It sees adds, prunes, replacement
-  records and their previous values. Each index selects the series it
-  cares about.
+- After a commit that changes records, MatDB calls `apply` once per
+  index with the whole write. The batch groups resolved adds, prunes,
+  replacements and previous values by series in series ID order.
 - `compact` receives the affected series and the old and new chunks.
   Every index receives each committed compaction, including forced
   rewrites during a write. The default implementation does nothing.
 
-The caller schedules [data compaction](../../rust/db/matstate/src/compaction.rs)
+The caller schedules [data compaction](../../rust/crates/matstate/src/compaction.rs)
 separately. Each call to `Database::compact` gives the strategy every
 stored series in turn. The strategy can check the series root before
 calling `SeriesView::chunks()` to get the chunks in record order,
@@ -210,9 +237,10 @@ alone and combines sealed chunks from oldest to newest.
 - Other neighbours can merge if their live bytes together fit within
   75% of a full chunk.
 
-All three percentages are configurable. Replay with `--compact` runs
-this strategy after each write before sync. Callers can also supply
-their own runs with `begin_compaction`, `run` and `commit`.
+All three percentages are configurable. The standard replay harness
+syncs each write and runs this strategy just before sync when given
+`--compact`. Callers can also supply their own runs with
+`begin_compaction`, `run` and `commit`.
 
 ### Recovery and persistence of query indexes
 
@@ -319,10 +347,12 @@ The protocol design has the following levels.
    The [block model](../../datamodel/block/block.dm) carries them
    separately in the seal.
 
-The [replay implementation](../../rust/db/replay/src/entity.rs) sums
-SHA-256 contributions modulo 2²⁵⁶ and checks the sum against a fresh
-scan. This is a test calculation. The production set hash and signed
-state roots remain future work. A set hash gives no proof of inclusion
+The [benchmark](../../rust/db/replay/src/entity.rs) sums SHA-256
+contributions modulo 2²⁵⁶ and checks the sum against a fresh scan.
+The engine uses the same provisional sum. It hashes the ordered series
+IDs and sums to form each changed stream root. Replay recomputes both
+heads before committing. The production set hash and signing protocol
+remain open. A set hash gives no proof of inclusion
 for a single element. See [verification and checkpoints](write-log-state-hash-and-protocol-version.md#state-hash).
 
 ### Open hash and version questions
@@ -418,22 +448,56 @@ scope of further codec and validator generation remains open.
 
 ### Entity laws and staged state
 
-Design the indexes from each entity's laws and queries. A deployment
-can have a space-and-name index. Some laws span types, including sibling
-keys in vault and asset directories and references between entities.
-Decide whether these need shared indexes or can use several entity
-indexes together.
+The model specifies the required behaviour. We design each index by
+hand around the questions its laws ask. Laws share an index when they
+need the same facts. A value law can use the proposed entity directly.
+An instance law can read the previous version by key.
 
-The storage indexes cover committed records. Ownership of the staged
-state used for law checks remains open. The engine could own it directly
-or use a layer with one field per entity. Evaluate a change list with
-before and after values for reversing a refused block, and define how
-reads combine staged and committed records.
+[TenantIndexes](../../rust/crates/engine/src/lib.rs) combines a key
+index for each [entity series](../../rust/crates/engine/src/series.rs)
+with in-memory indexes over the newest version of each entity. At open
+it selects the highest version by key and reads those records in chunk
+order. A tombstone contributes no current claims. Retention can prune
+a tombstone when all older versions of that entity are gone or leave
+in the same write. Each accepted write releases all superseded claims
+before taking any new ones, so ownership can move between series.
 
-The working set may hold identifiers and law-relevant fields. For
-secrets, plain values and assets those include space, directory and
-sibling key. Cluster settings, secret placement, cross-space moves and
-node projections can fetch a specific version's content by key.
+| Law or lookup | Committed data |
+|---|---|
+| [Deployment identity](../../datamodel/entities/core/deployment.dm#L378) | [Deployment names](../../rust/crates/engine/src/deployments.rs) use the space and name across all placement nodes. Volume ownership uses the explicit volume ID or the deployment ID. |
+| Scheduling and ingress | Placements, serving ordinals, deployment versions pinned by non-final instances, forwarded ports, ingress listeners, routes, certificate sources and cluster-wide ACME methods. Fetch a pinned version by key when checking its hostnames. |
+| Sibling names and directory ancestry | [Files](../../rust/crates/engine/src/laws/files.rs) shares a namespace among secrets, plain values and vault directories. Assets and asset directories share a separate one. Each tree has its own parent links. |
+| [Access and policy](../../rust/crates/engine/src/laws/access.rs) | User names, emails and credential IDs, approved users, unrevoked root keys, session IDs, grant and template names, enabled grants and policies. The rules themselves remain available by ID. |
+| Other unique fields | Space, node, profile and service account names, node identifiers, repository resets, open issuance hostnames and the three reported chunk keys. |
+| Cross-entity checks | [Reverse references](../../rust/crates/engine/src/references.rs) find affected dependants. [Laws](../../rust/crates/engine/src/validation.rs) read the generated records they need by ID or pinned version. |
+
+The [record codecs](../../rust/crates/datamodel/src/records.rs) cover
+all 35 series and write metadata. The simulator and the engine share
+the [block codec](../../rust/crates/datamodel/src/block_codec.rs).
+The simulator uses its own payloads and placeholder roots.
+
+The [generated unions](../../rust/crates/datamodel/src/operations.rs)
+represent typed requests. Each handler checks the mutation combination,
+authorizes against the pre-operation state and prepares tentative IDs
+and versions in a private [delta](../../rust/crates/engine/src/delta.rs).
+Each specialist index [stages its own keys](../../rust/crates/engine/src/staging.rs).
+Acceptance advances the index's accepted length and records the versions
+in the [open block](../../rust/crates/engine/src/writer.rs). Rejection
+truncates only the proposed entries. Abandoning a block clears staging.
+
+At commit the MatDB callback clears all provisional entries before
+processing the published batch. It reads the previous committed version
+by key or from the prune list and takes the final version from the batch.
+Each index installs the changes it derives from these records. Replay
+uses the same callback. The block carries no index data.
+
+[Authored writes](../../rust/crates/engine/src/submission.rs) cover
+ordinary entity writes, node and instance reporting, and secret values
+and placements. The [scheduler](../../rust/crates/engine/src/operators/scheduler.rs)
+reconciles affected deployments after each accepted operation. The caller
+supplies admission, key operations, the durable log, route publication
+and drain timer input. The [crate notes](../../rust/crates/engine/README.md#scope)
+track the remaining differences from Go.
 
 ### Strict decoding and versions
 
@@ -458,6 +522,13 @@ that select the rules for applying writes.
 
 ## The view state and the reconciliation state
 
+The Rust [tree index](../../rust/crates/engine/src/trees.rs) holds version
+numbers and deployment membership. The engine resolves payloads through
+the MatDB key indexes when a caller requests a full core tree, a full
+reported tree or the live branches for one deployment. The full trees
+include counts and history. The deployment view follows non-final
+instance pins and reads only the latest status for each instance.
+
 The [Go implementation](../engineering/api.md#state-trees) has excluded
 final instances from the view since v0.0.651. A deployment view includes
 the current version, its non-final instances, versions they pin and
@@ -480,10 +551,18 @@ on the VMs remains outstanding.
 
 [Replay](../../rust/db/replay/src/main.rs) compares the Rust store with
 SQLite on real and [simulated logs](cluster-simulator.md#benchmarks).
-A run with `matstate-100` pools up to 100 blocks per write and syncs
-each write. It checks records after reopen, key and history queries,
+The `matstate-100` benchmark combines up to 100 blocks per write and
+syncs each write. It checks records after reopen, key and history queries,
 retention and group hashes. The separate [Go experiment](../../go/db)
 uses an earlier format and is outside the current Rust implementation.
+
+A local comparison on format 5 held syncs at every 1,000 blocks. With
+242,342 simulated blocks, 16 KiB pages and seven-day retention, the
+median write loop over three runs took 2.49 s committing each block,
+2.06 s combining 10 blocks and 1.78 s combining 1,000. All runs retained
+the same records. The temporary replay harness could combine blocks
+without serving intermediate reads or maintaining the tenant engine's
+law indexes and state trees. The timings measure only batching in replay.
 
 - Repeat the large workloads on format 5. Measure prune and compaction
   cost, cold and warm opens, allocation, write volume and query latency

@@ -101,7 +101,7 @@ impl Sim<'_> {
             (remote, replicas, flaky, draining, with_account)
         };
         let rng = &mut self.rngs.bodies;
-        let name = names::deployment_name(rng);
+        let name = names::deployment_name(rng, id);
         let source = if remote {
             Source::Remote {
                 image: names::image(rng),
@@ -133,7 +133,7 @@ impl Sim<'_> {
             .map(|at| Port {
                 container_port: 8080 + at,
                 protocol: 1,
-                hostname: format!("{name}-{id}.{}.example.com", self.organisation),
+                hostname: format!("{name}.{}.example.com", self.organisation),
             })
             .collect();
         let service_account = if with_account {

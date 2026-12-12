@@ -146,8 +146,8 @@ pub(crate) fn word(rng: &mut Rng) -> &'static str {
     WORDS[rng.index(WORDS.len())]
 }
 
-pub(crate) fn deployment_name(rng: &mut Rng) -> String {
-    format!("{}-{}", rng.pick(WORDS), rng.pick(KINDS))
+pub(crate) fn deployment_name(rng: &mut Rng, id: u64) -> String {
+    format!("{}-{}-{id}", rng.pick(WORDS), rng.pick(KINDS))
 }
 
 pub(crate) fn space_name(rng: &mut Rng) -> String {
@@ -295,7 +295,7 @@ mod tests {
     #[test]
     fn names_have_their_forms() {
         let mut rng = Rng::new(3, "names");
-        assert!(deployment_name(&mut rng).contains('-'));
+        assert!(deployment_name(&mut rng, 7).ends_with("-7"));
         let path = store_path(&mut rng, "server");
         assert!(path.starts_with("/nix/store/") && path.len() > 50, "{path}");
         assert_eq!(hex(&mut rng, 10).len(), 10);
