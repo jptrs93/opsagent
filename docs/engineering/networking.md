@@ -786,8 +786,7 @@ and of a version an instance runs is allowed.
 
 Until 2026-12-01 the policy write read current versions only, so a policy
 that took a hostname away was accepted while an instance ran an older version
-that routed it. That was the last open part of RR-11 in the security
-re-review of 2026-11-29.
+that routed it.
 
 The policies also decide which node holds the certificate of a hostname. A
 node is given the certificate only while it publishes a route of the hostname

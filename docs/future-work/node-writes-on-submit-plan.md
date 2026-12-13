@@ -53,9 +53,10 @@ the open points.
 - A value law for the form of what a node states of itself, in place of
   rule 152.
 - A check that no two nodes state one WireGuard key or one underlay
-  address (RR-07 of the review of 2026-11-29). The report moved to the
-  write and kept this gap.
-- A bound on how often a node writes its report (RR-30 of the same review).
+  address (SEC-12 of the
+  [security report](../security-reviews/opendeploy-security-report.html)).
+  The report moved to the write and kept this gap.
+- A bound on how often a node writes its report (SEC-10 of the same report).
   A report that changes nothing is not stated, and the engine refuses one
   that it receives.
 

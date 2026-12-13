@@ -1,0 +1,18 @@
+=== RUN   TestSecurityRegistryRealmCallsLoopback
+    security_report_test.go:17: REPRODUCED: registry bearer realm triggers a GET to a loopback HTTP URL (SEC-20).
+--- PASS: TestSecurityRegistryRealmCallsLoopback (0.00s)
+=== RUN   TestSecurityRegistryPaginationForwardsBearerToAnotherOrigin
+    security_report_test.go:31: REPRODUCED: non-GHCR registry pagination sends bearer token to another origin over HTTP. All traffic stayed on loopback (SEC-20).
+--- PASS: TestSecurityRegistryPaginationForwardsBearerToAnotherOrigin (0.00s)
+PASS
+ok  	github.com/jptrs93/opsagent/backend/lib/engine/versionprovider	0.240s
+=== RUN   TestSecurityReadinessResumeChmodFollowsASwappedSymlink
+    security_report_test.go:88: REPRODUCED: in 3 of 3852 resumes a symlink renamed over readiness.sock after the bind made the agent's chmod set mode 0666 on the file it points at, which started at 0600 outside the run directory (0 resumes failed instead). The loop stops at the third hit. Run as one user on the test machine with a polling goroutine as the container; no container, no root (SEC-01).
+--- PASS: TestSecurityReadinessResumeChmodFollowsASwappedSymlink (1.33s)
+PASS
+ok  	github.com/jptrs93/opsagent/backend/lib/engine/runner	1.895s
+=== RUN   TestSecurityANodeListsAnyNumberOfChunkRecordsOverSeveralRequests
+    security_report_test.go:26: REPRODUCED: 3 requests of 10000 chunks each, for 3 days, left 30000 records of one node, with the archive off. Nothing bounds the records of a node, the days it lists or the rate of its requests (SEC-11).
+--- PASS: TestSecurityANodeListsAnyNumberOfChunkRecordsOverSeveralRequests (2.45s)
+PASS
+ok  	github.com/jptrs93/opsagent/backend/app/primary/domain/chunks	2.750s

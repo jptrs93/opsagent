@@ -1,0 +1,179 @@
+{
+ "symbol_findings": [
+  {
+   "id": "GO-2026-7052",
+   "summary": "Excessive CPU usage in ReverseProxy when forwarding many trailers in net/http/httputil",
+   "example_trace": {
+    "trace": [
+     {
+      "module": "stdlib",
+      "version": "v1.27.4",
+      "package": "net/http/internal/http2",
+      "function": "Close",
+      "receiver": "*requestBody",
+      "position": {
+       "filename": "src/net/http/internal/http2/server.go",
+       "offset": 79599,
+       "line": 2453,
+       "column": 23
+      }
+     }
+    ],
+    "fixed_version": "v1.27.5"
+   }
+  },
+  {
+   "id": "GO-2026-7039",
+   "summary": "Small field names can pin large Content-Disposition headers in memory in mime/multipart",
+   "example_trace": {
+    "trace": [
+     {
+      "module": "stdlib",
+      "version": "v1.27.4",
+      "package": "mime/multipart",
+      "function": "ReadForm",
+      "receiver": "*Reader",
+      "position": {
+       "filename": "src/mime/multipart/formdata.go",
+       "offset": 958,
+       "line": 32,
+       "column": 18
+      }
+     }
+    ],
+    "fixed_version": "v1.27.5"
+   }
+  },
+  {
+   "id": "GO-2026-7051",
+   "summary": "Excessive CPU consumption in IDNA processing in net/http",
+   "example_trace": {
+    "trace": [
+     {
+      "module": "stdlib",
+      "version": "v1.27.4",
+      "package": "net/http",
+      "function": "Write",
+      "receiver": "*Request",
+      "position": {
+       "filename": "src/net/http/request.go",
+       "offset": 20424,
+       "line": 571,
+       "column": 19
+      }
+     }
+    ],
+    "fixed_version": "v1.27.5"
+   }
+  },
+  {
+   "id": "GO-2026-7049",
+   "summary": "HTTPS proxy HTTP/2 connection pooled under target authority in net/http",
+   "example_trace": {
+    "trace": [
+     {
+      "module": "stdlib",
+      "version": "v1.27.4",
+      "package": "net/http",
+      "function": "CloseIdleConnections",
+      "receiver": "*Transport",
+      "position": {
+       "filename": "src/net/http/transport.go",
+       "offset": 33012,
+       "line": 949,
+       "column": 21
+      }
+     }
+    ],
+    "fixed_version": "v1.27.5"
+   }
+  },
+  {
+   "id": "GO-2026-7038",
+   "summary": "Excessive memory consumption from unused JSON errors in decoding in encoding/json",
+   "example_trace": {
+    "trace": [
+     {
+      "module": "stdlib",
+      "version": "v1.27.4",
+      "package": "encoding/json/v2",
+      "function": "MarshalEncode",
+      "position": {
+       "filename": "src/encoding/json/v2/arshal.go",
+       "offset": 8889,
+       "line": 197,
+       "column": 6
+      }
+     }
+    ],
+    "fixed_version": "v1.27.5"
+   }
+  },
+  {
+   "id": "GO-2026-7037",
+   "summary": "Excessive allocations in media type parsing in net/http, net/http/httputil, and mime/multipart",
+   "example_trace": {
+    "trace": [
+     {
+      "module": "stdlib",
+      "version": "v1.27.4",
+      "package": "mime/multipart",
+      "function": "ReadForm",
+      "receiver": "*Reader",
+      "position": {
+       "filename": "src/mime/multipart/formdata.go",
+       "offset": 958,
+       "line": 32,
+       "column": 18
+      }
+     }
+    ],
+    "fixed_version": "v1.27.5"
+   }
+  }
+ ],
+ "module_findings": [
+  {
+   "id": "GO-2026-7037",
+   "module": "stdlib",
+   "version": "v1.27.4",
+   "fixed_version": "v1.27.5",
+   "summary": "Excessive allocations in media type parsing in net/http, net/http/httputil, and mime/multipart"
+  },
+  {
+   "id": "GO-2026-7038",
+   "module": "stdlib",
+   "version": "v1.27.4",
+   "fixed_version": "v1.27.5",
+   "summary": "Excessive memory consumption from unused JSON errors in decoding in encoding/json"
+  },
+  {
+   "id": "GO-2026-7039",
+   "module": "stdlib",
+   "version": "v1.27.4",
+   "fixed_version": "v1.27.5",
+   "summary": "Small field names can pin large Content-Disposition headers in memory in mime/multipart"
+  },
+  {
+   "id": "GO-2026-7049",
+   "module": "stdlib",
+   "version": "v1.27.4",
+   "fixed_version": "v1.27.5",
+   "summary": "HTTPS proxy HTTP/2 connection pooled under target authority in net/http"
+  },
+  {
+   "id": "GO-2026-7051",
+   "module": "stdlib",
+   "version": "v1.27.4",
+   "fixed_version": "v1.27.5",
+   "summary": "Excessive CPU consumption in IDNA processing in net/http"
+  },
+  {
+   "id": "GO-2026-7052",
+   "module": "stdlib",
+   "version": "v1.27.4",
+   "fixed_version": "v1.27.5",
+   "summary": "Excessive CPU usage in ReverseProxy when forwarding many trailers in net/http/httputil"
+  }
+ ]
+}

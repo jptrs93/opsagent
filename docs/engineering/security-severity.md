@@ -1,6 +1,6 @@
 # Security audit severity guidance
 
-Methodology version: 3. The changes between versions are listed under
+Methodology version: 4. The changes between versions are listed under
 [Methodology history](#methodology-history).
 
 This document defines the severity scale for OpenDeploy security audits. It
@@ -219,9 +219,8 @@ restrictions promised within that authority must still hold, including for a
 privileged caller. Identify administrator responsibilities and verify that the
 assessed environment meets them before treating them as mitigations.
 
-Record the old vulnerable behavior, the implemented controls, their verification,
-and the remaining assumptions separately. Do not silently replace the historical
-finding with a lower severity or mark it closed solely because a policy changed.
+A change of policy alone does not close a finding. State the controls that are
+implemented, how they were verified, and the assumptions that remain.
 
 ## Policies an administrator configures
 
@@ -304,9 +303,23 @@ Remediation priority and reason:
 Status, mitigation/fix, and closure evidence:
 ```
 
-Preserve dated assessment history when changing ratings. Identify whether a
-change reflects a revised methodology, new evidence, a different deployment
-environment, or a verified fix. These are different reasons for change.
+## The report
+
+The report is one page,
+[opendeploy-security-report.html](../security-reviews/opendeploy-security-report.html),
+built from `docs/security-reviews/evidence/findings.py`.
+
+- It holds the open findings of the current code, the accepted positions and
+  the assumptions of an assessment.
+- A finding that is fixed is removed from it in the change that fixes it. The
+  report holds no closed findings and no history of ratings. Git holds both.
+- OpenDeploy is before version 0.1. A release before the current one is
+  obsolete, and the report holds no finding about an older release or about an
+  upgrade from one.
+- The id of a finding (`SEC-nn`) is not used again.
+- A change of rating states its reason in the commit that makes it: a revised
+  methodology, new evidence, a different deployment environment, or a verified
+  fix.
 
 ## Methodology history
 
@@ -315,3 +328,4 @@ environment, or a verified fix. These are different reasons for change.
 | 1 | September 2026 | The scale, the baseline and the reporting rules. |
 | 2 | 1 December 2026 | Added [Policies an administrator configures](#policies-an-administrator-configures). Version 1 did not say how the default of a policy bears on a rating. The re-review of 29 November 2026 read it as "a control that is off by default does not lower the rating" and kept RR-11 at High on that reading. Version 2 replaces that reading: a finding is rated on what a policy enforces, and a default is a product decision. |
 | 3 | 9 December 2026 | Added [Terms](#terms). Versions 1 and 2 said "tenant" for three things: the other side of a space boundary, the other deployments on a node, and an outside party admitted to a cluster. Version 3 names the boundary cross-space and its people a team, and keeps "tenant" for an organisation with a cluster of its own in the managed service. The baseline states that the users of a cluster belong to one organisation, and a cluster shared with outside parties is an unsupported use of spaces where version 2 called it a deviation. No rating changes. |
+| 4 | 13 December 2026 | Added [The report](#the-report). Versions 1 to 3 kept the closed findings and the dated history of each rating in the report, and kept findings about upgrades from older releases. Version 4 removes them, on the owner's word of that date: the report describes the current code alone, and git holds the history. The findings were numbered again as `SEC-nn`. No rating changes. |

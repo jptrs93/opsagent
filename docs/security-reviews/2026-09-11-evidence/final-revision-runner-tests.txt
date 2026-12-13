@@ -1,2 +1,0 @@
-ok  	github.com/jptrs93/opsagent/backend/lib/engine/runner	0.475s
-?   	github.com/jptrs93/opsagent/backend/lib/engine/ctrd	[no test files]
