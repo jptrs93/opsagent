@@ -92,6 +92,10 @@ type containerRunner struct {
 	status apigen.RunnerStatus
 
 	stopping atomic.Bool
+	// adopted is closed once a runner reattached to keep its container running
+	// has settled what the previous agent process left: its task is set, or the
+	// placement is known to have none. Stop waits for it; see awaitAdoption.
+	adopted chan struct{}
 
 	// readinessPending marks a rollover candidate that has not reported ready
 	// yet. It gates promotion, never status publication: a candidate publishes to
@@ -239,6 +243,7 @@ func buildReAttachedContainerRunner(store storage.OperatorStore, inputs *runtime
 	r := buildContainerRunner(ctx, cancel, store, inputs, instanceID, nodeID, dep)
 	r.status = prev
 	r.startupMode = mode
+	r.adopted = make(chan struct{})
 	nodeDevices.adopt(instanceID, prev.Devices)
 	return r
 }
@@ -406,6 +411,7 @@ func (r *containerRunner) Stop() {
 		return
 	}
 	r.notifyReady(context.Canceled)
+	r.awaitAdoption()
 
 	task := r.getTask()
 	if task != nil {
@@ -433,6 +439,22 @@ func (r *containerRunner) Stop() {
 	r.cleanupContainerNetState()
 }
 
+// awaitAdoption holds Stop back while a reattached runner is still finding the
+// container a previous agent process left. Until that is settled the runner
+// holds no task, so a Stop that went ahead had nothing to signal, cancelled the
+// lookup, and the runner read the cancelled lookup as a placement with no
+// container: STOPPED was published over a container that kept running, with its
+// network torn down. A runner reattached only to stop its container does that
+// itself and returns, so there Stop waits for the run to end.
+func (r *containerRunner) awaitAdoption() {
+	switch r.startupMode {
+	case containerStartupReattachRunning:
+		<-r.adopted
+	case containerStartupReattachStopped:
+		<-r.done
+	}
+}
+
 func (r *containerRunner) run() {
 	defer close(r.done)
 	defer nodeDevices.release(r.instanceID)
@@ -444,6 +466,7 @@ func (r *containerRunner) run() {
 		if task, err := r.adoptTask(); err == nil {
 			r.logContainerEvent("re-attach", r.currentRunNumber(), r.mounts)
 			r.setTask(task)
+			close(r.adopted)
 			if r.startupMode == containerStartupReattachStopped {
 				r.status.ExitCode = r.stopAdoptedTask(task)
 				r.cleanupDeploymentNetState()
@@ -503,6 +526,7 @@ func (r *containerRunner) run() {
 			hadProcess = r.status.RunningPid.Present ||
 				r.status.Status == apigen.RunningStatus_RUNNING_STATUS_RUNNING ||
 				r.status.Status == apigen.RunningStatus_RUNNING_STATUS_STARTING
+			close(r.adopted)
 		}
 	}
 
@@ -771,6 +795,18 @@ var (
 	taskRecheckWindow   = time.Minute
 )
 
+// What a reattach asks of containerd, as variables so that a test can stand in
+// for the daemon.
+var (
+	listContainerIDs = ctrd.Default.ListContainerIDs
+	loadTask         = ctrd.Default.LoadTask
+)
+
+var (
+	adoptListTimeout       = 10 * time.Second
+	adoptListRetryInterval = 5 * time.Second
+)
+
 func waitTaskExit(ctx context.Context, task taskWaiter) apigen.Maybe[int32] {
 	for {
 		exitCh, err := task.Wait(ctx)
@@ -902,19 +938,20 @@ func (r *containerRunner) runContainerID(runNumber uint32) string {
 // run ahead of the status. The newest run wins, its number is written back,
 // the placement keeps the version its id carries, and any older leftovers are
 // removed.
+//
+// The lookup does not follow the cancellation of the runner: a lookup that
+// Stop cancelled looks the same as a placement with no container.
 func (r *containerRunner) adoptTask() (*ctrd.Task, error) {
-	ids, err := ctrd.Default.ListContainerIDs(r.ctx, deploymentContainerPrefix(r.deploymentID))
-	if err != nil {
-		slog.WarnContext(r.ctx, "listing containers for adoption failed", "err", err)
-	}
+	ctx := context.WithoutCancel(r.ctx)
+	ids := r.listContainersForAdoption(ctx)
 	best, version, bestRun, older := placementContainers(ids, r.deploymentID, r.instanceID)
 	for _, id := range older {
 		slog.WarnContext(r.ctx, fmt.Sprintf("removing leftover container %s", id))
-		_ = ctrd.Default.Remove(r.ctx, id)
+		_ = ctrd.Default.Remove(ctx, id)
 	}
 	if best != "" {
 		r.familyVersion = version
-		task, err := ctrd.Default.LoadTask(r.ctx, best)
+		task, err := loadTask(ctx, best)
 		if err == nil {
 			r.status.NumberOfRestarts = bestRun - 1
 			r.containerID = best
@@ -926,6 +963,25 @@ func (r *containerRunner) adoptTask() (*ctrd.Task, error) {
 	}
 	r.containerID = r.runContainerID(r.currentRunNumber())
 	return nil, ctrd.ErrNotFound
+}
+
+// listContainersForAdoption lists the containers of the deployment and returns
+// only once containerd has answered. A listing that failed says nothing about
+// whether the placement has a container, so it is never taken for an empty
+// one: the runner would publish STOPPED, or start another run, beside a
+// container that may still be running. It is asked again until it answers,
+// and the runner keeps the status it was reattached with meanwhile.
+func (r *containerRunner) listContainersForAdoption(ctx context.Context) []string {
+	for {
+		listCtx, cancel := context.WithTimeout(ctx, adoptListTimeout)
+		ids, err := listContainerIDs(listCtx, deploymentContainerPrefix(r.deploymentID))
+		cancel()
+		if err == nil {
+			return ids
+		}
+		slog.WarnContext(r.ctx, fmt.Sprintf("listing containers for adoption failed, asking again in %s", adoptListRetryInterval), "err", err)
+		time.Sleep(adoptListRetryInterval)
+	}
 }
 
 // PlacementVersion is the config version the newest container of a
@@ -1632,7 +1688,7 @@ func (r *containerRunner) cleanupDeploymentNetState() {
 // network yet, so anything that placement still has a container for is left to
 // its own runner.
 func (r *containerRunner) sweepDeploymentNets() {
-	ids, err := ctrd.Default.ListContainerIDs(r.ctx, deploymentContainerPrefix(r.deploymentID))
+	ids, err := listContainerIDs(r.ctx, deploymentContainerPrefix(r.deploymentID))
 	if err != nil {
 		slog.WarnContext(r.ctx, "listing containers failed, leaving stale network state in place", "err", err)
 		return

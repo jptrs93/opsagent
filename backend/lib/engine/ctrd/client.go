@@ -202,6 +202,13 @@ type Task struct {
 	cgroupsPath string
 }
 
+// NewTask is a Task over a containerd task the caller holds, with no
+// container behind it. The tests of the packages that drive a Task use it to
+// stand one up without a daemon.
+func NewTask(task containerd.Task) *Task {
+	return &Task{client: Default, task: task}
+}
+
 // RunTask creates and starts a container from spec. It first removes any
 // existing container with the same id (stale leftovers from a prior version or a
 // crash before opendeploy restarted), so the deterministic id is always free.
