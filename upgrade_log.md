@@ -4,6 +4,60 @@ Notes for operators upgrading a cluster, newest release first. Each entry
 covers what changes on disk and on the wire, what to check before upgrading,
 and what to expect during and after the rollout.
 
+## v0.0.654 (released 2026-12-14)
+
+The storage formats of the primary and of a node and the cluster protocol
+are unchanged.
+
+### What changes
+
+- **A stop that arrives while the agent starts stops the container.** At
+  its start the agent looks for the container each instance left running.
+  A stop of the instance that arrived before the container was found sent
+  no signal, and the agent reported the instance stopped while its
+  container kept running without its network. The stop now waits until
+  the container is found, and stops it.
+- **A container listing that fails at agent start is asked again.** The
+  agent asks containerd every 5 seconds until it answers, with a warning
+  in its log each time. Up to v0.0.653 a failed listing was read as an
+  instance with no container, and the agent started the instance again.
+- **A Nix build reports its image ready before the store is measured.**
+  The walk of the store and the garbage collection above the size cap run
+  afterwards, so a deployment starts without waiting for them. The next
+  build of the same repository waits for them, as before.
+- **The store size is in the agent's log.** The lines for the size of the
+  store, its number of paths and a garbage collection are no longer in the
+  build output. They are in the log of the agent of the node, under the
+  `NixStore` tag, with the time the walk took.
+
+### Also since v0.0.651
+
+v0.0.652 and v0.0.653 have no entry of their own.
+
+- **A deployment name is unique in its space** (v0.0.652), where it was
+  unique among the deployments of one node in a space. Before upgrading
+  from v0.0.651 or earlier, check each space for a name that more than one
+  deployment holds, stopped deployments included, and rename one of them
+  ([Deployment identification](docs/product/deployments.md#deployment-identification)).
+- **A node changes its WireGuard device by the difference alone**
+  (v0.0.652). A peer that stays keeps its session keys and the endpoint
+  the kernel learned.
+- **`golang.org/x/net` v0.64.0 and `golang.org/x/crypto` v0.60.0**
+  (v0.0.653), for GO-2026-7051.
+
+### What to expect
+
+- While containerd does not answer at agent start, an instance of the
+  node keeps the status it had and a stop of it waits. Nothing bounds
+  that wait.
+
+### Not checked
+
+- The end to end suite on the VMs was not run on this release.
+- The stop during agent start is covered by unit tests with a stand-in
+  for containerd, not on a node with containerd.
+- The measurement after a build was not run on a node with a Nix build.
+
 ## v0.0.651 (released 2026-12-09)
 
 The storage format of the primary stays 7. An open of the primary adds one
