@@ -4,36 +4,26 @@ Proposal and implementation plan from 2026-12-07. The user stated the
 direction and agreed with the recommendation that day. The assistant
 investigated the code and wrote the design and the plan.
 
-Parts 1 to 8 are built, and the node profile is built too, with the SSH
-section as its one section. The work was released in v0.0.644 on
-2026-12-07, with everything built since v0.0.643. The built form is
-in
-[api.md](../engineering/api.md#the-software-of-a-node) (and its
-[Storage format 7](../engineering/api.md#storage-format-7)),
+Parts 1 to 7 are built, and the node profile is built too. The built form
+is in
+[api.md](../engineering/api.md#the-software-of-a-node),
 [engine.md](../engineering/engine.md#the-software-of-a-node) (and its
 [Node profiles](../engineering/engine.md#node-profiles)), api.md's
 [Node profiles](../engineering/api.md#node-profiles),
 [networking.md](../engineering/networking.md),
-[frontend.md](../engineering/frontend.md),
-[deployments.md](../product/deployments.md) and `upgrade_log.md`. The
-sections below keep the design as it was written, with what each part
-built and where it differs.
-
-v0.0.644 is a required release (stated by the user on 2026-12-07). The
-release after it removed the conversion to storage format 7, the worker
-conversion to format 5, `seedLocalNode` and the sweep of the proxy
-container of an earlier release, which the sections below still describe
-([Required release v0.0.644](../engineering/api.md#required-release-v00644)).
+[frontend.md](../engineering/frontend.md) and
+[deployments.md](../product/deployments.md). The sections below keep the
+design as it was written, with what each part built and where it differs.
 
 The node profile was reworked on 2026-12-08, after its first use on a
 cluster: groups in its SSH section, a sudo section, and the profile edited
-as code ([The rework of 2026-12-08](#the-rework-of-2026-12-08), released in
-v0.0.648). Where an earlier section names `SshAccount`, `accounts` or
-`ssh_missing_accounts`, the built form is that section.
+as code ([The rework of 2026-12-08](#the-rework-of-2026-12-08)). Where an
+earlier section names `SshAccount`, `accounts` or `ssh_missing_accounts`,
+the built form is that section.
 
 The statuses of a node were reworked after a review, the same day
-([The statuses of a node](#the-statuses-of-a-node), built and not
-released). Where an earlier section names `reported.software`,
+([The statuses of a node](#the-statuses-of-a-node), built). Where an
+earlier section names `reported.software`,
 `reported.profile` or `profile-applied.bin`, the built form is that
 section and
 [api.md](../engineering/api.md#the-statuses-of-a-node).
@@ -46,24 +36,14 @@ section and
 | The node states the wanted version of each with its hash. Later it states containerd, runc and the log compactor | Stated by the user |
 | A node profile entity holds the configuration of the machine that a reconciler applies. The first version holds one small part | Stated by the user |
 | A node enrolment creates no deployment | Stated by the user |
-| The migration rewrites the whole history, so that the system deployments and their instances never existed. Losing the logs and the metrics from before is acceptable | Stated by the user as the preference |
 | The logs of the two are written as deployment 0 and deployment 1, and the UI selects them by the name of the node | Stated by the user |
-| The work ships with everything built since v0.0.643, and what that work built is reworked where the two overlap | Stated by the user |
 | The software is stated on the node, for the agent and for the proxy, and not in a profile | Recommended by the assistant, agreed by the user |
-| The rewrite keeps every block and write number, as storage format 7 | Recommended by the assistant, agreed by the user |
 | A profile is an optional reference from the node, with no policy entity and no built-in default. It is a second step with no format change | Recommended by the assistant, agreed by the user |
 | Node groups are not part of this change | Recommended by the assistant, agreed by the user |
-| At a rollout of the release, the highest deployment id of a cluster is not the id of a system deployment. So no id of a removed deployment is given again | Stated by the user, as a guarantee |
-| The id of a removed instance is given again, and a worker deletes the statuses it holds of the removed instances | Chosen by the assistant |
 | An upgrade needs `update` on the node, with no permission of its own | Chosen by the assistant. Asked, not answered |
 | The ids of deployments and of instances start at 2. Deployment 1 and instance 1 are the proxy on every node and are no entity | Chosen by the assistant |
-| The cluster protocol stays 21 and the worker database stays format 5 | Chosen by the assistant. Neither was released |
-| The conversion of a worker drops its stored projection | Chosen by the assistant |
-| The conversion also removes the node fields and the node status that only releases up to v0.0.643 wrote | Chosen by the assistant |
-| The conversion removes a network policy that names a system deployment whole, and drops the field of `SystemConfig` that held the address of the enrolment listener | Chosen by the assistant while building |
-| The conversion refuses a grant that names system deployments alone, and a member node with no system deployment | Chosen by the assistant while building |
 | `POST /v1/releases` needs no permission beyond the session | Chosen by the assistant while building |
-| After the conversion a node states its software with no hash, so the node installs no release it does not hold | Chosen by the assistant while building |
+| A node may state its software with no hash, and then installs no release it does not hold | Chosen by the assistant while building |
 | A profile is written with the verbs of the `cluster` kind and seen with `cluster:view`. A change of `Node.profile` needs `update` on the cluster beside `update` on the node | Chosen by the assistant while building |
 | The keys of a profile are listed for each account, and a mode says whether they are added to the account's own keys (`ADDED`) or are the only keys sshd accepts (`EXACT`); a new profile starts on `ADDED`; the node never edits a file in a home; the profile creates no account and the node states a listed account the machine does not have | Recommended and agreed |
 | `ADDED` reads the profile's file of the account, then `.ssh/authorized_keys .ssh/authorized_keys2`; `EXACT` reads that file alone and sets `AuthorizedKeysCommand none`, which `sshd -T` must show | Recommended and agreed |
@@ -81,58 +61,6 @@ section and
 | The sudo section adds a rule and removes none; the file is `/etc/sudoers.d/zz-opendeploy`, checked by `visudo -c -f` before it is in place; an empty list is a section that grants nothing | Chosen by the assistant while building |
 | One list of missing accounts for both sections (`missing_accounts`), and a failure part of its own for sudo (`PROFILE_SUDO`) | Chosen by the assistant while building |
 | The code always prints `password_authentication` and `mode`, and the editor wraps long lines so the comment of a key is seen | Chosen by the assistant while building |
-
-## What the code held before the change
-
-### A system deployment is an identity
-
-- No field marks a system deployment. It is a deployment in space 0 named
-  `opendeploy` or `opendeploy-net` (`lib/engine/internaldeploy`).
-- Its spec is a container spec in shape only. The image name `opendeploy`
-  is a sentinel that selects the release preparer and the systemd runner.
-- About 33 backend files outside tests branch on the identity, with 11
-  frontend files and 4 files of the VM suite.
-
-| Area | What branches on the identity |
-|---|---|
-| Creation | `EnsureSystem` and `EnsureNetproxy` at every start of the primary, `Engine.systemDeployments` in the block of an accept |
-| Laws | The reserved image, protected host paths, a self deployment that cannot stop, a spec that may change its version alone, host port 53 |
-| Delete, move, evict | A delete only while the node has no connection, no move, the delete in `Engine.nodeEvicted`, the exposure of a node |
-| Access | No create in space 0, the built-in node access policy `SYSTEM`, space 0 hidden from the spaces a node runs |
-| Network | The address of the proxy is derived from the id of its deployment (`Prefix.InboundAddr(0, id, 0)`), and the fold scopes its routes to every node |
-| Engine | The choice of preparer and runner, the reattach of the agent, no rollover, no `resolv.conf` for the proxy |
-| Logs | The log of the agent is authorised by `view_logs` on the self deployment of the node |
-| Browser | The merged rows of the Status page, the group upgrade overlay, the version of the install command of an invite |
-
-### The upgrade
-
-- A user changes the version of a system deployment, one node at a time. The
-  browser runs the rollout: workers first, the primary last.
-- The node downloads `opendeploy-linux-<arch>` of the release from GitHub.
-  **It checks no hash.** `docs/product/todo.md` lists this.
-- The agent points a symlink at the new binary and restarts its unit. A
-  binary that fails to start is not rolled back.
-- The image of the proxy is built on the node from the same binary.
-- containerd and runc are pinned in `lib/runtimebin` with their hashes, and
-  follow the binary of the agent, not a deployment.
-
-### Logs and metrics
-
-- Every record of the WAL and every parquet row holds a node id. The file
-  name holds it (`_n<node>_`) and so does `log_files.node`.
-- **The log of the agent holds node 0.** Its writer sets no node
-  (`lib/log/system.go`).
-- The deployment id is the directory of a file and not a column of a row.
-- The agent already writes its log as deployment 0. The log manager skips
-  the self deployment.
-- The proxy writes its log under the id of its deployment, which differs on
-  each node.
-- A log query names a deployment, and a node when the deployment is 0. The
-  primary sends the query to one node, and that node answers from its files
-  by the deployment id.
-- Deployment 1 and instance 1 exist in every cluster: the first start of a
-  primary creates its `opendeploy` deployment first. Deployment 1 holds no
-  log and no metrics, because the agent logs as 0 and is not sampled.
 
 ## The design
 
@@ -167,8 +95,8 @@ type NodeReported {
 
 - `software` is stated by a user, as `operator` is.
 - A member states it. A node that waits for an accept states none.
-- A write that changes a version states its hash. A hash is absent only on
-  a node the conversion wrote.
+- A write that changes a version states its hash. A node may state a
+  release with no hash until it changes that release.
 - The agent and the proxy are two versions. A restart of the proxy
   interrupts ingress and a restart of the agent does not.
 - containerd, runc and the log compactor are further fields later. Each is
@@ -207,9 +135,6 @@ replaces `POST /v1/deployments/versions` and is a check beside a write.
 - The address of the proxy is `Prefix.InboundAddr(0, node id, 0)`. Space 0
   holds no deployment, so the slot is free. The fold derives the routes of
   the proxies from the members.
-- A running container holds a `resolv.conf` that names the old address. The
-  file is on the host and is mounted read-only into the container, so the
-  reconciler rewrites each file in place when the address changes.
 
 ### Logs and metrics
 
@@ -227,176 +152,19 @@ replaces `POST /v1/deployments/versions` and is a check beside a write.
 - Deployment 0 means every deployment in a query of the metrics store. The
   agent is not sampled, so nothing collides.
 
-### What is lost
-
-- The version list of a deployment as the record of who upgraded what.
-- The statuses of an instance for the agent (preparing, running, crashed
-  with a pid).
-- The logs and the metrics of the proxy from before the change.
-
-## What the work since v0.0.643 built, and its rework
-
-Nothing built since v0.0.643 runs on a cluster. So it is changed in place,
-with no step from its form to the new one.
-
-| Built since v0.0.643 | Rework |
-|---|---|
-| Cluster protocol 21 | Kept. The messages change inside 21 |
-| Worker database format 5 and `convertFormat4` | Kept as format 5. The one conversion from format 4 takes the new steps ([The worker database](#the-worker-database)) |
-| `migrations.sql` of the primary: `nodes.invite`, the dropped request times, `host_addresses_unknown`, `architecture`, `capacity` | Removed. The conversion to format 7 creates every entity table in its final form |
-| `Engine.systemDeployments` in the block of an accept | Removed. The accept states `software` |
-| `Engine.nodeEvicted` | Deletes no deployment. The rest stays |
-| Rule 10, a node that holds deployments of a user | Reads every deployment placed on the node |
-| Rule 8, the delete of a deployment whose node has no connection | Loses its case for a system deployment |
-| `GROUP_RULE_MOVE_SYSTEM_DEPLOYMENT` (25), the laws `LawDeploymentSelfStaysRunning` and `LawDeploymentSelfNotRestarted` | Removed |
-| The report of a node (group 15) and `NodeFacts` | `reported.software` is one more fact. `NodeStatus.opendeploy_version` is removed |
-| The node contract (`DesiredState`) | Holds `software` |
-| The reconciler that waits for its first snapshot | Unchanged. It is what keeps the old proxy container running until the primary follows |
-| `seedLocalNode`, the seed of the primary's `secondary.db` | Unchanged. It runs after the conversion, so it seeds no status of a removed instance |
-| The install command of a node invite, which reads the version of the primary's self deployment | Reads `software.agent` of the node of the primary |
-| The architecture a node reports | Selects the hash the browser states for the node |
-| `NodeLifecycleStatus.EnrollmentRequestExpired`, the reserved tags 3 and 6 of `Node` and 5 of `NodeReported` | The conversion removes them from every payload, and restates an expired request as cancelled. The status value is retired |
-| The agent manual and its rollout recipe | Restated as a write of the node |
-| `upgrade_log.md`, the entry of the next release | Restated ([The rollout](#the-rollout)) |
-
-## The conversion to storage format 7
-
-### Precedent
-
-| Conversion | What it did |
-|---|---|
-| Format 3 and 4 (v0.0.638) | Rewrote every historical payload to its final form, and restated every entity of a retired type as another type |
-| Format 5 (v0.0.639) | Dropped entities with every write to them, numbered the blocks again, computed every hash |
-| Format 6 (v0.0.641) | Deleted mutation rows in place, left events with no mutation, rebuilt the tables, sealed again |
-
-Each made a copy of the database, ran in one transaction, and ended with a
-check that left the database at the old format when a table differed. Each
-was removed in the next release.
-
-### The steps
-
-`pq/convert_format7.go`, called by `pq.Open` for a database of format 6.
-
-1. Copy the database to `<db>.pre-format-7`.
-2. Verify every seal. Since 2026-12-07 the conversion first moves the time
-   of the events of each block to the block and verifies with the hash of
-   format 6 ([api.md](../engineering/api.md#storage-format-7),
-   [event-log-storage.md](event-log-storage.md#the-time-of-a-block)).
-3. Find the system deployments by identity, and with them their instances,
-   the statuses of those instances and their chunk records.
-4. Stop when deployment 1 or instance 1 is not among them.
-5. Stop and name the entity when a deployment of a user references a
-   removed deployment.
-6. Delete every mutation of the found entities, in both streams.
-7. Remove the built-in node access policy `SYSTEM` with every write to it.
-8. Remove every reference to a removed deployment from the grants and the
-   network policies.
-9. Rewrite every payload of a `Node`:
-   - a member states `software` with the last version of its two
-     deployments and no hash;
-   - tags 3 and 6, and tag 5 of `reported`, are left out;
-   - an expired request is cancelled.
-10. Rewrite every payload of a `NodeStatus` without `opendeploy_version`.
-11. Keep every `block_seq`, every `write_seq` and every event. An event
-    that lost every mutation stays as an event with no mutation.
-12. Drop every entity table and create it from the schema. Rebuild the
-    tables from the log. Seal every block again.
-13. Remove the row of `log_size`, so the open measures the log.
-14. Check: every table equals its form before, less the removed rows and
-    the removed columns, and plus the `software` of the nodes. Stamp
-    format 7.
-
-The numbers are kept because `block_seq` is in the metadata of every entity
-and in the payloads that state an applied block. Numbering again would
-rewrite all of them.
-
-### Tests
-
-- A fixture `pq/testdata/format6.sql` of a log that v0.0.643 wrote: two
-  nodes with their system deployments, an upgrade of each, an evicted node,
-  an expired request, a grant that names a system deployment.
-- The log holds no mutation of a removed entity, and `pq.VerifyLog` passes.
-- The tables equal a rebuild from the log
-  (`statetest.AssertRebuildReproducesSnapshot`).
-- A table that differs leaves the database at format 6.
-- A block whose events are of different times is refused.
-- A payload that the validation of this release refuses is stated again
-  as it is. Found on 2026-12-07 with a copy of the flippingcopilot
-  database, whose first settings are from before `auth.require_passkey`:
-  the conversion validated each payload it restated and stopped there.
-- A database whose deployment 1 is a deployment of a user is refused.
-- A second open converts nothing.
-
-### What it costs
-
-- **A required release.** The release after removes the conversion and
-  refuses a database below format 7.
-- **A new directory in the backup bucket.** The seals change, so the
-  replicator writes `format7/` from block 1 and removes `format6/` once it
-  is covered. A backup of format 6 is restored with v0.0.643.
-- **The id counter of instances.** A counter is the highest id in the log
-  plus one. The newest instances at the conversion are the instances of the
-  upgrade that brought the nodes to the release. So the ids of those
-  instances are given again. A node holds a status by the id of its
-  instance, which is why a worker deletes the statuses of the removed
-  instances.
-- **The id counter of deployments** does not fall back: the highest
-  deployment id is not the id of a system deployment, as the user
-  guarantees. The conversion does not check it.
-- **The logs and the metrics of the old proxy** stay on each node under the
-  id of its removed deployment, which no deployment is given again. No page
-  reaches them, and retention removes them.
-- **The archive bucket.** The objects of the removed deployments stay, with
-  no chunk record that names them.
-- **The upgrade history** of the agents is lost from the log.
-
-### The other form, set aside
-
-One ordinary block deletes the system deployments and states the software
-of each node, with no format change. The deleted deployments, their
-instances and their statuses then stay in the tables for good, and the
-history of every cluster holds deployments in space 0. Signatures on events
-will end the ability to rewrite, and two clusters exist today.
-
-## The worker database
-
-`convertFormat4` in `storage/secondarydb/sq` takes a database of v0.0.643
-to format 5 in one transaction. It gains two steps:
-
-1. It reads the system instances from the cached instances, by identity,
-   and deletes their statuses.
-2. It deletes the stored projection. The tree of v0.0.643 holds the system
-   instances and no `Node` leaf.
-
-After step 2 a worker has no stored state until its first session. It
-touches nothing on the machine until then: the containers and the old proxy
-container keep running, and a container that stops is not started again.
-
-The node of the primary has no `secondary.db` on v0.0.643. `seedLocalNode`
-creates it after the conversion of the primary, from tables that hold no
-removed instance.
-
 ## The plan
 
-Each part was a commit on `main`, in an order that kept the tree building,
-until everything since v0.0.643 was squashed into one commit.
+Each part was a commit on `main`, in an order that kept the tree building.
 
-Built: Parts 1 to 8. Where the code differs from the plan:
+Built: Parts 1 to 7. Where the code differs from the plan:
 
-- Step 8 of the conversion removes a network policy that names a system
-  deployment whole, and does not take the reference out of it. A grant left
-  with no deployment is refused.
-- The conversion also drops the field of `SystemConfig` that held the
-  address of the enrolment listener.
 - `POST /v1/deployments/versions` stays for the deployments of users. Its
   releases of a system deployment (field 3) are reserved.
-- Part 7 removed the group upgrade overlay and the merged rows of the
+- Part 6 removed the group upgrade overlay and the merged rows of the
   Deployments page in place of changing them. The upgrade is
   `components/nodeSoftwareOverlay.js` on the Nodes page.
-- Part 8: `testing-vms/test-orchestrator` is unchanged; the mock releases
+- Part 7: `testing-vms/test-orchestrator` is unchanged; the mock releases
   already publish `sha256sums.txt`.
-- Verification: the conversion was not run on copies of the flippingcopilot
-  databases. The SSH agent refused to sign.
 
 ### Part 1: the model
 
@@ -447,12 +215,9 @@ Built: Parts 1 to 8. Where the code differs from the plan:
   instance 1 kept out of the instance statuses.
 - `app/secondary/reconciler`: the upgrade of the agent with the hash check
   (from `runner/opendeploy.go` and `prepare/opendeployrelease`), the
-  instance of the proxy built from `software.net`, the rewrite of
-  `resolv.conf`.
+  instance of the proxy built from `software.net`.
 - `lib/engine`: remove the self runner and its reattach from the operator.
   The runner of containers keeps its branch for the proxy.
-- The sweep removes the proxy container of the old form at the first
-  snapshot, as it removes any container with no instance.
 - Tests: the reconciler tests of an upgrade, a hash that differs, a state
   with no `software`.
 
@@ -463,14 +228,7 @@ Built: Parts 1 to 8. Where the code differs from the plan:
   (`model_logs_operations.proto`, `webuihandler/deployments.go`).
 - `webuihandler/metrics.go`: the proxy on the node.
 
-### Part 6: the conversions
-
-- `pq/convert_format7.go` with its tests and fixture, and the removal of the
-  statements of `migrations.sql`.
-- `convertFormat4` of the worker with its test.
-- The format refusal of a database above 7 and below 6.
-
-### Part 7: the browser
+### Part 6: the browser
 
 - `pages/status.js`: the two merged rows read the nodes.
 - `components/openDeployGroupUpdateOverlay.js`: an upgrade is a write of
@@ -484,48 +242,27 @@ Built: Parts 1 to 8. Where the code differs from the plan:
   `lib/writeRefusal.js`, `lib/lawTable.js`.
 - `fixtures/app`: nodes with `software`, no system deployment.
 
-### Part 8: the harness and the docs
+### Part 7: the harness and the docs
 
 - `testing-vms/e2e`: the upgrade case and its helpers over nodes, the wait
   for the proxy by the report of the node.
 - `testing-vms/test-orchestrator`: the releases read.
 - Docs: `engine.md`, `deployments.md`, `api.md`, `networking.md`,
   `log-storage.md`, `metrics.md`, `frontend.md`, `auth.md`, the agent
-  manual, `todo.md`, `upgrade_log.md`, `CLAUDE.md`.
+  manual, `todo.md`, `CLAUDE.md`.
 
 ### Verification
 
 - For each part: `gofmt -l .`, `go build ./...` for both targets,
   `go vet ./...`, `go test ./...`, `pnpm test`, `pnpm run build`,
   `e2e check datamodel`.
-- After part 6: the conversion on copies of the flippingcopilot databases,
-  with the counts of what was removed.
-- After part 7: the changed flows in a headless browser against the fixture
+- After part 6: the changed flows in a headless browser against the fixture
   server.
-- After part 8: the VM suite.
-
-## The rollout
-
-1. The rollout to the release uses the system deployments, for the last
-   time. Workers first, the primary last.
-2. The overlay of v0.0.643 waits for a version a worker cannot report,
-   because the protocol differs. The rollout is one write for each node, as
-   for earlier releases that changed the protocol.
-3. A worker on the new release converts its database and waits. Its
-   containers and its proxy keep running.
-4. The primary starts on the new release and converts its database.
-5. Each worker connects and receives `software`. It replaces the proxy
-   container and rewrites the `resolv.conf` files. DNS and ingress on that
-   node are interrupted once.
-6. A worker that was left on v0.0.643 is upgraded on the machine with
-   `opendeploy upgrade`.
-
-Upgrade the primary promptly after the workers. Until it follows, a worker
-starts no container again.
+- After part 7: the VM suite.
 
 ## The node profile
 
-Built, with no format step. The built form is in
+Built. The built form is in
 [api.md](../engineering/api.md#node-profiles),
 [engine.md](../engineering/engine.md#node-profiles) and
 [frontend.md](../engineering/frontend.md). The entity below is the built
@@ -612,9 +349,8 @@ type NodeProfile {
 ```
 
 - **Groups.** An item of the SSH section is a list of users and a list of
-  keys. The field of the users has the number the one user had, so a profile
-  of v0.0.647 reads as one group for each account, and no conversion and no
-  storage format step is needed.
+  keys. The field of the users has the number the one user had, so a stored
+  profile with one user in an item reads as one group for each account.
 - **sudo.** A second section, the accounts with passwordless sudo, as one
   file in `/etc/sudoers.d/`.
 - **Code.** The Profiles tab edits a profile as HCL through
@@ -627,16 +363,12 @@ What is not done:
   checks the syntax of its file alone. A file that sorts after
   `zz-opendeploy` and asks the same account for a password would win, and
   the node would state no failure.
-- **The rollout hazard.** An agent of v0.0.647 reads the last user of a
-  group alone and removes the keys file of the others. Nothing refuses a
-  profile with a group of two users while a node runs that release: the
-  rollout order (every node before a profile is edited) is what prevents it.
 - **What was seen on machines.** The VM suite passed on 2026-12-08 with the
   rework (commit `11df2c2d`, 32m23s): a profile written as code with two
   groups and a sudo section, the keys files of the union on worker-1, a
   sign-in with a key of the profile, and the sudo file with mode `0440`
-  that `visudo -c` takes. On the flippingcopilot cluster the same day, on
-  v0.0.648, the profile of the three nodes went from one group for each of
+  that `visudo -c` takes. On the flippingcopilot cluster the same day, the
+  profile of the three nodes went from one group for each of
   two accounts to one group of both, and the keys files stayed the same
   bytes. Its sudo section gave the account `cillian` of a desktop machine
   passwordless sudo, which it did not have before. The `EXACT` mode ran on
@@ -680,7 +412,7 @@ Not part of this change.
 
 ## The statuses of a node
 
-Agreed on 2026-12-07, after a review of what Parts 1 to 8 and the profile
+Agreed on 2026-12-07, after a review of what Parts 1 to 7 and the profile
 built, and built the same day. The built form is in
 [api.md](../engineering/api.md#the-statuses-of-a-node) and
 [engine.md](../engineering/engine.md#the-status-of-a-node). That work put the release the proxy runs, the failure of an agent
@@ -715,11 +447,10 @@ What the rework does for each:
 | `Node.reported` holds what a law, the projection or a write of another author reads. A status holds what only a person or a reaction of the primary reads | Recommended by the assistant and agreed |
 | The node acknowledges the version of its `Node` and of its profile, and a failure has one shape for every part | Recommended by the assistant and agreed |
 | `MemberMissing`, a verdict the primary writes after a grace period, is not part of this change | Recommended by the assistant and agreed |
-| The conversion to storage format 7 restates the history. A history of node statuses that is wiped is acceptable too, whichever is simpler | Stated by the user |
 | A first `NodeObservedStatus` in the block of the enrolment is wanted only if it makes the logic cleaner | Stated by the user |
-| `NodeObservedStatus` keeps entity type 17 and the fields of `NodeStatus` without the runtime versions, so the conversion drops one more field from each payload and no status is removed | Chosen by the assistant |
-| `NodeReportedStatus` is entity type 32 with no history before the release | Chosen by the assistant |
-| No first `NodeObservedStatus` is written with the enrolment: a node of an earlier release has none, so every reader handles its absence anyway | Chosen by the assistant |
+| `NodeObservedStatus` keeps entity type 17 and the fields of `NodeStatus` without the runtime versions, and no status is removed | Chosen by the assistant |
+| `NodeReportedStatus` is entity type 32 | Chosen by the assistant |
+| No first `NodeObservedStatus` is written with the enrolment: a cluster holds nodes with none, so every reader handles its absence anyway | Chosen by the assistant |
 | A node states a status only once every part has an outcome, applied or failed | Chosen by the assistant |
 | The node states its status as a write of a group of its own, at the version after the one a snapshot of its projection states, and the primary refuses a status that changes nothing | Chosen by the assistant |
 | `Node.reported` is not renamed | Chosen by the assistant. The rename to `facts` was offered and not asked for |
@@ -728,10 +459,9 @@ What the rework does for each:
 | The status states the last status of the instance of the proxy (the release, the preparer, the runner) and no hash of its binary | Chosen by the assistant while building |
 | An eviction writes no closing reported status. The last status stays, and a later status of an evicted node is refused since it is no member | Chosen by the assistant while building. The earlier plan closed it |
 | A node keeps no record of the profile it applied (`profile-applied.bin` is removed). After a restart the files on the machine say whether the wanted profile is applied | Chosen by the assistant while building |
-| A node keeps none of its earlier statuses on disk. A snapshot of its projection states the version the primary holds. At first the node stated its current status once for each session and the primary refused the one it held as unchanged, which the assistant chose while building. Since the release after v0.0.645 the node stores the status the primary holds with its version and states nothing when the snapshot states that version and its status is the same, as the statuses of an instance do | The stored form was asked for by the user on 2026-12-07, after a primary restart logged a refused write for each worker |
+| A node keeps none of its earlier statuses on disk. A snapshot of its projection states the version the primary holds. The node stores the status the primary holds with its version and states nothing when the snapshot states that version and its status is the same, as the statuses of an instance do | The stored form was asked for by the user on 2026-12-07, after a primary restart logged a refused write for each worker |
 | The primary writes the remote address with the connect of a session (`nodes.Connected`), and the hello of a session states the version and the protocol alone | Chosen by the assistant while building |
 | The versions of the runtimes are part of the reported status | Chosen by the assistant while building |
-| Cluster protocol 21, storage format 7 and worker format 5 keep their numbers, since none is released | Chosen by the assistant while building |
 | The browser reads a failure of the agent or of the proxy from a status of the version of the node it holds alone, so a failure of an earlier write is not shown against a later one | Chosen by the assistant while building |
 
 ### The entities
@@ -781,10 +511,6 @@ acknowledges that version too.
 
 ## Open points
 
-- **The ids of instances after the rewrite.** The plan accepts an instance
-  id that is given again. The other candidate is a counter floor the
-  conversion writes outside the log, which a rebuild from the log does not
-  give.
 - **The permission of an upgrade.** `update` on a node allows a rename
   today. An upgrade is the delivery of a binary that runs as root.
 - **A node that is missing.** `MemberMissing` and `MemberUnhealthy` are
@@ -807,13 +533,6 @@ acknowledges that version too.
 - **The status of an evicted node** stays as the node last stated it.
 - **A rollback of an agent that fails to start.** There is none today. This
   change adds none.
-- **The window of a rollout.** A worker with no stored projection starts no
-  container again until the primary follows. The other form keeps the
-  stored tree and adds code that reads a tree of v0.0.643.
-- **The size of the removed history.** Not measured. The check on a copy of
-  a flippingcopilot database gives it.
-- **allevia.** Its release and its deployment 1 are not known here. It
-  passes through each required release in order.
 - **A profile that locks everyone out.** The value law refuses an `EXACT`
   section with no account and no passwords, and the editor asks for a key
   the user can sign in with. Nothing checks that a key of the profile

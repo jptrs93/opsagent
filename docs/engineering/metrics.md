@@ -36,10 +36,10 @@ second table; everything before it is about the per-container table.
   states the OCI `cgroupsPath` as `/opendeploy/{id}` or
   `/opendeploy/best_effort/{id}` ([engine.md](engine.md#the-cgroup-tree)),
   so every run a node creates has its own cgroup: a respawn is a new
-  directory, never a reused one. A container of a release up to v0.0.646
-  has containerd's default, `/{namespace}/{id}`. The runner hands the
-  sampler the path read back from the task's OCI spec, for created and
-  adopted containers alike. The installer's
+  directory, never a reused one. A container that was created with no
+  stated path has containerd's default, `/{namespace}/{id}`. The runner
+  hands the sampler the path read back from the task's OCI spec, for
+  created and adopted containers alike. The installer's
   containerd config uses the cgroupfs driver, under which the path is taken
   literally. `/proc/<pid>/cgroup` is read once at registration as a tripwire
   that logs a mismatch; the runner's path is still the one sampled, and the
@@ -305,8 +305,7 @@ psi_{cpu,mem,io}_{some,full}_{avg10,avg60,avg300}           DOUBLE optional
 value)` rows because the metric set is fixed; there is no shredding,
 threshold, or spill machinery. Rows within a file are sorted by the full
 key `(deployment_id, scheduled_instance_id, ordinal, spec_version, run)`
-(the `spec_version` column carries the deployment version; files written
-before v0.0.611 hold the spec version)
+(the `spec_version` column carries the deployment version)
 then `time`, key-major rather than the log store's time-major: a run's
 counters are then monotonic within a column run and delta-encode to a few
 bytes per row, row-group statistics on `deployment_id` prune per-deployment
@@ -406,10 +405,7 @@ The WAL is read once into memory. The rows of each file stream through a
 `parquet.SortingWriter` with a 64k-row sort buffer spilling to files in the
 day directory. A WAL with no records is deleted without producing a file.
 
-A node file sealed before manifests existed (before v0.0.632) was given one
-by the maintenance loop of the releases up to v0.0.638. That pass was removed
-on 2026-12-02 (see [api.md](api.md#required-release-v00638)). A file with no
-manifest is read by queries and is not listed as a chunk.
+A file with no manifest is read by queries and is not listed as a chunk.
 
 ### Query routing
 
@@ -573,8 +569,7 @@ described above. The node table is not split: a compaction seals one file
 for the day.
 
 The run store lists `<data>-metrics` and skips every name that is not a day,
-so the `node` directory is invisible to it, and to an older agent after a
-rollback.
+so the `node` directory is invisible to it.
 
 - `NodeFields` lists the stored columns with their kind plus four gauges
   derived at read time: `mem_used` (total minus available), `swap_used`,
@@ -646,9 +641,7 @@ every start.
 `open_fds` is read for every run with a pid, host-network runs included,
 since descriptors are per process rather than per network namespace. The
 `/proc/<pid>/fd` listing is ptrace-gated. The agent runs as root, which
-passes the gate; on a node still running the unprivileged unit of an older
-install the field is nil for containers whose processes run as another uid
-unless that unit grants `CAP_SYS_PTRACE`.
+passes the gate.
 
 ## Non-goals
 

@@ -23,20 +23,17 @@ in [todo.md](../product/todo.md).
 - Two deployment ids are the software of the node, which is no deployment
   (`lib/nodesoftware`). Deployment `0` is the log of the agent (the system
   log). Its writer states the id of the node in every record once the core
-  knows it (`log.SetSystemLogNode`); records an agent wrote before then, and
-  every record of a release up to v0.0.643, hold node 0. Deployment `1` is
-  the log of the proxy, which the node runs as deployment 1 and instance 1.
+  knows it (`log.SetSystemLogNode`); records an agent wrote before then
+  hold node 0. Deployment `1` is the log of the proxy, which the node runs
+  as deployment 1 and instance 1.
   A log query reaches either by the node and the component
   (`NodeComponent`, [api.md](api.md#deployments)); the numbers stay inside
-  the storage of the node. The log of the proxy of a release up to v0.0.643
-  stays under the id of its removed deployment, which no query reaches,
-  until retention removes it.
+  the storage of the node.
 - A WAL frame is `magic 0xfd | len | payload | crc32c | len`. The payload
   carries a format-version byte, the record metadata (version, run,
   deployment, node, instance ordinal, stream), the timestamp, a per-(run,
   stream) monotonic `seq`, and the line bytes. Records are self-describing;
-  nothing is inferred from the file name except the bucket. Legacy `.logbin`
-  files are ignored.
+  nothing is inferred from the file name except the bucket.
 - Archive files never cross a UTC day. `seq` is a random 63-bit number per
   file and is the file's identity in the catalog. `level` is a processing
   ladder; each level implies everything below it, and every rewrite
@@ -47,9 +44,8 @@ in [todo.md](../product/todo.md).
 | 1 | Batch output, shredded | Every commit |
 | 2 | Node day roll-up, shredded over the merged batch | Roll-up |
 
-Every archive file is shredded; there is no unshredded level. The number
-starts at 1 because a pre-shredding level 0 existed once and was migrated
-away.
+Every archive file is shredded; there is no unshredded level and no level
+0.
 
 ## Shredder
 
@@ -188,7 +184,7 @@ removes both.
   grace and never while a rewrite still holds the file for its deferred
   unlink; `.tmp` files past the grace are removed. Then retention deletes
   archive days older than 30 days (rows first, then the directory) and WAL
-  buckets and legacy `.logbin` files older than the cutoff.
+  buckets older than the cutoff.
 
 ## Query
 

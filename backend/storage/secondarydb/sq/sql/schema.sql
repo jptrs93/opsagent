@@ -62,11 +62,10 @@ CREATE TABLE IF NOT EXISTS projection_tree (
 -- each later one. The row with the greatest version is the current status.
 -- The node reports the versions above the one the primary holds, and takes
 -- the number after the primary's for its current status when it is behind
--- (app/secondary/core/statuses.go). A row with version 0 is the last
--- status a release before format 4 wrote, which has no number. Rows are
--- never deleted, and this local copy is never replicated. The latest row of
--- each instance goes to the reconciler in every desired state, so a runner
--- re-attaches to the container its restart count names.
+-- (app/secondary/core/statuses.go). Rows are never deleted, and this local
+-- copy is never replicated. The latest row of each instance goes to the
+-- reconciler in every desired state, so a runner re-attaches to the
+-- container its restart count names.
 --
 -- Every secondary read here is covered by the primary key.
 CREATE TABLE IF NOT EXISTS scheduled_instance_status (

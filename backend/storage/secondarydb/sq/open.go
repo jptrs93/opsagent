@@ -12,9 +12,6 @@ import (
 //go:embed sql/schema.sql
 var schemaFiles embed.FS
 
-//go:embed sql/migrations.sql
-var migrations string
-
 // Open opens (creating if needed) the secondary-local database and returns the
 // query layer bound to it. All SQL — generated and hand-written — lives on
 // *Queries. The schema and the format are written in one transaction: a
@@ -34,7 +31,6 @@ func Open(dbPath string) *Queries {
 	if err := tx.Commit(); err != nil {
 		panic(fmt.Errorf("applying the schema: %w", err))
 	}
-	sqlitedb.ApplyMigrations(db, migrations)
 	return New(db)
 }
 

@@ -34,8 +34,7 @@ message AgentSession {
 message AgentSessionInvite {
   uint64 id = 1 [(cp.js_type) = "number"];
   string label = 2;
-  // 3 was the SHA-256 of the secret of the token, up to v0.0.644. An invite
-  // that holds no link_key cannot be followed.
+  // An invite that holds no link_key cannot be followed.
   reserved 3;
   reserved "token_hash";
   optional uint32 max_uses = 4 [(buf.validate.field).uint32.gte = 1]; // a create states 1 to 1000

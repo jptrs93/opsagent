@@ -335,7 +335,7 @@ ipv6() -> ListenAddress
 
 <ul>
   <li>The deployment is stopped, and each of its instances has reported that it stopped.</li>
-  <li>The deployment is not a system deployment, and neither space is the system space.</li>
+  <li>Neither space is the system space.</li>
   <li>The new deployment would be accepted as a create in the destination. Its name is free in the destination space. The node may run the space. Its own references name values, assets, and deployments in the destination or the global space. The space may publish its ingress hostnames.</li>
   <li>Every deployment that references it is in the destination space, or the destination is the global space.</li>
   <li>Every rewritten deployment and network policy is still valid. A policy whose two sides would end up in the same space refuses the move.</li>

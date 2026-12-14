@@ -22,14 +22,14 @@ func TestOpenStampsAFreshDatabaseAndReopensIt(t *testing.T) {
 
 func TestOpenRefusesADatabaseWithoutTheDataModelFormat(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "secondary.db")
-	legacy := sqlitedb.MustOpen(path)
-	if _, err := legacy.Exec(`CREATE TABLE local_kv (key TEXT PRIMARY KEY, value BLOB NOT NULL)`); err != nil {
+	db := sqlitedb.MustOpen(path)
+	if _, err := db.Exec(`CREATE TABLE local_kv (key TEXT PRIMARY KEY, value BLOB NOT NULL)`); err != nil {
 		t.Fatal(err)
 	}
-	legacy.Close()
+	db.Close()
 	defer func() {
 		r := recover()
-		if msg, _ := r.(string); r == nil || !strings.Contains(msg, "v0.0.644") {
+		if msg, _ := r.(string); r == nil || !strings.Contains(msg, "earlier format") {
 			t.Fatalf("Open accepted a database without a format version: %v", r)
 		}
 	}()
@@ -46,7 +46,7 @@ func TestOpenRefusesADatabaseOfAnEarlierFormat(t *testing.T) {
 	db.Close()
 	defer func() {
 		r := recover()
-		if msg, _ := r.(string); r == nil || !strings.Contains(msg, "v0.0.644") {
+		if msg, _ := r.(string); r == nil || !strings.Contains(msg, "earlier format") {
 			t.Fatalf("Open accepted a database of format 4: %v", r)
 		}
 	}()

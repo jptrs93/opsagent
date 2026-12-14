@@ -5,7 +5,7 @@ it on 2026-12-08. It covers two things that are designed together: the CPU
 and memory a deployment reserves and is limited to, and the GPUs a
 deployment is given.
 
-Steps 1 to 3 were built on 2026-12-08 and released in v0.0.647. The built form
+Steps 1 to 3 were built on 2026-12-08. The built form
 is in [api.md](../engineering/api.md#the-resources-of-a-container),
 [engine.md](../engineering/engine.md#container-resources),
 [deployments.md](../product/deployments.md#resources) and
@@ -225,9 +225,9 @@ was agreed on 2026-12-08. The rest of the tree is proposed.
 - **The agent makes the two groups** at its start and writes their weights
   and sums. A container is placed by the cgroup path in its OCI spec, and
   its own values are written by the runtime from the `unified` map of the
-  spec. A container of an earlier release stays where it was created,
-  directly under `opendeploy` with the default weight of 100, until it is
-  created again.
+  spec. A container that was created before the tree stays where it was
+  created, directly under `opendeploy` with the default weight of 100, until
+  it is created again.
 - **The proxy** has a fixed weight for now. The user named a reservation
   of its own as the later form.
 
@@ -260,8 +260,8 @@ a count above its devices of the kind. What runs on the node is not read,
 and the reserve is not subtracted. Every other write is accepted.
 
 - The refusal names the law and the path of the field, as every law does.
-- A node that states no capacity (a node of a release up to v0.0.643 before
-  its first report) takes no deployment that states a resource.
+- A node that states no capacity takes no deployment that states a
+  resource.
 - A node whose capacity later falls below a deployment changes nothing for
   the deployment. The next write of that deployment is refused until it
   fits.
@@ -285,10 +285,9 @@ kind of device).
 
 - **Why a pending instance is left out of the projection.** A node holds
   what it runs. An instance in its projection brings the spec and what the
-  spec references, and lets the node state a status of it. A node of an
-  earlier release would read an unknown target. The cost is that a node
-  cannot build or pull the image while the instance waits. Sending it for
-  preparation alone is a later change.
+  spec references, and lets the node state a status of it. The cost is that
+  a node cannot build or pull the image while the instance waits. Sending it
+  for preparation alone is a later change.
 - **What a user sees.** The pending instance is in the core tree like any
   instance. The Deployments page states what it waits for and on which
   node, and an agent or a service account reads the same leaf.
@@ -406,11 +405,6 @@ libraries that its framework was built against, and not the driver.
 
 - **The spec** is a payload of the write log. A field is added and no
   storage format changes.
-- **A worker of an earlier release** ignores the fields and runs the
-  workload with no limit and no device. The plan was that the step that
-  adds enforcement raises the cluster protocol, so a cluster does not hold
-  a limit that one node does not apply. The protocol was not raised
-  ([What was built](#what-was-built)).
 - **The status of an instance** gains the devices of the run and the crash
   reasons `OOM_KILLED` and `DEVICE_UNAVAILABLE`.
 - **Two reasons for an OOM kill** (proposed): `OOM_KILLED` for an instance
@@ -442,7 +436,7 @@ check of step 2 is cut to its device row.
 
 ## What was built
 
-Steps 1 to 3, on 2026-12-08, released in v0.0.647.
+Steps 1 to 3, on 2026-12-08.
 
 ### What was checked
 
@@ -453,8 +447,8 @@ Steps 1 to 3, on 2026-12-08, released in v0.0.647.
 | VM run: a container that passes its memory limit shows `OOM_KILLED`, a second deployment that does not fit is pending and runs once the first is stopped, and the cgroup of a container on the worker holds the limit, the weight and the scores (`cases/container-resources.js`, `test-orchestrator/resourcescheck.go`) | Passes. The full run of 2026-12-08 passed in 32m27s (flows 26m37s), with the three cases and the check of the orchestrator on worker-1: `Container resource check on opendeploy-secondary passed`. The five runs before it stopped for reasons outside this work: three on the host losing its network during a Nix build, one on the host sleeping, and one on a request of a websocket case that never reached the node. The three cases passed in each of the four that got to them |
 | VM case: a write that exceeds the node is refused | Not written. The editor refuses it before the write (`resourceProblems`), and the law is covered by its unit test |
 | VM case with a made-up CDI device | Not written. The path from `RunnerStatus.devices` to `cdi.WithCDIDevices` is covered by unit tests of the choice, and by the run on `cillian-desktop` below |
-| By hand on `cillian-desktop` | Done on 2026-12-08, on v0.0.648 with the toolkit 1.20.2 and the driver 580.196.07. The deployment `training_job` stated one GPU, its run stated the UUID of the RTX 5090 in `devices`, and its container saw the GPU through NVML and ran a kernel on it through the CUDA driver API, with a sample of the result equal to the CPU's (`coflip-server/training-job/gpu_test.py`, standard library alone, no CUDA toolkit in the image). Not run: a CUDA framework in the image, two deployments that want the one GPU, and the device after a restart of the agent |
-| A node with cgroup v1 | Not run. A container start is expected to fail there, since the spec of every container holds `unified` keys, and the metrics already need cgroup v2. A fresh install refuses such a machine (asked for by the user on 2026-12-08). The refusal is covered by a unit test alone; the installs of the VM run passed the check on cgroup v2 machines. A node that is already installed is not checked at an upgrade of its agent: the allevia nodes are to be confirmed before they are upgraded, and the work goes on as if they are cgroup v2 |
+| By hand on `cillian-desktop` | Done on 2026-12-08, with the toolkit 1.20.2 and the driver 580.196.07. The deployment `training_job` stated one GPU, its run stated the UUID of the RTX 5090 in `devices`, and its container saw the GPU through NVML and ran a kernel on it through the CUDA driver API, with a sample of the result equal to the CPU's (`coflip-server/training-job/gpu_test.py`, standard library alone, no CUDA toolkit in the image). Not run: a CUDA framework in the image, two deployments that want the one GPU, and the device after a restart of the agent |
+| A node with cgroup v1 | Not run. A container start is expected to fail there, since the spec of every container holds `unified` keys, and the metrics already need cgroup v2. A fresh install refuses such a machine (asked for by the user on 2026-12-08). The refusal is covered by a unit test alone; the installs of the VM run passed the check on cgroup v2 machines. A node that is already installed is not checked at an upgrade of its agent |
 
 ### Choices made while building
 
@@ -462,12 +456,11 @@ The assistant made these. The user has confirmed none.
 
 | Choice | Why | The other form |
 |---|---|---|
-| The cluster protocol stays 21 | A protocol mismatch ends the session of a worker (`handleClusterHello`), and the upgrade of its software arrives over that session. A raise would cut every worker off from its upgrade | Raise it and upgrade workers first, or a law that refuses resources on a node whose agent states a release without enforcement. Until then a worker of an earlier release applies no limit while the primary counts its reservations |
+| The cluster protocol stays 21 | A protocol mismatch ends the session of a worker (`handleClusterHello`), and the upgrade of its software arrives over that session. A raise would cut every worker off from its upgrade | Raise it and upgrade workers first, or a law that refuses resources on a node whose agent states a release without enforcement. |
 | `memory.oom.group` is 1 on every container, not on the reserving ones alone | A kill takes the whole container, and `memory.events` of the container tells a kill at its limit from a kill for the node exactly | Set it for a container that states memory alone |
 | The agent sets its own `oom_score_adj` to -999 by writing `/proc/self/oom_score_adj` | An upgrade of the agent replaces the binary and not the unit file | `OOMScoreAdjust` in the unit. What the agent starts on the host inherits -999 either way |
 | The capacity law applies to a create and to an update that changes the resources | A deployment on a node whose capacity fell can still be stopped and edited | Check every write |
 | A node that states no capacity takes no deployment that states resources | The law has nothing to compare with | Accept it and leave the instance pending |
-| The columns `pending_resource` and `runner_devices` are added by an open, with no step of the storage format | Every existing row takes the default, and no payload of the log changes | Format 8 with a conversion |
 | A partial index of the instances of a node that are not finalised | The scheduler's count reads them at every placement | Read every instance of the node |
 | A pending instance of a deployment that stops, is deleted or moves to another version goes straight to `FINALIZED` | It never ran, so there is nothing to terminate | `TERMINATE` first |
 | A node may not state a status or an instance session for a pending instance, and fetches none of its references | The node was never sent it | No check |
@@ -486,7 +479,7 @@ The assistant made these. The user has confirmed none.
 - The uninstall sweep and the metrics sampler read the cgroup path from the
   OCI spec or walk the tree under `/opendeploy`, so the nested
   `best_effort` group needed no change in either.
-- A container of an earlier release keeps its cgroup at
+- A container that was created before the tree keeps its cgroup at
   `/opendeploy/<id>`, its weight of 100 and its score of -998 until its next
   run. Nothing recreates it.
 

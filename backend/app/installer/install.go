@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
@@ -31,7 +30,6 @@ type staged struct {
 type installOptions struct {
 	role                string
 	httpOnly            *bool
-	passwordLogin       *bool
 	requirePasskey      *bool
 	webListen           *string
 	webTLSSelfSigned    *bool
@@ -59,9 +57,6 @@ func doInstall(version string, opts installOptions) error {
 	}
 	if !isRoot() && !dryRun {
 		return fmt.Errorf("install must be run as root (try: sudo %s install %s)", os.Args[0], opts.role)
-	}
-	if err := requireRootOwned(dataDir); err != nil {
-		return err
 	}
 	arch, err := runtimebin.HostArch()
 	if err != nil {
@@ -91,9 +86,6 @@ func doUpgrade(version string) error {
 	if err != nil {
 		return err
 	}
-	if err := requireRootOwned(dataDir); err != nil {
-		return err
-	}
 	if role == "primary" && !pathExists(filepath.Join(dataDir, "primary.db")) && !dryRun {
 		return fmt.Errorf("refusing to upgrade primary because %s is missing", filepath.Join(dataDir, "primary.db"))
 	}
@@ -115,17 +107,6 @@ func doUpgrade(version string) error {
 		return err
 	}
 	return runUpgrade(version, arch, st, installOptions{role: role})
-}
-
-func requireRootOwned(dir string) error {
-	info, err := os.Stat(dir)
-	if err != nil {
-		return nil
-	}
-	if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Uid != 0 {
-		return fmt.Errorf("%s is owned by uid %d, not root: this node holds state from a release that ran the agent unprivileged; follow the per-node conversion in upgrade_log.md first", dir, st.Uid)
-	}
-	return nil
 }
 
 func resolveVersion(version string) (string, bool, error) {
@@ -627,9 +608,6 @@ func printInstallComplete(opts installOptions, rootKeyMade bool) {
 		fmt.Print("\nThe root key was printed above. Use it under \"Use the root key\" on the sign-in page to create the first administrator.\n")
 	} else {
 		fmt.Print("\nPreserved the existing primary state and its root key.\n")
-	}
-	if opts.passwordLogin != nil {
-		fmt.Print("\n--password-login is ignored: every user signs in with their own password now. The flag will be removed in a later release.\n")
 	}
 	if opts.httpOnly != nil && *opts.httpOnly {
 		fmt.Print("\nThe web UI is plain HTTP, so passwords cross the network unencrypted. Use this only on a trusted network or over an SSH tunnel.\n")

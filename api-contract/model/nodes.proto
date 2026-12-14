@@ -15,8 +15,6 @@ enum NodeLifecycleStatus {
   // A user rejected the request. The identifier of the node is refused for
   // good.
   NODE_LIFECYCLE_STATUS_ENROLLMENT_CANCELLED = 2;
-  // 3 was a request the primary expired, up to v0.0.643. Storage format 7
-  // restates it as cancelled.
   reserved 3;
   reserved "NODE_LIFECYCLE_STATUS_ENROLLMENT_REQUEST_EXPIRED";
   NODE_LIFECYCLE_STATUS_MEMBER_NORMAL = 4;
@@ -39,7 +37,7 @@ message Node {
   NodeOperator operator = 4 [(cp.go_value) = true];
   NodeReported reported = 5 [(cp.go_value) = true];
   // The invite whose link the request of the node followed. Absent on the
-  // node of the primary and on a node of a release before invites.
+  // node of the primary and on a node that enrolled before invites.
   optional uint64 invite = 7 [(cp.js_type) = "number"];
   // The software a user wants the node to run. A member states it, and a
   // node that waits for an accept states none.
@@ -78,8 +76,7 @@ message RunningRelease {
 message NodeInvite {
   uint64 id = 1 [(cp.js_type) = "number"];
   string label = 2;
-  // 3 was the SHA-256 of the secret of the token, up to v0.0.644. An invite
-  // that holds no link_key cannot be followed.
+  // An invite that holds no link_key cannot be followed.
   reserved 3;
   reserved "token_hash";
   optional uint32 max_uses = 4 [(buf.validate.field).uint32.gte = 1]; // a create states 1 to 1000
@@ -103,8 +100,8 @@ message NodeReported {
   repeated IpAddress host_addresses = 4;
   reserved 5;
   // The architecture and the capacity are stated by every request for
-  // enrolment and every report. They are absent on a node of a release up
-  // to v0.0.643 until its first report.
+  // enrolment and every report. They are absent on a node that last
+  // reported before nodes stated them.
   optional CpuArchitecture architecture = 6;
   NodeCapacity capacity = 7;
   // The release of the agent the node runs. Stated by every request for

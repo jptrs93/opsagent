@@ -5,6 +5,6 @@
 // notification, and delegates all SQL here; Tx runs a function against a
 // transaction-bound *Queries.
 //
-// sql/ holds the schema, sqlc queries, and migrations; regenerate with sqlc
-// after editing sql/queries.sql.
+// sql/ holds the schema and the sqlc queries; regenerate with sqlc after
+// editing sql/queries.sql.
 package sq

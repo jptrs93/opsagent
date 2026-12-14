@@ -33,7 +33,6 @@ func Run(ctx context.Context) {
 		<-ctx.Done()
 		return
 	}
-	ainit.WarnIfNotRoot(ctx)
 	runtimebin.ReconcileAtStartup(ctx)
 	if cfg.PrimaryClusterAddr == "" {
 		panic("OPENDEPLOY_PRIMARY_CLUSTER_ADDR must be set when running secondary")

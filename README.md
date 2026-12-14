@@ -30,8 +30,8 @@ machines.
 
 ## Upgrade
 
-Agent versions are normally rolled out from the Deployments page through each
-node's `opendeploy` system deployment. `opendeploy upgrade` is the in-place
+Agent versions are normally rolled out from the Nodes page, as a change of
+the software each node states. `opendeploy upgrade` is the in-place
 path for a node you are logged in to: it reads the role from the installed
 unit, re-stages the agent binary (the running executable with no `--version`,
 otherwise the requested release), rewrites `/etc/opendeploy/env` and the unit
@@ -45,7 +45,7 @@ No connection flags are needed, and a secondary does not re-enroll.
 sudo /var/lib/opendeploy/bin/opendeploy upgrade
 
 # Move to a specific release, or the latest one.
-sudo /var/lib/opendeploy/bin/opendeploy upgrade --version v0.0.600
+sudo /var/lib/opendeploy/bin/opendeploy upgrade --version v0.0.654
 sudo /var/lib/opendeploy/bin/opendeploy upgrade --version latest
 
 # Print every action first.
@@ -53,8 +53,8 @@ sudo /var/lib/opendeploy/bin/opendeploy upgrade --dry-run
 ```
 
 `opendeploy upgrade` must run as root. The primary keeps each node's expected agent
-release in that node's `opendeploy` deployment, and an agent that restarts on
-a different build prepares the expected release and restarts into it, so pick
+release on the node (`software.agent`), and an agent that restarts on
+a different build installs the expected release and restarts into it, so pick
 the version there first when changing releases by hand.
 
 The container runtime follows the agent release on its own. Each release pins
@@ -65,18 +65,18 @@ reports the new version, and rolls back if it does not. Running containers
 keep their shim across the restart. It never downgrades and never blocks
 boot; a failed refresh is logged and the node keeps its installed runtime.
 So a runtime bump reaches every node through the normal agent upgrade from
-the Deployments page. The Nodes page shows the versions each node reports.
+the Nodes page. The Nodes page shows the versions each node reports.
 
 Options are passed through to the underlying installer. To pin a specific version:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/jptrs93/opsagent/main/scripts/install_primary.sh | bash -s -- --version v0.0.1
+curl -fsSL https://raw.githubusercontent.com/jptrs93/opsagent/main/scripts/install_primary.sh | bash -s -- --version v0.0.654
 ```
 
 Example primary install bound to a public IPv6 address with ACME TLS:
 
 ```bash
-VERSION=v0.0.139
+VERSION=v0.0.654
 IPV6=2001:db8:203:a17e::12
 DOMAIN=opendeploy.example.com
 

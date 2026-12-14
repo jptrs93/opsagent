@@ -69,7 +69,7 @@ A node lists only files that no later step rewrites.
 
 - Logs: files whose catalog row has a hash. See [log-storage.md](log-storage.md), Sealing.
 - Run metrics: per-deployment files named in a compaction manifest. See [metrics.md](metrics.md), Compaction.
-- Node metrics: per-day files named in a compaction manifest. A file sealed before manifests existed (before v0.0.632) was given one by the releases up to v0.0.638, and one that has none is not listed.
+- Node metrics: per-day files named in a compaction manifest. A file that has none is not listed.
 
 Two kinds of file are never listed: the system log (deployment 0), and run metrics files written before the per-deployment split (one file per node and day, holding every deployment).
 

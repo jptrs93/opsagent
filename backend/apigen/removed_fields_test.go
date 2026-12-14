@@ -41,8 +41,8 @@ func assertStatus(t *testing.T, got *apigen.InstanceStatus) {
 	}
 }
 
-// The write log of a release up to v0.0.635 holds statuses with
-// deployment_spec_version as field 1 of the preparer and of the runner.
+// A write log may hold statuses with deployment_spec_version as field 1 of
+// the preparer and of the runner.
 func TestALoggedInstanceStatusWithASpecVersionDecodes(t *testing.T) {
 	status := statusWithoutSpecVersion()
 	entity := apigen.CoreEntity{Value: apigen.CoreEntityValueOneof{InstanceStatus: &status}}
@@ -67,9 +67,8 @@ func TestALoggedInstanceStatusWithASpecVersionDecodes(t *testing.T) {
 	assertStatus(t, again.Value.InstanceStatus)
 }
 
-// The write log of a release up to v0.0.643 holds nodes with the time of an
-// open request for enrolment as field 3 and the time of the last request as
-// field 6.
+// A write log may hold nodes with the time of an open request for enrolment
+// as field 3 and the time of the last request as field 6.
 func TestALoggedNodeWithTheTimesOfItsEnrollmentRequestDecodes(t *testing.T) {
 	node := apigen.Node{
 		ID:       7,

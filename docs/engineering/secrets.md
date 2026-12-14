@@ -127,7 +127,7 @@ to it by any API. The workload it binds the secret into can read its own
 environment, so deployment create or update in a space is itself a path to every
 secret bindable from that space; see accepted position AP-1 in
 [auth.md](auth.md#accepted-positions). The builtin authz templates grant agents
-exactly that and nothing more; see [auth.md](auth.md#authz-layer-backendappprimarydomainauthz).
+exactly that and nothing more; see [auth.md](auth.md#authz-layer-backendlibauthz-backendappprimarydomaingrants).
 
 The request nests its specification (`SecretGenerateRequest.password`) rather
 than hanging fields off the request, so further generators — SSH keypairs, API
@@ -266,14 +266,6 @@ left to the grants.
 The prefix is reserved in space 0 alone. A secret named `internal.x` in a user
 space is an ordinary secret.
 
-**Conversion.** A store written before v0.0.637 named its internal secrets
-under `opendeploy.`, and the ACME account key of a primary that obtained
-certificates itself `acme_account_key`. v0.0.637 and v0.0.638 rename each to
-its name under `internal.` at `secrets.Open`, with the secret id kept. The
-rename and the reservation of the old names in space 0 were removed on
-2026-12-02, with v0.0.638 as a required release (see
-[api.md](api.md#required-release-v00638)).
-
 **Limits.**
 
 - Space 0 has no vault directories and no plain values.
@@ -339,21 +331,6 @@ machine KEK (provider-supplied) ────────────────
   revealable under the same grants, so that binding would protect nothing,
   and `value_version` is a projection the server derives from the rows
   (`nextValueVersion` in `pq/materialise.go`), not a fact to seal against.
-
-  History note: rows written before the identity split were sealed under a
-  name-bound AAD (`opendeploy-secret:user:<name>`); a re-seal sweep at every
-  successful unlock rewrote them, and it was removed in 2026-08 once every
-  active cluster had rolled forward. Rows written between then and v0.0.614
-  were bound to `opendeploy-secret:user:s<secret_id>:v<value_version>`, and
-  rows from unreleased v0.0.614 builds to `...:s<secret_id>:<seal_id>`;
-  system secrets were bound to `opendeploy-secret:system:<name>` in their own
-  table. `Manager.migrateSealsLocked` re-sealed all of them under the current
-  binding after every successful unlock until none was left, then dropped the
-  `seal_id` column and the `system_secrets` table; it was removed on
-  2026-10-01 after the v0.0.614 rollout. Restoring a database from before
-  v0.0.614 requires stepping through v0.0.614 with the store unlocked, and
-  one from before 2026-08 through a release that carried the name-bound
-  sweep as well.
 - The SMK is never stored in the clear. It is stored wrapped in two kinds of
   entity of the core stream, both replica class only, so neither reaches a
   browser:
@@ -367,8 +344,7 @@ machine KEK (provider-supplied) ────────────────
     need its own row, which is why the slot is a per-node fact in the
     replicated log rather than a node-local file. The primary deletes the
     slot of an evicted node in the block of the eviction
-    (`Engine.nodeEvicted`). The conversion from v0.0.615 renumbered the old
-    `node_id * 256 + kind` entity ids to fresh ids 1..n.
+    (`Engine.nodeEvicted`).
   - **root key** (`RootKey`, entity type 35) — `AEAD(SMK, Argon2id(rootKey,
     kdf_salt))`: see [The root key](#the-root-key).
 
@@ -428,18 +404,14 @@ A `RootKey` is the record of one root key:
   the bytes must not change: the wraps of clusters from before the entity
   were sealed with them.
 - The `root_keys` table holds one row per `RootKey` with the entity as
-  `data_blob`. An open creates it, with no storage format step.
+  `data_blob`.
 
-A cluster from a release up to v0.0.643 held its root key as a keyslot: a
+The write log of a cluster may hold a root key as a keyslot: a
 `SecretKeyslot` whose `wrapping` is the alternative with field number 2,
-now named `former_root_key{kdf_salt}`. The write log of such a cluster
-still holds it, so the reducer and a replay still read it. v0.0.644 moved
-it when it opened the secrets store: one write of the primary's node
-created a `RootKey` with the same wrap and deleted the keyslot, in one
-block. The key the operators held kept working. That `RootKey` is authored
-by the primary's node, so the dashboard asks for a rotation until a user
-has rotated it. No later release holds the move
-([api.md](api.md#required-release-v00644)).
+`former_root_key{kdf_salt}`. The reducer and a replay read it. The log
+deletes each such keyslot in the block that creates a `RootKey` with the
+same wrap, authored by the primary's node, so the dashboard asks for a
+rotation until a user has rotated it.
 
 Adding a keyslot or rotating the root key never re-encrypts the secrets
 themselves.

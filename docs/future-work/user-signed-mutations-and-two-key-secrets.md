@@ -1397,8 +1397,7 @@ code, and old entries would have to replay identically under new code.
   own in the same block, authored by the primary's node. Since 2026-12-03 a
   signature is for each write event, and the scheduler's events are the
   primary's.
-- **The log can never be rewritten.** The v0.0.616 conversion rewrote every
-  payload once. A rewrite invalidates every signature. The payload evolution
+- **The log can never be rewritten.** A rewrite invalidates every signature. The payload evolution
   rule in `api.md` becomes a hard guarantee. A change to how events are
   interpreted is a change of
   [protocol version](write-log-state-hash-and-protocol-version.md#protocol-version),

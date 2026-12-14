@@ -14,8 +14,7 @@ const (
 	// position. Log lines are arbitrary bytes though, so it is a resync hint
 	// only: a candidate is confirmed by the length range, the crc and the
 	// trailer. The payload leads with a format version byte so future layout
-	// changes do not need another magic. (0xfe framed a pre-seq legacy layout,
-	// retired after the one-time logmigrate pass; do not reuse it.)
+	// changes do not need another magic.
 	RecordMagic byte = 0xfd
 
 	RecordFormatVersion byte = 1

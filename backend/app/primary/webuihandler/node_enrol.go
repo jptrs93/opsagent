@@ -67,9 +67,8 @@ func (h *Handler) GetV1NodeInvitesClusterCa(ctx apigen.Context) (*apigen.Cluster
 
 // nodeInviteOf is the id of the invite whose token this is. The token is
 // n_<id>.<key>, and the invite holds the key, which the author of the
-// invite made and stated. An invite of a release up to v0.0.644 holds no
-// key and has no token. Whether the invite still makes a node is a rule of
-// the write, which the engine checks.
+// invite made and stated. Whether the invite still makes a node is a rule
+// of the write, which the engine checks.
 func (h *Handler) nodeInviteOf(ctx apigen.Context, token string) (uint64, error) {
 	id, key, ok := splitLinkToken(token, nodeInviteTokenKind)
 	if !ok {

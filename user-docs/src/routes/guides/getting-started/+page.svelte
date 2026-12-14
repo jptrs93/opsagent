@@ -182,7 +182,7 @@
     <tr><td><code class="inl">--cluster-listen host:port</code></td><td><code class="inl">:9443</code></td><td>Where worker nodes connect once enrolled.</td></tr>
     <tr><td><code class="inl">--underlay-address addr</code></td><td>detected</td><td>The address other nodes reach this machine on for cross-node tunnels.</td></tr>
     <tr><td><code class="inl">--passkey-extra-origins a,b</code></td><td>none</td><td>Extra browser origins allowed for passkeys, such as a proxy with its own port.</td></tr>
-    <tr><td><code class="inl">--restore-backup true</code></td><td><code class="inl">false</code></td><td>Restore the database from S3 before first boot, with <code class="inl">--restore-s3-bucket</code>, <code class="inl">--restore-s3-path</code>, <code class="inl">--restore-s3-region</code>, <code class="inl">--restore-s3-access-key-id</code>, <code class="inl">--restore-s3-secret-access-key</code>, an optional <code class="inl">--restore-s3-endpoint</code>, and the <code class="inl">--root-key</code> that unlocks it. See <a href="{base}/guides/back-up-and-restore/">Back up and restore</a>.</td></tr>
+    <tr><td><code class="inl">--restore-blocks dir</code></td><td>none</td><td>Restore the primary from a copy of its backup in a local directory. The installer asks for the root key, or reads it from <code class="inl">--root-key-file</code>. See <a href="{base}/guides/back-up-and-restore/">Back up and restore</a>.</td></tr>
     <tr><td><code class="inl">--dry-run</code></td><td>off</td><td>Print what the installer would do without doing it.</td></tr>
   </tbody>
 </table>

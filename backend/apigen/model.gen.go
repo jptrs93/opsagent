@@ -792,7 +792,7 @@ const (
 	CoreEntityType_CORE_ENTITY_ASSET_DIRECTORY      CoreEntityType = 11
 	CoreEntityType_CORE_ENTITY_AUTHZ_GRANT_TEMPLATE CoreEntityType = 12
 	CoreEntityType_CORE_ENTITY_AUTHZ_GRANT          CoreEntityType = 13
-	// 14 was the global rule, converted to a grant by the format 3 open.
+	// 14 was the global rule.
 	CoreEntityType_CORE_ENTITY_SYSTEM_CONFIG            CoreEntityType = 15
 	CoreEntityType_CORE_ENTITY_INSTANCE_STATUS          CoreEntityType = 16
 	CoreEntityType_CORE_ENTITY_NODE_OBSERVED_STATUS     CoreEntityType = 17
@@ -2633,11 +2633,9 @@ type AuthzEntityRef struct {
 
 type AuthzEntityRefTarget struct {
 	unknownFields []byte
-	// The oneof is not required: a rule logged by an earlier release may name
-	// one of the removed targets. It decodes with no target and is written
-	// back as it was read. The access service refuses a write of a ref with no
-	// target, and the format 5 open refuses a database with a live rule that
-	// holds one.
+	// The oneof is not required: a logged rule may name one of the removed
+	// targets. It decodes with no target and is written back as it was read.
+	// The access service refuses a write of a ref with no target.
 	Value Maybe[AuthzEntityRefTargetValueOneof] `json:"value,omitzero"`
 }
 
@@ -2889,7 +2887,7 @@ type Node struct {
 	Operator      NodeOperator        `json:"operator"`
 	Reported      NodeReported        `json:"reported"`
 	// The invite whose link the request of the node followed. Absent on the
-	// node of the primary and on a node of a release before invites.
+	// node of the primary and on a node that enrolled before invites.
 	Invite Maybe[uint64] `json:"invite,omitzero"`
 	// The software a user wants the node to run. A member states it, and a
 	// node that waits for an accept states none.
@@ -2951,8 +2949,8 @@ type NodeReported struct {
 	WgPublicKey     string      `json:"wg_public_key,omitempty"`
 	HostAddresses   []IpAddress `json:"host_addresses,omitempty"`
 	// The architecture and the capacity are stated by every request for
-	// enrolment and every report. They are absent on a node of a release up
-	// to v0.0.643 until its first report.
+	// enrolment and every report. They are absent on a node that last
+	// reported before nodes stated them.
 	Architecture Maybe[CpuArchitecture] `json:"architecture,omitzero"`
 	Capacity     Maybe[NodeCapacity]    `json:"capacity,omitzero"`
 	// The release of the agent the node runs. Stated by every request for
@@ -3522,8 +3520,8 @@ type SshServer struct {
 // SshAccess is a group of keys and the accounts of the machine that accept
 // them. An account that several groups list accepts the keys of each.
 //
-// users was one name, user, up to v0.0.647. A list of one name is the same
-// bytes, so a profile of that release reads as one group for each account.
+// A logged profile may state one name in field 1. A list of one name is the
+// same bytes, so it reads as one group for each account.
 type SshAccess struct {
 	unknownFields  []byte
 	Users          []string        `json:"users,omitempty"`
@@ -5581,11 +5579,9 @@ func (v OperationRejectionValueOneof) Validate() error {
 	return nil
 }
 
-// The oneof is not required: a rule logged by an earlier release may name
-// one of the removed targets. It decodes with no target and is written
-// back as it was read. The access service refuses a write of a ref with no
-// target, and the format 5 open refuses a database with a live rule that
-// holds one.
+// The oneof is not required: a logged rule may name one of the removed
+// targets. It decodes with no target and is written back as it was read.
+// The access service refuses a write of a ref with no target.
 type AuthzEntityRefTargetValueOneof struct {
 	Deployment     *uint64 `json:"deployment,omitempty"`
 	ServiceAccount *uint64 `json:"service_account,omitempty"`

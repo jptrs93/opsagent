@@ -2,9 +2,7 @@ package pq
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 
@@ -220,19 +218,6 @@ func (q *Queries) PrimaryNodeIdentifier(ctx context.Context) (string, error) {
 	err := q.db.QueryRowContext(ctx, `SELECT identifier FROM nodes WHERE EXISTS (SELECT 1 FROM json_each(roles) WHERE value = ?) ORDER BY id LIMIT 1`,
 		int64(apigen.NodeRole_NODE_ROLE_PRIMARY)).Scan(&identifier)
 	return identifier, err
-}
-
-// PrimaryNodeID is the node that has the primary role, or 0 while the log
-// has not created it. The conversion from format 4 reads it to state the
-// author of an old write.
-func (q *Queries) PrimaryNodeID(ctx context.Context) (uint64, error) {
-	var nodeID uint64
-	err := q.db.QueryRowContext(ctx, `SELECT id FROM nodes WHERE EXISTS (SELECT 1 FROM json_each(roles) WHERE value = ?) ORDER BY id LIMIT 1`,
-		int64(apigen.NodeRole_NODE_ROLE_PRIMARY)).Scan(&nodeID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, nil
-	}
-	return nodeID, err
 }
 
 func (q *Queries) reduceNode(ctx context.Context, md *apigen.WriteMetadata, id uint64, n *apigen.Node) error {

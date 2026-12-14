@@ -36,8 +36,7 @@ A file is a sequence of records, and a record is one block in a frame
   `datamodel/block/block.dm` states it: `block_seq`, the
   epoch, the time of the block, the stream block of each stream the block
   writes, and the seal. The header of an event holds no time of the
-  primary, so a file of `format6/`, whose records hold it there, is not a
-  file of `format7/`.
+  primary.
 - The payload of a mutation is the bytes the log stores. The hash of a
   stream is over those bytes, and an encoding of a decoded entity need not
   give them back. `pq/blockfile.go` writes a record from the stored rows
@@ -54,8 +53,7 @@ A file is a sequence of records, and a record is one block in a frame
 ```
 
 - The directory names the storage format of the log
-  (`pq.DataModelFormatVersion`). A conversion that seals the log again
-  starts a new directory.
+  (`pq.DataModelFormatVersion`).
 - The name of a file is the first and the last block it holds, both
   included, as 12 digits each.
 - A file that reached the target size (128 MB before compression) is
@@ -106,11 +104,7 @@ change. The primary reads `LastBlockSeq` under the write lock
   before it deletes.
 - **Other formats.** A directory of an older format is deleted once the
   directory of the run's format holds the whole local log. A directory of a
-  newer format is never deleted: a newer release wrote it. So v0.0.644,
-  the first primary of format 7, deleted `format6/`, which held the log
-  with the system deployments, once `format7/` held the converted log. The
-  copy its conversion left beside the database (`<db>.pre-format-7`) is the
-  only copy of the log before it ([api.md](api.md#a-log-that-a-conversion-wrote)).
+  newer format is never deleted: a newer release wrote it.
 - **Stop.** A stop uploads the blocks written since the last upload, for up
   to 20 seconds.
 
@@ -124,7 +118,7 @@ start that fails is tried again after a minute.
 
 Every 2 seconds it publishes a `BackupStatus` when a value changed. The
 event stream sends it as a sidecar to a viewer of the cluster
-([api.md](api.md#event-stream)).
+([api.md](api.md#state-trees)).
 
 | Field | Content |
 |---|---|
@@ -205,25 +199,6 @@ The restore replays every block, so its time grows with the log. With
 Backup enabled, the replacement primary continues the same directory of
 the bucket from the block after the last one it restored. The copy can be
 deleted once the primary runs.
-
-## What Litestream left
-
-Up to v0.0.640 Litestream copied `primary.db` to the bucket. v0.0.641
-removed it and deleted nothing. v0.0.642 removed what it left, and no
-other release holds that code. A cluster that ran Litestream starts
-v0.0.642 once for the removal.
-
-| What Litestream left | Where | When v0.0.642 removed it |
-|---|---|---|
-| The tables `_litestream_seq` and `_litestream_lock` | `primary.db` | At an open |
-| The directory `.primary.db-litestream` and the file `primary.db.litestream-lock` | The data directory | At a start of the primary, with the backup on or off |
-| The files `<backup path>/<four hex digits>/<16 hex digits>-<16 hex digits>.ltx` | The bucket | After an upload, once `format6/` held the whole local log. The backup had to be enabled |
-
-A cluster that did not start v0.0.642, or started it with the backup off,
-keeps what the row names. Nothing reads it: the tables and the local state
-take space, the replicator passes over a directory that is not the
-directory of a format, and a copy for a restore leaves the files out. An
-operator removes it by hand.
 
 ## Tests
 

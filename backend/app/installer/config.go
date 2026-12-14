@@ -6,11 +6,6 @@ package installer
 const (
 	repo = "jptrs93/opsagent"
 
-	// legacyUser and legacyGroup are the account the service ran as before it
-	// ran as root. Nothing creates them; a purge removes them when present.
-	legacyUser  = "opendeploy"
-	legacyGroup = "opendeploy"
-
 	// DataDir stays 0750 (db, TLS keys, logs private). The sibling roots for
 	// assets and volumes are 0700: a container reaches a bind mount through its
 	// own mount namespace, never through these directories. Releases stay 0755:
@@ -35,9 +30,6 @@ const (
 
 	serviceName     = "opendeploy.service"
 	serviceUnitPath = "/etc/systemd/system/opendeploy.service"
-	// legacySudoersFile was installed while the service ran unprivileged.
-	// Nothing writes it; an uninstall removes it when present.
-	legacySudoersFile = "/etc/sudoers.d/opendeploy"
 
 	// Bundled, pinned container runtime: a dedicated containerd with its own
 	// root/state/socket so it never collides with a distro/Docker install.

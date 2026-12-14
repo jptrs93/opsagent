@@ -381,16 +381,8 @@ func (m *Manager) applyRetention(ctx context.Context) error {
 				continue
 			}
 			name := e.Name()
-			if pos, ok := parseBucketPos(name); ok {
-				if posTime(pos + 1).Before(cutoffTime) {
-					_ = os.Remove(filepath.Join(dir, name))
-				}
-				continue
-			}
-			if strings.HasSuffix(name, ".logbin") {
-				if info, err := e.Info(); err == nil && info.ModTime().Before(cutoffTime) {
-					_ = os.Remove(filepath.Join(dir, name))
-				}
+			if pos, ok := parseBucketPos(name); ok && posTime(pos+1).Before(cutoffTime) {
+				_ = os.Remove(filepath.Join(dir, name))
 			}
 		}
 	}

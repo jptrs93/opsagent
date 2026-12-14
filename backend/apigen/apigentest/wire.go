@@ -1,5 +1,5 @@
 // Package apigentest builds encoded messages a current writer cannot produce,
-// for tests that read data written by an earlier release.
+// for tests that read what a write log may hold.
 package apigentest
 
 import (

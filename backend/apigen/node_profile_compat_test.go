@@ -5,9 +5,9 @@ import (
 	"testing"
 )
 
-// Up to v0.0.647 an item of the SSH section held one account, the string
-// user in field 1. The write log of a cluster holds those bytes.
-func TestAnSshAccountOfV647ReadsAsAGroupOfOneUserAndWritesTheSameBytes(t *testing.T) {
+// A write log may hold an item of the SSH section with one account, the
+// string user in field 1.
+func TestALoggedSshAccountReadsAsAGroupOfOneUserAndWritesTheSameBytes(t *testing.T) {
 	key := AuthorizedKey{Key: "ssh-ed25519 AAAA", Comment: "ops@laptop"}
 	var stored []byte
 	stored = AppendStringField(stored, "ops", 1)

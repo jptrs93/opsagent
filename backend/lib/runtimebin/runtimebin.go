@@ -329,9 +329,6 @@ func atomicSymlink(target, link string) error {
 
 func Restart(ctx context.Context) error {
 	args := []string{"systemctl", "restart", ContainerdUnit}
-	if os.Geteuid() != 0 {
-		args = []string{"sudo", "-n", "/usr/bin/systemctl", "restart", ContainerdUnit}
-	}
 	out, err := exec.CommandContext(ctx, args[0], args[1:]...).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("%s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))

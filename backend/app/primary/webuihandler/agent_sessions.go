@@ -106,8 +106,7 @@ func (h *Handler) PostV1AgentSessionsCreate(ctx apigen.Context) (*apigen.AgentSe
 
 // agentSessionInviteOf is the invite whose token this is. The token is
 // ai_<id>.<key>, and the invite holds the key, which the user who made the
-// invite stated. An invite of a release up to v0.0.644 holds no key and has
-// no token. Whether the invite still makes a request is a rule of the
+// invite stated. Whether the invite still makes a request is a rule of the
 // write, which the engine checks.
 func (h *Handler) agentSessionInviteOf(ctx apigen.Context, token string) (*apigen.AgentSessionInvite, error) {
 	id, key, ok := splitLinkToken(token, agentInviteTokenKind)

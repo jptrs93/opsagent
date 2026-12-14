@@ -13,7 +13,7 @@ const DataModelFormatVersion = 5
 
 const formatVersionKey = "format_version"
 
-const formatRefusal = "this database was last started by a release before v0.0.644: start this node on v0.0.644 once before upgrading"
+const formatRefusal = "this database is of an earlier format than this release reads"
 
 // requireDataModelFormat refuses a database that holds tables and is of any
 // other format than this one.

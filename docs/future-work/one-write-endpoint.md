@@ -564,7 +564,7 @@ Stated by the user:
 - An operation already has an author, and the author can be a node. A group is defined for the writes of a worker.
 - A node trims by the watermark before it sends. A protocol bump is fine.
 - The model of what the identity of a node grants is built into the engine.
-- The node of the primary behaves as a remote worker does. The one difference is the channel, which does not travel over the wire. A worker database on the machine of the primary and a required release are fine.
+- The node of the primary behaves as a remote worker does. The one difference is the channel, which does not travel over the wire. A worker database on the machine of the primary is fine.
 - The failure of an ACME attempt is an operation group of its own. A stale version of the attempt is an error, and the manager accounts for the change and tries again.
 
 Built that day ([api.md](../engineering/api.md#status-reports), [The node of the primary](../engineering/api.md#the-node-of-the-primary)):
@@ -592,7 +592,6 @@ Chosen by the assistant and not confirmed:
 | The channel | HTTP/2 without TLS over an in-memory pipe (`lib/inproc`), so the node and the handler run the same client and server code as over the wire | A call interface with a second implementation |
 | The identity on the channel | Stated by the listener for every request (`VerifyLocalNode`). No certificate is made for the primary's node | A certificate from the cluster CA |
 | The machine key | The node reads the machine key of the primary to encrypt its stored runtime inputs, and cannot establish one | A key of its own |
-| The first start | The primary makes `secondary.db` once from its own tables, so the node adopts the containers that run. The code can go in a later release, and this release is then a required release | A node that starts empty and restarts every container |
 | The WireGuard key and the underlay address at start | Reported by the session alone: by the hello until 2026-12-07, and since then by a write of the group of the report of a node. The report the primary made of itself before it rendered anything is gone, and so is the check of the address family at start. The genesis states both for a new cluster, so only a restore on another machine has a moment with the old values | Kept |
 | Release downloads of the OpenDeploy deployment | The primary's node downloads as a worker does, with no GitHub token | The token of the cluster |
 | The remote address of the primary's node | Not recorded: the connection has none | The underlay address |
@@ -893,9 +892,6 @@ Open points:
 
 - The token in the query of a URL reaches whatever logs requests in front
   of the primary. The primary logs no query.
-- A database of a development build that was already at format 7 holds no
-  `agent_sessions.invite` column. A database of a release gets it in the
-  conversion to format 7.
 
 ### Entities stated without what no viewer receives
 
@@ -995,7 +991,7 @@ Chosen by the assistant and not confirmed:
 | What is refused | Rule 141 for a rejection of a user who is not unapproved, a rejection with a grant, and an approval of a rejected user. A second rejection is a write that changes nothing | An instance law for each transition, checked by the engine. The data model states them (`rejected_from_unapproved`, `rejected_is_final`) and no code names them, like `not_unapproved_again` |
 | A grant for an unapproved user | Refused for `exact_users` alone, as a law of the selector (`exact_users_approved`). The list of `all_users_excluding` may name a user of any status, since leaving a user out gives nothing | Both lists |
 | Where a grant for every user leaves them out | In the evaluation (`Rules.Selects`), against the set of approved users the trees hold (`Trees.Approved`), which the law that a cluster keeps a cluster admin reads too. A grant that names users is not checked again there: the law of the write decides | A check of the status for every grant at every evaluation |
-| A grant that names an unapproved user in a cluster of an earlier release | Left as it is and still evaluated. None is expected: the pages offered no such grant for a user who waits | A migration that removes it |
+| A stored grant that names an unapproved user | Left as it is and still evaluated. None is expected: the pages offered no such grant for a user who waits | A migration that removes it |
 | Where a rejected user stops | The lookups of a user for a token, a sign-in and a recovery do not find it (`users.found`), so a session of it resolves to nobody and its password signs nobody in | A check at each route |
 | The email | Left out of the law that keeps an email unique, like the name. No request sets an email | Kept in |
 | No user is deleted | Stated as a law of the data model (`never_deleted`), like the laws of the links and the sessions | Left unstated until the prune rule |
@@ -1017,7 +1013,7 @@ no field that a viewer does not receive.
 
 | What the user stated | |
 |---|---|
-| A link holds a simple key in plain text, and the primary returns it | The field that held the hash is given over to the key. An existing link stops working and is revoked in a migration |
+| A link holds a simple key in plain text, and the primary returns it | The field that held the hash is given over to the key. A link with no key matches no token |
 | The same for every invite link | The user invite, the recovery, the node invite and the agent session invite |
 | Security is not the concern | The event log is not public: it is held by the primary. A link is made to be shared. The admins decide when to rotate a link and how strict to be |
 | A limit of 1,000 is forced | Stated of the agent links on 2026-12-07, before the request to build |
@@ -1031,7 +1027,6 @@ no field that a viewer does not receive.
 | The key | 32 to 128 characters of the URL-safe base64 alphabet, as a rule of the form of a new invite (rules 9 and 12). The browser and the primary make 32 random bytes |
 | Who makes the key | Unchanged: the browser for a node invite and an agent session invite, in the create it states, and the primary for a user invite and a recovery, whose creates are requests of their own |
 | The revoke | Stays a write of the group of viewed updates, which holds it to the one change. The four links hold no hidden field any more, so the name of the group fits them less |
-| The migration | `users.RevokeLinksWithoutKey`: at each start, one queued write of the primary's node that revokes every link with no key that is not revoked. A redeemed recovery is left. No format step, since no table changes its form |
 | Who is sent a key | Whoever was sent the link before: a cluster admin (user invites, recoveries), a user and its agent sessions (agent session invites). A node invite went to a viewer with `node:view` at first. The user agreed later that day that it needs `node:create` as well, which the assistant had raised as an open point, so a viewer with `node:view` alone is sent no node invite |
 | The copy of a node invite | The row reads the fingerprint of the cluster CA once (`node:create`) |
 | The token kept in `localStorage` | Removed. It was built the same day, before the key was in the state |
@@ -1184,11 +1179,11 @@ Changed with this note on 2026-12-03, to align the docs and shapes with signatur
 | [write-log-state-hash-and-protocol-version.md](write-log-state-hash-and-protocol-version.md) | Limits of entity signatures, and the encoding of a leaf hash |
 | `datamodel/block/block.dm` | `signature@4` moves from `Mutation` to `WriteEvent`, and the hash formula changes with it. Since 2026-12-04 the header of an event holds `operation_group_id@7` |
 | `datamodel/materialised/write_metadata.dm` | `Authorship` loses `signature@4` |
-| [api.md](../engineering/api.md#the-write-log) | States the hash rule of format 6, which is the one of the data model |
+| [api.md](../engineering/api.md#the-write-log) | States the hash rule, which is the one of the data model |
 
 The protos need no change: `Mutation` and `WriteAuthorship` already reserve `signature`, and `WriteEvent` gains its field when signatures are built.
 
-The built chain took the form of 2026-12-03 on 2026-12-04, in the phase the user approved: the place of a signature is in the hash of an event and not in the hash of a mutation. The conversion to format 6 writes the seal of every block again under that rule ([Format version](../engineering/api.md#format-version)). Nothing outside the primary's database held a hash, and format 6 is not released. The option set aside was to keep the empty slot in each mutation and add one in the event when signatures are built.
+The built chain took the form of 2026-12-03 on 2026-12-04, in the phase the user approved: the place of a signature is in the hash of an event and not in the hash of a mutation. The option set aside was to keep the empty slot in each mutation and add one in the event when signatures are built.
 
 ## Validation
 
@@ -1291,18 +1286,8 @@ The writers this covers, as the assistant counted them in the code on
 | The installer and the first open of a release | `systemconfig.AppendRevision`, behind `InitializeService` and `Service.UpdateSettingsInternal` | The first settings of a cluster, and the settings a restore states |
 | | `nodes.InvalidateNodeRuntimeState` | A restore: an empty status as the next version of each instance of the primary's node and of its connection, since the machine that reported them is gone |
 
-That is 4, 3 and 2 writers. A third writer of the last kind,
-`secrets.promoteFormerRootKey`, moved the root key of a cluster of an
-earlier release into a `RootKey` at the first open of v0.0.644, and went
-with the release after it. `users.RevokeLinksWithoutKey` is a writer of
-the same kind since 2026-12-07: it revokes the links of a release up to
-v0.0.644 at a start
-([The key of a link in the clear](#the-key-of-a-link-in-the-clear)), and
-goes with a release that requires the one that holds it. The three writers of the built-ins at a start
-(`grants.upsertBuiltinGrantTemplate`, `grants.ensureBuiltinGrants` and
-`nodeaccesspolicies.EnsureBuiltins`) were removed on 2026-12-07, on the
-user's word: the genesis holds the built-ins, and a later change of a
-definition is a migration
+That is 4, 3 and 2 writers. No start writes a built-in: the genesis holds
+the built-ins, and a later change of a definition is a migration
 ([the genesis note](primary-node-identity-and-genesis.md)). The rules of the primary that run in its own
 event of a block (`challengesReady`, `invitesUsed`, `attemptsSuperseded`,
 `nodeEvicted` and the scheduler's reconcile) are inside the engine already
@@ -1523,10 +1508,10 @@ Left out of the two phases:
 
 Found while building, and open:
 
-- A write that leaves a valid state can pass through states that are not: two directories that exchange keys. SQLite checks a unique constraint at each statement, and a storage error stops the process. The tables of the vault and asset namespaces no longer state that a key is unique among its siblings. The law is the one check. A database that reached format 6 before this change keeps the constraints. Format 6 is not released.
+- A write that leaves a valid state can pass through states that are not: two directories that exchange keys. SQLite checks a unique constraint at each statement, and a storage error stops the process. The tables of the vault and asset namespaces no longer state that a key is unique among its siblings. The law is the one check.
 - The preparation of a settings write runs before the write and has effects: it can create the local web certificate, and it binds listeners. It checks the permission of the caller first, which the write checks again.
 - A write that changes the settings and a deployment together is judged by the rule of the settings, which reads the deployments of the write. Until 2026-12-05 the rule of the deployment read the listeners of the settings before the write. It now reads the settings the write would leave.
-- A stored deployment that an earlier release wrote holds `AssetEnv.key` as bytes of a field this release does not know. The primary keeps them and writes them after the fields it knows. The two conversions of the storage format compared the bytes of each deployment with the bytes the earlier release wrote, and refused the database of a cluster with an asset environment variable. They now encode the kept deployments with this release first (`encodeKeptDeployments`). Found on the copies of a v0.0.640 database: 2 of 19 deployments held the field.
+- A stored deployment may hold `AssetEnv.key` as bytes of a field this release does not know. The primary keeps them and writes them after the fields it knows.
 - Such a deployment differs from the one the browser sends back, which has no such bytes. Its first write is therefore not taken as a change of the workload version alone, and its spec is validated whole. The write leaves the deployment without the bytes.
 - The browser checks a stale form itself: a page that read an entity at a block refuses to write over a later block of it, as `expected_block_seq` did. The version of the mutation is the version the tree holds, so the server's check alone would accept an edit made on an older reading of the entity.
 - Three design fixtures (`frontend/fixtures/users-redesign`, `nodes-redesign`, `domain-policies`) patch the endpoints that were removed and write the derived stores. Their write actions no longer work. The app fixture (`frontend/fixtures/app`) implements `/v1/write`.
@@ -1545,7 +1530,6 @@ Chosen by the assistant for the phase and not confirmed by the user:
 - The checks of a settings write that have effects stay with the caller of the write and are not rules of the entity type.
 - The form of a placeholder: an id at or above 2^52 in a request is 2^52 plus the position of the create in the write. Built for the clone of a move, which is at position 0.
 - A stored deployment that holds the bytes of the removed `AssetEnv.key` loses them in the clone and in each rewritten referrer of a move, so that the body a client states can equal the one the move derives.
-- A database that reached format 6 before 2026-12-04 does not open: its seals are under the hash rule of format 5 and its events tables lack the column of the group. Format 6 is not released, and no conversion is written for it.
 
 ## Entities with hidden parts
 

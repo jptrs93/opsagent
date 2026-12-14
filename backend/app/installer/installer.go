@@ -95,7 +95,6 @@ func parseInstallPrimary(args []string) (string, installOptions, error) {
 	fs := flag.NewFlagSet("install primary", flag.ExitOnError)
 	version := fs.String("version", "", "release tag to install (omit to install this executable)")
 	httpOnlyRaw := fs.String("http-only", "", "enable HTTP web UI and disable HTTPS web UI (true or false)")
-	passwordLoginRaw := fs.String("password-login", "", "ignored; users sign in with their own passwords (kept for one release)")
 	requirePasskeyRaw := fs.String("require-passkey", "", "turn password sign-in off so only passkeys open a session (true or false)")
 	webListenRaw := fs.String("web-listen", "", "set initial web UI listen address (for example :8080)")
 	webTLSSelfSignedRaw := fs.String("web-tls-self-signed", "", "serve a certificate issued by a local CA that the installer generates, instead of Let's Encrypt (true or false)")
@@ -120,13 +119,6 @@ func parseInstallPrimary(args []string) (string, installOptions, error) {
 				return
 			}
 			opts.httpOnly = &v
-		case "password-login":
-			v, err := strconv.ParseBool(*passwordLoginRaw)
-			if err != nil && parseErr == nil {
-				parseErr = fmt.Errorf("invalid --password-login value %q: use true or false", *passwordLoginRaw)
-				return
-			}
-			opts.passwordLogin = &v
 		case "require-passkey":
 			v, err := strconv.ParseBool(*requirePasskeyRaw)
 			if err != nil && parseErr == nil {

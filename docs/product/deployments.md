@@ -171,8 +171,6 @@ holds `dev_shm_size_kb` and `file_descriptor_limit`, which are fields of
 - **A GPU needs the host prepared**: the NVIDIA driver and the NVIDIA
   Container Toolkit 1.20.1 or later on the node. The node chooses which GPU
   an instance is given.
-- A node of a release up to v0.0.646 applies none of this: the primary
-  counts the reservations, and the node sets no limit and gives no device.
 
 How a node applies them is in
 [engine.md](../engineering/engine.md#container-resources).
@@ -549,13 +547,11 @@ Every cluster holds one built-in policy. It cannot be edited or deleted.
 
 `all_spaces_everywhere` keeps a cluster open by default: a new node runs every space, and a new space runs on every node. Narrow a node by adding a deny, for example "node `edge-1` may not run all spaces except `edge`", or disable the built-in and add the allows the cluster needs.
 
-The `_system` space holds no deployment, so no node runs it: the spaces a node runs leave it out (`nodeaccess.RunSpaces`). Up to v0.0.643 a second built-in, `system_everywhere` (`NODE_ACCESS_BUILTIN_SYSTEM`, 1), let every node run the system deployments. The conversion to storage format 7 removed it from the log, and the value 1 of `NodeAccessBuiltin` is reserved.
+The `_system` space holds no deployment, so no node runs it: the spaces a node runs leave it out (`nodeaccess.RunSpaces`). The value 1 of `NodeAccessBuiltin` is reserved.
 
-The built-in is in the genesis block of a cluster, and no start writes it. Up to v0.0.643 every start of the primary restored it when its stored definition differed; a release that changes the definition now brings a migration.
+The built-in is in the genesis block of a cluster, and no start writes it. A release that changes the definition brings a migration.
 
 The policies are gated by the `access` entity kind in space 0. A user without `access:view` receives no policies, so the server derives what each viewer needs: the `node_access` sidecar of the event stream lists, for every node the viewer may see, the visible spaces the node may run. The Nodes page's Spaces column, the node inspector, and the deployment form's node list read it. See [api.md](../engineering/api.md).
-
-Node access policies replace the per-node `allowed_spaces` list. The lists were not converted; see the 2026-11-25 entry in `upgrade_log.md`.
 
 ### Deleted deployments
 

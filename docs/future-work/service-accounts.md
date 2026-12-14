@@ -80,7 +80,6 @@ not built.
 | The socket is `session.sock` in `<data dir>/instance-sessions/<instance id>`, mounted read-only at `/run/opendeploy-session`, with `OPENDEPLOY_SESSION_SOCK_PATH`. The socket has mode `0666` | A workload runs as any uid, and the directory is reached by its container alone |
 | The limits of a listener: a burst of 4 requests and one more each minute, 8 open requests, a body of 1 KiB, 5 seconds to read, 20 seconds for the write | Numbers picked to bound a loop. None was discussed |
 | The core holds the listeners, made before the reconciler receives the desired state that holds the instance. The runner mounts the directory for a spec that names an account | The directory must exist when the container starts |
-| The cluster protocol stays 21 and the storage format stays 7. The two tables are added at an open | Everything since v0.0.643 is one release |
 | The browser: a Service accounts tab on Users & access, a third arm of the selector in the grant dialog, and *Runs as* in the deployment editor with `service_account = service_account("name")` in code | No design was discussed for the pages |
 
 ## What is not built

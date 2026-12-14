@@ -8,7 +8,7 @@ import (
 
 const DataModelFormatVersion = 7
 
-const formatRefusal = "this database was last started by a release before v0.0.644: start it on v0.0.644 once before upgrading"
+const formatRefusal = "this database is of an earlier format than this release reads"
 
 const emptyRefusal = "this database is empty: the installer creates the database of a cluster"
 

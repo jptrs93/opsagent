@@ -244,7 +244,7 @@ enum CoreEntityType { // numbers equal the CoreEntity field numbers
   CORE_ENTITY_ASSET_DIRECTORY = 11;
   CORE_ENTITY_AUTHZ_GRANT_TEMPLATE = 12;
   CORE_ENTITY_AUTHZ_GRANT = 13;
-  // 14 was the global rule, converted to a grant by the format 3 open.
+  // 14 was the global rule.
   CORE_ENTITY_SYSTEM_CONFIG = 15;
   CORE_ENTITY_INSTANCE_STATUS = 16;
   CORE_ENTITY_NODE_OBSERVED_STATUS = 17;

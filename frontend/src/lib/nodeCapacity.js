@@ -5,8 +5,7 @@ const ARCHITECTURES = {1: "amd64", 2: "arm64"};
 const DEVICE_KINDS = {1: "NVIDIA GPU"};
 
 // machineSummary is the architecture and the capacity a node states of its
-// machine, on one line, or '' when the node has stated none (a node of a
-// release up to v0.0.643 until its first report).
+// machine, on one line, or '' when the node has stated none.
 export function machineSummary(reported) {
     const capacity = reported?.capacity;
     if (!capacity) return '';

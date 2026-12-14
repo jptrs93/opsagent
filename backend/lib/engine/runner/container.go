@@ -157,9 +157,9 @@ func containerID(family string, runNumber uint32) string {
 
 // placementContainers splits the ids of a deployment's containers into the
 // newest run of one placement, the placement's other runs, and the version
-// its newest id carries. The version in an id is never matched: releases up to
-// v0.0.635 put the spec version there, which nothing else records, so a
-// placement is found by its deployment and instance alone.
+// its newest id carries. The version in an id is never matched: a running
+// container may carry a number nothing else records, so a placement is found
+// by its deployment and instance alone.
 func placementContainers(ids []string, deploymentID, instanceID uint64) (newest string, version, run uint32, older []string) {
 	for _, id := range ids {
 		dep, v, instance, n, ok := parseContainerID(id)

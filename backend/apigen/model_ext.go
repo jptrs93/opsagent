@@ -12,15 +12,6 @@ import (
 	"github.com/jptrs93/opsagent/backend/ainit"
 )
 
-// Bumped to 13 when the api-contract was rewritten from the data model: every
-// wire shape changed, so an older node must be refused at the hello. Bumped
-// to 16 when NodeProjection lost its instances, net_map and deployments
-// sections: a node on 15 reads a projection with none of them as a node with
-// no instances. Bumped to 17 when the live leaf of a node's branch became a
-// list of deployment and volume pairs: a node on 16 reads it as an empty list
-// and removes every volume. Bumped to 19 when a deployment record came to
-// carry the metadata of its write in place of the former meta: a node on 18
-// reads every assignment as version 0.
 const ClusterProtocolVersion uint32 = 21
 
 // WantsRunning reports whether a node should be running this placement. The
@@ -72,8 +63,6 @@ func nextObservationTime(previous time.Time) time.Time {
 	return previous.Add(time.Nanosecond)
 }
 
-// The v prefix keeps a file apart from the files of releases up to v0.0.635,
-// which are named by a spec version and stay on disk.
 func prepareOutputFile(deploymentID uint64, version uint32) string {
 	return filepath.Join(ainit.StaticConfig.PrepareOutputDir, fmt.Sprintf("%d", deploymentID), fmt.Sprintf("v%d.log", version))
 }

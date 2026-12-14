@@ -152,22 +152,6 @@ func TestRenderContainerdConfigLeavesSocketToRoot(t *testing.T) {
 	}
 }
 
-func TestRequireRootOwned(t *testing.T) {
-	if err := requireRootOwned(filepath.Join(t.TempDir(), "missing")); err != nil {
-		t.Fatalf("a missing directory must pass: %v", err)
-	}
-	err := requireRootOwned(t.TempDir())
-	if os.Geteuid() == 0 {
-		if err != nil {
-			t.Fatalf("a root-owned directory must pass: %v", err)
-		}
-		return
-	}
-	if err == nil || !strings.Contains(err.Error(), "upgrade_log.md") {
-		t.Fatalf("requireRootOwned on a directory owned by uid %d = %v, want a pointer to the conversion steps", os.Geteuid(), err)
-	}
-}
-
 func TestRoleFromUnitReadsInstalledRole(t *testing.T) {
 	for _, role := range []string{"primary", "secondary"} {
 		got, err := roleFromUnit(renderOpenDeployUnit(installOptions{role: role}))

@@ -6,14 +6,13 @@ Planning note from 2026-12-03. The target it stated was built the same day and i
 
 Stated by the user:
 
-- **`machine.id` is written once for an existing cluster.** The release that brings the change writes the file at its first start, from the node that has the primary role. The release after it does not. A node installed from that release on always has the file. v0.0.641 made the write, and the release after it reads the file and does not start without it.
 - **Every cluster has one primary.** No check is made for a database with more than one node of the primary role. A later phase of work on the control stream and epochs addresses it.
-- **The default space domain policy is in the genesis.** The step that created it at a start when it was missing is removed.
+- **The default space domain policy is in the genesis.**
 
 Stated by the user on 2026-12-07:
 
-- **The built-ins are written with the cluster, by the installer, and not at a start.** The genesis holds the built-in node access policy, the built-in grant templates and the built-in grant. The writes a start made (`grants.Open` with `upsertBuiltinGrantTemplate` and `ensureBuiltinGrants`, and `nodeaccesspolicies.EnsureBuiltins`) are removed, and the package `nodeaccesspolicies` with them.
-- **A later change of the definition of a built-in is a migration** of the release that changes it. No release since v0.0.641 changed a grant built-in, and the conversion to storage format 7 removed the node access built-in `system_everywhere`, so a cluster that ran v0.0.641 holds every built-in as this release defines it and the removal needs no migration.
+- **The built-ins are written with the cluster, by the installer, and not at a start.** The genesis holds the built-in node access policy, the built-in grant templates and the built-in grant.
+- **A later change of the definition of a built-in is a migration** of the release that changes it.
 - **The installer's other writes stay separate blocks after the genesis**, as agreed below.
 
 Agreed in the note:

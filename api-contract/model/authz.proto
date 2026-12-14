@@ -52,11 +52,9 @@ message AuthzEntityRef {
 }
 
 message AuthzEntityRefTarget {
-  // The oneof is not required: a rule logged by an earlier release may name
-  // one of the removed targets. It decodes with no target and is written
-  // back as it was read. The access service refuses a write of a ref with no
-  // target, and the format 5 open refuses a database with a live rule that
-  // holds one.
+  // The oneof is not required: a logged rule may name one of the removed
+  // targets. It decodes with no target and is written back as it was read.
+  // The access service refuses a write of a ref with no target.
   oneof value {
     uint64 deployment = 2 [(cp.js_type) = "number"];
     uint64 service_account = 14 [(cp.js_type) = "number"];

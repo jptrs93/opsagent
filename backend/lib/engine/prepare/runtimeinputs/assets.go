@@ -124,9 +124,7 @@ func AssetCachePath(ref apigen.ValueRef) string {
 }
 
 // AssetCacheName is the cache file name for one asset value:
-// "<asset id>@<value version>". Earlier layouts wrote "<row id>" and, before
-// 2026-07, "<old asset id>_<version>"; the "@" keeps a leftover file from
-// ever matching a current ref, since a cache hit is trusted by name alone.
+// "<asset id>@<value version>".
 func AssetCacheName(ref apigen.ValueRef) string {
 	return strconv.FormatUint(ref.ID, 10) + "@" + strconv.FormatUint(uint64(ref.Version), 10)
 }
@@ -151,7 +149,7 @@ func AssetCacheMode(executable bool) os.FileMode {
 //
 // Only names the cache itself writes are considered, so a partial download
 // (which is staged as "<name>.tmp") is never collected: its name does not parse
-// as an asset ref at all. Files named by an earlier layout are never kept.
+// as an asset ref at all.
 func RetainAssets(keep map[apigen.ValueRef]struct{}) (int, error) {
 	entries, err := os.ReadDir(AssetCacheDir())
 	if err != nil {
@@ -166,7 +164,7 @@ func RetainAssets(keep map[apigen.ValueRef]struct{}) (int, error) {
 		if !ok {
 			continue
 		}
-		if _, keeping := keep[ref]; keeping && ref.Valid() {
+		if _, keeping := keep[ref]; keeping {
 			continue
 		}
 		if err := os.Remove(filepath.Join(AssetCacheDir(), entry.Name())); err != nil && !os.IsNotExist(err) {
@@ -177,29 +175,18 @@ func RetainAssets(keep map[apigen.ValueRef]struct{}) (int, error) {
 	return removed, nil
 }
 
-// parseAssetCacheName reverses AssetCachePathWithMode's naming. Names from an
-// earlier layout ("<row id>" or "<id>_<version>") parse to a zero ref, which
-// no keep set holds.
+// parseAssetCacheName reverses AssetCachePathWithMode's naming.
 func parseAssetCacheName(name string) (apigen.ValueRef, bool) {
-	name = strings.TrimSuffix(name, "_x")
-	if idText, versionText, ok := strings.Cut(name, "@"); ok {
-		id, idOK := positiveUint(idText, 64)
-		version, versionOK := positiveUint(versionText, 32)
-		if !idOK || !versionOK {
-			return apigen.ValueRef{}, false
-		}
-		return apigen.ValueRef{ID: id, Version: uint32(version)}, true
-	}
-	idText, versionText, paired := strings.Cut(name, "_")
-	if _, ok := positiveUint(idText, 64); !ok {
+	idText, versionText, ok := strings.Cut(strings.TrimSuffix(name, "_x"), "@")
+	if !ok {
 		return apigen.ValueRef{}, false
 	}
-	if paired {
-		if _, ok := positiveUint(versionText, 32); !ok {
-			return apigen.ValueRef{}, false
-		}
+	id, idOK := positiveUint(idText, 64)
+	version, versionOK := positiveUint(versionText, 32)
+	if !idOK || !versionOK {
+		return apigen.ValueRef{}, false
 	}
-	return apigen.ValueRef{}, true
+	return apigen.ValueRef{ID: id, Version: uint32(version)}, true
 }
 
 func positiveUint(text string, bits int) (uint64, bool) {

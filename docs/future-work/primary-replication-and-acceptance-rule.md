@@ -47,13 +47,12 @@ and timings are estimates.
 
 ## Problem
 
-A cluster has one primary. Its state is a SQLite database. At the time of
-the plan Litestream copied that database to a bucket. Since v0.0.641 the
-primary uploads the blocks of its write log
+A cluster has one primary. Its state is a SQLite database, and the primary
+uploads the blocks of its write log to a bucket
 ([backup.md](../engineering/backup.md)). Three changes are wanted, in an order that
 can be built step by step.
 
-- A custom event log replaces SQLite and Litestream. The backup protocol is
+- A custom event log replaces SQLite. The backup protocol is
   the stream of events.
 - A hot standby consumes the log and can take over.
 - A managed service runs many tenants on many pairs of primaries.

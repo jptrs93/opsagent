@@ -39,8 +39,7 @@ func CreateInvite(store *state.Engine, author apigen.Author, invite apigen.UserI
 }
 
 // keyOf reports whether key, which a token states and is never empty, is
-// the key of a link. A link of a release up to v0.0.644 holds no key, and
-// no token states its key.
+// the key of a link.
 func keyOf(linkKey, key string) bool {
 	return subtle.ConstantTimeCompare([]byte(linkKey), []byte(key)) == 1
 }
@@ -225,62 +224,4 @@ func RecoverWithRootKey(store *state.Engine, userID uint64, passwordHash apigen.
 		return nil
 	})
 	return user, err
-}
-
-// RevokeLinksWithoutKey revokes every invite and recovery that holds no
-// link key and is not revoked, as one write of the primary, and returns how
-// many it revoked. A link of a release up to v0.0.644 holds the hash of its
-// token and no key, so it can no longer be followed. A recovery that was
-// redeemed is closed and is left as it is.
-func RevokeLinksWithoutKey(store *state.Engine) (int, error) {
-	ctx := context.Background()
-	var ms []pq.Mutation
-	err := state.Write(store, store.Self(), func(q *pq.Queries, b *state.Block) error {
-		now := apigen.Some(b.Now())
-		userInvites, err := q.ListUserInvites(ctx)
-		if err != nil {
-			return err
-		}
-		for _, row := range userInvites {
-			if i := row.Invite; i.LinkKey == "" && !i.RevokedAt.Present {
-				i.RevokedAt = now
-				ms = append(ms, pq.UserInviteMutation(pq.Update, i.ID, i))
-			}
-		}
-		recoveries, err := q.ListUserRecoveries(ctx)
-		if err != nil {
-			return err
-		}
-		for _, row := range recoveries {
-			if r := row.Recovery; r.LinkKey == "" && !r.RevokedAt.Present && !r.RedeemedAt.Present {
-				r.RevokedAt = now
-				ms = append(ms, pq.UserRecoveryMutation(pq.Update, r.ID, r))
-			}
-		}
-		nodeInvites, err := q.ListNodeInvites(ctx)
-		if err != nil {
-			return err
-		}
-		for _, row := range nodeInvites {
-			if i := row.Invite; i.LinkKey == "" && !i.RevokedAt.Present {
-				i.RevokedAt = now
-				ms = append(ms, pq.NodeInviteMutation(pq.Update, i.ID, i))
-			}
-		}
-		agentInvites, err := q.ListAgentSessionInvites(ctx)
-		if err != nil {
-			return err
-		}
-		for _, row := range agentInvites {
-			if i := row.Invite; i.LinkKey == "" && !i.RevokedAt.Present {
-				i.RevokedAt = now
-				ms = append(ms, pq.AgentSessionInviteMutation(pq.Update, i.ID, i))
-			}
-		}
-		if len(ms) > 0 {
-			b.Apply(ctx, ms...)
-		}
-		return nil
-	})
-	return len(ms), err
 }

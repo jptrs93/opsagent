@@ -73,10 +73,7 @@ CREATE TABLE IF NOT EXISTS reported_write_event_mutations (
 
 CREATE INDEX IF NOT EXISTS idx_reported_write_event_mutations_entity ON reported_write_event_mutations (entity_type, entity_id, write_seq);
 
--- The storage format. 4 is the format of v0.0.638, which pq.Open converts
--- once and refuses anything older. 5 is the log as blocks, with a table of
--- events for each stream, and the write metadata of every entity as one
--- column.
+-- The storage format, which pq.Open checks (format_version.go).
 CREATE TABLE IF NOT EXISTS format_version (
     id      INTEGER PRIMARY KEY CHECK (id = 1),
     version INTEGER NOT NULL

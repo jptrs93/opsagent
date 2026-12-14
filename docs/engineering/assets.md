@@ -31,10 +31,6 @@ tables and hash deduplication below describe the Go primary.
 - There is no migration record. A storage-target change is a settings revision like any other; the reconciler converges the placement flags to the current target, and `BackupStatus.asset_pending` is the progress.
 - Primary/secondary startup creates the fixed local large-asset and materialized-asset cache roots up front. Asset operations create files inside those roots but do not recreate missing roots.
 
-## Shape-migration history
-
-The pre-directories schema stored one `assets` row per version, grouped only by the `key` string. A one-time Go startup migration transformed it into the identity + versions split, preserving every old row id verbatim into `asset_versions.id` (which is why the two id spaces are disjoint on migrated installs — new `assets` ids were seeded above the highest preserved version id) and bumping the cluster protocol (6 → 7) for the `asset_version_id` fetch naming. The migration code was removed after every active cluster had been rolled forward; upgrading a pre-split database now requires stepping through a release that still carried it.
-
 ## Storage modes
 
 Content is stored outside SQLite according to the overall Backup setting and `large_assets.keep_local_copy` (`systemconfig.LargeAssetStorageTarget`); the `large_assets` setting names keep their historical prefix but apply to every asset:
@@ -88,12 +84,6 @@ A database restore point refers to the content its rows name at that point. Rest
 
 A restored database in the both target claims a local copy for every row while the replacement machine's large-asset root is empty. The startup verify pass clears those claims and the converge pass re-downloads each row from S3; a read that arrives before then falls back to S3 through the same path. No installer step is involved, and a root that was preserved keeps its files after the hash check.
 
-### Content-store migration history
-
-The 2026-08 content split (v0.0.435) moved blobs and locations off `asset_versions` into `asset_store`. The SQL migration seeded one store row per version row, preserving the version row id as the store row's `id` — local files were already named `<version-row-id>` and S3 keys `<s3-path>/<version-row-id>`, so the id-derived naming resolved every existing copy with zero renames or S3 copies, and older database restore points keep referencing valid object keys. New rows use uuidv7 ids, which cannot collide with the numeric legacy ids. Migrated rows carried a `legacy:<id>` placeholder sha until a background converter hashed their content and repointed the links, merging duplicate content into single rows. The migration and converter were removed after every active cluster had converted; upgrading an older database now requires stepping through v0.0.435. Location naming stays derivable because changing the effective S3 configuration is rejected while anything is S3-backed or staging, so the current settings always describe where every S3 copy lives.
-
-The 2026-09 change (v0.0.614) put `storage_key` on every `asset_event_log` row, backfilled from the store row with the matching `sha256`, so a copy of the event log alone names every object; removed inline storage, with a startup step (`assets.MigrateInlineContent`, removed 2026-10-01 after the v0.0.614 rollout) that wrote each inline blob to `LargeAssetsDir/<key>`, claims it locally, drops the `inline_blob` column, and leaves the reconciler to move it to the configured target; and dropped `asset_migrations`.
-
 ## Container mounts
 
 Asset mounts are defined under `workload.container.runtime`, separate from raw host mounts:
@@ -120,7 +110,7 @@ Current semantics:
 - During preparation, the runtime-input service (`prepare/runtimeinputs`) runs `EnsureAssetsReady` before the deployment reaches READY.
 - On the primary, the asset provider streams blobs from their active local or S3 location without changing the mount contract.
 - On a secondary, the asset provider streams the blob on demand from the primary over the mTLS cluster endpoint `/v1/cluster/asset?asset_id=<id>&version=<n>`.
-- Materialize/cache assets on each target machine at `/var/lib/opendeploy-assets/<asset_id>@<version>` or `/var/lib/opendeploy-assets/<asset_id>@<version>_x` for executable mounts. A cache hit is trusted by file name alone, with no hash check, so the `@` separator is one no earlier layout used: files named by a bare version row id (2026-07 to v0.0.612) or `<old asset id>_<version>` (before 2026-07) never match a current ref and are removed by the retention sweep.
+- Materialize/cache assets on each target machine at `/var/lib/opendeploy-assets/<asset_id>@<version>` or `/var/lib/opendeploy-assets/<asset_id>@<version>_x` for executable mounts. A cache hit is trusted by file name alone, with no hash check. The retention sweep removes a cache file whose ref no instance of the node uses and leaves a file with any other name alone.
 - The cache survives restarts and is reclaimed by the secondary's retention sweep, which deletes any cached file no instance assigned to that node still references. See "Local runtime input persistence" in [secrets.md](secrets.md) for the sweep's timing rules.
 - Mount materialized files read-only into the container. Explicit asset mounts may use `READ_EXECUTE` to enable execute bits; implicit env asset mounts are always read-only/non-executable.
 - Reject paths that are empty, relative, directories, or dangerous container destinations.

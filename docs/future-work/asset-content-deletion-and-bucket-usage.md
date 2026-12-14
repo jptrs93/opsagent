@@ -130,9 +130,8 @@ The bucket pass reaches only keys the log names. Two kinds of object are
 outside it:
 
 - An upload that crashed after the bucket write and before its commit.
-- Objects of versions deleted before storage keys were recorded in the log
-  (v0.0.614). This is inferred from the migration description and not checked
-  against a real database.
+- Objects of versions deleted before storage keys were recorded in the log.
+  This is inferred and not checked against a real database.
 
 A listing pass over the asset prefix removes objects whose key the log never
 named and that are older than the grace period. The large-asset root already

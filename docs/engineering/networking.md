@@ -99,10 +99,6 @@ The clean, breaking IPv6 address ABI is:
 <ULA:48><space:16><deployment:24><ordinal:12><placementSlot:20><runSlot:8>
 ```
 
-This layout replaces the prior address ABI outright. Old-layout addresses are
-invalid; there is no compatibility decoder, migration route, or dual-layout
-operation.
-
 The placement slot identifies one **instance** — the placement
 incarnation that owns a node assignment — not a deployment version. A
 version-keyed slot would give two placements that pin one version the same
@@ -802,14 +798,13 @@ A cluster starts with `default_ingress_domains`, an enabled allow for every
 space and every hostname, so nothing needs configuring before the first
 route. The default is in the genesis block of the cluster
 ([api.md](api.md#the-write-log)) and nothing writes it again, so a deleted
-default stays deleted. A cluster that v0.0.640 or an earlier release
-installed was given the default by a start of such a release. With the default
+default stays deleted. With the default
 in place any space can publish any unclaimed hostname; an operator narrows
 that with a deny per protected domain, or replaces the default with exact
 allows.
 
 Managing policies is the `domain_policy` access entity kind, checked at the
-cluster level (space 0): see [auth.md](auth.md#authz-layer-backendappprimarydomainauthz).
+cluster level (space 0): see [auth.md](auth.md#authz-layer-backendlibauthz-backendappprimarydomaingrants).
 A policy that lists a space by id blocks deleting that space. Issued TLS
 names (`issued_tls`) are internal names under the deployment's own space and
 are not subject to domain policies.
@@ -975,15 +970,8 @@ on disk.
 
 A supplied certificate (`cert_source: secret`) takes steps 2 and 3 as well.
 
-**Upgrade.** A hostname whose certificate the primary obtained before this
-design (`acme.cert.<hostname>` in the default space) was carried over by the
-manager of v0.0.637 and v0.0.638, once the secrets store was unlocked: the
-internal secret with the same value and an `Issued` attempt. That step was
-removed on 2026-12-02, with v0.0.638 as a required release (see
-[api.md](api.md#required-release-v00638)). A secret named
-`acme.cert.<hostname>` is an ordinary secret and is never read as a
-certificate. A claimed hostname with no attempt gets one in the ordinary way,
-and a node orders its certificate.
+A claimed hostname with no attempt gets one in the ordinary way, and a node
+orders its certificate.
 
 `OPENDEPLOY_ACME_DIRECTORY` overrides the directory endpoint on a node.
 `lib/acmenode/acmetest` is an in-process CA for tests.
@@ -1014,8 +1002,7 @@ tests of `lib/acmenode` and not by the harness.
   request deletes one. A hostname that no route claims again keeps its last
   certificate in space 0 after it has expired.
 - The proxy runs the release `software.net` states, which may differ from
-  the release of the agent. A proxy older than v0.0.637 does not answer
-  TLS-ALPN-01.
+  the release of the agent.
 - A deployment save that names a space 0 secret as the certificate of a route
   may be refused by the certificate check before the space check.
 - There is no "retry now" for a failed attempt.

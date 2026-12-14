@@ -201,7 +201,7 @@ func (q *Queries) reduceInstance(ctx context.Context, md *apigen.WriteMetadata, 
 		return fmt.Errorf("payload has no instance")
 	}
 	ending := inst.Ending
-	// A write of a release up to v0.0.650 finalises an instance and states no ending.
+	// A logged write may finalise an instance and state no ending.
 	if inst.State.IsFinal() && ending == apigen.InstanceEnding_INSTANCE_ENDING_UNSPECIFIED {
 		ending = apigen.InstanceEnding_INSTANCE_ENDING_CONFIRMED
 	}

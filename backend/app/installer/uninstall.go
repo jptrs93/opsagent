@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"fmt"
 	"os"
-	"os/user"
 	"strings"
 )
 
@@ -80,19 +79,14 @@ func doUninstall(purge, assumeYes bool) error {
 	if err := daemonReload(); err != nil {
 		return err
 	}
-	for _, path := range []string{legacySudoersFile, legacySudoersFile + ".new", binPath} {
-		if err := removePath(path, false); err != nil {
-			return err
-		}
+	if err := removePath(binPath, false); err != nil {
+		return err
 	}
 
 	if !purge {
 		fmt.Print("\nUninstall complete (user data preserved).\nPreserved:\n")
 		for _, dir := range targets {
 			fmt.Printf("  - %s\n", dir)
-		}
-		if userExists(legacyUser) {
-			fmt.Printf("  - %s system user\n", legacyUser)
 		}
 		fmt.Print("Re-run with --purge to delete these.\n")
 		printSysctlNote()
@@ -103,19 +97,6 @@ func doUninstall(purge, assumeYes bool) error {
 	for _, dir := range targets {
 		if err := removePath(dir, true); err != nil {
 			return err
-		}
-	}
-	if userExists(legacyUser) {
-		if err := run("userdel", legacyUser); err != nil {
-			warn("removing the %s user: %v", legacyUser, err)
-		} else {
-			info("removed %s system user", legacyUser)
-		}
-	}
-	if groupExists(legacyGroup) {
-		// userdel only drops a user-private group; remove it explicitly otherwise.
-		if err := run("groupdel", legacyGroup); err == nil {
-			info("removed %s group", legacyGroup)
 		}
 	}
 
@@ -164,11 +145,6 @@ func removePath(path string, recursive bool) error {
 	return nil
 }
 
-func groupExists(name string) bool {
-	_, err := user.LookupGroup(name)
-	return err == nil
-}
-
 func printSysctlNote() {
 	fmt.Print("\nNote: the agent enabled net.ipv4.ip_forward and net.ipv6.conf.all.forwarding at runtime; they are left as-is and revert on reboot unless persisted elsewhere.\n")
 }
@@ -178,7 +154,7 @@ func confirmPurge(targets []string) bool {
 	for _, dir := range targets {
 		fmt.Printf("  - %s%s\n", dir, purgeTargetHint(dir))
 	}
-	fmt.Print("  - the opendeploy system user\n\nType 'yes' to continue: ")
+	fmt.Print("\nType 'yes' to continue: ")
 
 	reply, _ := bufio.NewReader(os.Stdin).ReadString('\n')
 	return strings.TrimSpace(reply) == "yes"

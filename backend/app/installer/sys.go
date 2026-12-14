@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"os/user"
 	"path/filepath"
 	"strings"
 	"time"
@@ -18,7 +17,7 @@ import (
 
 // dryRun, when set via --dry-run, makes every mutating helper log the action it
 // *would* take and return without performing it. Read-only probes (unitActive,
-// readlink, userExists, downloads-for-inspection) still run so the planned
+// readlink, downloads-for-inspection) still run so the planned
 // actions are realistic.
 var dryRun bool
 
@@ -197,11 +196,6 @@ func unitActive(unit string) bool {
 
 func unitEnabled(unit string) bool {
 	return probe("systemctl", "is-enabled", "--quiet", unit)
-}
-
-func userExists(name string) bool {
-	_, err := user.Lookup(name)
-	return err == nil
 }
 
 func resolveLatestTag() (string, error) {

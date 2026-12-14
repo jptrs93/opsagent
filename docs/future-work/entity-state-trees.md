@@ -55,7 +55,7 @@ previous row. Each retained version carries the write that produced it.
 
 Versions count writes to an entity from 1. `write_seq` orders events in
 one stream. See [the version rules](../engineering/api.md#the-version)
-for explicit versions, status reports and converted logs. The version
+for explicit versions and status reports. The version
 that deletes a deployment retains metadata with an absent value.
 
 The target signature covers the write event. Block consumers verify it.

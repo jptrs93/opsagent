@@ -17,7 +17,7 @@ The split follows the security boundary, not just size: each service is served o
 | `api_service.proto` | `ApiServer` | public front-end | per-route policy: `full` (an active user) or `account` (an instance session) |
 | `cluster_service.proto` | `OpsagentClusterV1` | cluster mTLS | client cert CN |
 
-There is no enrollment service and no enrollment listener. A machine that is not a node yet asks for enrolment on the public front-end, through two routes of `ApiServer` that take no session (see [Node enrolment](#node-enrolment)). `enrollment_service.proto` and `EnrollmentV1` were removed with the listener.
+There is no enrollment service and no enrollment listener. A machine that is not a node yet asks for enrolment on the public front-end, through two routes of `ApiServer` that take no session (see [Node enrolment](#node-enrolment)).
 
 ## Code generation
 
@@ -323,7 +323,7 @@ of each level are the enums of `api-contract/model/state_trees.proto`.
   entities, and the versions of them. The reducer adds to it in the
   transaction that removes the rows (`countDelete` and `pruneUnheld` in
   `pq`), and `RebuildFromLog` empties it and builds it again, so a
-  restore fills it from the log, as the conversion of v0.0.641 did.
+  restore fills it from the log.
   `state.Trees` reads the table at a start and after a block that pruned.
 - `state.Trees` holds the counts in memory (`state/tree_counts.go`). A
   start counts from the tables: `pq.DeploymentTallies` counts what each
@@ -594,9 +594,7 @@ create. The rule is the same for every entity of both streams
 - A mutation whose header states version 0 is counted: 1 when the entity has
   no row, and the version of its row plus 1 otherwise. A write operation
   states 0 for every entity but a status (`pq.Mutation.Version`).
-- A mutation whose header states a version keeps it. A converted log
-  states the versions the old log held
-  ([A log that a conversion wrote](#a-log-that-a-conversion-wrote)).
+- A mutation whose header states a version keeps it.
 - The write of a status states its version
   (`pq.InstanceStatusMutation(version, st)`,
   `pq.NodeObservedStatusMutation(version, st)`,
@@ -684,15 +682,10 @@ revoke, user approve and the account rename.
   secret set rolled) that the stream alone delivers in order. The frontend
   reads a receipt with `written(frame, type)` in `state/tree.js`.
 
-These read endpoints are removed, because the stream states what they
-returned: `/v1/cluster-settings/get`, `/v1/agent-sessions/list`,
-`/v1/user-sessions/list`, `/v1/access/grant-templates/list`,
-`/v1/access/grants/list`, `/v1/deployments/get`,
-`/v1/nodes/enrollments/list`, `/v1/secrets/status`,
-`/v1/vault-directories/list` and `/v1/asset-directories/list`. The secrets
-status is the `secrets_status` sidecar. `/v1/nodes/enrollments/info`, which
-gave the fingerprint of the enrollment listener, went with the listener. An agent that waited on
-`/v1/deployments/get` reads `/v1/global/events` again.
+No endpoint reads the cluster settings, the sessions, the grants and their
+templates, a deployment, the enrolments, the secrets status or the
+directories: the stream states them. The secrets status is the
+`secrets_status` sidecar.
 
 `NodeEvent`, `SecretEvent`, `AssetEvent`, `NetworkPolicyEvent` and
 `InstanceEvent` are not messages. The backend keeps them as row views
@@ -1470,9 +1463,7 @@ cluster session (`core.nodeStatusSender`):
   and reconciles to the same status, state nothing.
 - After a snapshot that states another version, or with nothing stored,
   the node states its current status once. This is the case for a node
-  whose database is new, for a primary that was restored, and for the
-  first session of a node of a release up to v0.0.645, which stored
-  nothing.
+  whose database is new and for a primary that was restored.
 - The node states one write at a time, at the version after the one the
   primary holds, and again whenever the reconciler reports another status.
 - The primary refuses a status that is the one it holds as `UNCHANGED`. The
@@ -1532,10 +1523,10 @@ CPU count, the memory, the disk and the memory of a device are above 0.
   they differ from what the leaf holds. A read that fails is logged; the
   reconciler keeps the values it last read and states no change, and the
   node keeps the values the state holds.
-- **They are optional in the value and required by the groups.** A node of
-  a release up to v0.0.643 holds neither until its first report, so the
-  value of a node may leave them out, and a write that is no request and no
-  report (a rename, the drain, the eviction) does not need them. Rules 101
+- **They are optional in the value and required by the groups.** A node
+  that never reported them, an evicted one among them, holds neither, so
+  the value of a node may leave them out, and a write that is no request and
+  no report (a rename, the drain, the eviction) does not need them. Rules 101
   and 152 refuse a request or a report that leaves them out.
 
 The web UI shows them in the inspector of a node (`lib/nodeCapacity.js`).
@@ -1639,17 +1630,8 @@ the devices the run holds. `CrashReason` gained `OOM_KILLED` (6),
 - `scheduled_instance_status.runner_devices` and the same column of
   `scheduled_instance_status_history` hold the ids as a JSON list, and an
   empty string for none.
-- An open adds the three columns to a database that was created without
-  them (`pq.addColumns`, [Format version](#format-version)).
 - The worker database holds `runner_devices` in its
-  `scheduled_instance_status`, added by `migrations.sql`. Its format stays 5.
-
-**The cluster protocol stays 21.** A worker of a release up to v0.0.646
-decodes a deployment with `resources` and ignores the field: it sets no
-limit, gives no device and reports no device, while the primary counts its
-reservations. A protocol mismatch ends the session of a worker, and the
-upgrade of its software arrives over that session, so the number was not
-raised.
+  `scheduled_instance_status`.
 
 ###### The software of a node
 
@@ -1664,8 +1646,8 @@ on the node from the same binary. Neither is a deployment
   that is not evicted states it, and a node that waits for an accept or was
   rejected states none. A write that states a release of another version
   than the node held, or where it held none, states its hash (rule 11,
-  `laws.nodeSoftware`). A hash is absent only on a node the conversion to
-  format 7 wrote ([Storage format 7](#storage-format-7)).
+  `laws.nodeSoftware`). A release a node already holds may state no hash
+  ([What the log of a cluster may hold](#what-the-log-of-a-cluster-may-hold)).
 - **What the node runs.** The release of the agent is
   `NodeReported.agent` (`RunningRelease`): the version and the SHA-256 of
   the binary that runs, which the reconciler reads from the binary of its
@@ -2052,11 +2034,12 @@ What a type adds:
 - The cluster settings are stated whole, with every setting.
   `clustersettings.Validate` (`lib/clustersettings`) holds their rules. The installer writes the
   default of every setting (`systemconfig.DefaultSettings`). Four settings
-  that a release after the install added may be absent in stored settings,
-  and absent is their default (`apigen.FillClusterSettingDefaults`):
+  may be absent in stored settings, and absent is their default
+  (`apigen.FillClusterSettingDefaults`):
   `auth.password_login_enabled`, `auth.require_passkey`, `archive.enabled`
   and `archive.s3_path`. A write states them with the rest, so no setting
-  is absent after the next write. A setting that holds a secret is optional.
+  is absent after the next write. `auth.password_login_enabled` is accepted
+  and ignored. A setting that holds a secret is optional.
 
 ###### The content of an asset
 
@@ -2416,7 +2399,7 @@ header of the events the author writes. There is no author that stands for
 | A root key, by the id of its `RootKey` (`secrets.Manager.VerifyRootKey` gives the id of the one a key opens) | The create of a cluster admin with its grant (`PostV1RootAdminsCreate`), the new credentials of a cluster admin (`users.RecoverWithRootKey`), and the machine keyslot of the installer's restore (`Manager.UnlockAsRootKey`) |
 | The root key kind with id 0 | The genesis block of a cluster (`pq.CreateCluster`), which precedes the first `RootKey`. `Context.Author()` gives it for a request with no user |
 | A node | What the node reported: an instance status (the group of instance statuses), its own addresses and keys (the group of the report of a node), the status of its reconciliation (the group of the status of a node), its reports on an ACME attempt: the challenge, its ready entry and the failure (the group of reports), and the certificate of an attempt with the internal secret that holds it (the group of the certificate) |
-| The primary's node (`Engine.Self()`) | What the primary does of its own accord: the scheduler's rules, the sweeps, the connection status of a node, the chunk records of a node as its listing and its uploads give them (`chunks.Sync`, `chunks.markArchived`), the count of a node on the invite that made it, the count of a request on the agent session invite that made it and the rejection of the expired requests of its user, the remote address the primary observed of a machine that asked for enrolment, the pickup of an agent session and the close of a stale or uncollected one, the built-ins a start brings to the definition of the release, what the installer writes after the genesis (the keyslot of the primary, the first `RootKey`, the cluster TLS material, the settings), a `RootKey` the host command `opendeploy primary new-root-key` makes with the revocation of the one before it, the `RootKey` an open makes of the root key a cluster of a release up to v0.0.643 held as a keyslot, with the delete of that keyslot, an internal secret that no node states, the create and the deadline failure of an ACME attempt, the state `ChallengeReady` of an attempt, the delete of the attempts a certificate makes old, the archived mark of a chunk record |
+| The primary's node (`Engine.Self()`) | What the primary does of its own accord: the scheduler's rules, the sweeps, the connection status of a node, the chunk records of a node as its listing and its uploads give them (`chunks.Sync`, `chunks.markArchived`), the count of a node on the invite that made it, the count of a request on the agent session invite that made it and the rejection of the expired requests of its user, the remote address the primary observed of a machine that asked for enrolment, the pickup of an agent session and the close of a stale or uncollected one, what the installer writes after the genesis (the keyslot of the primary, the first `RootKey`, the cluster TLS material, the settings), a `RootKey` the host command `opendeploy primary new-root-key` makes with the revocation of the one before it, an internal secret that no node states, the create and the deadline failure of an ACME attempt, the state `ChallengeReady` of an attempt, the delete of the attempts a certificate makes old, the archived mark of a chunk record |
 
 - `Engine.Self()` is `NodeAuthor` of the node of this machine. The file
   `machine.id` in the data directory, next to `machine.key`, holds the
@@ -2431,17 +2414,17 @@ header of the events the author writes. There is no author that stands for
   the identifier: the installation or the restore is incomplete. Each
   caller reads the file first (`primarybootstrap.MachineID`): the server,
   `opendeploy primary new-root-key`, the installer and its restore.
-- A data directory without `machine.id` does not start. v0.0.641 wrote the
-  file once for a cluster that an earlier release installed, from the node
-  that has the primary role. A cluster has one primary.
+- A data directory without `machine.id` does not start. A cluster has one
+  primary.
 - The node of the primary reports itself as a worker does, over its
   session inside the process ([The report of a node](#the-report-of-a-node)).
   No start creates or writes the node.
 - The genesis block is authored by the root key kind with id 0
   ([The write log](#the-write-log)). The block is written before the
-  installer makes the first `RootKey`, so it names none. The genesis of a
-  cluster that v0.0.640 or an earlier release installed is authored by node
-  0, a node that does not exist. No release after it writes as node 0.
+  installer makes the first `RootKey`, so it names none. A log may hold a
+  genesis authored by node 0, a node that does not exist
+  ([What the log of a cluster may hold](#what-the-log-of-a-cluster-may-hold)).
+  Nothing writes as node 0.
 - An author states no time of its own. `Header` sets `author_time` to the
   time of the block.
 
@@ -2476,8 +2459,8 @@ BlockMeta    {block_seq, epoch, time, seal BlockSeal}
   the write metadata, the same for every write of a block
   ([Write metadata](#write-metadata)). The time of a block is not compared
   with the time of the block before it: nothing keeps the clock from going
-  back, and the log of a cluster that ran the conversions holds blocks
-  whose time is before that of the block before them.
+  back, and a log may hold a block whose time is before that of the block
+  before it.
 - A `BlockMeta` is a block without its events (`Block.Meta()`): the block a
   state is at. It identifies the checkpoint described in
   `datamodel/materialised/min_materialised_state.dm`.
@@ -2880,11 +2863,9 @@ no status for a leaf with nothing observed.
 A status belongs to its instance. A report for an instance that is not in
 the tables at the close of its event is not state and leaves no row
 (`reduction.close`), and a delete of an instance removes its statuses. An
-operation checks that the instance exists before it writes a report, and
-v0.0.641 removed from the log of an earlier format each report that gave
-its parent no status
-([A log that a conversion wrote](#a-log-that-a-conversion-wrote)). So no log of this
-format holds a write of a status that is in no history table. The reported
+operation checks that the instance exists before it writes a report. So no
+log of this format holds a write of a status that is in no history table.
+The reported
 tree holds a status only for an instance the core tree holds.
 
 A status is taken for an instance that is not finalised (`nodeAccess.Runs`
@@ -2916,9 +2897,9 @@ is a write operation that writes the session's latest document as an
 session's row. The row carries the `WriteMetadata` of its last write. A session is under its user
 in the tree, and a scope takes the viewer's own branch. The token hash is
 cleared by `statetree.Public`. No write deletes a session: the tree holds
-every session and grows unbounded, deliberately. Up to v0.0.643 the
-rejection of a user deleted the user and its sessions, and the log of a
-cluster of such a release holds those deletes.
+every session and grows unbounded, deliberately. A log may hold deletes of
+users and of their sessions, which the reducer applies
+([What the log of a cluster may hold](#what-the-log-of-a-cluster-may-hold)).
 
 #### The write log
 
@@ -2949,7 +2930,7 @@ there is no compaction.
 - **The block number.** `block_seq` is the number of a block and the one
   number of a write: the `block_seq` in the metadata of an entity, of a
   frame and of a node projection. The first block is 1 and the numbers have
-  no gap, in a converted log as in a new one. `pq.LastBlock` is the last
+  no gap. `pq.LastBlock` is the last
   block without its events and `pq.LastBlockSeq` its number. There is no
   counter table.
 - **The epoch** is 1 in every block (`pq.Epoch`).
@@ -2983,13 +2964,13 @@ there is no compaction.
   user recovery, 6 for a node invite, 7 for a service account and 8 for an
   agent session invite. `author` is the id of the user, the
   node, the invite, the recovery, the account or the `RootKey`, and 0 for the root key of
-  the genesis block and for every event of the root key that a release up to
-  v0.0.643 wrote. `session_kind` is 0 for a write
+  the genesis block. `session_kind` is 0 for a write
   made in no session, 1 for a user session and 2 for an agent session, and
-  `session_id` is the id of the session entity. An event the conversion
-  made from the write of an agent has `session_kind` 2 and `session_id` 0:
-  the old log did not record the session. `author_time` equals the time of
-  the block.
+  `session_id` is the id of the session entity. A log may hold an event of
+  the root key with author 0, and an event of an agent with `session_kind` 2
+  and `session_id` 0
+  ([What the log of a cluster may hold](#what-the-log-of-a-cluster-may-hold)).
+  `author_time` equals the time of the block.
 - **The hash of a stream** is SHA-256 over three levels:
   `mutation = H(H(header), H(body))`,
   `event = H(header, the hash of each mutation, H(signature))` and
@@ -3003,19 +2984,11 @@ there is no compaction.
   `write_seq` 0 and 32 zero bytes. The version of a mutation is in its
   header, and the operation group of a write is in the header of its
   event, so both are inside the hash. A group of 0 is not encoded, so the
-  header of an event written before groups has the bytes it had. Format 5
-  held the place of a signature in each mutation
-  (`mutation = H(H(header), H(body), H(signature))`,
-  `event = H(header, the hash of each mutation)`), and the conversion to
-  format 6 in v0.0.641 wrote every seal again
-  ([Format version](#format-version)). Format 6 held the time of the
-  primary in the header of each event, as its field 1, and no time in the
-  hash of a stream beside it; the conversion to format 7 moves it to the
-  block and writes every seal again
-  ([Storage format 7](#storage-format-7)).
+  header of an event that states no group has the bytes of one with no
+  such field.
 - **What the log does not hold**: a state root, a signature and a protocol
-  version. Nothing outside the database holds a hash yet, so a later
-  conversion can compute the hashes again.
+  version. Nothing outside the database holds a hash yet, so a conversion
+  of the format can compute the hashes again.
 
 The block writer (`pq.BlockWriter`) writes a block inside one transaction,
 with the entity rows:
@@ -3134,16 +3107,13 @@ outside the database.
 The `entity_ids` counters are maintained by the reducer too, and they are
 state: a rule that asks whether a cluster ever held an entity of a type
 reads the counter (`PeekEntityID`). The log is
-never updated, deleted from, or compacted. The conversions of the storage
-format up to v0.0.644 wrote it again at an upgrade (see
-[Format version](#format-version)). Payloads evolve under one rule: a
+never updated, deleted from, or compacted. Payloads evolve under one rule: a
 `CoreEntity` field is never renumbered or retyped, a removed field reserves
 its tag, and an added field takes its default from the reducer when an older
 payload lacks it (the reducer may read a reserved old tag during a
 transition). The log is the only durable truth. `pq.Open` checks the format
 version before it applies the schema (see [Format
-version](#format-version)), so a refused database goes back to the release
-it came from unchanged. Every read of an entity, of its versions and of
+version](#format-version)), so a refused database is left unchanged. Every read of an entity, of its versions and of
 its history comes from the entity tables.
 
 Every entity type is a **reduced type**: its tables are maintained by the
@@ -3222,9 +3192,8 @@ The snapshot emits each as one entry. `GetSpace`, `GetUserRow`,
 types. Nothing writes one of them again at a start that the genesis or a
 user wrote: the default domain policy is in the genesis, so one an operator
 deleted stays deleted. The built-in node access policy, grant templates and
-grant are in the genesis too, and no start writes them: up to v0.0.643 a
-start brought each to the definition of its release, and a release that
-changes a definition now brings a migration.
+grant are in the genesis too, and no start writes them: a release that
+changes a definition brings a write of the update.
 `pq.NetworkPolicyEvent` is the backend's row view of a live policy: the
 `WriteMetadata` of its last write plus the payload.
 
@@ -3255,8 +3224,8 @@ keyed by an id from `entity_ids`, one row for each `AgentSessionInvite`
 column; `nix_store_resets` keyed by an id with `repo` unique, a repeat
 request an update of the same row; `secret_keyslots` keyed by an id from
 `entity_ids` with `(kind, node_id)` unique, the payload's `wrapping`
-(`machine_key{node_id}`, or `former_root_key{kdf_salt}` in the log of a
-cluster of a release up to v0.0.643) stored as the `kind`,
+(`machine_key{node_id}`, or `former_root_key{kdf_salt}`, which a log may
+hold and nothing writes) stored as the `kind`,
 `node_id`, and `kdf_salt` columns, with node eviction emitting a delete per
 slot of the node (`NodeSecretKeyslotDeletes`); `root_keys` keyed by an id
 from `entity_ids`, one row for each `RootKey` (entity type 35, at `cluster /
@@ -3278,29 +3247,21 @@ the operator and reported facts as columns (`roles` and
 none, `capacity` as the encoded `NodeCapacity` or NULL, `reported_agent`
 as the encoded `RunningRelease` or NULL, `software` as the encoded
 `NodeSoftware` or NULL, `profile` with 0 for none, `metadata`) and
-`identifier` unique. The schema creates the table in this form, and so does
-the conversion to format 7 ([Format version](#format-version)).
-`CurrentNode` is the row
+`identifier` unique. `CurrentNode` is the row
 joined with `node_observed_status`. A writer states the whole node with
 `pq.NodeMutation(kind, node)` (`pq.NewNode` allocates the id of a create);
 nothing is written until `b.Apply` reduces it, so a writer that needs the new
 row after building it uses the value it built rather than re-reading, with
 the metadata `b.Apply` returned. `invite` is the node invite the request of
-the node followed, and 0 for the node of the primary and for a node of a
-release before invites. `node_invites` is one row for each node invite, with
-its token hash, its limit, the count of the nodes it made, its expiry and
+the node followed, and 0 for the node of the primary and for a node that
+followed none. `node_invites` is one row for each node invite, with
+its link key, its limit, the count of the nodes it made, its expiry and
 the time it was revoked (`pq/node_invites.go`).
 
-- A node holds no time of a request. Releases up to v0.0.643 held the
-  time of the open request and the time of the newest request on the node
-  (`enrollment_requested_at` and `last_enrollment_requested_at`, fields 3
-  and 6 of `Node`). A request is now the create of its node, so the time of
-  the request is the created time of the node.
-- The conversion to format 7 drops the bytes of fields 3 and 6 from every
-  payload of a node the log holds.
-- A cluster is assumed to hold no open request when it is upgraded. A
-  machine that waited on the enrollment listener of the old release is
-  installed again with a node invite.
+A node holds no time of a request. A request is the create of its node, so
+the time of the request is the created time of the node. Fields 3 and 6 of
+`Node` are reserved.
+
 `pq.NodeEvent` is the backend's row view (`WriteMetadata` plus `Node`).
 `node_observed_status` and `node_reported_status` hold the latest status
 of each kind, and `node_observed_status_history` and
@@ -3365,8 +3326,7 @@ instance has no mark. `ending` is how a final instance ended
 | `NODE_EVICTED` | An eviction finalises an instance its node was given (`evict`). Nothing confirmed that it stopped |
 
 The reducer writes `CONFIRMED` for a write that finalises an instance and
-states no ending, which is every such write of a release up to v0.0.650
-(`reduceInstance`). Nothing ends an instance at `TERMINATE` whose node does
+states no ending, which a log may hold (`reduceInstance`). Nothing ends an instance at `TERMINATE` whose node does
 not report: it stays at `TERMINATE`, with its share of the capacity of the
 node, until the node reports or is evicted.
 
@@ -3395,7 +3355,7 @@ its ingress routes. A session receives one `NodeProjection` at its head, complet
 for each block that changed a path of the tree its node takes,
 carrying only what changed; a status write advances the publisher's applied block and
 the status version the fold holds for the instance, and sends nothing. `pq.InstanceEvent` is the backend's row view (`WriteMetadata` plus
-`Instance`); the message of that name is gone.
+`Instance`).
 
 The snapshot (`pq.SnapshotAll`, `pq/snapshot.go`) reads every type from its
 tables in a fixed type order, as `apigen.EntityRow` values: a deployment as
@@ -3405,352 +3365,7 @@ deployment; a value
 as one entry per version row; an instance, node, the latest status, and every
 latest-only type as one entry with the metadata of the row. Tests compare it
 with the state the log rebuilds. `pq.ViewSnapshot` is the same reading of
-the view state, and the state trees are seeded from it (`Trees.seed`). The
-`<db>.pre-materialise` and `<db>.pre-datamodel-conversion` copies that
-releases before v0.0.616 left beside the file can be deleted.
-
-#### Format version
-
-The storage format is recorded in the `format_version` table (one row,
-id 1; `pq.DataModelFormatVersion` is 7). `pq.Open` checks it before
-applying the schema (`pq/format_version.go`). The schema files create every
-table in its final form: there is no `migrations.sql`, and a change of the
-form of a table is a conversion of the storage format. A table that a later
-release of the same format adds is created by the open, with no step of the
-format. A column that a later release of the same format adds, with a
-default that every existing row takes, is added by the open as well
-(`pq.addedColumns`: `pending_resource` of an instance and `runner_devices`
-of a status, since v0.0.647, and `ending` of an instance, since the release
-after v0.0.650). An added column can state a fill, which the open runs once
-when it adds the column: the fill of `ending` states `CONFIRMED` on every
-final instance the database holds.
-
-The open of the release after v0.0.650 also removes
-`scheduled_instances.in_view` with its index
-(`pq.dropInstanceViewMarks`), in one transaction: a version that only a
-final instance held in the view state leaves it, and then the column goes.
-It is the one change of the form of a table that is made with no step of
-the format. A release up to v0.0.650 does not start on a database that
-this open changed: its schema makes an index on the column that is gone.
-
-| What the database holds | What the open does |
-|---|---|
-| No tables | The open panics: the installer creates the database of a cluster (`pq.CreateCluster`, which applies the schema files, stamps 7 and writes the genesis block) |
-| Tables and no row, or a row below 7 | The open panics and names v0.0.644 as the release to start first |
-| A row of 7 | It is opened |
-| A row above 7 | It was written by a newer release. The open panics and says so |
-
-v0.0.644, v0.0.641 and v0.0.638 are required releases: every cluster
-starts each once, in order, before it starts a later release. v0.0.641
-converts a database of format 4 or 5 to format 6 and a worker database to
-format 4, and it writes `machine.id`. v0.0.644 converts a database of
-format 6 to format 7 and a worker database to format 5. The code for a
-database or a node that never started a required release is removed in the
-release after it ([Required release v0.0.644](#required-release-v00644),
-[Required release v0.0.641](#required-release-v00641),
-[Required release v0.0.638](#required-release-v00638)). A database from
-before v0.0.616 starts v0.0.614, v0.0.615, v0.0.616, v0.0.638, v0.0.641,
-v0.0.642 and v0.0.644 in turn. v0.0.642 is in the list for a cluster that
-ran Litestream ([backup.md](backup.md#what-litestream-left)).
-
-The secondary keeps its own version, 5, under the `local_kv` key
-`format_version` (`sq/format_version.go`). Its open refuses a value below
-5, naming v0.0.644, and a value above 5, and takes an empty database to 5.
-Format 4 keys `scheduled_instance_status` by instance and `version`
-([Status reports](#status-reports)). Format 5 has no cache of instances
-(`local_scheduled_instance_cache`) and holds the id of the node under the
-`local_kv` key `node_id`. A release after v0.0.645 adds the `local_kv` key
-`node_status_held` with no format step
-([The statuses of a node](#the-statuses-of-a-node)). The instances a node runs are held in memory by its reconciler and come
-from the first snapshot
-([The node of the primary](#the-node-of-the-primary)).
-
-The cluster protocol is 21 (`apigen.ClusterProtocolVersion`): a node
-states its statuses as writes of versions, and a snapshot states the
-version of the latest status the primary holds in place of its time. On 20
-a node sent the versions as a `status_batch` that the primary did not
-answer. On 19
-a node sent one `InstanceStatus` in `status_write` (field 1 of
-`MsgToPrimary`, now reserved) and the primary ordered the reports by
-`updated_at` (see [Cluster transport](#cluster-transport-mtls-listener)).
-
-What each format brought:
-
-| Format | Written by | What it brought |
-|---|---|---|
-| 3 | v0.0.636 to v0.0.638, by conversion | A grant is an entity that selects its users, and the global rule is gone (entity type 14 and entity ref target 11 are retired) |
-| 4 | v0.0.636 to v0.0.638 | A deployment, a secret, a plain value and an asset have one space in every logged payload. The space of an instance (`Instance.space_id`, field 5) and the spec version columns are gone |
-| 5 | v0.0.639, v0.0.640 | The log as blocks, with a table of events for each stream ([The write log](#the-write-log)). The metadata of a write as one `metadata` column of every entity row ([Write metadata](#write-metadata)). The author of every write as a kind, an id and a session. The delete of a deployment as its next version. The entity position of a rule limited to deployments. The reason of a crash in the status row of an instance. A status on a user, no kinds of a user session and no master password ([auth.md](auth.md)), with the user invite (28) and the user recovery (29) as new entity types |
-| 6 | v0.0.641 to v0.0.643 | See below |
-| 7 | v0.0.644 | No system deployment, and the time of the primary in the block in place of the header of each event ([Storage format 7](#storage-format-7)) |
-
-Format 6 does these things:
-
-- It prunes no version of a deployment, no instance, no status and no
-  deleted deployment. Format 5 removed from the entity tables a version
-  that nothing pinned, a final instance that a newer one replaced, the
-  instances of a deleted deployment, and the status of each such instance.
-- It marks the rows of the view state (`in_view` on `deployment_versions`
-  and `scheduled_instances`). The marked rows are the rows format 5 kept.
-- It holds every status an instance or a node had
-  (`scheduled_instance_status_history`, `node_status_history`).
-- It holds a status as a version. The write of a status states its version,
-  the first one as a create, and the version is the number of its row in the
-  history table. The version of a chunk record is counted.
-- It held the time of a node's newest enrolment request on the node
-  (`last_enrollment_requested_at`). The column went with the enrollment
-  listener ([Nodes, deployments, and instances](#nodes-deployments-and-instances)).
-- It holds the operation group of a write in the header of its event (the
-  column `operation_group` of both events tables), and it holds the place
-  of a signature in each event and not in each mutation
-  ([The write log](#the-write-log)).
-- It holds what a delete pruned as counts (`pruned_counts`,
-  [State trees](#state-trees)).
-
-The files `<db>.pre-format-3` to `<db>.pre-format-7`, which the
-conversions of earlier releases left beside the database, can be deleted.
-
-#### Storage format 7
-
-Format 7 holds no system deployment. Up to v0.0.643 every node ran two
-deployments in space 0, `opendeploy` (the agent) and `opendeploy-net` (the
-proxy). From format 7 the agent and the proxy are the software a node
-states (`Node.software`, [Nodes](#nodes)), no deployment is in space 0
-(the value law `Deployment.not_in_space_zero`), and deployment 1 and
-instance 1 are the proxy of every node, which is no entity: the ids of
-deployments and of instances start at 2 (`firstEntityID` in
-`pq/materialise.go`).
-
-Format 7 also states the time of the primary once for a block. In format 6
-the header of every event held it (`EventHeader.time`, field 1, and the
-column `time` of both events tables). In format 7 `Block.time` and the
-column `blocks.time` hold it, the header of an event holds none, and the
-time of a block is an input of the hash of each stream it writes
-([A block](#a-block), [The write log](#the-write-log)).
-
-v0.0.644 converted a database of format 6 once, at its first open, and no
-later release holds the conversion
-([Required release v0.0.644](#required-release-v00644)). What it left in
-the log of a cluster is in
-[A log that a conversion wrote](#a-log-that-a-conversion-wrote).
-
-#### A log that a conversion wrote
-
-The conversions are gone, and the log of a cluster that ran them keeps what
-they wrote. v0.0.639 to v0.0.641 converted the log of format 4 to blocks,
-and v0.0.641 restated the reported stream and sealed every block again.
-v0.0.644 removed the system deployments from the whole log, moved the time
-of the primary from the header of each event to its block, and sealed every
-block again.
-
-- **Block numbers.** Block n is the n-th write event of the old log that
-  held a mutation. It is not the sequence number the write had in v0.0.638.
-- **What was left out.** A write to a user session that was a link or a
-  root session is not in the log, and an event whose every mutation was
-  left out became no block. A user is logged with the status `ACTIVE` and
-  without the time of its activation, a user session without the fields of
-  a link, and the settings without the hash of the master password. Every
-  other body is the bytes the old log held.
-- **Authors.** The old log held one signed integer for each write event,
-  and the author of an old write is derived from it:
-
-  | Old actor | Author |
-  |---|---|
-  | A user id | That user, with no session |
-  | The negative of a user id, an agent of that user | That user in an agent session with id 0. The old log did not record the session |
-  | 0, on an instance status | The node of the instance, or the primary's node when the log had not created the instance yet |
-  | 0, on a chunk record | The node of the chunk, or the primary's node when neither the payload nor a row named it |
-  | 0, on every other mutation, a node status included | The primary's node. It is node 0 for a write made before the row of the primary's node existed, the genesis among them |
-
-  A write made with the master password is authored by the primary's node:
-  the old log did not tell the two apart.
-- **Status reports.** A status that an early conversion placed in the log
-  before the create of its instance, and a report with an older clock than
-  the status before it, were removed from the log by v0.0.641 and are in no
-  table. One cluster lost 346 such reports of 5,331. The versions of the
-  reported stream were counted by that conversion and written into the
-  headers.
-- **An event with no mutation.** A log read (`storedEvents`) returns an
-  event that holds no mutation, and the hash of an event takes any number
-  of mutations. Only a converted log holds such an event.
-- **Old headers and payloads.** The header of an event written before
-  operation groups states group 0, which is not encoded. A stored
-  deployment spec may hold the bytes of `AssetEnv.key`, a field that is
-  gone: a decoded value keeps the bytes of a field it does not know. An old
-  system config payload lacks the settings later releases added, and its
-  readers fill the defaults (`FillClusterSettingDefaults`). A rule logged
-  with a removed target of `AuthzEntityRefTarget` decodes with no target.
-- **Enrolment requests.** A node that a release up to v0.0.643 logged
-  stated the time of its open request and of its newest request (fields 3
-  and 6 of `Node`). The conversion to format 7 dropped their bytes from
-  every payload, and restated an expired request as cancelled.
-- **System deployments.** The conversion to format 7 removed every write of
-  the system deployments (every deployment of space 0) and of what went
-  with them: their instances, the statuses of those instances, their log
-  and metrics chunk records, the built-in node access policy `SYSTEM`
-  (builtin 1) and every network policy that named one. Every block, every
-  event and every `block_seq` and `write_seq` kept their numbers, so an
-  event that lost every mutation stays as an event with no mutation. A
-  node that was a member states `software` with no hash in every payload
-  the conversion wrote, and the payloads of a grant that named a system
-  deployment no longer name it. The upgrade history of the agents and the
-  proxies is not in the log.
-- **Ids given again.** A counter is the highest id in the log plus one, so
-  the ids of the newest removed instances were given again after the
-  conversion. The conversion of the worker database deleted the statuses a
-  node held of the removed instances.
-- **The statuses of a node.** A status of a node that a release up to
-  v0.0.643 logged is what the primary observed, so every one of them is a
-  `NodeObservedStatus` (type 17) without the bytes of `opendeploy_version`
-  and `runtime_versions` (fields 6 and 7). The log holds no
-  `NodeReportedStatus` from before the conversion.
-- **The time of a block.** The conversion moved the time of the events of
-  each block to the block. Blocks of a converted log may state a time
-  before the block that precedes them.
-- **The settings.** A payload of the settings holds no address of the
-  enrolment listener.
-- **Outside the log.** The logs and the metrics of the proxy of v0.0.643
-  stay on each node under the id of its removed deployment until retention
-  removes them, and no page reaches them. The objects of the removed
-  deployments in the archive bucket stay, with no chunk record that names
-  them.
-
-#### The links of a release up to v0.0.644
-
-A user invite, a recovery, a node invite and an agent session invite of a
-release up to v0.0.644 hold the SHA-256 of the secret of their token as
-field 3 and no `link_key` ([auth.md](auth.md#link-keys)). The storage
-format is unchanged: the entity tables hold each link as its encoded
-message, and the reducer reads an old payload as a link with no key.
-
-- A link with no key matches no token, so it cannot be followed.
-- v0.0.645 revokes every such link that is not revoked,
-  and every such recovery that is neither revoked nor redeemed, at each
-  start of the primary (`users.RevokeLinksWithoutKey`, called from
-  `runtime.start`). It is one queued write of the primary's node. A start
-  that finds none writes no block.
-- The step can be removed once every cluster has started v0.0.645.
-
-#### Required release v0.0.644
-
-Stated by the user on 2026-12-07: every cluster passes through v0.0.644, so
-the code for a database or a node of an earlier release is removed in the
-release after it. Every node of the cluster starts v0.0.644, the primary
-last, and holds a session with the primary on v0.0.644 before any of them
-starts a later release. The table lists what was removed and what stands in
-its place.
-
-| Removed | Why v0.0.644 covers it | A database or node that skipped v0.0.644 |
-|---|---|---|
-| The conversion from format 6 (`pq/convert_format7.go`), with the hash rule of format 6, the copy `<db>.pre-format-7`, the helpers that dropped the bytes of removed fields from a node, a status of a node and the settings, and the fixture `pq/testdata/format6.sql` | v0.0.644 writes format 7 at its first open | The primary's open panics and names v0.0.644 |
-| The measurement of a log with no row in `log_size` (`measureLog` in `pq.Open`) | Every release since v0.0.643 keeps the row, and the conversion of v0.0.644 measured the log again | Cannot happen: the format gate refuses the primary first |
-| The worker's conversion to format 5 (`convertFormat4` in `sq/format_version.go`) | v0.0.644 writes the worker format 5 at its first open | The node's open panics and names v0.0.644 |
-| The move of the root key from its keyslot into a `RootKey` when the secrets store is opened (`secrets.promoteFormerRootKey`) | v0.0.644 moves it at every start, right after it opens the database, and the move needs no key | Only a first start of v0.0.644 that stopped between the conversion and the open of the secrets store leaves the keyslot. The cluster then holds no `RootKey`, so the root key the operators hold is refused, and a cluster admin makes a new one from the dashboard. The keyslot stays as a row nothing reads |
-| The database of the primary's node made from the primary's tables (`runtime.seedLocalNode`, `workerstate.Seed`) | v0.0.644 is the first release in which the node of the primary is the runtime of a worker, and its first start makes the file | Cannot happen: the format gate refuses the primary first |
-| The removal of a running proxy container of an earlier release in the foreign container sweep (`oldProxy` in `runner/sweep.go`) | A node on v0.0.644 removes it once its first snapshot arrives and logs `removed the proxy container <id> of an earlier release` | The old proxy is a foreign container with a running task, which the sweep logs and leaves. It holds the ports of the proxy, so the proxy of the node does not start. Remove the container on the node |
-| The `resolv.conf` of an adopted container written again in place | A node on v0.0.644 writes it when it adopts the containers an earlier release started, and the address of the proxy of a node has not changed since | A container started by v0.0.643 keeps the address of the old proxy as its resolver until it is started again |
-| The read of an ACME attempt stored with no version (`acmeAttemptsBare` in `lib/projection`) | The worker conversion of v0.0.644 deleted the stored projection, and a tree stored since holds every attempt with its version | Cannot happen: the format gate refuses the worker first |
-
-A node that started v0.0.644 and held no session with a primary on v0.0.644
-has run neither the sweep nor an adoption: both follow its first snapshot.
-The rollout of v0.0.644 gives every node that session before the next
-release is started, and the upgrade log says how to check it.
-
-Not removed, because v0.0.644 does not end what the code is for:
-
-- Everything [Required release v0.0.641](#required-release-v00641) lists as
-  not removed.
-- What a converted log holds
-  ([A log that a conversion wrote](#a-log-that-a-conversion-wrote)): an
-  event with no mutation, and the keyslot of a former root key
-  (`KeyslotWrapping.former_root_key`, the `kind` 2 of `secret_keyslots`),
-  which the reducer and a replay still read.
-- The software of a node with no hash. The conversion wrote the release of
-  each proxy with none, and a node runs it until a user upgrades the proxy
-  to a release with its hashes.
-- The architecture and the capacity of a node as optional in the value. A
-  node that has not reported since v0.0.643, an evicted one among them,
-  holds neither.
-- An agent session with no link (`AgentSession.invite` absent), which the
-  pages show with a dash.
-- The delete of the directories of older formats in the backup bucket
-  (`deleteOlderFormats`), which is not of one release.
-
-#### Required release v0.0.641
-
-Stated by the user on 2026-12-04: every cluster passes through v0.0.641, so
-the code for a database or a node of an earlier release is removed in the
-release after it. The table lists what was removed and what stands in its
-place.
-
-| Removed | Why v0.0.641 covers it | A database or node that skipped v0.0.641 |
-|---|---|---|
-| The conversions from formats 4 and 5 (`pq/convert_format5.go`, `pq/convert_format6.go`, `pq/restate_reported.go`), with the readers of the format 4 tables, the hash rule of format 5, the replay that counts the versions of the reported stream, and the fixture `pq/testdata/format4.sql` | v0.0.641 writes format 6 | The primary's open panics and names v0.0.641 |
-| The one write of a missing `machine.id` (`primarybootstrap.MachineID`) | v0.0.641 writes the file at its first start, from the node that has the primary role | The primary does not start: `reading machine.id` fails with no such file |
-| The worker's conversions to formats 3 and 4 (`sq/convert_format3.go`, `sq/convert_format4.go`) | v0.0.641 writes the worker format 4 | The node's open panics and names v0.0.641 |
-| The number given to a status that has none (version 0, the last status of an instance as format 3 held it) when the primary holds no status of the instance | A node on v0.0.641 numbers the last status of each assigned instance at its first session | See below |
-
-A worker that started v0.0.641 and held no session with the primary before
-it started a later release keeps a row of version 0 for each instance. An
-instance with a status on the primary is numbered as for a node that is
-behind ([Status reports](#status-reports)). The row of an instance with no
-status on the primary is not sent, and the next status of the instance is
-version 1. A row of version 0 also stays for each instance that was no
-longer assigned at the upgrade. Nothing sends it.
-
-Not removed, because v0.0.641 does not end what the code is for:
-
-- Everything [Required release v0.0.638](#required-release-v00638) lists as
-  not removed, but the conversion from format 4.
-- What a converted log holds
-  ([A log that a conversion wrote](#a-log-that-a-conversion-wrote)).
-- A node whose last status is numbered below the version the primary
-  holds: a replaced database, an eviction and a restore make one.
-
-v0.0.642 removed what Litestream left, and no other release holds that
-code ([backup.md](backup.md#what-litestream-left)).
-
-#### Required release v0.0.638
-
-Stated by the user on 2026-12-02: every cluster passes through v0.0.638, so
-the code for a database or a node of an earlier release is removed. The
-table lists what was removed that day and what stands in its place.
-
-| Removed | Why v0.0.638 covers it | A database or node that skipped v0.0.638 |
-|---|---|---|
-| The conversions to formats 3 and 4 (`pq/convert_format3.go`, `pq/convert_format4.go`) | v0.0.638 writes format 4 | The primary's open panics and names v0.0.638 |
-| Every statement in `sql/migrations.sql` of `pq`, `sq` and `logdb` | The statements ran at every start up to v0.0.638, and the schema files hold the result | A statement that reads a missing column or writes a removed one fails, and the storage error stops the process |
-| The rename of the internal secrets from `opendeploy.<name>` and `acme_account_key` to `internal.<name>` at `secrets.Open`, and the reservation of the old names in space 0 | The rename ran at every start since v0.0.637 | The primary does not find its cluster CA and its other internal secrets under their names |
-| The carry-over of a certificate the primary obtained with its own ACME account (`acme.cert.<hostname>` in the default space) | The manager of v0.0.637 and v0.0.638 carried over the certificate of every claimed hostname once the secrets store was unlocked | A node orders a new certificate for the hostname. The old secret and the primary's account key stay as secrets nothing reads |
-| A worker's read of the cluster prefix from the network map an earlier release cached (`worker_cluster_net_map`), and the delete of that key and of `acme_state` | A worker stores its projection tree since v0.0.634 and reads the prefix from it | A worker with no stored tree stops at start with `reading the cluster prefix: no projection is stored`. It needs a session with the primary on v0.0.638 first |
-| The manifest written for a node metrics file that was sealed before manifests existed (`backfillManifests`) | Every file is sealed with a manifest since v0.0.632, and the maintenance loop of the releases up to v0.0.638 described the older ones | The file is read by queries and is not listed as a chunk, so it is not archived |
-
-A worker that upgraded from v0.0.638 after one start may keep the
-`worker_cluster_net_map` row: v0.0.638 deletes it at the first start that
-finds a stored tree. Nothing reads the row.
-
-Not removed, because v0.0.638 does not end what the code is for:
-
-- The conversion from format 4, with the readers of the format 4 tables
-  inside it. It went with v0.0.641
-  ([Required release v0.0.641](#required-release-v00641)).
-- The version an old log row states, which the conversion keeps in the
-  header of the mutation, and the defaults filled into an old system config
-  payload: the payloads are in the log for good.
-- A placement found by its deployment and instance alone, whatever version
-  the container id carries (`placementContainers`): a container started by
-  v0.0.635 or earlier may still run.
-- The fallback for ingress claims stored before a claim was a set
-  (`ingressplan`): a stored deployment spec is not rewritten.
-- A run metrics file sealed before files were split by deployment, which is
-  read and never listed, and the `spec_version` column name in the parquet
-  rows: the files stay for 90 days.
-- The installer's handling of a node that ran the agent unprivileged (the
-  `opendeploy` account, the sudoers file, the refusal of a data directory
-  that root does not own): that is the state of a host, and no release
-  converts it.
-- `--password-login` and `auth.password_login_enabled`, accepted and
-  ignored.
+the view state, and the state trees are seeded from it (`Trees.seed`).
 
 Grants are `AUTHZ_GRANT` entities whose payload (`AuthzGrant`) holds the id,
 the name, the `disabled` and `builtin` facts, the user selector, and the
@@ -3773,6 +3388,103 @@ removal of the old object, both, or neither, by what the viewer may see.
 Overflow closes the browser subscription and forces a reconnect; internal
 typed adapters resubscribe and reconcile from a fresh read, including missed
 deletes and finalized placements.
+
+#### Format version
+
+The storage format is recorded in the `format_version` table (one row,
+id 1; `pq.DataModelFormatVersion` is 7). `pq.Open` checks it before
+applying the schema (`pq/format_version.go`). The schema files create every
+table in its final form, and a change of the form of a table is a
+conversion of the storage format. A table that a later release of the same
+format adds is created by the open, with no step of the format. No release
+holds a conversion from an earlier format.
+
+| What the database holds | What the open does |
+|---|---|
+| No tables | The open panics: the installer creates the database of a cluster (`pq.CreateCluster`, which applies the schema files, stamps 7 and writes the genesis block) |
+| Tables and no row, or a row below 7 | The open panics: the database is of an earlier format than this release reads |
+| A row of 7 | It is opened |
+| A row above 7 | It was written by a newer release. The open panics and says so |
+
+The secondary keeps its own version, 5, under the `local_kv` key
+`format_version` (`sq/format_version.go`). Its open refuses a database that
+holds tables and no version, a value below 5 and a value above 5, and takes
+an empty database to 5. The database keys `scheduled_instance_status` by
+instance and `version` ([Status reports](#status-reports)). It holds the id
+of the node under the `local_kv` key `node_id`, and the status of the node
+that the primary holds under `node_status_held`
+([The statuses of a node](#the-statuses-of-a-node)). It holds no cache of
+instances: the instances a node runs are held in memory by its reconciler
+and come from the first snapshot
+([The node of the primary](#the-node-of-the-primary)).
+
+The cluster protocol is 21 (`apigen.ClusterProtocolVersion`): a node
+states its statuses as writes of versions, and a snapshot states the
+version of the latest status the primary holds
+(see [Cluster transport](#cluster-transport-mtls-listener)).
+
+#### Storage format 7
+
+Format 7 holds no system deployment. The agent and the proxy are the
+software a node states (`Node.software`, [Nodes](#nodes)), no deployment is
+in space 0 (the value law `Deployment.not_in_space_zero`), and deployment 1
+and instance 1 are the proxy of every node, which is no entity: the ids of
+deployments and of instances start at 2 (`firstEntityID` in
+`pq/materialise.go`).
+
+Format 7 states the time of the primary once for a block. `Block.time` and
+the column `blocks.time` hold it, the header of an event holds none, and
+the time of a block is an input of the hash of each stream it writes
+([A block](#a-block), [The write log](#the-write-log)).
+
+#### What the log of a cluster may hold
+
+The log of a cluster holds every write since its genesis, and some of it
+was written in an earlier form and restated in this format. The reducer and
+a replay read all of it. A log may hold:
+
+- **Block numbers that are no earlier sequence numbers.** The number of a
+  block is its place in this log. It is not a number an earlier form of the
+  log gave the write.
+- **Authors with no session.** A write of a user may state no session, and
+  a write of an agent may state `session_kind` 2 with `session_id` 0. A
+  write may be authored by node 0, a node that does not exist, the genesis
+  among them. An event of the root key may state author 0.
+- **An event with no mutation.** A log read (`storedEvents`) returns such an
+  event, and the hash of an event takes any number of mutations.
+- **A header with group 0.** The header of an event may state no operation
+  group. Group 0 is not encoded.
+- **The bytes of a removed field.** A stored deployment spec may hold the
+  bytes of `AssetEnv.key`, and a status the spec version of its preparer
+  and of its runner. A decoded value keeps the bytes of a field it does not
+  know.
+- **Settings without a setting.** A payload of the settings may lack a
+  setting, and its readers fill the default
+  (`FillClusterSettingDefaults`).
+- **A rule with no target.** A rule logged with a removed target of
+  `AuthzEntityRefTarget` decodes with no target.
+- **A final instance with no ending.** The reducer writes `CONFIRMED` for it
+  (`reduceInstance`).
+- **The keyslot of a former root key** (`KeyslotWrapping.former_root_key`,
+  the `kind` 2 of `secret_keyslots`). The reducer and a replay read it, and
+  nothing else does.
+- **The software of a node with no hash.** A node may state a release with
+  none, and it states the hash with the next change of that release
+  ([The software of a node](#the-software-of-a-node)).
+- **A link with no key.** A user invite, a recovery, a node invite and an
+  agent session invite may hold no `link_key`
+  ([auth.md](auth.md#link-keys)). Such a link matches no token, so it
+  cannot be followed.
+- **An agent session with no link** (`AgentSession.invite` absent), which
+  the pages show with a dash.
+- **Deletes of users and of sessions.** No write deletes a user or a
+  session, and the reducer applies the deletes a log holds.
+- **A block with a time before the block that precedes it.**
+- **Ids given again.** A counter is the highest id in the log plus one, and
+  a log may have held instances that it holds no more. A node keeps the
+  logs and the metrics of a removed deployment under its id until retention
+  removes them, and the archive bucket keeps its objects with no chunk
+  record that names them.
 
 ### Deployments
 | Method | Path | Request | Response | Policy |
@@ -3827,13 +3539,13 @@ binary of each architecture (`ReleaseBinary`), read once from the
 file holds no binaries. A write that changes the software of a node states
 the hash of the architecture of the node ([Nodes](#nodes)). The read is a
 check beside a write, and needs no permission beyond the session.
-`/v1/deployments/versions` no longer answers for the software of a node.
+`/v1/deployments/versions` does not answer for the software of a node.
 
 `/v1/deployments/log-query` is a one-shot structured log search over a single deployment's stored logs (parquet archive plus WAL tail): it returns the newest matching parsed records (capped at 5,000), a per-level histogram over the full range, the total match count, and per-field sampled value stats (top-10 values, coverage, and an other bucket over the newest 5k matched records — this feeds the sidebar with no extra request), all in one response. The primary proxies the request over the cluster session to the node hosting the deployment; the node builds the complete response and sends it back as a single message. A query names a deployment, or a node and one of its components: `node_component` (`NodeComponent`: `AGENT` or `NET`) with `target_node_id` and `deployment_id` 0 reads the log of the agent or of the proxy of that node, and is authorized as `view_logs` on the node. The node stores the log of its agent as deployment 0 and of its proxy as deployment 1, so the primary sets that number in the query it sends the node (`logQueryTargetNode` in `webuihandler/deployments.go`); the numbers stay inside the storage of a node. A query with `deployment_id` 0 and no component is refused. A deleted deployment is queried by its id and routed as described under [Reading a deleted deployment](#reading-a-deleted-deployment). The endpoint does not tail live output. The storage and query engine behind it are in `docs/engineering/log-storage.md`.
 
 `/v1/deployments/run-report` summarizes one run of an instance: placement identity (deployment version, node, instance ordinal), started/stopped times, the container's exit code, and the last 20 log lines. Runs have no stored entity — the report is reconstructed from the statuses the instance had (`scheduled_instance_status_history`), for any instance of a deployment the caller may read, in the view state or not: a run's rows are those with `number_of_restarts = run - 1`, its start is `last_restart_at`, and its stop is the `updated_at` HLC of the run's first STOPPED/CRASHED row, which also carries `exit_code`. `crash_reason` is the reason on the run's latest CRASHED row that has one, and is set only when the agent ended the container itself or could not start it (`docs/product/deployments.md`, RunnerStatus). The exit code is absent when the runner never observed the exit (rows written before the field existed, pre-spawn failures, or an exit during an agent restart); the stop time is the status-write time, so it lags the true exit in the agent-restart case. Log lines are fetched only for finished runs, via an internal log query bounded to the run's time window, filtered by run and instance ordinal, and routed to the instance's node (which can differ from the deployment config's node during a cross-node move). Log fetch failures and gaps are reported in `warnings` rather than failing the request. Authorized with the same view-logs verb as `/v1/deployments/log-query`.
 
-`/v1/deployments/prepare-output` streams raw prepare/build output chunks for one version of a deployment. The request names the deployment and a `version` (field 3), the deployment version of the instance that prepared. `version=0` asks for the latest: the version of an instance that is preparing, or else of the newest instance that has a preparer status, and on the primary the current version when no instance has one. The stream tails while that preparation is still active. `spec_version` (field 2) is removed and reserved. Output written by a release up to v0.0.635 is stored under the spec version and is not served.
+`/v1/deployments/prepare-output` streams raw prepare/build output chunks for one version of a deployment. The request names the deployment and a `version` (field 3), the deployment version of the instance that prepared. `version=0` asks for the latest: the version of an instance that is preparing, or else of the newest instance that has a preparer status, and on the primary the current version when no instance has one. The stream tails while that preparation is still active. `spec_version` (field 2) is reserved.
 
 `/v1/deployments/recently-deleted` lists deleted deployments, each as its last version and the write that deleted it, newest deletion first. A deleted deployment is state: its versions stay in `deployment_versions`, and the list is read from that table. The caller sees the deleted deployments of the spaces it may view deployments in. The request carries three fields:
 
@@ -3892,11 +3604,11 @@ An upgrade of OpenDeploy is a write of `Node.software` for each node ([The softw
 
 Which node may run which space's deployments is decided by the node access policies, not by the node entity. A node's visibility for a space-limited viewer follows from them (`nodeVisibleIn` in `webuihandler/node_access.go`).
 
-A node access policy is written through [the one write](#the-one-write) (`NodeAccessPolicy`). A create, an update and a delete need the matching verb on the `access` kind. An update of a built-in may only change `disabled`. Each is refused with `409 node_access_policy_placements_in_use` when the result would leave a placed deployment on a node that may no longer run it. `POST /v1/nodes/allowed-spaces` was removed with the per-node list. See [Deployments](../product/deployments.md#node-access-policies) for the model.
+A node access policy is written through [the one write](#the-one-write) (`NodeAccessPolicy`). A create, an update and a delete need the matching verb on the `access` kind. An update of a built-in may only change `disabled`. Each is refused with `409 node_access_policy_placements_in_use` when the result would leave a placed deployment on a node that may no longer run it. See [Deployments](../product/deployments.md#node-access-policies) for the model.
 
 The name, the draining and the software of a node are updates of the `Node` through [the one write](#the-one-write) (`node:update`), and so are the accept and the reject of a request for enrolment ([Accept and reject](#accept-and-reject), `node:create`). The profile of a node (`Node.profile`) changes in the same updates, and a change of it also needs `update` on the cluster ([Node profiles](#node-profiles)). No other field of a node is written there. A change of the software is an upgrade of the node ([The software of a node](#the-software-of-a-node)). An update of the status moves a secondary between `NORMAL` and `DRAINING`. Draining is a placement cordon only: the node stays a member, its workloads keep running, and creating a deployment on it or moving a running workload onto it is rejected with `node_draining` (`409 Conflict`). Updates to a deployment already on the node that leave its workload stopped still go through.
 
-The eviction of a secondary is an update of the `Node` through [the one write](#the-one-write) that moves it from a member status to `MEMBER_EVICTED`, and needs `node:delete`. The block of the eviction holds two events: the update of the node by its author, and what the node held taken away by the primary's node ([The scheduler in a block](#the-scheduler-in-a-block), `nodeEvicted`): every non-final instance on it is finalized with the ending `NODE_EVICTED` (`NEVER_PLACED` for a pending one) and a closing status, its observed status is closed, its secret keyslots are deleted and its chunk records released. A deployment placed on the node refuses the eviction by rule 10 of the group (`NODE_HAS_DEPLOYMENTS`), whose rejection names those deployments. There is no force: a user deletes them or places them on another node first, and a deployment whose node has no connection is deleted without being stopped (rule 8). A write that changed the node since the browser read it is refused as `Stale`. The primary cannot be drained or evicted (the value law `Node.primary_not_drained`, and rule 7). The scheduler never places on an evicted node, the netmap omits it, and every cluster endpoint authorizes only member statuses, so an evicted node's still-valid client certificate buys it nothing. A cluster that a release up to v0.0.643 evicted with force can still hold a deployment of a user placed on an evicted node, which stays stopped until a user places it elsewhere. Eviction is irreversible: the node keeps its identifier, so a request for enrolment with that identifier is refused from then on, and the certificate read answers it `REJECTED`. The only way back is a reinstall, which generates a new key and therefore a new identifier.
+The eviction of a secondary is an update of the `Node` through [the one write](#the-one-write) that moves it from a member status to `MEMBER_EVICTED`, and needs `node:delete`. The block of the eviction holds two events: the update of the node by its author, and what the node held taken away by the primary's node ([The scheduler in a block](#the-scheduler-in-a-block), `nodeEvicted`): every non-final instance on it is finalized with the ending `NODE_EVICTED` (`NEVER_PLACED` for a pending one) and a closing status, its observed status is closed, its secret keyslots are deleted and its chunk records released. A deployment placed on the node refuses the eviction by rule 10 of the group (`NODE_HAS_DEPLOYMENTS`), whose rejection names those deployments. There is no force: a user deletes them or places them on another node first, and a deployment whose node has no connection is deleted without being stopped (rule 8). A write that changed the node since the browser read it is refused as `Stale`. The primary cannot be drained or evicted (the value law `Node.primary_not_drained`, and rule 7). The scheduler never places on an evicted node, the netmap omits it, and every cluster endpoint authorizes only member statuses, so an evicted node's still-valid client certificate buys it nothing. A cluster can hold a deployment of a user placed on an evicted node, which stays stopped until a user places it elsewhere. Eviction is irreversible: the node keeps its identifier, so a request for enrolment with that identifier is refused from then on, and the certificate read answers it `REJECTED`. The only way back is a reinstall, which generates a new key and therefore a new identifier.
 
 `/v1/nodes/exposure` (`node:delete`) reports what an evicted or member node has ever been given, computed from every instance the node was given (`pq.ListInstancesForNode`; no rule prunes an instance, so the list is whole): the deployments that ran on it, the secret and plain value versions their env referenced, the deployments whose issued TLS material it held, the hostnames it published that have an issued ACME certificate (read from the issued attempts), and whether it was handed the GitHub token. It is the rotation checklist for a machine that is no longer trusted.
 
@@ -3942,13 +3654,9 @@ says what a node does with it.
 - **The sudo section** (`Sudo`): `passwordless_users`, the accounts that run
   any command with sudo without a password. It takes nothing from an account
   that another file of the machine gives it to.
-- **A group was one account** up to v0.0.647: the message was `SshAccount`
-  and its field 1 one string, `user`. `users` is a list in the same field,
-  and a list of one name is the same bytes, so the log of a cluster that
-  wrote a profile with that release reads as one group for each account
-  (`TestAnSshAccountOfV647ReadsAsAGroupOfOneUserAndWritesTheSameBytes`). An
-  agent of v0.0.647 reads the last name of a longer list alone, so every node
-  runs a later release before a profile lists two accounts in a group.
+- **A group of one account** is the bytes of one string in field 1, so a
+  logged profile that states one account in that field reads as a group of
+  one user.
 - **The value laws** of `SshServer`: an `EXACT` section that refuses
   passwords lists a group (`exact_needs_a_way_in`). Law 1 of it, no account
   twice, is retired. Those of `SshAccess`: a group lists a user
@@ -4056,7 +3764,7 @@ listener over mTLS.
 token, a `WriteRequest` of the group of the enrolment request, the
 certificate request of the machine (a PEM CSR), the cluster protocol
 version. The release of the machine is `reported.agent` of the node it
-states, and field 5, which held it up to v0.0.643, is reserved. The handler
+states, and field 5 is reserved. The handler
 checks, in this order,
 and answers a failure as an API error:
 
@@ -4616,9 +4324,7 @@ or metrics as it does for a worker that is away.
 A data directory with no `secondary.db`, which an install and a restore
 make, gives the node of the primary an empty database, as a worker with a
 replaced database has. It numbers its statuses on from the versions the
-primary holds ([Status reports](#status-reports)). v0.0.644 made the file
-from the primary's tables for a cluster of an earlier release
-([Required release v0.0.644](#required-release-v00644)).
+primary holds ([Status reports](#status-reports)).
 
 A write holds at most 1,000 statuses. A node with more to state drops the
 oldest of an instance and numbers the rest again. Neither side implements
@@ -4649,60 +4355,43 @@ has and receives nothing. The upgrade of the nodes therefore moves secondaries f
 and the primary last: a secondary on the newer version retries until the
 primary follows. A worker left on the older version after the primary has
 moved cannot receive its own upgrade and is upgraded on the node with
-`opendeploy upgrade`. Version 16 removed the `instances`, `net_map`
-and `deployments` sections of `NodeProjection`: a node takes all three from
-the pruned tree in `tree`. Version 17 changed the `live` leaf of that tree
-from a list of deployment ids to a list of `LiveDeployment` pairs, a
-deployment id and the id of the volume it holds (see
-[Volume removal](engine.md#volume-removal)). Version 18 removed
-`NodeProjection.acme` (`AcmeState`, with its tag reserved): the ACME attempts
-of a node are in the `acme` branch of the pruned tree, and `tree` is the only
-field beside `block_seq`. A projection with no tree ends the session. Version 18
-also added the four `/v1/cluster/acme/` calls and the method of an
-`AcmeHttpChallenge` in `WorkerLocalNetState`. Version 19 changed `DeploymentRecord`, which
-a node receives as the `config` of each assignment: it carries the
-`WriteMetadata` of its write in field 3, and field 2, the former meta, is
-reserved. A node on 18 reads every assignment as version 0. The same version
-names the block in `NodeProjection.block_seq`, `ProjectionFrame.block_seq`
-and the `persisted_block_seq` and `applied_block_seq` of `NetMapStatus`. The
-field numbers of those four are unchanged.
-Version 20 replaced `MsgToPrimary.status_write` (field 1, reserved) with
-`status_batch` (field 13), replaced `ProjectionWatermark.updated_at` (field
-2, reserved) with `version` (field 3), and replaced
-`NodeInstance.status_watermark` (field 3, reserved) with `status_version`
-(field 4) ([Status reports](#status-reports)).
-Version 21 replaced `MsgToPrimary.status_batch` (field 13, reserved) with
-`write` (field 14, a `NodeWrite`), and added `MsgToSecondary.write_reply`
-(field 18, a `NodeWriteReply`). A node states its statuses as a write of an
-operation group, and the primary answers each write. The same version
-replaced the calls `/v1/cluster/acme/challenge`, `/v1/cluster/acme/ready`,
-`/v1/cluster/acme/failure` and `/v1/cluster/acme/certificate` with writes
-over the session, and moved the leaf
-of an ACME attempt in the pruned tree from element 2 of its hostname (the
-attempt alone) to element 3 (`NodeAcmeAttempt`, the attempt with its
-version). A node reads the leaves of element 2 in a projection it stored
-under an earlier version (`projection.ReadAcme`): it serves the
-certificates and the answers of those attempts and reports nothing on them.
-The first snapshot of a session replaces them. The same version removed
-`ClusterHello.reported` (field 4, reserved) and the write of the node the
-hello made: a node writes what it reads of itself with the group of the
-report of a node, against its own entity, which the leaf `[3, node, 8]` of
-the pruned tree holds with its version (`NodeEntityLeaf`). It also reserved
-`NodeReported.host_addresses_unknown` (field 5) and added
-`NodeReported.architecture` (6) and `NodeReported.capacity` (7), which a
-request and a report state. In v0.0.644 the same version
-also holds: a hello of the version and the protocol alone, sent once, with
-`ClusterHello.runtime_versions` reserved; `NodeReported.agent` (8); the
-group of the status of a node, whose writes a node states over the
-session; and `ProjectionFrame.node_status_version` on a snapshot
-([The statuses of a node](#the-statuses-of-a-node)). It also holds what the
-sessions of the instances added: the group of the session of an instance,
-`NodeWriteReply.entity_ids` (field 3), and `MsgToSecondary.api` (field 19,
-an `ApiEndpoint` with the scheme, the host, the port and the CA of the Web
-UI listener), which the primary sends once at the head of a session, after
-its protocol version. The host is the first hostname of the listener, and
-the underlay address of the primary when it has none. The CA is stated
-when the listener serves the certificate the primary made itself.
+`opendeploy upgrade`.
+
+Protocol 21 holds these shapes:
+
+- **The hello** of a node is its release and the protocol version alone,
+  sent once.
+- **A projection** (`NodeProjection`) is `block_seq` and `tree`, the pruned
+  tree of the node. A node takes its instances, its network and its
+  deployments from the tree, and a projection with no tree ends the
+  session. The `live` leaf of the tree is a list of `LiveDeployment` pairs,
+  a deployment id and the id of the volume it holds (see
+  [Volume removal](engine.md#volume-removal)). The ACME attempts of a node
+  are in the `acme` branch, each leaf a `NodeAcmeAttempt`: the attempt with
+  its version. The entity of the node is the leaf `[3, node, 8]`
+  (`NodeEntityLeaf`), with its version.
+- **A deployment record** (`DeploymentRecord`), which a node receives as the
+  `config` of each assignment, carries the `WriteMetadata` of its write in
+  field 3. `NodeProjection.block_seq`, `ProjectionFrame.block_seq` and the
+  `persisted_block_seq` and `applied_block_seq` of `NetMapStatus` name the
+  block.
+- **A write of a node** is `MsgToPrimary.write` (field 14, a `NodeWrite`),
+  and the primary answers each with `MsgToSecondary.write_reply` (field 18,
+  a `NodeWriteReply`, with `entity_ids` in field 3). A node states its
+  statuses, the status of the node, its report of itself, its reports on an
+  ACME attempt and the session of an instance as writes of their operation
+  groups ([Status reports](#status-reports),
+  [The statuses of a node](#the-statuses-of-a-node)). A snapshot states the
+  version of the status of the node that the primary holds
+  (`ProjectionFrame.node_status_version`).
+- **What a node reports of itself** is `NodeReported`, with `architecture`
+  (6), `capacity` (7) and `agent` (8), which a request and a report state.
+- **The API endpoint** is `MsgToSecondary.api` (field 19, an `ApiEndpoint`
+  with the scheme, the host, the port and the CA of the Web UI listener),
+  which the primary sends once at the head of a session, after its protocol
+  version. The host is the first hostname of the listener, and the underlay
+  address of the primary when it has none. The CA is stated when the
+  listener serves the certificate the primary made itself.
 
 ## Adding new endpoints
 

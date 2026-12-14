@@ -709,9 +709,9 @@ func TestContainerNaming(t *testing.T) {
 	}
 }
 
-// A container started by a release up to v0.0.635 carries the spec version in
-// its id, a number the agent no longer has. A placement finds its containers
-// by deployment and instance, and keeps the number its newest one carries.
+// A running container may carry in its id a version the agent does not
+// have. A placement finds its containers by deployment and instance, and
+// keeps the number its newest one carries.
 func TestPlacementContainersIgnoreTheVersionInAnID(t *testing.T) {
 	ids := []string{
 		"opendeploy-7-3-42-4",

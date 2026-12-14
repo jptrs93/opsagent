@@ -5,7 +5,7 @@
   const installCommand = `curl -fsSL https://raw.githubusercontent.com/jptrs93/opsagent/main/scripts/install_secondary.sh | bash -s -- \\
    --cluster-addr "opendeploy.example.com:9443" \\
    --invite "https://opendeploy.example.com/node-invite/n_3.Zk3v…?ca=sha256:4f3a…" \\
-   --version "v0.0.620"
+   --version "v0.0.654"
 `;
 
   const placement = `scheduling {
@@ -82,7 +82,7 @@
 <section id="after" class="page">
 <h2>After enrolment</h2>
 
-<p>The node joins the <strong>Nodes</strong> tab within a few seconds, and two system deployments start on it, the agent and the network proxy. Its logs and metrics appear in the Web UI without further configuration.</p>
+<p>The node joins the <strong>Nodes</strong> tab within a few seconds, and its agent starts the network proxy. Its logs and metrics appear in the Web UI without further configuration.</p>
 
 <p>To run a deployment on the new node, name it in the deployment's scheduling block. Deployments on different nodes reach each other by DNS name over the tunnel, as described in <a href="{base}/guides/connect-two-deployments/">Connect two deployments</a>.</p>
 

@@ -583,18 +583,16 @@ A second forest serves node connections. Neither forest participates in
 the root calculation. The law checks still see earlier accepted changes
 in the pending block through the writer's staged indexes.
 
-The [Go implementation](../engineering/api.md#state-trees) has excluded
-final instances from the view since v0.0.651. A deployment view includes
+The [Go implementation](../engineering/api.md#state-trees) excludes
+final instances from the view. A deployment view includes
 the current version, its non-final instances, versions they pin and
 their latest statuses. Pending instances appear in the view and stay
 out of node projections.
 
 `FINALIZED` is the only final target. `Instance.ending` records
 `Confirmed`, `NeverPlaced` or `NodeEvicted`. An eviction of a pending
-instance clears its pending resource and records `NeverPlaced`. Existing
-final instances and older finalisation writes default to `Confirmed`.
-The Go database adds `ending` and removes `scheduled_instances.in_view`
-on open. Releases through v0.0.650 cannot reopen that database.
+instance clears its pending resource and records `NeverPlaced`. A logged
+finalisation write that states no ending defaults to `Confirmed`.
 
 The inspector gets the last instances for a stopped deployment from
 `PostV1DeploymentsHistory`. Decide how to bound that response and

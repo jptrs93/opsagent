@@ -29,9 +29,8 @@ func TestSchedulerNeverPlacesOnEvictedNode(t *testing.T) {
 		t.Fatalf("placements before eviction = %v, want one", got)
 	}
 
-	// A deployment of a user stays placed on an evicted node in a cluster
-	// that a release up to v0.0.643 evicted with force. The write leaves
-	// the node and its placement as that release did.
+	// A log may hold a node evicted with a deployment of a user still placed
+	// on it. The write leaves the node and its placement that way.
 	if err := state.Write(store, store.Self(), func(q *pq.Queries, b *state.Block) error {
 		row, err := q.GetNodeRowByID(context.Background(), node.ID)
 		if err != nil {

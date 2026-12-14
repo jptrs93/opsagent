@@ -410,7 +410,7 @@ export function usersPage({account, isAdmin = () => false} = {}) {
     });
 
     // An open link is copied from the state, which holds the key of its
-    // link. A link of an earlier release holds none.
+    // link. A link that holds no key has none.
     const copyLink = (kind, token, what, testid) => token
         ? copyAction({label: "Copy link", name: `Copy ${what}`, text: linkUrl(kind, token, window.location.origin), testid})
         : "";

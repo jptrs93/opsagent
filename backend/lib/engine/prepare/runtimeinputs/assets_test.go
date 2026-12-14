@@ -45,26 +45,6 @@ func TestRetainAssetsRemovesOnlyUnreferencedCacheEntries(t *testing.T) {
 	}
 }
 
-// Earlier layouts named files "<row id>" and "<old asset id>_<version>". Both
-// must go even when their numbers coincide with a kept ref, or a stale file
-// would be served as a cache hit.
-func TestRetainAssetsRemovesEarlierLayoutEntries(t *testing.T) {
-	dir := withAssetCacheDir(t, "5", "7_x", "5_1", "18_2_x")
-
-	removed, err := RetainAssets(map[apigen.ValueRef]struct{}{{ID: 5, Version: 1}: {}, {ID: 18, Version: 2}: {}, {}: {}})
-	if err != nil {
-		t.Fatalf("RetainAssets: %v", err)
-	}
-	if removed != 4 {
-		t.Fatalf("removed = %d, want 4", removed)
-	}
-	for _, name := range []string{"5", "7_x", "5_1", "18_2_x"} {
-		if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
-			t.Fatalf("earlier layout asset %s survived", name)
-		}
-	}
-}
-
 // EnsureAssetsReady stages downloads as "<name>.tmp" in the same directory. A
 // sweep that collected those would delete an asset out from under an in-flight
 // prepare, so anything that is not exactly a cache name is left alone.

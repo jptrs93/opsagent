@@ -311,9 +311,9 @@ reconciler has read none ([The capacity of a node](../engineering/api.md#the-cap
 The core owns `secondary.db` whole: the stored tree (`projection_tree`,
 `local_kv` with the node id), the statuses with their versions, and the
 runtime inputs sealed under the machine key. The worker database is format 5:
-the instance cache table is gone, and an open of format 4 takes the node id
-from it once (a later release removes that conversion). The runtime inputs
-stay behind an interface the core provides while they are still fetched.
+it holds no cache of instances, and the id of the node is in `local_kv`. The
+runtime inputs stay behind an interface the core provides while they are
+still fetched.
 
 The data component is part of the core for now: the log manager, the metric
 store, compaction, the queries and the chunk archiver. It keeps its own files

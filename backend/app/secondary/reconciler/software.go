@@ -201,9 +201,6 @@ func atomicSymlink(src, dst string) error {
 
 func systemctlRestart(ctx context.Context, unit string) error {
 	args := []string{"/usr/bin/systemd-run", "--no-block", "/usr/bin/systemctl", "restart", unit}
-	if os.Geteuid() != 0 {
-		args = append([]string{"sudo", "-n"}, args...)
-	}
 	out, err := exec.CommandContext(ctx, args[0], args[1:]...).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("systemd-run restart %s: %w: %s", unit, err, strings.TrimSpace(string(out)))

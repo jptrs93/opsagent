@@ -42,8 +42,8 @@ enum SshKeysMode {
 // SshAccess is a group of keys and the accounts of the machine that accept
 // them. An account that several groups list accepts the keys of each.
 //
-// users was one name, user, up to v0.0.647. A list of one name is the same
-// bytes, so a profile of that release reads as one group for each account.
+// A logged profile may state one name in field 1. A list of one name is the
+// same bytes, so it reads as one group for each account.
 message SshAccess {
   repeated string users = 1 [(buf.validate.field).repeated.items.string.min_len = 1];
   repeated AuthorizedKey authorized_keys = 2;

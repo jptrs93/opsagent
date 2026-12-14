@@ -2,16 +2,17 @@
   import CodeBlock from '$lib/CodeBlock.svelte';
   import { base } from '$app/paths';
 
-  const restore = `# Set S3_SECRET_ACCESS_KEY and ROOT_KEY before running it.
+  const restore = `# 1. Copy the backup from the bucket. Set AWS_SECRET_ACCESS_KEY first.
+export AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE
+aws s3 sync s3://opendeploy-backups/opendeploy/primary opendeploy-blocks \\
+  --exclude '*' \\
+  --include 'format*/*' \\
+  --region us-east-1
+
+# 2. Restore the primary from the copy. It asks for the root key.
 curl -fsSL https://raw.githubusercontent.com/jptrs93/opsagent/main/scripts/restore_primary.sh | bash -s -- \\
   --web-hosts opendeploy.example.com \\
-  --restore-backup true \\
-  --restore-s3-access-key-id AKIAIOSFODNN7EXAMPLE \\
-  --restore-s3-secret-access-key "$S3_SECRET_ACCESS_KEY" \\
-  --restore-s3-bucket opendeploy-backups \\
-  --restore-s3-path opendeploy/primary \\
-  --restore-s3-region us-east-1 \\
-  --root-key "$ROOT_KEY"
+  --restore-blocks opendeploy-blocks
 `;
 </script>
 
@@ -39,7 +40,7 @@ curl -fsSL https://raw.githubusercontent.com/jptrs93/opsagent/main/scripts/resto
 
 <p>You need a bucket and a key pair that can read, write, and list in it. Any S3 compatible service works; for one other than AWS, fill in its endpoint. Open <strong>Settings</strong>, <strong>Backup</strong>, enter the credentials, bucket, path, and region, turn <strong>Backup enabled</strong> on, and save.</p>
 
-<p>Replication starts at once. Open <strong>Nodes</strong> and the <strong>Replication</strong> tab to watch it: the status reads <em>syncing</em> until the bucket has caught up and <em>in sync</em> afterwards, with the time of the last sync. Existing assets move to the bucket in the background and the tab counts down the ones still pending. Once it reads in sync, a copy of every change reaches the bucket moments after it is made.</p>
+<p>Replication starts at once. Open <strong>State</strong> and the <strong>Replication</strong> tab to watch it: the status reads <em>syncing</em> until the bucket has caught up and <em>in sync</em> afterwards, with the time of the last sync. Existing assets move to the bucket in the background and the tab counts down the ones still pending. Once it reads in sync, a copy of every change reaches the bucket moments after it is made.</p>
 
 <p>Keep the bucket's lifecycle policy in mind: OpenDeploy does not delete replaced asset content from the bucket, so a policy that expires old objects keeps it tidy. Set it to keep objects for longer than you would ever restore back to.</p>
 </section>
@@ -70,11 +71,11 @@ curl -fsSL https://raw.githubusercontent.com/jptrs93/opsagent/main/scripts/resto
 <section id="restore" class="page">
 <h2>Restore onto a new machine</h2>
 
-<p>Prepare a fresh machine as you would for an <a href="{base}/guides/getting-started/#install">install</a>, and point the primary's DNS name at it so that browsers, secondary nodes, and certificate issuance find it. Then run the restore command you saved, with the S3 secret and the root key in the environment. It takes the same options as the installer, so an install that used its own certificate passes the certificate flag again here.</p>
+<p>Prepare a fresh machine as you would for an <a href="{base}/guides/getting-started/#install">install</a>, and point the primary's DNS name at it so that browsers, secondary nodes, and certificate issuance find it. Then run the restore command you saved. Its first step copies the backup from the bucket to the machine, with the S3 secret in the environment. Its second step builds the primary from the copy and asks for the root key at the terminal; <code class="inl">--root-key-file</code> reads the key from a file instead. The second step takes the same options as the installer, so an install that used its own certificate passes the certificate flag again here.</p>
 
 <CodeBlock code={restore} language="text" />
 
-<p>The command installs the agent, downloads the latest state of the database from the bucket, unlocks the secrets with the root key, seals them with a new machine key, and starts the service. The cluster comes back as it was: the same users and root key, the same deployments, and the same certificates. Deployments assigned to the primary are prepared again from their saved configs, since the old machine's containers are gone, while deployments on secondary nodes keep running throughout and the nodes reconnect on their own once the name resolves to the new machine. Assets stay in the bucket, where the new primary reads them.</p>
+<p>The command installs the agent, rebuilds the database from the copy, unlocks the secrets with the root key, seals them with a new machine key, and starts the service. The cluster comes back as it was: the same users and root key, the same deployments, and the same certificates. Deployments assigned to the primary are prepared again from their saved configs, since the old machine's containers are gone, while deployments on secondary nodes keep running throughout and the nodes reconnect on their own once the name resolves to the new machine. Assets stay in the bucket, where the new primary reads them.</p>
 
 <p>The restore takes the newest state in the bucket. Going back to an earlier point in time is not supported, because asset content that only older versions referenced may already have expired. A restore refuses to run on a machine that already has a primary database.</p>
 </section>

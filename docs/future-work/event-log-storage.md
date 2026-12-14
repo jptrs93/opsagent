@@ -754,7 +754,6 @@ part of storage format 7 ([api.md](../engineering/api.md#a-block)).
 | `BlockMeta {block_seq, epoch, time, seal}` and one method, `Engine.Head()`, in place of `LastBlockSeq`, `LastBlockTime`, `LogBytes` and `Heads` | Stated by the user. The name `Head` and the fields were chosen by the assistant |
 | The size of the log is beside the block in `state.Head` and not in `BlockMeta`: it depends on the encoding of a block file and no hash is over it | Chosen by the assistant |
 | The time of a block is an input of the hash of each stream the block writes, after `block_seq` | Chosen by the assistant. Without it nothing would hold the time, since no header states it |
-| The conversion is part of the one to format 7, which sealed every block again already. A block whose events are of different times refuses it | Chosen by the assistant. The flippingcopilot log holds no such block |
 | The clock is read once when a block is opened, so the operations of a block of several operations read one time | Chosen by the assistant. A block holds one operation in production |
 | A `BlockFrame` states its block as a `BlockMeta`, and `CoreFrame` and `ReportedFrame` state no `write_seq` | Chosen by the assistant and not confirmed. The assistant had said it would leave the frame and then read "the full refactor" as including it |
 | The seal in a frame sends the hash of the log of each stream to every viewer and in the JSON form an agent reads | A consequence of the row above, not confirmed. A viewer checks nothing against it |

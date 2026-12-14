@@ -92,7 +92,7 @@ Clone URLs are credential-free. The GitHub token is supplied per invocation thro
 
 `containerimage.Prepare` pulls `workload.container.source.remote_image.image` plus the workload version tag/digest into containerd and unpacks it. GHCR (`ghcr.io`) discovery and pulls share `registryauth.Client`, which loads the configured GitHub credential for each operation. The PAT is sent only to `https://ghcr.io/token`; image requests use the exchanged registry bearer token, and authorization is stripped from requests to other hosts or insecure URLs, including redirects and pagination. Other registries remain anonymous and never load the GitHub credential. The operator supplies the primary secret provider or the secondary’s existing primary-backed credential provider; workers assigned GHCR images are authorized to fetch the credential, as are workers assigned Nix builds.
 
-`opendeployrelease.Preparer` serves the software of the node alone. `FetchBinary` returns the binary of a release for the architecture of the node whose SHA-256 is the hash the node states: a binary the node holds with that hash, or one it downloads (`opendeploy-linux-<arch>` of the GitHub release), stages, hashes and renames into place only when the hash matches. With no hash, which only a node the conversion to format 7 wrote can state, it returns a binary the node already holds and downloads none. `PrepareImage` fetches the binary of the release of the proxy instance with the hash `Want` recorded from `software.net` and packages it into the `opendeploy-net:<release>` OCI image. Both download through `repo/github.Client`, which is unauthenticated: the OpenDeploy release repository is public, so releases do not require distributing the GitHub token to workers.
+`opendeployrelease.Preparer` serves the software of the node alone. `FetchBinary` returns the binary of a release for the architecture of the node whose SHA-256 is the hash the node states: a binary the node holds with that hash, or one it downloads (`opendeploy-linux-<arch>` of the GitHub release), stages, hashes and renames into place only when the hash matches. With no hash, it returns a binary the node already holds and downloads none. `PrepareImage` fetches the binary of the release of the proxy instance with the hash `Want` recorded from `software.net` and packages it into the `opendeploy-net:<release>` OCI image. Both download through `repo/github.Client`, which is unauthenticated: the OpenDeploy release repository is public, so releases do not require distributing the GitHub token to workers.
 
 Asset, secret, and plain value preparation dependencies are grouped in one instance-owned `runtimeinputs.RuntimeInputs`. It owns the validated in-memory secret and plain value caches as well as the providers that populate them. The operator uses this service before artifact preparation and explicitly passes the same instance to container runners for typed env-ref expansion at spawn and respawn. Every deployment strategy passes through this common stage before artifact preparation. On process-start reattachment, the operator rechecks runtime inputs and verifies that a persisted container image is locally present and unpacked before reusing it.
 
@@ -100,12 +100,12 @@ When reattachment finds a prepared instance whose inputs are unavailable, the op
 
 Primary backup restore preserves desired config and append-only status history, but runtime observations belong to the machine that produced the backup. The installer clears the mutable current preparer and runner fields for the deployments assigned to the replacement primary (`nodes.InvalidateNodeRuntimeState`). Their unchanged versions are then prepared normally on first startup. Secondary statuses are retained because surviving secondaries reconcile their own local runtime state.
 
-Prepare output is written to `{PrepareOutputDir}/{deploymentID}/v{version}.log`, where `version` is the deployment version of the instance that prepares. Every version prepares, so a stop, a start and a forced restart each write a file of their own. Releases up to v0.0.635 wrote `{specVersion}.log`; those files stay on disk and are not served, because nothing maps a deployment version to the removed number.
+Prepare output is written to `{PrepareOutputDir}/{deploymentID}/v{version}.log`, where `version` is the deployment version of the instance that prepares. Every version prepares, so a stop, a start and a forced restart each write a file of their own.
 OpenDeploy-generated entries use `==> message` and failures use `==> ERROR: message`; subprocess output is streamed unchanged between those entries.
 
 ## Host privileges
 
-The agent runs as root. The installed unit sets `User=root`, `Group=root` and `NoNewPrivileges=yes`, and grants no ambient capabilities. No `opendeploy` account, sudoers drop-in, or socket group exists on a node installed by a release that runs as root.
+The agent runs as root. The installed unit sets `User=root`, `Group=root` and `NoNewPrivileges=yes`, and grants no ambient capabilities. The agent has no account of its own, no sudoers rule and no socket group.
 
 - **Trust boundary.** The agent is the node's control plane: it starts containers, creates network namespaces, writes nftables rules, and restarts its own unit and the containerd unit. Compromise of the agent is compromise of the node. [security-severity.md](security-severity.md) states how findings treat this.
 - **Ownership.** Every runtime root and everything the agent writes below it is `root:root`. Two things are given to a workload instead: the default data volume directory and the issued TLS files of a deployment are owned by the uid and gid the container's process runs as, and the contents of a volume are whatever the container wrote. The agent takes that uid and gid from the container's OCI spec, after containerd has created the container and before the task starts (`ContainerSpec.BeforeStart` in `lib/engine/ctrd`, `prepareMountSources` in the runner). containerd has resolved the user by then, whether it came from `runtime.user` as a number, from `runtime.user` as a name in the image's `/etc/passwd`, or from the image's own `USER`. No account on the node is looked up, and a container never depends on one. A numeric `user` with no entry in the image's `/etc/passwd` gets gid 0. A failed owner change fails the start. A numeric uid inside a volume is the container's, including when it equals a host account's uid. Access a container needs to other agent-owned paths is granted by mode (the readiness socket is `0666` in a `0777` run directory), not by ownership.
@@ -114,9 +114,7 @@ The agent runs as root. The installed unit sets `User=root`, `Group=root` and `N
 - **containerd.** The bundled daemon also runs as root. Its socket is `root:root 0660`; `config.toml` sets no `gid`.
 - **Unit restarts.** The upgrade of the agent restarts it with `systemd-run --no-block systemctl restart opendeploy.service`, so the restart command is not a member of the cgroup being restarted. The runtime reconcile restarts `opendeploy-containerd.service` with `systemctl`.
 - **Unit hardening.** Options that give the service a private mount namespace (`PrivateTmp`, `ProtectSystem`, `ProtectHome`, `ProtectKernelLogs`) are not set. The agent bind-mounts named network namespaces under `/run/netns`, and containerd, which runs in the host mount namespace, must see them.
-- **Installer.** `install`, `upgrade` and `uninstall` require root. The installer creates directories with a mode and does not change the ownership of existing files. `install` and `upgrade` refuse a node whose data directory exists and is not owned by root, so a node is never left with a root agent over files of the old account.
-
-Nodes installed before the agent ran as root keep the old unit (`User=opendeploy` with ambient capabilities) until `opendeploy upgrade` runs on them as root, because an agent cannot rewrite its own unit from the unprivileged account. On such a node the agent logs a warning at start and prefixes the two `systemctl` restarts with `sudo -n`, which the old sudoers drop-in allows. This fallback exists for the transition only. [upgrade_log.md](../../upgrade_log.md) lists the per-node commands that move a node to the root layout.
+- **Installer.** `install`, `upgrade` and `uninstall` require root. The installer creates directories with a mode and does not change the ownership of existing files.
 
 ## Filesystem layout
 
@@ -160,7 +158,7 @@ Container runner behavior:
 - The reattach paths also sweep the deployment's leftover network state (stale named namespaces and slot veths). The sweep runs while runners are still reattaching, so it skips every container of the deployment that containerd still holds for another placement: during a rollover the serving placement and the candidate reattach at once, and neither network is tracked by the new process until its own runner has recovered it. A runner clears only its own family's earlier runs and state no container exists for.
 - Reattach lists the deployment's containers and takes those of its placement, matched by deployment id and instance id, rather than an exact id: the restart counter is only persisted after the task is created, so a crash in between leaves the running container one run ahead of the status. The newest run is adopted, its number is written back to the status, and older leftovers are removed. If nothing is running the runner starts fresh.
 - A reattach settles what the previous agent process left before a `Stop()` acts. The runner holds no task until the adoption has found one, so `Stop()` waits for it: for the adopted task of a runner reattached to keep its container running, and for the whole run of a runner reattached to stop it, which signals and deletes the container itself. The lookup does not follow the cancellation of the runner. A listing that fails is asked again every 5 seconds until containerd answers (10 seconds per attempt), and the runner keeps the status it was reattached with meanwhile; a failed listing is never read as a placement with no container. A `Stop()` that went ahead used to cancel the lookup, the runner read that as no container, and `STOPPED` was published over a container that kept running with its network torn down, which the foreign container sweep leaves alone.
-- The version in a container id is written and never matched. Releases up to v0.0.635 wrote the spec version there, so a container started by such a release has another number in its id than the deployment version. An upgraded agent adopts it by placement and keeps the number of the adopted id for the placement's later runs, its readiness directory and its resolver directory, because the running container has those paths mounted. A placement with no container to adopt uses the deployment version.
+- The version in a container id is written and never matched. A container that an earlier agent started may have another number in its id than the deployment version. The agent adopts it by placement and keeps the number of the adopted id for the placement's later runs, its readiness directory and its resolver directory, because the running container has those paths mounted. A placement with no container to adopt uses the deployment version.
 - Stop sends SIGTERM, waits up to 3 seconds, sends SIGKILL if needed, then deletes the task/container/snapshot.
 - A lost exit stream is not an exit. containerd is restarted by package upgrades (needrestart after a libc update) and by bundled-binary upgrades, and its unit uses `KillMode=process` so shims and containers survive; only the gRPC wait stream breaks. When the stream yields an error the runner polls the task's status every second for up to a minute: still running means it re-issues the wait on the same handle and the container is never touched; stopped means the exit code is read from the retained task status; not found, or no answer within the window, is treated as an exit with unknown code and takes the normal crash path.
 
@@ -179,9 +177,6 @@ container holds v2 settings. A fresh install refuses such a machine before
 it installs anything (`nodecapacity.Reader.UnifiedCgroups`, called by the
 installer's `readMachine`). Nothing checks a node that is already
 installed when its agent is upgraded.
-
-A worker of a release up to v0.0.646 ignores the resources and runs the
-instance with no limit and no device.
 
 ### What the runner sets
 
@@ -206,8 +201,8 @@ instance with no limit and no device.
   one process of a container and leaves the rest.
 - `cpu.weight`, `memory.min` and `memory.oom.group` are written through the
   `unified` map of the spec, which only a cgroup v2 host accepts.
-- A container started by an earlier release keeps the cgroup it was created
-  with until its next run.
+- An adopted container keeps the cgroup it was created with until its next
+  run.
 
 ### The cgroup tree
 

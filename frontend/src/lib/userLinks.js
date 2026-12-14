@@ -52,8 +52,7 @@ export function newLinkKey() {
 }
 
 // The token of a link: its kind, the id of its entity, a dot and its key.
-// It is empty for an entity that holds no key, which a release up to
-// v0.0.644 made and which can no longer be followed.
+// It is empty for an entity that holds no key, which cannot be followed.
 export const linkToken = (kind, entity) => entity?.linkKey ? `${kind}${Number(entity.id)}.${entity.linkKey}` : "";
 export const userInviteToken = (invite) => linkToken("i_", invite);
 export const recoveryToken = (recovery) => linkToken("r_", recovery);
