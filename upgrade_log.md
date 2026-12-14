@@ -9,6 +9,52 @@ node, the proxy of each node included, and no earlier release is published.
 A release after it reads the databases and speaks the cluster protocol of
 v0.0.654, and of no release before it.
 
+## v0.0.655 (released 2026-12-14)
+
+The storage formats of the primary and of a node and the cluster protocol
+are unchanged. This release starts on a cluster that runs v0.0.654 and on
+no earlier one.
+
+### What changes
+
+- **A locked user does not sign in and holds no session.** A user who
+  waits for an approval, after an invite or after a recovery, is refused at
+  sign-in with a password and with a passkey, and a session of that user is
+  refused on every request. An approval enables a fresh sign-in. In
+  v0.0.654 such a user held a session that reached its own account alone.
+- **A link sets every credential in one request.** The page of an invite
+  or of a recovery asks for the password and registers a passkey before it
+  uses the link (`POST /v1/auth/link/passkey/start`), and ends on a notice
+  that a cluster admin must approve the account. It opens no session. With
+  `auth.require_passkey` the link needs a browser that supports passkeys.
+- **A user locked while it works is cut off.** A write of a user that a
+  recovery locked after its request was authenticated is refused, and an
+  open page of that user loses its event stream.
+- **The code for a release before v0.0.654 is removed.** The open of the
+  primary database adds no column and removes none. The worker and log
+  databases run no migration statements. The primary revokes no link at
+  its start. A database of an earlier format is refused with `this
+  database is of an earlier format than this release reads`.
+- **The installer takes no `--password-login`.** An install command that
+  passes the flag fails. Remove it from any script.
+- **The installer and the agent assume root.** The installer does not
+  check who owns the data directory, an uninstall does not remove an
+  `opendeploy` account or `/etc/sudoers.d/opendeploy`, and the agent
+  restarts units without `sudo`.
+
+### Before upgrading
+
+- Approve or reject each user who waits for an approval, or tell them:
+  their session stops working with the upgrade of the primary, and they
+  sign in again once approved.
+
+### Not checked
+
+- The end to end suite on the VMs was not run on this release.
+- The sign-in of a locked user and the link pages are covered by unit
+  tests of the handlers and of the frontend, not in a browser against a
+  cluster.
+
 ## v0.0.654 (released 2026-12-14)
 
 The storage formats of the primary and of a node and the cluster protocol
