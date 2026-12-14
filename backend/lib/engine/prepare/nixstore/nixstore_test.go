@@ -29,6 +29,8 @@ type fakeRunner struct {
 	pulled   bool
 	specs    []ctrd.ContainerSpec
 	failGC   bool
+	// gcGate holds a garbage collection until it is closed.
+	gcGate chan struct{}
 }
 
 func (f *fakeRunner) EnsureImage(context.Context, string) (string, bool, error) {
@@ -49,6 +51,9 @@ func (f *fakeRunner) RunBuild(_ context.Context, spec ctrd.ContainerSpec, stdout
 		return ctrd.BuildResult{}, errors.New("no args")
 	}
 	if spec.Args[0] == "nix" {
+		if f.gcGate != nil {
+			<-f.gcGate
+		}
 		if f.failGC {
 			return ctrd.BuildResult{Code: 1}, nil
 		}
@@ -434,7 +439,9 @@ func TestSizeCountsEachInodeOnce(t *testing.T) {
 	}
 }
 
-func TestAfterBuildCollectsOverCap(t *testing.T) {
+// The store is measured and collected after AfterBuild has returned, and the
+// build slot of the repository is held until that is done.
+func TestAfterBuildCollectsOverCapInTheBackgroundUnderTheBuildSlot(t *testing.T) {
 	m, runner := newTestManager(t, Config{SizeCap: 1})
 	key := Key("github.com/acme/app")
 	store, err := m.Ensure(context.Background(), key, "github.com/acme/app", io.Discard, nil)
@@ -445,8 +452,25 @@ func TestAfterBuildCollectsOverCap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sink := &logSink{}
-	m.AfterBuild(context.Background(), store, io.Discard, sink.log)
+	release, err := m.Acquire(context.Background(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner.gcGate = make(chan struct{})
+	released := make(chan struct{})
+	m.AfterBuild(store, func() {
+		release()
+		close(released)
+	})
+	if _, ok := m.TryLock(key); ok {
+		t.Fatal("the repository lock was free while the store was being collected")
+	}
+	close(runner.gcGate)
+	select {
+	case <-released:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the build slot was not released")
+	}
 	ops := runner.ops()
 	if ops[len(ops)-1] != "gc" {
 		t.Fatalf("ops = %v", ops)
@@ -455,12 +479,14 @@ func TestAfterBuildCollectsOverCap(t *testing.T) {
 	if !slices.Equal(gc.Args, []string{"nix", "store", "gc", "--max", fmt.Sprint(gcTarget(size, 1))}) || gc.Mounts[0].Source != store.Root || gc.Mounts[0].Dest != "/nix" || !gc.NoNetwork {
 		t.Fatalf("gc spec = %+v", gc)
 	}
-	if !sink.contains("store exceeds 1 B") {
-		t.Fatalf("log = %v", sink.lines)
-	}
 	meta, err := m.readMeta(key)
 	if err != nil || meta.LastBuildAt.IsZero() || meta.LastSize == 0 {
 		t.Fatalf("meta = %+v err=%v", meta, err)
+	}
+	if unlock, ok := m.TryLock(key); !ok {
+		t.Fatal("the repository lock was still held after the release")
+	} else {
+		unlock()
 	}
 }
 

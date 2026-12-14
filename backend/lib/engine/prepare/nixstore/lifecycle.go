@@ -59,22 +59,37 @@ func gcTarget(size, cap int64) int64 {
 	return size - cap + cap/10
 }
 
-// AfterBuild records the store size and collects garbage when the store has
-// grown past the cap. The caller holds the repository lock.
-func (m *Manager) AfterBuild(ctx context.Context, store Store, out io.Writer, log Logger) {
+// AfterBuild measures the store and collects garbage when the store has grown
+// past the cap, then calls release. It returns at once and works in the
+// background: the image of the build is ready before the store is walked, so
+// the deployment does not wait for the walk. The caller holds the build slot of
+// the repository and hands it over as release, so the next build of the
+// repository still starts on a store that is measured and collected. What it
+// finds goes to the log of the agent, as the output of the build is closed by
+// then.
+func (m *Manager) AfterBuild(store Store, release func()) {
+	go func() {
+		defer release()
+		m.afterBuild(store)
+	}()
+}
+
+func (m *Manager) afterBuild(store Store) {
+	repo := store.Meta.Repo
+	started := time.Now()
 	size, err := m.Size(store.Key)
 	if err != nil {
-		log("measuring store size: %v", err)
+		slog.WarnContext(m.ctx, fmt.Sprintf("measuring nix store for %s failed", repo), "err", err)
 		return
 	}
-	log("store size %s (%d paths)", formatBytes(size), m.pathCount(store.Key))
+	slog.InfoContext(m.ctx, fmt.Sprintf("nix store for %s after build size=%s paths=%d measured_in=%s", repo, formatBytes(size), m.pathCount(store.Key), time.Since(started).Round(time.Millisecond)))
 	if target := gcTarget(size, m.cfg.SizeCap); target > 0 {
-		log("store exceeds %s; collecting at least %s", formatBytes(m.cfg.SizeCap), formatBytes(target))
-		started := time.Now()
-		if err := m.collect(ctx, store.Key, target, out); err != nil {
-			log("store garbage collection failed: %v", err)
+		slog.InfoContext(m.ctx, fmt.Sprintf("nix store for %s exceeds %s, collecting at least %s", repo, formatBytes(m.cfg.SizeCap), formatBytes(target)))
+		collectStarted := time.Now()
+		if err := m.collect(m.ctx, store.Key, target, nil); err != nil {
+			slog.WarnContext(m.ctx, fmt.Sprintf("collecting garbage of nix store for %s failed", repo), "err", err)
 		} else if after, err := m.Size(store.Key); err == nil {
-			log("store garbage collection freed %s in %s", formatBytes(size-after), time.Since(started).Round(time.Millisecond))
+			slog.InfoContext(m.ctx, fmt.Sprintf("collecting garbage of nix store for %s freed %s in %s", repo, formatBytes(size-after), time.Since(collectStarted).Round(time.Millisecond)))
 			size = after
 		}
 	}
@@ -82,7 +97,7 @@ func (m *Manager) AfterBuild(ctx context.Context, store Store, out io.Writer, lo
 	meta.LastBuildAt = time.Now().UTC()
 	meta.LastSize = size
 	if err := m.writeMeta(store.Key, meta); err != nil {
-		log("updating store metadata: %v", err)
+		slog.WarnContext(m.ctx, fmt.Sprintf("updating metadata of nix store for %s failed", repo), "err", err)
 	}
 }
 

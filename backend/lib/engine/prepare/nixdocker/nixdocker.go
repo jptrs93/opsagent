@@ -86,7 +86,11 @@ func (p *Preparer) Prepare(ctx context.Context, dep *apigen.DeploymentRecord, lo
 	if err != nil {
 		return "", apigen.ImageStatus_IMAGE_STATUS_FAILED
 	}
-	defer release()
+	// Deferred first, so it runs after the scratch directory and the network of
+	// the build are gone. A build that made an image hands the slot to the
+	// measurement of the store instead of releasing it.
+	leaveSlot := release
+	defer func() { leaveSlot() }()
 
 	slog.InfoContext(ctx, fmt.Sprintf("nix docker build starting, logging to %s", dep.PrepareOutputPath()))
 	log.Write("checking out repository %s at version %s", nix.Repo, version)
@@ -204,7 +208,7 @@ func (p *Preparer) Prepare(ctx context.Context, dep *apigen.DeploymentRecord, lo
 	} else {
 		log.Write("image import complete: %s (size: %s)", localImageRef, formatImageSize(imageSize))
 	}
-	p.stores.AfterBuild(ctx, store, log.Output(), log.Write)
+	leaveSlot = func() { p.stores.AfterBuild(store, release) }
 	return localImageRef, apigen.ImageStatus_IMAGE_STATUS_READY
 }
 
