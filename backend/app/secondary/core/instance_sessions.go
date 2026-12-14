@@ -70,6 +70,16 @@ func newInstanceSessions(ctx context.Context, dir string, nodeID uint64, writes 
 	return &instanceSessions{ctx: ctx, dir: dir, nodeID: nodeID, writes: writes, held: map[uint64]*sessionListener{}}
 }
 
+// SessionSockets exposes the workload Unix listeners to the separate
+// reconciler. The Rust parent handles the authenticated member write.
+func SessionSockets(ctx context.Context, dir string, nodeID uint64, writes stateWrites) func(apigen.ApiEndpoint, []apigen.InstanceState) {
+	s := newInstanceSessions(ctx, dir, nodeID, writes)
+	return func(api apigen.ApiEndpoint, items []apigen.InstanceState) {
+		s.setAPI(api)
+		s.Align(items)
+	}
+}
+
 func (s *instanceSessions) setAPI(api apigen.ApiEndpoint) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

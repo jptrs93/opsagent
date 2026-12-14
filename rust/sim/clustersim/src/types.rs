@@ -28,6 +28,7 @@ pub enum EntityType {
     InstanceSession = 34,
     RootKey = 35,
     AgentSessionInvite = 36,
+    AssetContent = 37,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -37,7 +38,7 @@ pub enum Stream {
 }
 
 impl EntityType {
-    pub const ALL: [EntityType; 25] = [
+    pub const ALL: [EntityType; 26] = [
         EntityType::Deployment,
         EntityType::Instance,
         EntityType::Node,
@@ -63,6 +64,7 @@ impl EntityType {
         EntityType::InstanceSession,
         EntityType::RootKey,
         EntityType::AgentSessionInvite,
+        EntityType::AssetContent,
     ];
 
     pub fn of(number: u32) -> Option<EntityType> {
@@ -110,6 +112,7 @@ impl EntityType {
             EntityType::InstanceSession => "InstanceSession",
             EntityType::RootKey => "RootKey",
             EntityType::AgentSessionInvite => "AgentSessionInvite",
+            EntityType::AssetContent => "AssetContent",
         }
     }
 }
@@ -127,7 +130,7 @@ pub struct Write {
     pub author_kind: AuthorKind,
     pub author: u64,
     pub session: Option<EventHeaderSession>,
-    pub group: u32,
+    pub operation_id: u32,
     pub changes: Vec<Change>,
 }
 
@@ -137,7 +140,7 @@ impl Write {
             author_kind,
             author,
             session: None,
-            group: 0,
+            operation_id: 0,
             changes: Vec::new(),
         }
     }
@@ -147,8 +150,8 @@ impl Write {
         self
     }
 
-    pub fn group(mut self, group: u32) -> Self {
-        self.group = group;
+    pub fn operation(mut self, operation_id: u32) -> Self {
+        self.operation_id = operation_id;
         self
     }
 

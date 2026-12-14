@@ -1204,7 +1204,7 @@ the live API's answer is the truth. A `403` will not change on retry: ask.
 | `POST /v1/agent-sessions/create`, the approval of a session (a write of `operation_group_id` `13`), and the create (`1`) and the revoke (`13`) of an `agent_session_invite` | human-only |
 | `/v1/root-key/rotate`, `/v1/auth/passkey/register/*`, `/v1/user-sessions/*`, `/v1/account/*` | human-only |
 | `/v1/user-invites/create`, `/v1/user-recoveries/create`, the revoke of an invite or a recovery (`operation_group_id` `13`) and the approval or the rejection of a user (`14`) | human-only, cluster admins |
-| `/v1/root/admins/*`, `/v1/auth/password/login`, `/v1/auth/passkey/login/*`, `/v1/auth/link/info`, `/v1/auth/invite/accept`, `/v1/auth/recovery/redeem` | browser sign-in and enrolment, not for agents |
+| `/v1/root/admins/*`, `/v1/auth/password/login`, `/v1/auth/passkey/login/*`, `/v1/auth/link/info`, `/v1/auth/link/passkey/start`, `/v1/auth/invite/accept`, `/v1/auth/recovery/redeem` | browser sign-in and enrolment, not for agents |
 
 `GET /v1/auth/current/session` returns the caller's own session — user id,
 session id, expiry, **and the bearer token itself**, since the web UI uses it

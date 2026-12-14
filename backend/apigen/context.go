@@ -26,20 +26,10 @@ type Context struct {
 	SessionEntityID uint64
 }
 
-// Locked reports whether the user of the request is locked: it reaches the
-// routes of its own account and no other.
-func (c Context) Locked() bool {
-	return c.User != nil && c.User.Status != UserStatus_USER_STATUS_ACTIVE
-}
-
-// PolicyLabel is the name a route policy uses for the session of the
-// request: a route lists the labels it takes.
+// PolicyLabel identifies the principal of an authenticated request.
 func (c Context) PolicyLabel() string {
-	switch {
-	case c.Account != nil:
+	if c.Account != nil {
 		return "account"
-	case c.Locked():
-		return "locked"
 	}
 	return "full"
 }

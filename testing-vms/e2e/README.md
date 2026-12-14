@@ -35,13 +35,18 @@ on. The later cases use the rotated key.
 
 `cases/user-invites.js` runs right after the password round trip: the admin
 creates an invite for one user from the Users page and takes the link, a fresh
-browser context follows it (username and password on the landing page, passkey
-offer skipped) and waits as a locked user, the used-up invite is refused, the
-admin approves and the waiting page goes on by itself, and the invitee signs
-in with the chosen password. A recovery link is revoked from the Invites tab
+browser context sets credentials and stays signed out. The used invite and
+a sign-in before approval are refused. After the admin approves, the
+invitee signs in with the chosen password. A recovery link is revoked from the Invites tab
 before use; a second one is followed, which ends the invitee's session,
 refuses the old password and locks the account until the admin approves. A
 last invite makes a user whom the admin rejects.
+
+The invite and recovery browsers share the runner's IP with the admin.
+The harness spaces their `/v1/auth` requests one second apart to match
+the primary's refill rate. Discovery at `/v1/auth/methods` is exempt.
+Invalid-link checks require the specific refusal message so a rate limit
+response fails the test.
 
 `cases/access-enforcement.js` runs mid-flow, after the asset-backed baseline
 content exists. It opens a second browser context with its own virtual

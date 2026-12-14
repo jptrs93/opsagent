@@ -78,17 +78,13 @@ func (h *Handler) mustInvite(t *testing.T, admin apigen.Context, req apigen.User
 	return created
 }
 
-func (h *Handler) mustAccept(t *testing.T, token, name string) (*apigen.LoginResponse, apigen.Context) {
+func (h *Handler) mustAccept(t *testing.T, token, name string) *apigen.PendingApproval {
 	t.Helper()
 	res, err := h.PostV1AuthInviteAccept(bg(), &apigen.InviteAcceptRequest{Token: token, Name: name, Password: apigen.Some(testUserPassword)})
 	if err != nil {
 		t.Fatalf("PostV1AuthInviteAccept: %v", err)
 	}
-	ctx, err := h.verifyToken(res.Token)
-	if err != nil {
-		t.Fatalf("the session of the invited user does not verify: %v", err)
-	}
-	return res, ctx
+	return res
 }
 
 func heldUsers(t *testing.T, h *Handler, ctx apigen.Context) map[uint64]*apigen.CoreEntity {
@@ -143,7 +139,7 @@ func TestRootKeyCreatesAClusterAdminInOneWrite(t *testing.T) {
 		t.Fatalf("response = %+v, admin %v; want an active cluster admin", res, h.Authz.IsAdmin(res.UserID))
 	}
 	ctx, err := h.verifyToken(res.Token)
-	if err != nil || ctx.Locked() || ctx.User.ID != res.UserID {
+	if err != nil || ctx.User.Status != active || ctx.User.ID != res.UserID {
 		t.Fatalf("the session of the new admin = %+v, %v", ctx, err)
 	}
 	if _, err := h.PostV1AuthPasswordLogin(bg(), &apigen.PasswordLoginRequest{Username: "alice", Password: testUserPassword}); err != nil {
@@ -169,9 +165,11 @@ func TestRootKeyCreatesAClusterAdminInOneWrite(t *testing.T) {
 
 func TestRootKeyRecoversOnlyAClusterAdmin(t *testing.T) {
 	h, rootKey, admin, _ := newEnrolHandler(t)
-	users.UpdateMatching(h.Store, func(u *apigen.User) bool { return u.ID == 1 }, func(u *apigen.User) {
+	if err := users.UpdateMatching(h.Store, func(u *apigen.User) bool { return u.ID == 1 }, func(u *apigen.User) {
 		users.SetCredential(u, []byte("cred"), []byte("{}"), time.Now())
-	})
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if err := h.agentSessions().InsertAgentSession(agentsessions.Record{ID: "held", UserID: 1, CreatedAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour), Status: apigen.AgentSessionStatus_AGENT_SESSION_STATUS_APPROVED}, h.Store.Self()); err != nil {
 		t.Fatal(err)
 	}
@@ -241,7 +239,7 @@ func TestInviteMakesALockedUserUntilAnAdminApproves(t *testing.T) {
 
 	sub, unsub := state.SubscribeBlocks(h.Store)
 	defer unsub()
-	res, carol := h.mustAccept(t, invite.Token, " carol ")
+	res := h.mustAccept(t, invite.Token, " carol ")
 	types, header := nextBlock(t, sub)
 	if !slices.Equal(types, []apigen.CoreEntityType{apigen.CoreEntityType_CORE_ENTITY_USER, apigen.CoreEntityType_CORE_ENTITY_USER_INVITE}) {
 		t.Fatalf("one block must carry the user and the use of the invite, got %v", types)
@@ -249,10 +247,7 @@ func TestInviteMakesALockedUserUntilAnAdminApproves(t *testing.T) {
 	if header.AuthorKind != apigen.AuthorKind_AUTHOR_KIND_USER_INVITE || header.Author != invite.ID || header.Session.Present {
 		t.Fatalf("the write is stated by the invite, got %+v", header)
 	}
-	if res.Status != unapproved || res.Name != "carol" || !carol.Locked() {
-		t.Fatalf("response = %+v, locked %v; want a locked user", res, carol.Locked())
-	}
-	if stored, _ := users.ByID(h.Store.Queries(), res.UserID); stored.Status != unapproved || stored.Invite.Value != invite.ID || !stored.PasswordHash.Present {
+	if stored, _ := users.ByID(h.Store.Queries(), res.UserID); stored.Status != unapproved || stored.Name.Value != "carol" || stored.Invite.Value != invite.ID || !stored.PasswordHash.Present {
 		t.Fatalf("stored user = %+v", stored)
 	}
 	if h.Authz.IsAdmin(res.UserID) {
@@ -265,18 +260,12 @@ func TestInviteMakesALockedUserUntilAnAdminApproves(t *testing.T) {
 	if own, err := h.GetV1Account(plain); err != nil || own.ClusterAdmin {
 		t.Fatalf("account of a user with no grant = %+v, %v", own, err)
 	}
-	// A locked user reaches its account and nothing else.
-	if err := fullSessionPolicy.CanAccess(carol.PolicyLabel()); err == nil {
-		t.Fatal("a locked user passed the policy of an ordinary route")
+	login := &apigen.PasswordLoginRequest{Username: "carol", Password: testUserPassword}
+	if _, err := h.PostV1AuthPasswordLogin(bg(), login); !errors.Is(err, InvalidPasswordLoginErr) {
+		t.Fatalf("unapproved password login: %v", err)
 	}
-	if view, err := h.GetV1Account(carol); err != nil || view.Status != unapproved || view.UserID != res.UserID {
-		t.Fatalf("account of the locked user = %+v, %v", view, err)
-	}
-	if current, err := h.GetV1AuthCurrentSession(carol); err != nil || current.Status != unapproved {
-		t.Fatalf("current session of the locked user = %+v, %v", current, err)
-	}
-	if _, err := h.PostV1AuthPasswordLogin(bg(), &apigen.PasswordLoginRequest{Username: "carol", Password: testUserPassword}); err != nil {
-		t.Fatalf("a locked user signs in to see that it waits: %v", err)
+	if sessions, err := users.ListUserSessions(h.Store.Queries(), res.UserID); err != nil || len(sessions) != 0 {
+		t.Fatalf("sessions while awaiting approval: %v, %v", sessions, err)
 	}
 
 	// The invite allowed one user.
@@ -308,6 +297,8 @@ func TestInviteMakesALockedUserUntilAnAdminApproves(t *testing.T) {
 	if _, err := h.usersApprove(plain, approve); !errors.Is(err, state.ErrUserNotFound) {
 		t.Fatalf("a user who is no admin approves: %v, want ErrUserNotFound", err)
 	}
+	// Even a request carrying the locked user's identity cannot approve itself.
+	carol := apigen.Context{Ctx: bg(), User: &apigen.User{ID: res.UserID, Status: unapproved}}
 	for _, grants := range [][]apigen.AuthzGrantSource{{rule}, nil} {
 		if _, err := h.usersApprove(carol, &userApproveRequest{UserID: res.UserID, Grants: grants}); !errors.Is(err, state.ErrDenied) {
 			t.Fatalf("a locked user approved itself with %d grants: %v, want a refusal of access", len(grants), err)
@@ -346,8 +337,8 @@ func TestInviteMakesALockedUserUntilAnAdminApproves(t *testing.T) {
 	if given != 1 || h.Authz.IsAdmin(res.UserID) {
 		t.Fatalf("grants of the approved user = %d, admin %v", given, h.Authz.IsAdmin(res.UserID))
 	}
-	if again, err := h.verifyToken(res.Token); err != nil || again.Locked() {
-		t.Fatalf("the session of the approved user = locked %v, %v", again.Locked(), err)
+	if session, err := h.PostV1AuthPasswordLogin(bg(), login); err != nil || session.UserID != res.UserID {
+		t.Fatalf("login after approval: %v, %v", session, err)
 	}
 	if heldUsers(t, h, plain)[res.UserID] == nil {
 		t.Fatal("an approved user is not seen by the others")
@@ -465,7 +456,7 @@ func TestInviteRefusals(t *testing.T) {
 func TestRejectLeavesAUserWhoWasNeverApprovedRejected(t *testing.T) {
 	h, _, admin, plain := newEnrolHandler(t)
 	invite := h.mustInvite(t, admin, apigen.UserInviteCreateRequest{})
-	res, carol := h.mustAccept(t, invite.Token, "carol")
+	res := h.mustAccept(t, invite.Token, "carol")
 	status := func(id uint64) apigen.UserStatus {
 		t.Helper()
 		user, err := h.Store.Queries().GetFullUser(t.Context(), id)
@@ -499,11 +490,8 @@ func TestRejectLeavesAUserWhoWasNeverApprovedRejected(t *testing.T) {
 		t.Fatalf("the status of the rejected user = %v", got)
 	}
 	statetest.AssertRebuildReproducesSnapshot(t, h.Store.Queries())
-	if _, err := h.verifyToken(carol.Token); !errors.Is(err, InvalidAuthTokenErr) {
-		t.Fatalf("the session of the rejected user still verifies: %v", err)
-	}
-	if sessions, _ := users.ListUserSessions(h.Store.Queries(), res.UserID); len(sessions) != 1 {
-		t.Fatalf("sessions of the rejected user = %d, want the one it held, which no write touched", len(sessions))
+	if sessions, err := users.ListUserSessions(h.Store.Queries(), res.UserID); err != nil || len(sessions) != 0 {
+		t.Fatalf("sessions of a rejected user: %v, %v", sessions, err)
 	}
 	if _, err := h.PostV1AuthPasswordLogin(bg(), &apigen.PasswordLoginRequest{Username: "carol", Password: testUserPassword}); !errors.Is(err, InvalidPasswordLoginErr) {
 		t.Fatalf("the sign-in of a rejected user err = %v, want InvalidPasswordLoginErr", err)
@@ -530,19 +518,19 @@ func TestRejectLeavesAUserWhoWasNeverApprovedRejected(t *testing.T) {
 		}
 	}
 
-	// The name is free for an invite: another user takes it and signs in
-	// under it, is rejected as well, and a third is approved under it.
-	second, _ := h.mustAccept(t, invite.Token, "carol")
+	// The name is free for an invite: another user takes it, is
+	// rejected as well, and a third is approved under it.
+	second := h.mustAccept(t, invite.Token, "carol")
 	if found, err := users.ByName(h.Store.Queries(), "carol"); err != nil || found.ID != second.UserID {
 		t.Fatalf("the user named carol = %+v, %v, want the one who took the name", found, err)
 	}
-	if _, err := h.PostV1AuthPasswordLogin(bg(), &apigen.PasswordLoginRequest{Username: "carol", Password: testUserPassword}); err != nil {
+	if _, err := h.PostV1AuthPasswordLogin(bg(), &apigen.PasswordLoginRequest{Username: "carol", Password: testUserPassword}); !errors.Is(err, InvalidPasswordLoginErr) {
 		t.Fatalf("the sign-in of the user who took the name: %v", err)
 	}
 	if _, err := h.usersReject(admin, second.UserID); err != nil {
 		t.Fatalf("a second rejected user under one name: %v", err)
 	}
-	third, _ := h.mustAccept(t, invite.Token, "carol")
+	third := h.mustAccept(t, invite.Token, "carol")
 	if _, err := h.usersApprove(admin, &userApproveRequest{UserID: third.UserID}); err != nil {
 		t.Fatalf("approving the user who took the name of two rejected users: %v", err)
 	}
@@ -558,9 +546,11 @@ func TestRecoverySetsNewCredentialsAndLocksUntilApproved(t *testing.T) {
 		EntityTypes: exactEntityTypes(apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_USER), EntityRefs: allEntityRefs()}))); err != nil {
 		t.Fatal(err)
 	}
-	users.UpdateMatching(h.Store, func(u *apigen.User) bool { return u.ID == 2 }, func(u *apigen.User) {
+	if err := users.UpdateMatching(h.Store, func(u *apigen.User) bool { return u.ID == 2 }, func(u *apigen.User) {
 		users.SetCredential(u, []byte("cred"), []byte("{}"), time.Now())
-	})
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if err := h.agentSessions().InsertAgentSession(agentsessions.Record{ID: "held", UserID: 2, CreatedAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour), Status: apigen.AgentSessionStatus_AGENT_SESSION_STATUS_APPROVED}, h.Store.Self()); err != nil {
 		t.Fatal(err)
 	}
@@ -568,7 +558,7 @@ func TestRecoverySetsNewCredentialsAndLocksUntilApproved(t *testing.T) {
 	expiredLink := statetest.AgentSessionInvite(h.Store, apigen.AgentSessionInvite{UserID: 2, ExpiresAt: time.Now().Add(-time.Hour).Truncate(time.Second)})
 	othersLink := statetest.AgentSessionInvite(h.Store, apigen.AgentSessionInvite{UserID: 1})
 	invite := h.mustInvite(t, admin, apigen.UserInviteCreateRequest{})
-	waiting, _ := h.mustAccept(t, invite.Token, "waiting")
+	waiting := h.mustAccept(t, invite.Token, "waiting")
 
 	if _, err := h.PostV1UserRecoveriesCreate(plain, &apigen.UserRecoveryCreateRequest{UserID: 2}); !errors.Is(err, AdminOnlyErr) {
 		t.Fatalf("a user who is no admin creates a recovery: %v", err)
@@ -586,7 +576,7 @@ func TestRecoverySetsNewCredentialsAndLocksUntilApproved(t *testing.T) {
 	if _, err := h.userRecoveriesRevoke(admin, revoked.ID); err != nil {
 		t.Fatalf("the revoke of a recovery: %v", err)
 	}
-	redeem := func(token string) (*apigen.LoginResponse, error) {
+	redeem := func(token string) (*apigen.PendingApproval, error) {
 		return h.PostV1AuthRecoveryRedeem(bg(), &apigen.RecoveryRedeemRequest{Token: token, Password: apigen.Some("a new password")})
 	}
 	if _, err := redeem(revoked.Token); !errors.Is(err, LinkInvalidErr) {
@@ -618,6 +608,7 @@ func TestRecoverySetsNewCredentialsAndLocksUntilApproved(t *testing.T) {
 
 	sub, unsub := state.SubscribeBlocks(h.Store)
 	defer unsub()
+	updates := startTestEventStream(t, h, 2)
 	res, err := redeem(recovery.Token)
 	if err != nil {
 		t.Fatalf("PostV1AuthRecoveryRedeem: %v", err)
@@ -631,11 +622,14 @@ func TestRecoverySetsNewCredentialsAndLocksUntilApproved(t *testing.T) {
 			t.Fatalf("the block lacks a write to %v: %v", want, types)
 		}
 	}
-	if res.Status != recovering || res.UserID != 2 {
-		t.Fatalf("response = %+v, want a locked session of the user", res)
+	if res.UserID != 2 {
+		t.Fatalf("response = %+v, want user 2", res)
 	}
 	if _, err := h.verifyToken(plain.Token); !errors.Is(err, InvalidAuthTokenErr) {
 		t.Fatalf("the session the user held still verifies: %v", err)
+	}
+	if err := h.PostV1AccountPassword(plain, &apigen.AccountPasswordRequest{Next: "in-flight change"}); !errors.Is(err, InvalidAuthTokenErr) {
+		t.Fatalf("password change racing with recovery: %v", err)
 	}
 	if rec, err := h.agentSessions().FetchAgentSession("held"); err != nil || rec.Status != apigen.AgentSessionStatus_AGENT_SESSION_STATUS_REVOKED {
 		t.Fatalf("agent session after recovery = %+v, %v; want revoked", rec, err)
@@ -654,9 +648,12 @@ func TestRecoverySetsNewCredentialsAndLocksUntilApproved(t *testing.T) {
 	if _, err := redeem(recovery.Token); !errors.Is(err, LinkInvalidErr) {
 		t.Fatalf("a second redeem err = %v, want LinkInvalidErr", err)
 	}
-	locked, err := h.verifyToken(res.Token)
-	if err != nil || !locked.Locked() {
-		t.Fatalf("the session after recovery = locked %v, %v", locked.Locked(), err)
+	login := &apigen.PasswordLoginRequest{Username: "plain", Password: "a new password"}
+	if _, err := h.PostV1AuthPasswordLogin(bg(), login); !errors.Is(err, InvalidPasswordLoginErr) {
+		t.Fatalf("new password before recovery approval: %v", err)
+	}
+	if sessions, err := users.ListUserSessions(h.Store.Queries(), 2); err != nil || len(sessions) != 1 || sessions[0].RevokedAt.IsZero() {
+		t.Fatalf("expected only the revoked session: %v, %v", sessions, err)
 	}
 	if heldUsers(t, h, admin)[2] == nil {
 		t.Fatal("the admin does not see the recovering user")
@@ -676,9 +673,16 @@ func TestRecoverySetsNewCredentialsAndLocksUntilApproved(t *testing.T) {
 	if _, err := h.usersApprove(admin, &userApproveRequest{UserID: 2}); err != nil {
 		t.Fatalf("the approval of a recovering user: %v", err)
 	}
-	again, err := h.verifyToken(res.Token)
-	if err != nil || again.Locked() {
-		t.Fatalf("the session after approval = locked %v, %v", again.Locked(), err)
+	select {
+	case msg, ok := <-updates:
+		if ok {
+			t.Fatalf("old stream received an update after recovery: %+v", msg)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("old stream remained open after recovery")
+	}
+	if session, err := h.PostV1AuthPasswordLogin(bg(), login); err != nil || session.UserID != 2 {
+		t.Fatalf("login after recovery approval: %v, %v", session, err)
 	}
 	if !h.Authz.HasAccess(authz.User(2), authz.RequestedAccess{Verb: apigen.AuthzVerb_AUTHZ_VERB_VIEW, EntityType: apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_USER, EntityID: 1}) {
 		t.Fatal("the recovered user lost the grant it held")
@@ -713,9 +717,11 @@ func TestAccountRoutesKeepAWayIn(t *testing.T) {
 	}
 
 	// With a passkey, the password can go; then the passkey cannot.
-	users.UpdateMatching(h.Store, func(u *apigen.User) bool { return u.ID == user.ID }, func(u *apigen.User) {
+	if err := users.UpdateMatching(h.Store, func(u *apigen.User) bool { return u.ID == user.ID }, func(u *apigen.User) {
 		users.SetCredential(u, []byte("cred"), []byte("{}"), time.Now())
-	})
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if view, _ := h.GetV1Account(ctx); len(view.Passkeys) != 1 || view.Passkeys[0].Label != "Passkey" {
 		t.Fatalf("account passkeys = %+v", view.Passkeys)
 	}

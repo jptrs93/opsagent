@@ -44,11 +44,15 @@ export function accountSelf(userId) {
     };
 }
 
-export async function registerPasskey() {
-    const startResponse = await capi.postV1AuthPasskeyRegisterStart();
+export async function createPasskey(startResponse) {
     const credential = await navigator.credentials.create(registrationOptionsFromJSONBytes(startResponse.optionsJson));
     if (!credential) throw new Error("Passkey registration returned no credential.");
-    const response = await capi.postV1AuthPasskeyRegisterFinish({sessionId: startResponse.sessionId, credentialJson: credentialToJSONBytes(credential)});
+    return {sessionId: startResponse.sessionId, credentialJson: credentialToJSONBytes(credential)};
+}
+
+export async function registerPasskey() {
+    const passkey = await createPasskey(await capi.postV1AuthPasskeyRegisterStart());
+    const response = await capi.postV1AuthPasskeyRegisterFinish(passkey);
     if (response?.token && response.token !== loginS.val?.token) setLoginFromResponse(response);
 }
 

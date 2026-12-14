@@ -55,9 +55,11 @@ func TestPasswordLoginUsesTheUsersOwnPassword(t *testing.T) {
 	}
 
 	// Padded stored name, padded input: both sides trim.
-	users.UpdateMatching(h.Store, func(u *apigen.User) bool { return u.ID == user.ID }, func(u *apigen.User) {
+	if err := users.UpdateMatching(h.Store, func(u *apigen.User) bool { return u.ID == user.ID }, func(u *apigen.User) {
 		u.Name = apigen.Some(" operator ")
-	})
+	}); err != nil {
+		t.Fatal(err)
+	}
 	res, err := h.PostV1AuthPasswordLogin(bg(), &apigen.PasswordLoginRequest{Username: " operator ", Password: testUserPassword})
 	if err != nil {
 		t.Fatalf("PostV1AuthPasswordLogin: %v", err)

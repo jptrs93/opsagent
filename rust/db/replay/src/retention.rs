@@ -296,7 +296,7 @@ mod tests {
                 author: 1,
                 session: None,
                 author_time: time,
-                operation_group_id: 0,
+                operation_id: 0,
             },
             mutations: mutations.collect(),
             signature: None,

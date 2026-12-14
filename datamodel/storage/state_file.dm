@@ -1,12 +1,9 @@
 import "entities/core"
 
-// Proposed, and not built. See The layers of the storage in
-// docs/future-work/refining-the-engine.md, which states for each point
-// whether the user stated it, agreed to it, or has not confirmed it.
-//
-// The state file of a tenant: the minimum materialised state of the
-// materialised module as an engine in Rust keeps it on disk. The log of the
-// tenant is apart from it and is what makes a write durable. The state file
+// One physical representation of a tenant's retained information. See
+// docs/future-work/refining-the-engine.md for implementation status.
+// The minimum materialised state contract permits other layouts.
+// The separate log is what makes a write durable. The state file
 // is behind the log, and a start replays the blocks after the block of its
 // root.
 //

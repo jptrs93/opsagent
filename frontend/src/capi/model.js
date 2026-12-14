@@ -1222,15 +1222,26 @@
  * @property {string} userName
  */
 /**
+ * @typedef {Object} LinkPasskeyStartRequest
+ * @property {string} token
+ * @property {string} name
+ */
+/**
+ * @typedef {Object} PendingApproval
+ * @property {number} userId
+ */
+/**
  * @typedef {Object} InviteAcceptRequest
  * @property {string} token
  * @property {string} name
  * @property {string} password
+ * @property {WebAuthNFinishRequest} passkey
  */
 /**
  * @typedef {Object} RecoveryRedeemRequest
  * @property {string} token
  * @property {string} password
+ * @property {WebAuthNFinishRequest} passkey
  */
 /**
  * @typedef {Object} LoginResponse
@@ -16566,6 +16577,125 @@ export function decodeLinkInfo(buffer) {
 
 
 /**
+ * @param {LinkPasskeyStartRequest} message
+ * @param {Writer} writer
+ */
+export function writeLinkPasskeyStartRequest(message, writer) {
+    if (message.token !== undefined && message.token !== null && message.token !== "") {
+        writer.uint32(tag(1, WIRE.LDELIM)).string(message.token);
+    }
+    if (message.name !== undefined && message.name !== null && message.name !== "") {
+        writer.uint32(tag(2, WIRE.LDELIM)).string(message.name);
+    }
+}
+
+
+/**
+ * @param {LinkPasskeyStartRequest} message
+ * @returns {Uint8Array}
+ */
+export function encodeLinkPasskeyStartRequest(message) {
+    const writer = Writer.create();
+    writeLinkPasskeyStartRequest(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {LinkPasskeyStartRequest}
+ */
+function decodeLinkPasskeyStartRequestMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {token: "", name: "" };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                message.token = reader.string();
+                break;
+            }
+            case 2: {
+                message.name = reader.string();
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {LinkPasskeyStartRequest}
+ */
+export function decodeLinkPasskeyStartRequest(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeLinkPasskeyStartRequestMessage(reader);
+}
+
+
+
+/**
+ * @param {PendingApproval} message
+ * @param {Writer} writer
+ */
+export function writePendingApproval(message, writer) {
+    if (message.userId !== undefined && message.userId !== null && message.userId !== 0) {
+        writer.uint32(tag(1, WIRE.VARINT)).uint64(Math.trunc(message.userId));
+    }
+}
+
+
+/**
+ * @param {PendingApproval} message
+ * @returns {Uint8Array}
+ */
+export function encodePendingApproval(message) {
+    const writer = Writer.create();
+    writePendingApproval(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {PendingApproval}
+ */
+function decodePendingApprovalMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {userId: 0 };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                message.userId = readInt64(reader, "uint64");
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {PendingApproval}
+ */
+export function decodePendingApproval(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodePendingApprovalMessage(reader);
+}
+
+
+
+/**
  * @param {InviteAcceptRequest} message
  * @param {Writer} writer
  */
@@ -16578,6 +16708,11 @@ export function writeInviteAcceptRequest(message, writer) {
     }
     if (message.password !== undefined && message.password !== null) {
         writer.uint32(tag(3, WIRE.LDELIM)).string(message.password);
+    }
+    if (message.passkey !== undefined && message.passkey !== null) {
+        writer.uint32(tag(4, WIRE.LDELIM)).fork();
+        writeWebAuthNFinishRequest(message.passkey, writer);
+        writer.ldelim();
     }
 }
 
@@ -16600,7 +16735,7 @@ export function encodeInviteAcceptRequest(message) {
  */
 function decodeInviteAcceptRequestMessage(reader, length) {
     const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {token: "", name: "", password: undefined };
+    const message = {token: "", name: "", password: undefined, passkey: undefined };
     while (reader.pos < end) {
         const tag = reader.uint32();
         switch (tag >>> 3) {
@@ -16614,6 +16749,10 @@ function decodeInviteAcceptRequestMessage(reader, length) {
             }
             case 3: {
                 message.password = reader.string();
+                break;
+            }
+            case 4: {
+                message.passkey = decodeWebAuthNFinishRequestMessage(reader, reader.uint32());
                 break;
             }
             default:
@@ -16646,6 +16785,11 @@ export function writeRecoveryRedeemRequest(message, writer) {
     if (message.password !== undefined && message.password !== null) {
         writer.uint32(tag(2, WIRE.LDELIM)).string(message.password);
     }
+    if (message.passkey !== undefined && message.passkey !== null) {
+        writer.uint32(tag(3, WIRE.LDELIM)).fork();
+        writeWebAuthNFinishRequest(message.passkey, writer);
+        writer.ldelim();
+    }
 }
 
 
@@ -16667,7 +16811,7 @@ export function encodeRecoveryRedeemRequest(message) {
  */
 function decodeRecoveryRedeemRequestMessage(reader, length) {
     const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {token: "", password: undefined };
+    const message = {token: "", password: undefined, passkey: undefined };
     while (reader.pos < end) {
         const tag = reader.uint32();
         switch (tag >>> 3) {
@@ -16677,6 +16821,10 @@ function decodeRecoveryRedeemRequestMessage(reader, length) {
             }
             case 2: {
                 message.password = reader.string();
+                break;
+            }
+            case 3: {
+                message.passkey = decodeWebAuthNFinishRequestMessage(reader, reader.uint32());
                 break;
             }
             default:

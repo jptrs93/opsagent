@@ -1,0 +1,171 @@
+// The one write: a list of mutations, each the whole entity it leaves and
+// the version it makes. A page builds its mutations from the entities the
+// tree holds and sends them in one request.
+import {request} from '../browser/index.js';
+import {RULE_UNCHANGED, WriteRefused, refusedBy} from '../lib/writeRefusal.js';
+import {heldEntity} from './deployments.js';
+import {
+    AGENT_SESSION, AGENT_SESSION_INVITE, ASSET, ASSET_DIRECTORY, AUTHZ_GRANT, AUTHZ_GRANT_TEMPLATE, DEPLOYMENT, NETWORK_POLICY, NODE, NODE_ACCESS_POLICY,
+    NODE_INVITE, NODE_PROFILE, PLAIN_VALUE, SECRET, SERVICE_ACCOUNT, SPACE, SPACE_DOMAIN_POLICY, SYSTEM_CONFIG, USER, USER_INVITE, USER_RECOVERY, USER_SESSION,
+    VAULT_DIRECTORY, changesOf, readLeaf,
+} from './tree.js';
+
+const CREATE = 1, UPDATE = 2, DELETE = 3, CLONE = 5;
+
+// The field of the entity union that holds an entity of each type.
+const fields = {
+    [DEPLOYMENT]: 'deployment', [NODE]: 'node', [SECRET]: 'secret', [PLAIN_VALUE]: 'plainValue', [ASSET]: 'asset',
+    [NETWORK_POLICY]: 'networkPolicy', [SPACE]: 'space', [VAULT_DIRECTORY]: 'vaultDirectory', [ASSET_DIRECTORY]: 'assetDirectory',
+    [AUTHZ_GRANT_TEMPLATE]: 'authzGrantTemplate', [AUTHZ_GRANT]: 'authzGrant', [SYSTEM_CONFIG]: 'systemConfig',
+    [SPACE_DOMAIN_POLICY]: 'spaceDomainPolicy', [NODE_ACCESS_POLICY]: 'nodeAccessPolicy',
+    [USER]: 'user', [USER_INVITE]: 'userInvite', [USER_RECOVERY]: 'userRecovery', [NODE_INVITE]: 'nodeInvite',
+    [NODE_PROFILE]: 'nodeProfile', [AGENT_SESSION]: 'agentSession', [USER_SESSION]: 'userSession',
+    [SERVICE_ACCOUNT]: 'serviceAccount', [AGENT_SESSION_INVITE]: 'agentSessionInvite',
+};
+
+// The Rust Viewer includes in-flight receipts in its edit base.
+export const held = heldEntity;
+
+const mutation = (type, kind, id, version, entity, sourceId = 0) => ({
+    header: {entityType: type, kind, entityId: Number(id), version, sourceId: Number(sourceId)},
+    body: {payload: entity ? {value: {[fields[type]]: entity}} : undefined},
+});
+
+// create states a new entity. Its id is 0: the write gives it one.
+export const create = (type, entity) => mutation(type, CREATE, 0, 1, entity);
+
+// clone states a new entity made from the entity sourceId, in a write of a
+// move. The mutations of the same write name it by PLACEHOLDER.
+export const clone = (type, sourceId, entity) => mutation(type, CLONE, 0, 1, entity, sourceId);
+
+// PLACEHOLDER is the id that stands for the entity the first mutation of a
+// write creates, until the write gives it one.
+export const PLACEHOLDER = 2 ** 52;
+
+const notLoaded = () => new Error('The entity is not loaded. Reload the page and try again.');
+const stale = () => new Error('It changed since this page read it. Review the current state and try again.');
+// update states the entity as change leaves it. change receives a copy of
+// the entity the tree holds, and changes it or returns another. An update
+// that changes nothing is no mutation: update returns undefined. blockSeq is
+// a block the page had read the entity at when the user began the change.
+// An entity written after that block is refused here.
+export function update(type, id, change, {blockSeq = 0} = {}) {
+    const current = held(type, id);
+    if (!current?.entity) throw notLoaded();
+    if (blockSeq && Number(blockSeq) < current.blockSeq) throw stale();
+    const copy = structuredClone(current.entity);
+    const next = change(copy) || copy;
+    if (JSON.stringify(current.entity) === JSON.stringify(next)) return undefined;
+    return mutation(type, UPDATE, id, current.version + 1, next);
+}
+
+export function remove(type, id, {blockSeq = 0} = {}) {
+    const current = held(type, id);
+    if (!current) throw notLoaded();
+    if (blockSeq && Number(blockSeq) < current.blockSeq) throw stale();
+    return mutation(type, DELETE, id, current.version + 1);
+}
+
+export const ENTITY_WRITES = 'entityWrites';
+export const DEPLOYMENT_MOVE = 'deploymentMove';
+export const PLAIN_VALUE_MOVE = 'plainValueMove';
+export const ASSET_MOVE = 'assetMove';
+export const SECRET_VALUE = 'secretValue';
+export const SECRET_PLACEMENT = 'secretPlacement';
+export const SECRET_MOVE = 'secretMove';
+export const VIEWED_UPDATES = 'viewedUpdates';
+export const USER_APPROVAL = 'userApproval';
+
+const bytesOf = value => new TextEncoder().encode(value);
+
+// createSecret sends the create of a secret with the value it states, which
+// the primary seals. A secret states its value in a write of its own group.
+export const createSecret = ({spaceId, directoryId, key, value}) => writeGroup(SECRET_VALUE,
+    create(SECRET, {id: 0, spaceId: Number(spaceId), fs: {key: key.trim(), directoryId}, value: bytesOf(value)}));
+
+// setSecret sends the next value of a secret, with the mutations of the
+// deployments that move to the value version the write makes: the one after
+// held(SECRET, id).at.
+export const setSecret = (id, value, ...deployments) => writeGroup(SECRET_VALUE,
+    update(SECRET, id, entity => { entity.value = bytesOf(value); }), ...deployments);
+
+// placeSecret sends the key and the directory of a secret as change leaves
+// them. The secret keeps its value: the tree holds a secret with no value,
+// and the write states none.
+export const placeSecret = (id, change) => writeGroup(SECRET_PLACEMENT, update(SECRET, id, entity => { change(entity.fs); }));
+
+// The time a write states, in whole seconds: the tables of the sessions
+// hold seconds.
+const now = () => new Date(Math.floor(Date.now() / 1000) * 1000);
+
+// revokeLink revokes a user invite, a user recovery, a node invite or an
+// agent session invite. The tree holds each of them without the hash of its
+// token, and the write states none: the primary keeps the one it holds.
+export const revokeLink = (type, id) => writeGroup(VIEWED_UPDATES, update(type, id, entity => { entity.revokedAt = now(); }));
+
+const SESSION_APPROVED = 2, USER_ACTIVE = 1, USER_REJECTED = 4;
+
+// approveAgentSession approves the request of an agent for a session of the
+// user who is signed in.
+export const approveAgentSession = id => writeGroup(VIEWED_UPDATES, update(AGENT_SESSION, id, entity => {
+    entity.status = SESSION_APPROVED;
+    entity.approvedAt = now();
+}));
+
+// approveUser makes a locked user active and gives it a grant for each
+// source, in one write.
+export const approveUser = (id, sources) => writeGroup(USER_APPROVAL,
+    update(USER, id, entity => { entity.status = USER_ACTIVE; }),
+    ...sources.map(source => create(AUTHZ_GRANT, {id: 0, name: undefined, disabled: false, builtin: 0, users: {exactUsers: {values: [Number(id)]}}, grant: source})));
+
+// rejectUser makes a user who followed an invite and was not approved
+// rejected. The user stays in the state, signs in no more, and its name is
+// free for another user.
+export const rejectUser = id => writeGroup(USER_APPROVAL, update(USER, id, entity => { entity.status = USER_REJECTED; }));
+
+const NODE_MEMBER_NORMAL = 4, NODE_ENROLLMENT_CANCELLED = 2;
+
+// Approval enrolls the worker with its existing binaries. Upgrading to a
+// verified release is a separate operation.
+export const acceptEnrollment = (id, name) => write(update(NODE, id, entity => {
+    entity.status = NODE_MEMBER_NORMAL;
+    entity.operator.name = name;
+    entity.operator.enrolledTime = new Date();
+}));
+
+// moveNodeSoftware states the software a member is to run, as next gives it
+// from the node the tree holds. A release of another version than the node
+// held states its hash.
+export const moveNodeSoftware = (id, next) => write(update(NODE, id, entity => { entity.software = next(entity); }));
+
+// rejectEnrollment closes the request for enrolment of a node.
+export const rejectEnrollment = id => write(update(NODE, id, entity => { entity.status = NODE_ENROLLMENT_CANCELLED; }));
+
+// write sends the mutations as one write of the group of entity writes and
+// returns its receipt. It returns undefined, and sends nothing, when no
+// mutation is left: every update it was given changed nothing.
+export const write = (...mutations) => writeGroup(ENTITY_WRITES, ...mutations);
+
+export async function writeGroup(operation, ...mutations) {
+    const stated = mutations.flat().filter(Boolean);
+    if (!stated.length) return;
+    try {
+        return await request(operation, stated);
+    } catch (error) {
+        if (!error.refusal) throw error;
+        const refused = new WriteRefused(error.refusal);
+        if (stated.length === 1 && refusedBy(refused, RULE_UNCHANGED)) return;
+        throw refused;
+    }
+}
+
+// created is the id a write gave the entity of a type it created.
+export function created(frame, type) {
+    let id = 0;
+    for (const change of changesOf(frame)) {
+        if (change.removed) continue;
+        const leaf = readLeaf(change);
+        if (leaf && leaf.type === type) id = Math.max(id, leaf.id);
+    }
+    return id;
+}

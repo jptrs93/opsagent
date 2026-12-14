@@ -1,0 +1,31 @@
+[package]
+name = "worker"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "opendeploy-worker"
+path = "src/main.rs"
+
+[dependencies]
+application = { path = "../application" }
+client = { path = "../client", features = ["websocket", "http2"] }
+datamodel = { path = "../datamodel" }
+worker_logs = { path = "../worker-logs" }
+tokio = { version = "1", features = ["process", "signal", "fs", "time", "rt-multi-thread", "macros", "io-util", "net"] }
+tokio-tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
+webpki-roots = "1"
+serde_json = "1"
+serde = { version = "1", features = ["derive"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
+sha2 = "0.10"
+openssl = "0.10"
+hex = "0.4"
+url = "2"
+tempfile = "3"
+time = { version = "0.3", features = ["parsing","formatting"] }
+
+[lints]
+workspace = true

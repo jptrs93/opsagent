@@ -1,4 +1,11 @@
-use datamodel::block::{AuthorKind, EventHeaderSession};
+use datamodel::{
+    Record,
+    block::{AuthorKind, EventHeaderSession, MutationKind},
+    entities::core::{
+        AssetContent, AssetContentState, AssetFs, Attached, FileName, NonEmptyString, SpaceNumber,
+        Unclaimed, UploadSessionKind,
+    },
+};
 
 use crate::bodies::{
     self, AgentSession, AgentSessionInvite, Asset, AuthzGrant, Passkey, PlainValue, Put, Secret,
@@ -190,7 +197,8 @@ impl Sim<'_> {
     pub(crate) fn join(&mut self, invite: u64, admin: bool) {
         let person = self.new_person_state(admin, invite);
         let user = &self.world.people[person].user;
-        let mut write = Write::by(AuthorKind::UserInvite, invite);
+        let mut write = Write::by(AuthorKind::UserInvite, invite)
+            .operation(datamodel::operation_id::client::ACCEPT_INVITE);
         write.create(user);
         let user_id = user.id;
         let invite = self.world.user_invites.get_mut(&invite).expect("an invite");
@@ -203,7 +211,9 @@ impl Sim<'_> {
     }
 
     pub(crate) fn approve(&mut self, person: usize) {
-        let mut write = self.as_user(0).group(14);
+        let mut write = self
+            .as_user(0)
+            .operation(datamodel::operation_id::client::USER_APPROVAL);
         let now = self.now;
         let candidate = &mut self.world.people[person];
         candidate.user.status = bodies::USER_APPROVED;
@@ -360,7 +370,8 @@ impl Sim<'_> {
             requesting_address: names::public_address(rng),
             client: "claude-code/2.1".into(),
         };
-        let mut write = Write::by(AuthorKind::AgentSessionInvite, invite_id).group(18);
+        let mut write = Write::by(AuthorKind::AgentSessionInvite, invite_id)
+            .operation(datamodel::operation_id::client::REQUEST_AGENT_SESSION);
         write.create(&body);
         self.submit(write);
         let rng = &mut self.rngs.people;
@@ -401,7 +412,7 @@ impl Sim<'_> {
         let action = ACTIONS[self.rngs.people.weighted(&weights)];
         let write = Write::by(AuthorKind::User, self.world.people[person].user.id)
             .session(EventHeaderSession::AgentSessionId(session))
-            .group(1);
+            .operation(datamodel::operation_id::client::ENTITY_WRITES);
         self.perform(person, action, write);
         self.next_agent_step(person);
     }
@@ -604,25 +615,55 @@ impl Sim<'_> {
         self.submit(write);
     }
 
-    pub(crate) fn create_asset(&mut self, space: u64, mut write: Write) {
+    fn store_asset(&mut self, write: Write, kind: MutationKind, asset: &Asset) {
+        let (session_kind, session_id) = match write.session {
+            Some(EventHeaderSession::UserSessionId(id)) => (UploadSessionKind::User, id),
+            Some(EventHeaderSession::AgentSessionId(id)) => (UploadSessionKind::Agent, id),
+            Some(EventHeaderSession::InstanceSessionId(id)) => (UploadSessionKind::Instance, id),
+            None => unreachable!(),
+        };
+        let rng = &mut self.rngs.bodies;
+        let id = asset.content_id;
+        let mut content = AssetContent {
+            id,
+            storage_key: NonEmptyString(names::hex(rng, 64)),
+            sha256: rng.bytes(32).try_into().unwrap(),
+            size_bytes: rng.lognormal(40_000.0, 2.0) as u64 + 1,
+            archive: None,
+            state: AssetContentState::Unclaimed(Unclaimed {
+                session_kind,
+                session_id,
+                expires_at: self.now + DAY,
+            }),
+        };
+        let primary = |op, kind, bytes| {
+            Self::internal()
+                .operation(datamodel::operation_id::SYSTEM | op)
+                .change(EntityType::AssetContent, kind, id, bytes)
+        };
+        self.submit(primary(13, MutationKind::Create, content.encoded()));
+        self.submit(write.change(EntityType::Asset, kind, asset.id, asset.encoded()));
+        content.state = AssetContentState::Attached(Attached {});
+        self.submit(primary(14, MutationKind::Update, content.encoded()));
+    }
+
+    pub(crate) fn create_asset(&mut self, space: u64, write: Write) {
         let id = self.world.id(EntityType::Asset);
         let rng = &mut self.rngs.bodies;
         let asset = Asset {
             id,
-            name: format!(
-                "{}.{}",
-                names::word(rng),
-                rng.pick(&["json", "yaml", "csv", "bin", "pem"])
-            ),
-            space_id: space,
-            storage_key: format!("assets/{}", names::hex(rng, 64)),
-            sha256: rng.bytes(32),
-            size_bytes: rng.lognormal(40_000.0, 2.0) as u64 + 1,
-            content_type: "application/octet-stream".into(),
-            updated_at: self.now,
+            fs: AssetFs {
+                key: FileName(format!(
+                    "{}.{}",
+                    names::word(rng),
+                    rng.pick(&["json", "yaml", "csv", "bin", "pem"])
+                )),
+                directory_id: None,
+            },
+            space_id: SpaceNumber(space),
+            content_id: self.world.id(EntityType::AssetContent),
         };
-        write.create(&asset);
-        self.submit(write);
+        self.store_asset(write, MutationKind::Create, &asset);
         self.world.assets.insert(id, asset);
         self.world
             .spaces
@@ -638,23 +679,17 @@ impl Sim<'_> {
         self.upload_asset_in(&assets, space, write);
     }
 
-    pub(crate) fn upload_asset_in(&mut self, assets: &[u64], space: u64, mut write: Write) {
+    pub(crate) fn upload_asset_in(&mut self, assets: &[u64], space: u64, write: Write) {
         let rng = &mut self.rngs.bodies;
         if assets.is_empty() || rng.chance(0.2) {
             self.create_asset(space, write);
             return;
         }
-        let asset = self
-            .world
-            .assets
-            .get_mut(rng.pick(assets))
-            .expect("an asset");
-        asset.storage_key = format!("assets/{}", names::hex(rng, 64));
-        asset.sha256 = rng.bytes(32);
-        asset.size_bytes = rng.lognormal(40_000.0, 2.0) as u64 + 1;
-        asset.updated_at = self.now;
-        write.update(asset);
-        self.submit(write);
+        let id = *rng.pick(assets);
+        let mut asset = self.world.assets[&id].clone();
+        asset.content_id = self.world.id(EntityType::AssetContent);
+        self.store_asset(write, MutationKind::Update, &asset);
+        self.world.assets.insert(id, asset);
     }
 
     fn delete_asset(&mut self, person: usize, mut write: Write) {
@@ -663,7 +698,7 @@ impl Sim<'_> {
             return;
         }
         let id = *self.rngs.bodies.pick(&assets);
-        let space = self.world.assets[&id].space_id;
+        let space = self.world.assets[&id].space_id.0;
         if self.world.references(space).contains(&Reference::Asset(id)) {
             return;
         }

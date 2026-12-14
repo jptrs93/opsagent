@@ -32,9 +32,9 @@ import "entities/core"
 //   write of the block. The header of an event states no time of the leader.
 //   Number 1 of the header was that time, stated in each event, until
 //   storage format 7.
-// - The header of an event states the operation group of the write it is
-//   the event of, so the group is under the hash and under the signature. 0
-//   is an event of a write that states no group.
+// - The event header includes the full operation ID under the hash and
+//   signature. An external write uses its protocol operation ID. A private
+//   or system write uses its own ID. Message tags never identify events.
 // - A holder that is sent the hash of a body in place of the body checks
 //   the chain the same way. The form in which it is sent is not defined.
 // - A signature is hashed apart from what it signs, so a holder that no
@@ -85,10 +85,10 @@ import "entities/core"
 //   in the seal of this block.
 // - The hash of a head is over the log of its stream: every event, in order.
 //   The state root of a head is over the state of its stream after the block:
-//   every entity that is not pruned, and the state those entities do not
-//   give, such as the pruned counts. The hash scheme is not chosen. It is
-//   independent of the structure of the state trees in the materialised
-//   module, and the data under the roots is enough to derive those trees.
+//   retained versions and their metadata, next IDs and counts of pruned
+//   entities and versions. The provisional Rust scheme combines a digest
+//   per type, independent of viewer and node paths. Minimum materialised state
+//   specifies which information must exist to recompute these roots.
 // - The node projection tree is not under the seal. The node that
 //   distributes it builds it from core state, and it has no root.
 // - A block that does not write a stream leaves the head of that stream as it
@@ -123,8 +123,8 @@ type StreamBlock@C1 {
             reserve @5
             // the author's clock at the write
             author_time@6: i64
-            // the operation group of the write. 0 where the write states none
-            operation_group_id@7: u32
+            // the operation that authored this event. 0 means unspecified
+            operation_id@7: u32
             laws value {
                 session_of_a_user@1 {
                     forbid author_kind != User && author_kind != ServiceAccount && session is present

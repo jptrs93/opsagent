@@ -380,7 +380,7 @@ its key later with no change of flow.
 |---|---|---|
 | An invite or a recovery | Holds the hash of the token in the link | Holds the public key the link's secret derives |
 | Following a link | The request presents the token. The user sets a password or a passkey | The create is signed by the link's key and carries the user's public key |
-| A locked user's own writes | Checked by the primary | Signed by a write session the user key certified |
+| Awaiting approval | No sign-in, session or user-authored write | The user key becomes usable for sessions only after approval |
 | Approval | Grants and the status | Also the wraps of the space keys, after the fingerprint of the user key is compared |
 | A root key action | The root key, checked by the primary by opening the wrap of its record | A signature by the root key |
 

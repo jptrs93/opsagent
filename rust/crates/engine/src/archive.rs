@@ -1,0 +1,399 @@
+//! The worker describes local files. Only the primary assigns IDs and
+//! confirms an archive location, after the application verifies the object.
+use crate::{
+    Caller, Engine, Entity, EntityType, Error, Mutation, Result, operations::system, resources,
+    series::*,
+};
+use datamodel::entities::{core::*, reported::*};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Kind {
+    Log,
+    DeploymentMetrics,
+    NodeMetrics,
+}
+impl Kind {
+    fn entity(self) -> EntityType {
+        match self {
+            Self::Log => EntityType::LogChunk,
+            Self::DeploymentMetrics => EntityType::DeploymentMetricsChunk,
+            Self::NodeMetrics => EntityType::NodeMetricsChunk,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ChunkRef {
+    pub kind: Kind,
+    pub id: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Chunk {
+    Log(LogChunk),
+    Deployment(DeploymentMetricsChunk),
+    Node(NodeMetricsChunk),
+}
+
+// Common fields of the three generated records.
+macro_rules! with_chunk {
+    ($chunk:expr,$v:ident,$body:expr) => {
+        match $chunk {
+            Chunk::Log($v) => $body,
+            Chunk::Deployment($v) => $body,
+            Chunk::Node($v) => $body,
+        }
+    };
+}
+
+impl Chunk {
+    fn from_entity(entity: Entity) -> Self {
+        match entity {
+            Entity::LogChunk(v) => Self::Log(*v),
+            Entity::DeploymentMetricsChunk(v) => Self::Deployment(*v),
+            Entity::NodeMetricsChunk(v) => Self::Node(*v),
+            _ => unreachable!(),
+        }
+    }
+    fn into_entity(self) -> Entity {
+        with_chunk!(self, c, c.into())
+    }
+    pub fn reference(&self) -> ChunkRef {
+        let kind = match self {
+            Self::Log(_) => Kind::Log,
+            Self::Deployment(_) => Kind::DeploymentMetrics,
+            Self::Node(_) => Kind::NodeMetrics,
+        };
+        ChunkRef {
+            kind,
+            id: with_chunk!(self, c, c.id),
+        }
+    }
+    pub fn node(&self) -> u64 {
+        with_chunk!(self, c, c.node_id)
+    }
+    pub fn digest(&self) -> [u8; 32] {
+        with_chunk!(self, c, c.sha256)
+    }
+    pub fn size(&self) -> u64 {
+        with_chunk!(self, c, c.size_bytes.0)
+    }
+    pub fn location(&self) -> &ChunkLocation {
+        with_chunk!(self, c, &c.location)
+    }
+    fn location_mut(&mut self) -> &mut ChunkLocation {
+        with_chunk!(self, c, &mut c.location)
+    }
+    fn identity(&self) -> (Kind, u64, u32, i64) {
+        match self {
+            Self::Log(c) => (Kind::Log, c.deployment_id, c.day, c.seq),
+            Self::Deployment(c) => (
+                Kind::DeploymentMetrics,
+                c.deployment_id,
+                c.day,
+                i64::from(c.seq.0),
+            ),
+            Self::Node(c) => (Kind::NodeMetrics, 0, c.day, i64::from(c.seq.0)),
+        }
+    }
+    fn validate(&self, first: u32, last: u32) -> Result<()> {
+        let (kind, deployment, day, seq) = self.identity();
+        if day < first
+            || day > last
+            || deployment > i32::MAX as u64
+            || (kind != Kind::Log && seq == 0)
+            || matches!(self,Self::Log(c) if !(1..=2).contains(&c.level))
+            || with_chunk!(
+                self,
+                c,
+                c.min_time > c.max_time || c.row_count.0 > 1 << 40 || c.size_bytes.0 > 1 << 40
+            )
+        {
+            return Err(Error::Invalid("invalid chunk inventory"));
+        }
+        Ok(())
+    }
+    fn assign(&mut self, id: u64, node: u64) {
+        with_chunk!(self, c, {
+            c.id = id;
+            c.node_id = node;
+            c.location = ChunkLocation {
+                local: true,
+                archive: None,
+            };
+        });
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Inventory {
+    pub from_day: u32,
+    pub to_day: u32,
+    pub logs: Option<Vec<LogChunk>>,
+    pub deployment_metrics: Option<Vec<DeploymentMetricsChunk>>,
+    pub node_metrics: Option<Vec<NodeMetricsChunk>>,
+}
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct SyncCounts {
+    pub created: u32,
+    pub released: u32,
+    pub conflicts: u32,
+}
+#[derive(Debug, Default)]
+pub struct WorkRequest {
+    pub limit: u32,
+    pub exclude: Vec<ChunkRef>,
+}
+#[derive(Debug, Default)]
+pub struct Counts {
+    pub chunks: u32,
+    pub size_bytes: u64,
+}
+impl Counts {
+    fn add(&mut self, n: u64) {
+        self.chunks += 1;
+        self.size_bytes += n;
+    }
+}
+#[derive(Debug, Default)]
+pub struct Totals {
+    pub local: Counts,
+    pub archived: Counts,
+    pub pending: Counts,
+    pub last_archived_at: Option<i64>,
+}
+#[derive(Debug, Default)]
+pub struct Summary {
+    pub enabled: bool,
+    pub nodes: BTreeMap<u64, BTreeMap<Kind, Totals>>,
+}
+
+impl Engine {
+    pub fn archive_enabled(&self) -> Result<bool> {
+        // A host without a persisted settings row configures the in-memory target directly.
+        let Some(c) = self.latest::<SystemConfig>(1)?.and_then(|v| v.value) else {
+            return Ok(true);
+        };
+        let state = crate::permissions::State::Committed(self);
+        Ok(state.setting(c.settings.backup.enabled)?
+            && state.setting(c.settings.archive.enabled)?)
+    }
+
+    pub fn sync_chunks(&mut self, now: i64, node: u64, inv: Inventory) -> Result<SyncCounts> {
+        let (first, last) = (inv.from_day, inv.to_day);
+        if first > last
+            || inv.logs.as_ref().map_or(0, Vec::len)
+                + inv.deployment_metrics.as_ref().map_or(0, Vec::len)
+                + inv.node_metrics.as_ref().map_or(0, Vec::len)
+                > 10_000
+        {
+            return Err(Error::Invalid("invalid inventory range or count"));
+        }
+        let covers = |s| match s {
+            LOG_CHUNK => inv.logs.is_some(),
+            DEPLOYMENT_METRICS => inv.deployment_metrics.is_some(),
+            NODE_METRICS => inv.node_metrics.is_some(),
+            _ => unreachable!(),
+        };
+        let kinds = [LOG_CHUNK, DEPLOYMENT_METRICS, NODE_METRICS]
+            .into_iter()
+            .filter(|&s| covers(s))
+            .collect::<BTreeSet<_>>();
+        let mut listed = BTreeMap::new();
+        for chunk in inv
+            .logs
+            .into_iter()
+            .flatten()
+            .map(Chunk::Log)
+            .chain(
+                inv.deployment_metrics
+                    .into_iter()
+                    .flatten()
+                    .map(Chunk::Deployment),
+            )
+            .chain(inv.node_metrics.into_iter().flatten().map(Chunk::Node))
+        {
+            chunk.validate(first, last)?;
+            if listed.insert(chunk.identity(), chunk).is_some() {
+                return Err(Error::Invalid("duplicate chunk"));
+            }
+        }
+        self.write(now, |w| {
+            resources::member(&w.view().require::<Node>(node)?)?;
+            let mut counts = SyncCounts::default();
+            let mut changes = Vec::new();
+            for (s, id) in w.view().laws().reports.in_days(node, first, last) {
+                if !kinds.contains(&s) {
+                    continue;
+                }
+                let mut old = Chunk::from_entity(w.current_entity(s, id)?.unwrap());
+                if let Some(mut chunk) = listed.remove(&old.identity()) {
+                    chunk.assign(id, node);
+                    if old.digest() == chunk.digest() && old.size() == chunk.size() {
+                        if !old.location().local {
+                            old.location_mut().local = true;
+                            changes.push(w.put(old.into_entity())?);
+                        }
+                        continue;
+                    }
+                    if old.location().archive.is_none() {
+                        changes.push(w.put(chunk.into_entity())?);
+                        counts.created += 1;
+                        continue;
+                    }
+                    counts.conflicts += 1;
+                }
+                if !old.location().local {
+                    continue;
+                }
+                if old.location().archive.is_some() {
+                    old.location_mut().local = false;
+                    changes.push(w.put(old.into_entity())?);
+                } else {
+                    changes.push(w.delete(old.reference().kind.entity(), id)?);
+                }
+                counts.released += 1;
+            }
+            let mut ids = BTreeMap::new();
+            for ((kind, ..), mut chunk) in listed {
+                let next = ids
+                    .entry(kind)
+                    .or_insert_with(|| w.next_id(kind.entity() as u32));
+                chunk.assign(*next, node);
+                *next = next
+                    .checked_add(1)
+                    .ok_or(Error::Invalid("chunk id exhausted"))?;
+                changes.push(Mutation::Create(chunk.into_entity()));
+                counts.created += 1;
+            }
+            if !changes.is_empty() {
+                let delta = w.prepare_changes(changes)?;
+                w.apply(w.primary_header(system::RECONCILE_CHUNKS), None, delta)?;
+            }
+            Ok(counts)
+        })
+    }
+
+    pub fn upload_candidates(&self, node: u64, request: WorkRequest) -> Result<Vec<Chunk>> {
+        self.require_member(node)?;
+        let skip: BTreeSet<_> = request.exclude.into_iter().collect();
+        let limit = if request.limit == 0 {
+            16
+        } else {
+            request.limit.min(64)
+        };
+        let mut rows = Vec::new();
+        for (s, id) in self.indexes().laws.reports.pending(node) {
+            let chunk = Chunk::from_entity(self.previous(s, id)?);
+            if !skip.contains(&chunk.reference()) {
+                rows.push(chunk);
+                if rows.len() == limit as usize {
+                    break;
+                }
+            }
+        }
+        Ok(rows)
+    }
+
+    pub fn reported_uploads(&self, node: u64, refs: Vec<ChunkRef>) -> Result<Vec<Chunk>> {
+        self.require_member(node)?;
+        let mut rows = vec![];
+        for r in refs.into_iter().collect::<BTreeSet<_>>() {
+            let s = r.kind.entity() as u32;
+            if self.indexes().entities.live(s, r.id) {
+                let c = Chunk::from_entity(self.previous(s, r.id)?);
+                if c.node() == node {
+                    rows.push(c)
+                }
+            }
+        }
+        Ok(rows)
+    }
+
+    /// The worker pool may have checked an older version of the object.
+    pub fn mark_archived(&mut self, now: i64, node: u64, verified: Vec<Chunk>) -> Result<u32> {
+        self.write(now, |w| {
+            resources::member(&w.view().require::<Node>(node)?)?;
+            let mut changes = vec![];
+            let mut count = 0;
+            for expected in verified {
+                let r = expected.reference();
+                let Some(e) = w.current_entity(r.kind.entity() as u32, r.id)? else {
+                    continue;
+                };
+                let mut current = Chunk::from_entity(e);
+                if current.node() != node
+                    || current.identity() != expected.identity()
+                    || current.digest() != expected.digest()
+                    || current.size() != expected.size()
+                {
+                    continue;
+                }
+                count += 1;
+                if current.location().archive.is_none() {
+                    current.location_mut().archive =
+                        Some(ChunkLocationArchive::S3Archive(S3Archive {}));
+                    changes.push(w.put(current.into_entity())?);
+                }
+            }
+            if !changes.is_empty() {
+                let delta = w.prepare_changes(changes)?;
+                w.apply(w.primary_header(system::ARCHIVE_CHUNKS), None, delta)?;
+            }
+            Ok(count)
+        })
+    }
+
+    pub fn archive_status(&self, caller: Caller, now: i64) -> Result<Summary> {
+        if !self
+            .permissions(caller, now)?
+            .can(AuthzVerb::View, AuthzEntityKind::Node, 0, 0)
+        {
+            return Err(Error::Denied);
+        }
+        let mut summary = Summary {
+            enabled: self.archive_enabled()?,
+            ..Summary::default()
+        };
+        for s in [LOG_CHUNK, DEPLOYMENT_METRICS, NODE_METRICS] {
+            for id in self.live(s) {
+                let chunk = Chunk::from_entity(self.previous(s, id)?);
+                let totals = summary
+                    .nodes
+                    .entry(chunk.node())
+                    .or_default()
+                    .entry(chunk.reference().kind)
+                    .or_default();
+                if chunk.location().local {
+                    totals.local.add(chunk.size())
+                }
+                if chunk.location().archive.is_some() {
+                    totals.archived.add(chunk.size());
+                    // Local copies can disappear and return after archival.
+                    let at = match s {
+                        LOG_CHUNK => self.archived_at::<LogChunk>(id)?,
+                        DEPLOYMENT_METRICS => self.archived_at::<DeploymentMetricsChunk>(id)?,
+                        NODE_METRICS => self.archived_at::<NodeMetricsChunk>(id)?,
+                        _ => unreachable!(),
+                    };
+                    totals.last_archived_at = totals.last_archived_at.max(Some(at));
+                } else {
+                    totals.pending.add(chunk.size())
+                }
+            }
+        }
+        Ok(summary)
+    }
+    fn archived_at<T: crate::EntityRecord>(&self, id: u64) -> Result<i64> {
+        let first = self.history::<T>(id)?.into_iter().find_map(|row| {
+            let chunk = Chunk::from_entity(row.value?.into());
+            chunk
+                .location()
+                .archive
+                .as_ref()
+                .map(|_| row.metadata.acceptance.time)
+        });
+        Ok(first.unwrap())
+    }
+}

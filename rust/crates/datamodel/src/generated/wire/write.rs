@@ -10,7 +10,7 @@ pub struct OperationError {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum OperationErrorRejection {
     Malformed(Malformed),
-    GroupRejection(GroupRejection),
+    RuleRejection(RuleRejection),
     AccessRejection(AccessRejection),
     Stale(Stale),
     LawViolations(LawViolations),
@@ -97,7 +97,7 @@ pub struct Malformed {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u32)]
 pub enum MalformedReason {
-    GroupUnknown = 1,
+    OperationUnknown = 1,
     NoMutations = 2,
     Header = 3,
     Body = 4,
@@ -106,16 +106,16 @@ pub enum MalformedReason {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct GroupRejection {
-    pub group: u32,
-    pub rule: GroupRule,
+pub struct RuleRejection {
+    pub operation_id: u32,
+    pub rule: OperationRule,
     pub mutations: Vec<u32>,
     pub entities: Vec<EntityRef>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u32)]
-pub enum GroupRule {
+pub enum OperationRule {
     NotWritable = 1,
     BuiltinStated = 2,
     VolumeIdStated = 3,

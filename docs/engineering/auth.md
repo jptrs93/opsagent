@@ -2,7 +2,7 @@
 
 ## Overview
 
-A user signs in with a username and password, or with a passkey they registered for themselves; a cluster setting can require the passkey. A user comes into existence by following an **invite** and is locked until a cluster admin approves it. A user who is locked out follows a **recovery** link, which sets new credentials and locks the account until a cluster admin approves. The **root key** signs nobody in and opens no session: it creates a cluster admin, or sets the new credentials of one, when no cluster admin can sign in. Every sign-in produces an opaque bearer token backed by a session row, used for subsequent requests. What a token may *do* is decided in one place: per-user authz grants evaluated by `app/primary/domain/authz` inside the handlers. Scopes remain on each route in the protobuf API contract, but only to separate a locked user from an active one — they do not carve up what an active user can reach.
+Only active users can sign in. An invite creates an account with credentials, and a recovery replaces the credentials of an existing account. In both cases a cluster admin must approve the account before sign-in. Root key creation and recovery of a cluster admin leave the account active. Password or passkey login issues an opaque bearer token backed by a session row. The cluster can require passkeys.
 
 Key files:
 - `backend/app/primary/webuihandler/auth.go` — `VerifyAuth` and the current-session read; `tokens.go` mints and splits bearer tokens; `user_sessions.go` holds the browser session flow.
@@ -12,6 +12,7 @@ Key files:
 - `backend/app/primary/webuihandler/account.go` — the signed-in user's own account: read, rename, password, passkey delete.
 - `backend/app/primary/webuihandler/password.go` — per-user password login, the unauthenticated auth-methods endpoint, and the local CA download.
 - `backend/app/primary/webuihandler/passkey.go` — passkey registration and login handlers, credential persistence, and WebAuthn user adapter.
+- `backend/app/primary/webuihandler/link_passkey.go` — passkey registration during enrolment and recovery.
 - `backend/app/primary/domain/users/` — user rows, credentials, and the session rows (`user_sessions.go`: insert, revoke).
 - `backend/lib/authz/` — the rules of the access model as functions of the grants and templates they are given: the evaluation of a request (`Rules`), the validation of a grant and of a grant template, the built-in definitions.
 - `backend/app/primary/domain/grants/` — the access service of a handler (`grants.Service`): the rules as of the last write, and the grants a user create writes. The built-in grant templates and the built-in grant are in the genesis block of a cluster (`pq.CreateCluster`), and no start writes them.
@@ -35,7 +36,7 @@ The `User` payload is `{id, name?, authentication, email?, password_hash?, statu
 | `RECOVERING_LOCKED` | A recovery set the credentials of the user and no cluster admin has approved it. | `POST /v1/auth/recovery/redeem`. | An approval. |
 | `REJECTED` | A cluster admin rejected the user before it was approved. The user stays in the state and nothing deletes it. | A rejection of an `UNAPPROVED_LOCKED` user. | It does not. |
 
-A locked user can sign in and holds an ordinary session. It reaches only the routes whose policy lists `locked` (see [Scope layer](#scope-layer)), receives no event stream, and is visible only to itself and to the cluster admins (`viewscope.Compute` excepts the locked users from the user list of every other viewer). An unapproved user stays until it is approved or rejected; nothing expires it. A recovering user keeps its grants, which apply again once it is approved.
+Locked users cannot sign in, use an existing session or manage their account. Recovery closes any open state stream when the lock takes effect. Cluster admins can see pending accounts and approve them. An unapproved account remains until approval or rejection. A recovering user retains its grants and can use them after approval and a fresh sign-in.
 
 A rejected user is not locked: it has no way in. The lookups of a user for a token, for a sign-in and for a recovery do not find it (`users.found`), so a session it held resolves to nobody (`401`), its password and its passkeys sign nobody in, and a recovery of it is `404`. No write touches its sessions. Its name is free: the law that keeps a name unique leaves a rejected user out (`laws.Keys`, and `users.NameTaken` for the accept of an invite), so another user takes the name, and several rejected users can hold one name. A rejected user is sent to the cluster admins alone, like a locked one, and the pages list none (`state/derive.js`). No prune rule removes a rejected user yet.
 
@@ -47,7 +48,9 @@ There is no endpoint that creates a user directly. A user is created by an invit
 
 A `UserInvite` (`{id, label, link_key, max_uses?, uses, expires_at, revoked_at?, grants[]}`, core entity type 28, `cluster.user_invites` in the core tree) lets whoever holds its link create users. `POST /v1/user-invites/create` takes a label, `max_uses` (1 to 1000), `expires_in_days` (1 to 365, default 7) and the grants the invite offers. It makes the key of the link, stores it in the clear as `link_key`, and answers with the token `i_<invite id>.<link key>`. A cluster admin is sent the invite whole, so the Invites tab copies the link `/invite/<token>` again while the invite is open ([Link keys](#link-keys)). A cluster admin revokes an invite by a write of the group of viewed updates, which sets `revoked_at` ([api.md](api.md#entities-stated-as-a-viewer-holds-them)); the users the invite made stay.
 
-`POST /v1/auth/link/info` (`NO_AUTH`) tells the landing page whether a link can still be followed, and for a recovery the name of its user. `POST /v1/auth/invite/accept` (`NO_AUTH`) takes the token, a name and a password, and in one write authored by the invite (`AUTHOR_KIND_USER_INVITE` with the invite id) checks that the invite is open (the key matches in constant time, not revoked, not expired, `uses` below `max_uses`), creates the user as `UNAPPROVED_LOCKED` with `invite` naming the invite, and counts the use (`users.AcceptInvite`). It then opens a session for the user and answers with a `LoginResponse`. Every refusal of a link is the same `401 link_invalid`; a name another user holds is `409 user_name_taken`. A password is required unless `require_passkey` is on, where the page registers a passkey in the session the request answered with.
+The landing page calls `POST /v1/auth/link/info` to check the link and display the account name for recovery. With password login enabled, the user sets a password and may also register a passkey. A cluster requiring passkeys requires registration before the link can be consumed.
+
+`POST /v1/auth/invite/accept` takes the token, name and credentials. In one invite-authored write, `users.AcceptInvite` checks the key, revocation, expiry and remaining uses, creates the `UNAPPROVED_LOCKED` user and counts the use. The response is `PendingApproval` with the user ID. The browser remains signed out. Invalid links return `401 link_invalid` and taken names return `409 user_name_taken`.
 
 Anyone who holds an open invite can take a name before the person it was meant for. This is accepted: the admin sees the name and the invite of every user awaiting approval and rejects what it does not recognise.
 
@@ -67,7 +70,7 @@ A cluster admin rejects a user by a write of the same group: one update that sta
 
 A `UserRecovery` (`{id, user_id, link_key, expires_at, revoked_at?, redeemed_at?}`, core entity type 29, `cluster.user_recoveries`) lets whoever holds its link set the new credentials of one user. `POST /v1/user-recoveries/create` takes a user id, refuses an unapproved user (`409 user_unapproved`), makes the key of the link, stores it in the clear as `link_key`, and answers with the token `r_<recovery id>.<link key>`, valid for 7 days. A cluster admin is sent the recovery whole, so the Invites tab copies the link `/recover/<token>` again until it is followed ([Link keys](#link-keys)). A cluster admin revokes a recovery that is not redeemed by a write of the group of viewed updates, which sets `revoked_at`.
 
-`POST /v1/auth/recovery/redeem` (`NO_AUTH`) takes the token and a password. In one write authored by the recovery (`AUTHOR_KIND_USER_RECOVERY`) it checks that the recovery is open (the key, not revoked, not expired, not redeemed), stamps `redeemed_at`, replaces the password, drops every passkey, ends every session the user held, revokes every agent session invite of the user that is open, and makes the user `RECOVERING_LOCKED` (`users.RedeemRecovery`). It then opens a session and answers with a `LoginResponse`. The lock is what makes a stolen link visible: the thief cannot act until an admin approves, and the owner finds its session ended.
+The holder submits the token and new credentials to `POST /v1/auth/recovery/redeem`. In one recovery-authored write, `users.RedeemRecovery` checks that the link is open, marks it redeemed, replaces the password and passkeys, ends existing sessions, revokes outstanding agent invites and sets `RECOVERING_LOCKED`. The response is `PendingApproval` with the user ID. The user must sign in after approval.
 
 A cluster admin is recovered the same way, by another cluster admin. The last-admin guard on grants is unchanged.
 
@@ -89,7 +92,7 @@ With the primary stopped, `opendeploy primary new-root-key` on the primary machi
 
 ## Self-service account
 
-`GET /v1/account` returns the caller's `AccountView`: name, email, whether a password is set, `status`, `cluster_admin` (the page shows the invite, approve, reject and recover controls on it), and the passkeys with their labels and times; never a hash. `POST /v1/account/rename` sets the name (`409 user_name_taken` on a clash). The primary builds a write of the group of viewed updates from it and submits it as the user, so the rules are those of the group. `POST /v1/account/password` sets, changes or clears the password: the current password is required whenever one is set, the new one must be at least 8 characters, and clearing is refused with `409 last_way_in` while the user has no passkey. `POST /v1/account/passkeys/delete` removes a credential by id and is refused with the same error when it is the last passkey of a user without a password. A locked user reaches all of these, so it can add a passkey or correct its name while it waits.
+`GET /v1/account` returns the caller's `AccountView`: name, email, whether a password is set, `status`, `cluster_admin` (the page shows the invite, approve, reject and recover controls on it), and the passkeys with their labels and times; never a hash. `POST /v1/account/rename` sets the name (`409 user_name_taken` on a clash). The primary builds a write of the group of viewed updates from it and submits it as the user, so the rules are those of the group. `POST /v1/account/password` sets, changes or clears the password: the current password is required whenever one is set, the new one must be at least 8 characters, and clearing is refused with `409 last_way_in` while the user has no passkey. `POST /v1/account/passkeys/delete` removes a credential by id and is refused with the same error when it is the last passkey of a user without a password.
 
 ## Bearer tokens
 
@@ -98,7 +101,7 @@ A token is `<kind><session id>.<secret>`: `u_` for a user session and `a_` for a
 Only the hash is stored, so a copy of `primary.db` carries no usable credential. The hash of a 256-bit random token cannot be reversed, so it needs no salt or key stretching, but it is still integrity-sensitive: whoever can write a row's hash can log in as that session, which is why session writes sit behind the same authorisation as user management.
 
 Sessions:
-- **User session**: `u_` token, 2-day expiry, held by a user. Opened by password login, passkey login, an accepted invite, a redeemed recovery, and the two root key requests. Each session is one row of the `user_sessions` table (`id`, `session_id`, `user_id`, `created_at`, `expires_at`, `token_hash`, `revoked_at`, `requesting_address`, `user_agent`, and the `metadata` of its last write, a `WriteMetadata`), materialised from the write log; the owner reads them on the state stream and revokes them under `/v1/user-sessions/`. Nothing is written per request: a create at login and one update at revocation. A session has no kind: what its user may reach follows from the status of the user, read on each request.
+- **User session**: `u_` token, 2-day expiry, held by a user. Opened by password login, passkey login, and the two root key requests. Each session is one row of the `user_sessions` table (`id`, `session_id`, `user_id`, `created_at`, `expires_at`, `token_hash`, `revoked_at`, `requesting_address`, `user_agent`, and the `metadata` of its last write, a `WriteMetadata`), materialised from the write log; the owner reads them on the state stream and revokes them under `/v1/user-sessions/`. Nothing is written per request: a create at login and one update at revocation. A session has no kind: what its user may reach follows from the status of the user, read on each request.
 - **Agent session**: `a_` token, 6-hour expiry. Issued under `/v1/agent-sessions/` for command-line, script, and agent use.
 
 There is no session without a user and no session that is a link. The conversion from format 4, which the releases up to v0.0.641 ran, left the root and link sessions of earlier releases out of the log ([api.md](api.md#a-log-that-a-conversion-wrote)).
@@ -171,7 +174,9 @@ Passkeys use the FIDO2/WebAuthn standard via `github.com/go-webauthn/webauthn`. 
 
 ### Registration flow
 
-Requires a session, of an active or a locked user: a user registers passkeys for themselves from Users & access › You, on the invite, recovery and root key pages right after the request that set their password, or on the page a locked user waits on.
+For a link, `POST /v1/auth/link/passkey/start` validates the token and returns registration options. The challenge is single-use, expires after five minutes and is bound to that link and the chosen invite name. The browser sends the WebAuthn response in the final acceptance or redemption request. The primary verifies it before consuming the link. Cancelling registration leaves the link open.
+
+An active user with a human session can register additional passkeys from Users & access › You or during root key setup.
 
 1. **Start** (`POST /v1/auth/passkey/register/start`): generates a session ID and WebAuthn creation options JSON.
 2. The client performs the WebAuthn ceremony with the authenticator.
@@ -197,7 +202,7 @@ Password login is the default sign-in. Browsers only expose WebAuthn in a secure
 
 Each user has their own password: `password_hash` on the user row, written with `authu.HashPassword` (Argon2id, 64 MiB, 3 iterations, 16-byte salt) by an accepted invite, a redeemed recovery, a root key request, or the account endpoint, and never sent to the browser. There is no shared password and the root key opens no account.
 
-- **Login** (`POST /v1/auth/password/login`, `NO_AUTH`). Username plus the user's password → a session, identical to a passkey login, recorded in `user_sessions` and revocable from the Sessions page. A locked user signs in like any other and the response carries its `status`. A wrong password, an unknown name, or a user without a password all answer `401 invalid_password_login` ("Invalid username or password") after verifying against a decoy hash, so the response time does not reveal which. Rate limited at 0.2/s burst 10 per IP, the same as an invite accept, a recovery redeem and the root key requests. Usernames are matched trimmed on both sides.
+- **Login** (`POST /v1/auth/password/login`, `NO_AUTH`). Username plus the user's password → a session, identical to a passkey login, recorded in `user_sessions` and revocable from the Sessions page. A wrong password, a locked user, an unknown name, or a user without a password all answer `401 invalid_password_login` ("Invalid username or password") after verifying against a decoy hash, so the response time does not reveal which. Rate limited at 0.2/s burst 10 per IP, the same as an invite accept, a recovery redeem and the root key requests. Usernames are matched trimmed on both sides.
 - **Require passkey.** `ClusterSettings.auth.require_passkey` (installer `--require-passkey true`, restore override `REQUIRE_PASSKEY`, Settings → Authentication) turns password login off: the endpoint answers `403 passkey_required` and the login page shows the passkey button alone. The old `auth.password_login_enabled` field is kept in the proto for decoding older logs and is no longer read; `--password-login` is accepted and ignored.
 - **Discovery.** `GET /v1/auth/methods` (`NO_AUTH`, exempt from the `/v1/auth` family rate limit because every auth page fetches it on mount; the frontend keeps the answer for a minute) reports `passkey_login_enabled` (false when the WebAuthn service could not be initialised, see below), `require_passkey`, and whether a local CA is available for download. The login, root key and landing pages read it, because none can see cluster settings before a session exists. The request is deferred to a microtask in `frontend/src/state/authMethods.js`: the API client reads the login state synchronously to build its auth header, and a page constructed inside the reactive route binding would otherwise capture a dependency on the login state and be rebuilt mid-flow when a token is stored.
 - **Passkeys stay optional at startup.** `webuihandler.New` fails on a relying-party configuration the WebAuthn library rejects only when `require_passkey` is on; otherwise passkeys are logged as unavailable, the passkey routes answer `503 passkeys_unavailable`, and the login page says so. A password install can therefore never be locked out by its passkey configuration.
@@ -214,7 +219,7 @@ Self-managed Web UI TLS without an operator-supplied bundle (installer `--web-tl
 
 ## Access control
 
-Two layers gate every request, but only one of them carries policy. The **status layer** is token-level and answers a single question — may a locked user use this route: each route in `api-contract/api_service.proto` declares an `AccessPolicy` checked by `VerifyAuth` before the handler runs. The policy option is cleanproto's generic `ANY_OF` list of labels; this project uses exactly two, `full` and `locked`, and a request satisfies a route when the label of its user is listed (`policyLabel` in `apigen/policy_ext.go`: `locked` for a user whose status is not `ACTIVE`, `full` otherwise). Ordinary routes declare `full`; the routes a locked user needs declare both. The **authz layer** is where access is actually decided, per user, entity, and space: handlers ask `app/primary/domain/authz` whether this user may perform this verb on this entity in this space. Both must pass.
+Authentication checks the session and requires an active owner for both user and agent tokens. The route policy identifies which principals may use the route. Authorization evaluates the grants for the requested verb, entity and space.
 
 There is deliberately no third layer. Route-level special cases for delegated tokens (an agent token used to have `secrets_access` stripped from it) have been removed: if agents should not do something, that belongs in a rule, where an admin can see it and change it.
 
@@ -222,13 +227,13 @@ There is deliberately no third layer. Route-level special cases for delegated to
 
 Route policies:
 - `NO_AUTH`: no token required.
-- `ANY_OF`: requires a live session whose user has one of the listed labels (`full`, `locked`).
+- `ANY_OF` requires a live session with a listed label.
 
 Labels in use:
 - `full` — an active user. Every authenticated route carries it, including the secrets routes; what the caller may do with any of them is the authz layer's decision.
-- `locked` — a user awaiting approval. Listed beside `full` on `GET /v1/auth/current/session`, `GET /v1/account`, `POST /v1/account/rename`, `/password` and `/passkeys/delete`, the two passkey registration routes, and `POST /v1/user-sessions/revoke`. No route lists it alone. The event stream routes do not list it, so a locked user receives no state.
+- `account` — a service account acting through an instance session.
 
-`VerifyAuth` reads the route's policy from the generated mux, skips validation for `NO_AUTH`, resolves the bearer token to its session row (hash match, not revoked, not expired), checks the status of the row's user against the policy, and populates the request context with the resolved user, session id, and expiry. `a_` tokens (agent sessions) additionally mark the request **delegated** (`Context.Delegated`, a request-context flag that is never persisted and reaches the authz layer as `RequestedAccess.Delegated`) — the authz layer uses this below.
+`VerifyAuth` reads the route's policy from the generated mux, skips validation for `NO_AUTH`, resolves the bearer token to its session row (hash match, not revoked, not expired), checks the owner's status and the route's principal labels, and populates the request context with the resolved user, session id, and expiry. `a_` tokens (agent sessions) additionally mark the request **delegated** (`Context.Delegated`, a request-context flag that is never persisted and reaches the authz layer as `RequestedAccess.Delegated`) — the authz layer uses this below.
 
 ### Authz layer (`backend/lib/authz`, `backend/app/primary/domain/grants`)
 
@@ -293,7 +298,7 @@ The state stream (`PostV1GlobalEventStream`) sends each connection the part of t
 - Nodes and node statuses are taken for each node through the derived-visibility rule above.
 - A space leaf is taken when any enabled allow grant that selects the user touches that space (`SpaceVisible`), not only explicit `space:view`.
 - Every user receives the template catalogue, its own user and the grants that select it, disabled ones included, so the UI can describe what it holds. A viewer with `access:view` receives every grant.
-- A cluster admin takes the invites and the recoveries. A viewer who takes the user list and is not a cluster admin does not take the locked users, except itself.
+- Only cluster admins see invites, recoveries and locked users.
 
 A write of a grant, a grant template, a space, a node, a node access policy, a network policy, a deployment or a user makes every connection compute its scope again (a user, because a locked user enters and leaves the user list of a viewer who is not a cluster admin). A connection whose scope changed receives the difference in the frame of that block: a removal for what it no longer takes and the leaves of what it gained. No snapshot is sent.
 
@@ -390,7 +395,7 @@ A session is valid when both hold (`serviceaccounts.Session`):
 
 ### What the session of an instance reaches
 
-A route states the labels of the sessions it takes in its policy (`AccessPolicy.CanAccess(label)`, `apigen.Context.PolicyLabel()`): `full` for an active user, `locked` for a locked one, and `account` for the session of an instance.
+A route states the labels of the sessions it takes in its policy (`AccessPolicy.CanAccess(label)`, `apigen.Context.PolicyLabel()`): `full` for an active user and `account` for the session of an instance.
 
 - 21 routes take `account`: the state stream and `/v1/global/events`, the one write, the move preview, the reads of deployments (history, versions, deleted, log query, run report, prepare output), the metrics queries, the releases, the repository check, the certificate check, the node exposure, the config export, and the asset content upload and download.
 - Every other route answers 403 to the session of an instance. That covers the account of a user, sessions, passkeys, agent sessions, invites, recoveries, enrolment, the root key requests, and the reveal and the generation of a secret. A workload reads a secret through its environment and not through the API.

@@ -5,10 +5,12 @@ import (
 	"net/http"
 )
 
+var InvalidAuthTokenErr = NewApiErr("Unauthorized", "auth_invalid_token", http.StatusUnauthorized)
+
 // CanAccess reports whether a session with the label may use the route. The
 // generated mux hands over the route's ANY_OF list of labels, and a session
 // satisfies it when its own label is listed: full for a user that is
-// active, locked for a user that is not, and account for the session of an
+// active and account for the session of an
 // instance that runs as a service account.
 func (p AccessPolicy) CanAccess(label string) error {
 	switch p.PolicyType {

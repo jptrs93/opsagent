@@ -55,9 +55,9 @@
 //   its number.
 // - Since 2026-12-06 a node writes the attempt itself: the challenge, its
 //   ready entry and the failure are each an update of the whole attempt at
-//   the version after the one the node read, in an operation group of their
-//   own (wire, GroupRule 80 to 82). The certificate is a write of a group
-//   of its own (wire, GroupRule 90 to 92): the secret of the hostname, which
+//   the version after the one the node read, in an operation of their
+//   own (wire, OperationRule 80 to 82). The certificate is an operation
+//   of its own (wire, OperationRule 90 to 92): the secret of the hostname, which
 //   states its value, and the attempt as Issued. The primary seals the
 //   value of the secret (core, Secret.value).
 // - Requested goes straight to Issued when the CA still holds a valid
@@ -70,7 +70,7 @@
 //   deleted. They are kept when no route claims the hostname, and an open
 //   attempt of such a hostname is closed as failed.
 // - A node reads the attempts of a hostname from its projection, under acme
-//   in the node projection tree of the materialised module. It stores the
+//   in the node projection tree of the projections module. It stores the
 //   projection and reads it at agent start. What a node does for a hostname is a function of that
 //   projection and of the certificate secrets it holds, and it starts
 //   nothing of its own:

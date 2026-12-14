@@ -1,0 +1,16 @@
+[package]
+name = "projection"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+datamodel = { path = "../datamodel" }
+engine = { path = "../engine" }
+sha2 = "0.10"
+
+[dev-dependencies]
+matstate = { path = "../matstate" }
+
+[lints]
+workspace = true

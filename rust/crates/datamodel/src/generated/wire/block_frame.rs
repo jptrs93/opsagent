@@ -2,7 +2,7 @@
 
 use crate::generated::entities::core;
 use crate::generated::entities::reported;
-use crate::generated::materialised;
+use crate::generated::{materialised, projections};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ViewerMessage {
@@ -103,44 +103,41 @@ pub struct CoreStateLeaf {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum CoreStateLeafValue {
-    SystemConfigWrapper(materialised::Wrapper<core::SystemConfig>),
-    NodeWrapper(materialised::Wrapper<core::Node>),
-    NetworkPolicyWrapper(materialised::Wrapper<core::NetworkPolicy>),
-    SpaceDomainPolicyWrapper(materialised::Wrapper<core::SpaceDomainPolicy>),
-    NodeAccessPolicyWrapper(materialised::Wrapper<core::NodeAccessPolicy>),
-    AuthzGrantTemplateWrapper(materialised::Wrapper<core::AuthzGrantTemplate>),
-    AuthzGrantWrapper(materialised::Wrapper<core::AuthzGrant>),
-    NixStoreResetWrapper(materialised::Wrapper<core::NixStoreReset>),
-    SecretKeyslotWrapper(materialised::Wrapper<core::SecretKeyslot>),
-    RootKeyWrapper(materialised::Wrapper<core::RootKey>),
-    AcmeIssuanceAttemptWrapper(materialised::Wrapper<core::AcmeIssuanceAttempt>),
-    SpaceWrapper(materialised::Wrapper<core::Space>),
-    OptionalDeploymentWrapper(materialised::Wrapper<Option<core::Deployment>>),
-    InstanceWrapper(materialised::Wrapper<core::Instance>),
-    SecretWrapper(materialised::Wrapper<core::Secret>),
-    PlainValueWrapper(materialised::Wrapper<core::PlainValue>),
-    VaultDirectoryWrapper(materialised::Wrapper<core::VaultDirectory>),
-    AssetWrapper(materialised::Wrapper<core::Asset>),
-    AssetDirectoryWrapper(materialised::Wrapper<core::AssetDirectory>),
-    UserWrapper(materialised::Wrapper<core::User>),
-    AgentSessionWrapper(materialised::Wrapper<core::AgentSession>),
-    UserSessionWrapper(materialised::Wrapper<core::UserSession>),
+    SystemConfigWrapper(projections::Wrapper<core::SystemConfig>),
+    NodeWrapper(projections::Wrapper<core::Node>),
+    NetworkPolicyWrapper(projections::Wrapper<core::NetworkPolicy>),
+    SpaceDomainPolicyWrapper(projections::Wrapper<core::SpaceDomainPolicy>),
+    NodeAccessPolicyWrapper(projections::Wrapper<core::NodeAccessPolicy>),
+    AuthzGrantTemplateWrapper(projections::Wrapper<core::AuthzGrantTemplate>),
+    AuthzGrantWrapper(projections::Wrapper<core::AuthzGrant>),
+    NixStoreResetWrapper(projections::Wrapper<core::NixStoreReset>),
+    AcmeIssuanceAttemptWrapper(projections::Wrapper<core::AcmeIssuanceAttempt>),
+    SpaceWrapper(projections::Wrapper<core::Space>),
+    OptionalDeploymentWrapper(projections::Wrapper<Option<core::Deployment>>),
+    InstanceWrapper(projections::Wrapper<core::Instance>),
+    SecretWrapper(projections::Wrapper<core::Secret>),
+    PlainValueWrapper(projections::Wrapper<core::PlainValue>),
+    VaultDirectoryWrapper(projections::Wrapper<core::VaultDirectory>),
+    AssetViewWrapper(projections::Wrapper<projections::AssetView>),
+    AssetDirectoryWrapper(projections::Wrapper<core::AssetDirectory>),
+    UserWrapper(projections::Wrapper<core::User>),
+    AgentSessionWrapper(projections::Wrapper<core::AgentSession>),
+    UserSessionWrapper(projections::Wrapper<core::UserSession>),
     U64(u64),
     String(String),
-    UserInviteWrapper(materialised::Wrapper<core::UserInvite>),
-    UserRecoveryWrapper(materialised::Wrapper<core::UserRecovery>),
+    UserInviteWrapper(projections::Wrapper<core::UserInvite>),
+    UserRecoveryWrapper(projections::Wrapper<core::UserRecovery>),
     ListDescriptor(ListDescriptor),
-    CoreEntityCounts(materialised::CoreEntityCounts),
-    DeploymentCounts(materialised::DeploymentCounts),
-    InstanceCounts(materialised::InstanceCounts),
-    NodeCounts(materialised::NodeCounts),
-    ValueCounts(materialised::ValueCounts),
-    ReconcilingEntityCounts(materialised::ReconcilingEntityCounts),
-    NodeInviteWrapper(materialised::Wrapper<core::NodeInvite>),
-    NodeProfileWrapper(materialised::Wrapper<core::NodeProfile>),
-    ServiceAccountWrapper(materialised::Wrapper<core::ServiceAccount>),
-    InstanceSessionWrapper(materialised::Wrapper<core::InstanceSession>),
-    AgentSessionInviteWrapper(materialised::Wrapper<core::AgentSessionInvite>),
+    CoreEntityCounts(projections::CoreEntityCounts),
+    DeploymentCounts(projections::DeploymentCounts),
+    InstanceCounts(projections::InstanceCounts),
+    NodeCounts(projections::NodeCounts),
+    ValueCounts(projections::ValueCounts),
+    ReconcilingEntityCounts(projections::ReconcilingEntityCounts),
+    NodeInviteWrapper(projections::Wrapper<core::NodeInvite>),
+    NodeProfileWrapper(projections::Wrapper<core::NodeProfile>),
+    ServiceAccountWrapper(projections::Wrapper<core::ServiceAccount>),
+    AgentSessionInviteWrapper(projections::Wrapper<core::AgentSessionInvite>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -152,14 +149,11 @@ pub struct ReportedStateLeaf {
 pub enum ReportedStateLeafValue {
     InstanceStatus(reported::InstanceStatus),
     NodeObservedStatus(reported::NodeObservedStatus),
-    LogChunk(reported::LogChunk),
-    DeploymentMetricsChunk(reported::DeploymentMetricsChunk),
-    NodeMetricsChunk(reported::NodeMetricsChunk),
     U64(u64),
     ListDescriptor(ListDescriptor),
-    ReportedEntityCounts(materialised::ReportedEntityCounts),
-    InstanceStatusCounts(materialised::InstanceStatusCounts),
-    NodeStatusCounts(materialised::NodeStatusCounts),
+    ReportedEntityCounts(projections::ReportedEntityCounts),
+    InstanceStatusCounts(projections::InstanceStatusCounts),
+    NodeStatusCounts(projections::NodeStatusCounts),
     NodeReportedStatus(reported::NodeReportedStatus),
 }
 

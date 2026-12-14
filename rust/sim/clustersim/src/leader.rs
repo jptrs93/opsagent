@@ -134,7 +134,7 @@ impl Leader {
                 author: write.author,
                 session: write.session,
                 author_time: now - skew,
-                operation_group_id: write.group,
+                operation_id: write.operation_id,
             },
             mutations,
             signature,

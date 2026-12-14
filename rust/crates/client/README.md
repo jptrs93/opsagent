@@ -1,0 +1,144 @@
+# Rust client
+
+Use `Client` for a web session and `ClusterClient` for a member. Clones
+share a connection. The [generated operations](src/operations.rs) use the
+shared [protocol](../protocol) and data model. Neither handle needs an
+engine, a projection renderer or MatDB.
+
+## WebSocket
+
+With the `websocket` feature, call `websocket::connect(url).await` with
+the complete URL, such as `wss://example.org/tunnel`. The result is a
+`(Client, driver)` pair. Run the driver concurrently with the requests
+using Tokio on native platforms or a local executor in the browser.
+The caller supplies the endpoint and handles browser interactions such
+as WebAuthn. Use `websocket::attach(socket)` to bring a connected socket
+with custom TLS settings.
+
+The public tunnel starts as a guest. Each encoded message has a four-byte
+big-endian length and travels in binary messages of up to 16 KiB. Only
+the last chunk can be short. The client checks the guest limit of 64 KiB
+before queueing a message. Successful authentication raises it to 8 MiB
+and logout restores it. A reverse request on this tunnel is a protocol
+error.
+
+For a caller with a running driver, a typical session looks like this.
+
+```rust
+use client::{Client, Error, payload::Credential};
+use datamodel::{entities::core::{Space, SpaceNumber, Label}, operations::Mutation};
+
+async fn edit(client: &Client, bearer: Vec<u8>, now: i64) -> Result<(), Error> {
+    let session = client.resume_session(Credential { secret: bearer }).await?;
+    let mut live = client.follow_state().await?;
+    let space = Space { id: SpaceNumber(0), name: Label("garden".into()) };
+    let write = session.write(now, [Mutation::Create(space.into())]);
+    let receipt = client.entity_writes(write).await?;
+    live.viewer.receipt(receipt)?;
+    while live.advance().await? {
+        // Read the updated view or inform the UI here.
+    }
+    Ok(())
+}
+```
+
+The host can await `live.stop()` to drain in-flight updates and take the
+viewer back. Dropping a subscription asks the peer to stop once it is
+following. For manual handling, `subscribe_state()` returns a typed exchange
+with `next()` and `send()`. Uploads, passkey ceremonies, node connections
+and other multi-message operations use the same interface.
+
+## Members over HTTP/2
+
+On native hosts enable `http2`. Build the mutual TLS configuration with
+`http2::identity(ca_pem, node_certificate_pem, node_key_pem)`. Call
+`http2::connect(address, name, tls, on_request).await` and run the
+returned driver alongside the `Member`. The TCP address can differ from
+the authenticated server name. The built-in primary certificate uses
+`primary`. TLS must negotiate `h2`.
+
+The member tunnel uses both bodies of `POST /tunnel`. A byte count
+precedes each message. HTTP/2 DATA boundaries can fall anywhere in that
+stream. The host receives [typed reverse requests](src/cluster.rs) for
+logs, metrics and preparation output. Move the responder into a task
+when the work would delay the receive loop.
+
+- `member.client.follow_node_state().await` starts a fresh projection.
+  Each `advance().await` applies one complete update. Use
+  `advance_entries().await` to get the number of changed paths, including
+  zero for a block with no local changes. The projection holds encoded
+  leaves by path, including empty serving leaves.
+- Send `member.client.network_status(progress).await` when the worker
+  knows the persisted and applied sequences. Receiving a frame alone
+  advances neither watermark.
+- `member.renew_certificate().await` uses a separate `POST /renewal`
+  stream on the same connection. For a node without an open member
+  connection, use `http2::renew_certificate(address, name, tls).await`.
+- A worker can connect independently to a primary and a distributor.
+  Opening a transport does not send the modeled `Connect.Hello` exchange.
+
+## Connection lifetime
+
+The client admits up to 64 concurrent openings. `Error::Busy` means the
+message was never queued. Dropping a waiter leaves its opening counted
+until the server finishes it. If a consumer falls more than 32 messages
+behind, it drains the buffered messages and receives `Error::Lagged`.
+The driver requests a stop for subscriptions and keeps servicing other
+exchanges. Resume a lagged view from a new snapshot.
+
+Closing either kind of handle or dropping its driver ends the connection
+for all clones. A missing reply leaves a write's outcome unknown. On
+reconnect, create a fresh client, resume the session, open a new view and
+check committed state before retrying.
+
+For a custom transport, `Client::connect()` and `ClusterClient::pair()`
+return a handle and a raw driver. Read encoded messages from
+`driver.outgoing.next_bytes()` or iterate over frames. Pass decoded
+frames to `driver.receive`. A returned frame opens a reverse request.
+Use `ClusterClient::reverse` to dispatch it with a typed responder.
+`http2::handshake` and `http2::tunnel` also support hosts that supply
+their own TLS stream.
+
+## Asset transfers
+
+Start `client.upload_asset(size_bytes)` and await `Ready(ticket)`. Send
+the file as a single PUT to `/transfer` with the exact length and
+`Authorization: Bearer <ticket.token>`. Keep driving the tunnel. Only
+`Stored` confirms committed content registration. Use its content ID in
+a separate asset write. For `download_asset(pin)`, await
+`Ready`, GET the same endpoint with its ticket, consume the body and
+check the terminal tunnel message. The web host supplies the HTTP client.
+The [TLS integration test](../runtime/tests/runtime/edge.rs)
+demonstrates both paths.
+
+On a member, `member.download(pin, &mut destination).await` streams the
+asset on the existing HTTP/2 connection. Publish the destination only
+after success. The helper checks the ticket length and the terminal
+`Finished` message.
+
+## Viewer
+
+[Viewer](src/viewer.rs) holds the two scoped path maps in memory. A frame
+can skip invisible blocks, remove a whole prefix or change the visibility
+of an unchanged record. All changes are applied before the host sees the
+result. The version index includes pinned versions. Deployment membership,
+instances and vault names use the latest visible version. Node placement
+comes from the access sidecar. `rebuild_indexes()` uses only current leaves.
+
+`latest` and the query indexes describe the stream. `edit_base` also reads
+receipts ahead of it. The viewer discards those receipts when the stream
+catches up. A fresh subscription starts from an empty viewer. Discard the
+old viewer when its session ends.
+
+## Verification
+
+From the Rust workspace run
+
+```sh
+cargo test -p protocol -p client -p runtime --all-features
+cargo check -p client --all-features --target wasm32-unknown-unknown
+```
+
+The [runtime integration test](../runtime/tests/runtime/client.rs) drives
+a real tenant through both codecs. The [WebSocket](tests/websocket.rs) and
+[mutual TLS](tests/mtls.rs) tests use loopback listeners.

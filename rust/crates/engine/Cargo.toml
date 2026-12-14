@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+blocklog = { path = "../blocklog" }
 sha2 = "0.10"
 datamodel = { path = "../datamodel" }
 matstate = { path = "../matstate" }

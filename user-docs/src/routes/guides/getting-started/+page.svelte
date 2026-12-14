@@ -215,7 +215,7 @@
 
 <p>The dashboard then asks you to rotate the root key, because whoever saw the installer's output holds the printed one. Click <strong>Rotate now</strong> and copy the new key: it is shown once, and the printed key stops working.</p>
 
-<p>The root key signs nobody in. It creates a cluster administrator, or sets new credentials for one, when nobody can sign in, and it unlocks the secrets after a <a href="{base}/guides/back-up-and-restore/">restore</a>. Keep it somewhere safe, or replace it under Settings. Everyone else joins through an invite: under <strong>Users &amp; access</strong>, click <strong>Invite users</strong> and send the link. Whoever follows it chooses a username and a password, and waits until a cluster administrator approves the account.</p>
+<p>The root key signs nobody in. It creates a cluster administrator, or sets new credentials for one, when nobody can sign in, and it unlocks the secrets after a <a href="{base}/guides/back-up-and-restore/">restore</a>. Keep it somewhere safe, or replace it under Settings. Everyone else joins through an invite: under <strong>Users &amp; access</strong>, click <strong>Invite users</strong> and send the link. Whoever follows it chooses a username and sets a password or registers a passkey as required by the cluster. They can sign in once a cluster administrator approves the account.</p>
 
 <div class="callout">
   <div class="k">Prefer a passkey?</div>

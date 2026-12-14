@@ -191,8 +191,8 @@ func ByID(q *pq.Queries, id uint64) (*apigen.User, error) {
 	return found(context.Background(), q, id)
 }
 
-func matching(ctx context.Context, q *pq.Queries, predicate func(*apigen.User) bool) (*apigen.User, error) {
-	rows, err := q.ListFullUsers(ctx)
+func Matching(q *pq.Queries, predicate func(*apigen.User) bool) (*apigen.User, error) {
+	rows, err := q.ListFullUsers(context.Background())
 	if err != nil {
 		return nil, err
 	}
@@ -204,32 +204,16 @@ func matching(ctx context.Context, q *pq.Queries, predicate func(*apigen.User) b
 	return nil, ErrNotFound
 }
 
-func Matching(q *pq.Queries, predicate func(*apigen.User) bool) (*apigen.User, error) {
-	return matching(context.Background(), q, predicate)
-}
-
-// UpdateMatching applies f to the first account the predicate picks and
-// writes it as that user. Storage failure is a crash: the callers are the
-// passkey library's persistence hooks, where there is no one to report to.
-func UpdateMatching(store *state.Engine, predicate func(*apigen.User) bool, f func(*apigen.User)) {
-	ctx := context.Background()
-	picked, err := matching(ctx, store.Queries(), predicate)
+// UpdateMatching resolves the author before queuing the write. The writer
+// checks that the account is still active before applying f.
+func UpdateMatching(store *state.Engine, predicate func(*apigen.User) bool, f func(*apigen.User)) error {
+	picked, err := Matching(store.Queries(), predicate)
 	if err != nil {
-		panic(err)
+		return err
 	}
-	if err := state.Write(store, apigen.UserAuthor(picked.ID), func(q *pq.Queries, b *state.Block) error {
-		user, err := matching(ctx, q, predicate)
-		if err != nil {
-			return err
-		}
+	_, err = Update(store, picked.ID, apigen.UserAuthor(picked.ID), func(user *apigen.User) error {
 		f(user)
-		m, err := userMutation(ctx, q, user)
-		if err != nil {
-			return err
-		}
-		b.Apply(ctx, m)
 		return nil
-	}); err != nil {
-		panic(err)
-	}
+	})
+	return err
 }

@@ -1,7 +1,8 @@
 //! Entity versions and tentative ID allocation for a single operation.
 //! Each specialist index owns the corresponding provisional keys.
 use crate::{
-    AssetEntry, Entity, EntityRecord, Error, LawIndexes, OpenBlock, Result, VaultEntry, series::*,
+    AssetEntry, Entity, EntityRecord, Error, LawIndexes, Result, VaultEntry, WriteContext,
+    series::*,
 };
 use datamodel::{
     block::MutationHeader,
@@ -13,7 +14,7 @@ use std::collections::BTreeMap;
 /// block, then the durable or unsynced committed root.
 #[derive(Debug)]
 pub struct View<'a> {
-    pub(crate) open: &'a OpenBlock<'a>,
+    pub(crate) open: &'a WriteContext<'a>,
     pub(crate) operation: &'a Delta,
 }
 

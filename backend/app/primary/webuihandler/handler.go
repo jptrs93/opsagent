@@ -46,6 +46,7 @@ type Handler struct {
 	secretsUpdates pubsubu.PubSub[apigen.SecretsStatusResponse]
 	staticFS       fs.FS
 	PasskeyService *authu.PasskeyService[*apigen.User]
+	linkPasskeys   linkPasskeys
 	AgentSessions  *agentsessions.Service
 
 	agentSessionsOnce sync.Once

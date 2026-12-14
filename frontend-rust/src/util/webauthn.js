@@ -1,0 +1,58 @@
+export function browserSupportsPasskeys() {
+    return typeof window !== "undefined" && !!window.PublicKeyCredential && !!navigator.credentials;
+}
+
+export function passkeyNotAllowedMessage(action, e) {
+    const detail = e?.message?.trim();
+    const base = `${action} could not be completed. The browser may have blocked the passkey prompt, no usable passkey may be available in this browser profile, another passkey prompt may already be open, or the request timed out.`;
+    return detail ? `${base} Browser detail: ${detail}` : base;
+}
+
+export function passkeyServerErrorMessage(action, e) {
+    if (e?.reason === 2) {
+        return `${action} was rejected. Check the selected passkey and the address of this site.`;
+    }
+    return e?.message ?? `${action} failed.`;
+}
+
+
+const bytes = buffer => new Uint8Array(buffer);
+const verification = options => options.requireUserVerification ? 'required' : 'preferred';
+
+export async function assertPasskey(options) {
+    const credential = await navigator.credentials.get({publicKey: {
+        challenge: options.challenge,
+        rpId: options.relyingPartyId,
+        userVerification: verification(options),
+    }});
+    const {rawId, response} = credential;
+    return {
+        credentialId: bytes(rawId),
+        clientDataJson: bytes(response.clientDataJSON),
+        authenticatorData: bytes(response.authenticatorData),
+        signature: bytes(response.signature),
+        userHandle: response.userHandle && bytes(response.userHandle),
+    };
+}
+
+export async function enrollPasskey(request) {
+    const {options} = request;
+    const credential = await navigator.credentials.create({publicKey: {
+        challenge: options.challenge,
+        rp: {id: options.relyingPartyId, name: request.relyingPartyName},
+        user: {id: request.userHandle, name: request.userName, displayName: request.displayName},
+        pubKeyCredParams: request.algorithms.map(alg => ({alg, type: 'public-key'})),
+        excludeCredentials: request.excludedCredentialIds.map(id => ({id, type: 'public-key'})),
+        authenticatorSelection: {
+            residentKey: request.requireResidentKey ? 'required' : 'preferred',
+            userVerification: verification(options),
+        },
+    }});
+    const {rawId, response} = credential;
+    return {
+        credentialId: bytes(rawId),
+        clientDataJson: bytes(response.clientDataJSON),
+        attestationObject: bytes(response.attestationObject),
+        transports: response.getTransports?.() || [],
+    };
+}

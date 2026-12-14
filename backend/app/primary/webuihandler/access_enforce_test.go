@@ -403,13 +403,10 @@ func TestEnforcementUserRoster(t *testing.T) {
 			t.Fatalf("expected the roster of the 4 active users, got %+v", got)
 		}
 	}
-	// A user who was not approved holds no grant, the one of every user
-	// included.
-	if got := visibleOpening(t, h, enforceCtx(10, false))[apigen.CoreEntityType_CORE_ENTITY_USER]; len(got) != 1 || got[10] == nil {
-		t.Fatalf("a user who was not approved sees more than itself: %+v", got)
-	}
-	if got := visibleOpening(t, h, enforceCtx(10, false))[apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT]; len(got) != 0 {
-		t.Fatalf("a user who was not approved is sent a grant of every user: %+v", got)
+	for _, delegated := range []bool{false, true} {
+		if _, err := h.PostV1GlobalEvents(enforceCtx(10, delegated), &apigen.EventStreamRequest{}); !errors.Is(err, InvalidAuthTokenErr) {
+			t.Fatalf("unapproved user requested the roster (delegated=%t): %v", delegated, err)
+		}
 	}
 	if got := visibleOpening(t, h, enforceCtx(9, false))[apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT]; len(got) != 1 {
 		t.Fatalf("a user with no grant of its own is sent the grant of every user alone: %+v", got)

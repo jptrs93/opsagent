@@ -1,0 +1,219 @@
+//! Authored decisions. A viewer never supplies the credentials held by the engine.
+use super::*;
+use datamodel::block::{EventHeader, EventHeaderSession};
+
+pub(super) fn human(header: &EventHeader) -> Result<u64> {
+    if header.author_kind == AuthorKind::User
+        && matches!(header.session, Some(EventHeaderSession::UserSessionId(_)))
+    {
+        Ok(header.author)
+    } else {
+        Err(Error::Denied)
+    }
+}
+
+fn viewed_user(user: &User) -> bool {
+    user.authentication.web_authn_id.is_empty()
+        && user.authentication.credentials.is_empty()
+        && user.password_hash.is_none()
+}
+
+fn carry_credentials(old: &User, new: &mut User) {
+    new.authentication.clone_from(&old.authentication);
+    new.password_hash.clone_from(&old.password_hash);
+}
+
+impl WriteContext<'_> {
+    pub(super) fn user_approval(
+        &mut self,
+        mut op: Operation,
+        authorize: impl FnOnce(&Self, &Operation) -> Result<()>,
+    ) -> Result<Vec<MutationHeader>> {
+        let [
+            Mutation::Update {
+                entity: Entity::User(user),
+                ..
+            },
+            grants @ ..,
+        ] = op.changes.as_slice()
+        else {
+            return Err(Error::Invalid(
+                "expected a user decision followed by grants",
+            ));
+        };
+        if !viewed_user(user) {
+            return Err(Error::Invalid("approval includes credentials"));
+        }
+        for change in grants {
+            let Mutation::Create(Entity::AuthzGrant(g)) = change else {
+                return Err(Error::Invalid("expected grant creation"));
+            };
+            if g.id != 0
+                || g.builtin != AuthzGrantBuiltin::None
+                || g.users.exact_users.as_deref() != Some(&[user.id])
+                || g.users.all_users_excluding.is_some()
+                || g.users.exact_service_accounts.is_some()
+            {
+                return Err(Error::Invalid(
+                    "approval grants must target this user alone",
+                ));
+            }
+        }
+        human(&op.header)?;
+        authorize(self, &op)?;
+        self.assign_ids(&mut op.changes)?;
+        let mut delta = self.prepare_changes(op.changes)?;
+        let has_grants = delta.items.len() > 1;
+        let item = &mut delta.items[0];
+        let (Some(Entity::User(old)), Some(Entity::User(new))) = (&item.before, &mut item.value)
+        else {
+            unreachable!()
+        };
+        use UserStatus::*;
+        match (old.status, new.status) {
+            (UnapprovedLocked, Active) => {}
+            (UnapprovedLocked, Rejected) | (RecoveringLocked, Active) if !has_grants => {}
+            _ => return Err(Error::Invalid("invalid user decision")),
+        }
+        if old.name != new.name || old.email != new.email || old.invite != new.invite {
+            return Err(Error::Invalid("approval can only change user status"));
+        }
+        carry_credentials(old, new);
+        // The approver owns this entire event, including the chosen grants.
+        self.apply(op.header, op.signature, delta)
+    }
+
+    pub(super) fn viewed_updates(
+        &mut self,
+        op: Operation,
+        authorize: impl FnOnce(&Self, &Operation) -> Result<()>,
+    ) -> Result<Vec<MutationHeader>> {
+        for change in &op.changes {
+            let Mutation::Update { entity, .. } = change else {
+                return Err(Error::Invalid("expected a viewed update"));
+            };
+            let valid = match entity {
+                Entity::User(u) => {
+                    viewed_user(u)
+                        && u.name
+                            .as_ref()
+                            .is_some_and(|n| !n.0.is_empty() && n.0.trim() == n.0)
+                }
+                Entity::UserInvite(_)
+                | Entity::NodeInvite(_)
+                | Entity::AgentSessionInvite(_)
+                | Entity::UserRecovery(_) => true,
+                Entity::UserSession(s) => s.token_hash.is_none(),
+                Entity::AgentSession(s) => !s.token.as_ref().is_some_and(|t| t.hash.is_some()),
+                _ => false,
+            };
+            if !valid {
+                return Err(Error::Invalid("invalid viewed update"));
+            }
+        }
+        distinct(&op.changes)?;
+        authorize(self, &op)?;
+        let mut delta = self.prepare_changes(op.changes)?;
+        for item in &mut delta.items {
+            // Build the only permitted result from the predecessor and compare
+            // it with what the author supplied, including all visible fields.
+            let old = item.before.as_ref().unwrap();
+            let new = item.value.as_mut().unwrap();
+            let mut expected = old.clone();
+            match (&mut expected, &mut *new) {
+                (Entity::User(u), Entity::User(v)) => {
+                    if human(&op.header)? != u.id || u.status == UserStatus::Rejected {
+                        return Err(Error::Denied);
+                    }
+                    u.name.clone_from(&v.name);
+                    carry_credentials(u, v);
+                }
+                (Entity::UserInvite(u), Entity::UserInvite(v)) => {
+                    human(&op.header)?;
+                    carry_link_key(&u.link_key, &mut v.link_key);
+                    revoke(&mut u.revoked_at, v.revoked_at)?;
+                }
+                (Entity::UserRecovery(u), Entity::UserRecovery(v)) => {
+                    human(&op.header)?;
+                    if u.redeemed_at.is_some() {
+                        return Err(Error::Invalid("recovery already redeemed"));
+                    }
+                    carry_link_key(&u.link_key, &mut v.link_key);
+                    revoke(&mut u.revoked_at, v.revoked_at)?;
+                }
+                (Entity::NodeInvite(u), Entity::NodeInvite(v)) => {
+                    carry_link_key(&u.link_key, &mut v.link_key);
+                    revoke(&mut u.revoked_at, v.revoked_at)?;
+                }
+                (Entity::AgentSessionInvite(u), Entity::AgentSessionInvite(v)) => {
+                    if human(&op.header)? != u.user_id {
+                        return Err(Error::Denied);
+                    }
+                    carry_link_key(&u.link_key, &mut v.link_key);
+                    revoke(&mut u.revoked_at, v.revoked_at)?;
+                }
+                (Entity::UserSession(u), Entity::UserSession(v)) => {
+                    if human(&op.header)? != u.user_id {
+                        return Err(Error::Denied);
+                    }
+                    v.token_hash.clone_from(&u.token_hash);
+                    revoke(&mut u.revoked_at, v.revoked_at)?;
+                }
+                (Entity::AgentSession(u), Entity::AgentSession(v)) => {
+                    self.agent_decision(&op.header, u, v)?;
+                }
+                _ => unreachable!(),
+            }
+            if expected != *new {
+                return Err(Error::Invalid("viewed update changes unrelated fields"));
+            }
+        }
+        self.apply(op.header, op.signature, delta)
+    }
+
+    fn agent_decision(
+        &self,
+        header: &EventHeader,
+        expected: &mut AgentSession,
+        new: &mut AgentSession,
+    ) -> Result<()> {
+        use AgentSessionStatus::*;
+        let self_revoke = header.author_kind == AuthorKind::User
+            && header.session == Some(EventHeaderSession::AgentSessionId(expected.id))
+            && new.status == Revoked;
+        if header.author != expected.user_id || (!self_revoke && human(header).is_err()) {
+            return Err(Error::Denied);
+        }
+        match (expected.status, new.status) {
+            (Pending, Approved) if new.approved_at.is_some() => {
+                if self.request_expired(expected.id)? {
+                    return Err(Error::Invalid("expired agent session request"));
+                }
+                expected.approved_at = new.approved_at;
+            }
+            (Pending, Rejected) | (Approved, Revoked) => {}
+            _ => return Err(Error::Invalid("invalid agent session decision")),
+        }
+        expected.status = new.status;
+        if let (Some(old), Some(token)) = (&expected.token, &mut new.token) {
+            token.hash.clone_from(&old.hash);
+        }
+        Ok(())
+    }
+}
+
+// A viewed link omits its key. Leave a supplied key in place for the
+// comparison against the predecessor, so changing it is still rejected.
+fn carry_link_key(held: &str, proposed: &mut String) {
+    if proposed.is_empty() {
+        proposed.push_str(held);
+    }
+}
+
+fn revoke(held: &mut Option<i64>, proposed: Option<i64>) -> Result<()> {
+    if held.is_some() || proposed.is_none() {
+        return Err(Error::Invalid("expected a revocation"));
+    }
+    *held = proposed;
+    Ok(())
+}

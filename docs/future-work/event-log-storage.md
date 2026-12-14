@@ -24,7 +24,7 @@ store are design work. Replication targets a leader and a standby.
 |---|---|
 | [Block model](#model) | Go stores complete tenant blocks, event headers, mutations and stream chains. The target adds author signatures, stream state roots and one leader signature per tenant block. |
 | [Tenancy](#blocks-and-tenants) | The managed design can group whole tenant blocks in an outer block for the log and standby. Each tenant keeps its own chain positions. |
-| [Writing](#write-path) | One writer prepares both streams. Each event belongs to one stream. The scheduler can react to either stream and write as the primary. The [cut policy](#what-cuts-a-block) is open. |
+| [Writing](#write-path) | One writer prepares both streams. Each event belongs to one stream. The scheduler can react to either stream and write as the primary. The [cut policy](#what-cuts-a-block) is implemented for Rust. |
 | [Storage](#storage) | The proposed durable log uses append-only files and compacts blocks by tenant and stream. Its [derived state](#state-store) can be rebuilt. |
 | [Recovery](#a-start-from-a-snapshot) | Replay from the retained log or resume at a verified snapshot. Authentication and retention details remain open. |
 
@@ -110,8 +110,8 @@ several tenants in one process are a practicality of the managed service. This
 section is where that practicality is recorded. A self-hosted cluster is one
 tenant, and its outer block holds one tenant block.
 
-An outer block is a header and the tenant blocks. The header lists, for each
-block, the id of its tenant, its block number and its length. Each tenant
+An outer block is a header and the tenant blocks. The header lists the tenant ID and block number for each block.
+Each record frame carries its length. Each tenant
 block is whole, with its seal. The definition is in
 `datamodel/block/outer_block.dm`. Earlier text calls the outer
 block a write block.
@@ -292,20 +292,13 @@ The scheduler is a reaction of the primary.
   rule that prunes old statuses from the state would leave the latest one,
   so a status the scheduler needs is never removed.
 
-| | Statement | Standing |
-|---|---|---|
-| Target | A write marks what the scheduler must look at. One scheduler step runs over the marked set before the cut | Agreed as the end state |
-| Interim | Each mutation function applies the reconcile that applies to it, as `reconcile` does today | Agreed, and not what was built |
-| Built 2026-12-02 | The scheduler is part of the store, and the engine runs `reconcile` over the deployments the write names, after the events of the operation are closed. What it writes is an event of core authored by the primary's node, in the same block and at the same time as the event of the operation. With a block cut after every operation that wrote, this is the target's step before the cut. An operation with no write of its own marks the deployments the step must look at on the block (`Block.Schedule`). The pass at the primary's start, the sweep and a node's applied report are such operations, each an ordinary queued operation. The scheduler's state is built with the engine, and there is no start of the scheduler | Chosen by the user on 2026-12-02 |
-| A reaction in the block after | Allowed by the rules. Nothing forces it | Not planned |
-
-- A step before the cut runs one reconcile for a deployment in a block, and
-  not one for each status write.
-- A step before the cut still works if the streams are prepared apart: it
-  runs after their events are joined.
-- Whether a mutation function or a step applies the scheduler is an
-  implementation choice. The log is the same: a status event and an event of
-  core by the primary in one block.
+The Rust [scheduler](../../rust/crates/engine/src/operators/scheduler.rs)
+reconciles affected deployments once the complete operation has been
+accepted. Later operations in the same block see the result. Startup,
+[drain releases](route-flips-and-instance-draining.md) and timer wakeups
+can independently trigger reconciliation. The primary records its
+decisions in the block. Worker progress stays in memory. Replay uses
+the recorded decisions directly.
 
 See [Scheduler work in the mutation](node-projection-tree.md#scheduler-work-in-the-mutation)
 for what the scheduler costs today.
@@ -779,8 +772,8 @@ standby has not yet received.
 - Blocks are appended to chunk files. A chunk is named by a counter that is
   local to the node. The leader and the standby do not need the same chunk
   files.
-- A chunk holds about a day of writes. A size cap as well is proposed, so that
-  the scan at start stays short on a busy shard.
+- The Rust appender rolls between groups at a configured byte limit.
+  A time limit of about a day is also under consideration.
 - A block is one write call and one sync, for every tenant and stream in it.
   It is the only synchronous write.
 - The leader sends a block to the standby after its own sync returns. The log
@@ -798,11 +791,11 @@ standby has not yet received.
 
 ### Record layout
 
-Raised by the user on 2026-11-29: the frame is around each tenant block, and
-the version is at the level of a tenant block. The details are proposed and
-not confirmed. The note fixed before only that a record is a header, a payload
-and two checksums (see
-[Torn writes and storage faults](#torn-writes-and-storage-faults)).
+The [Rust block log](../../rust/crates/blocklog/src/frame.rs) uses
+little-endian fields and CRC-32C. Both frame versions start at zero.
+The outer header payload begins with the eight bytes `BLKGROUP` followed
+by fixed-width entries, each a 32-byte tenant ID and a u64 block number.
+The frame length determines the number of entries.
 
 ```text
 record                               one tenant block
@@ -867,11 +860,8 @@ The outer block:
 - An entry holds the tenant and the block number, to place a record without
   decoding it. Both are checked against the record: the block number against
   the block, and the tenant against the signature.
-- Whether a self-hosted cluster writes an outer header with one entry or
-  records alone is open. Records alone need no header: each write call holds
-  one record.
-- The checksum function, a magic number for a record or a file, and the
-  format of a compacted file are open.
+- A self-hosted cluster writes an outer header with one entry.
+- The format of a compacted file remains open.
 
 ### Compaction
 
@@ -1115,32 +1105,16 @@ started before taking the lock remains open.
 
 ### What cuts a block
 
-No choice is made. Three triggers were listed first.
-
-- A time after the block was begun, such as 10 ms.
-- A write that could conflict with a write already in the block, such as a
-  second update to one deployment. It cuts the block and is rejected.
-- A count of writes.
-
-A pending block would be started only by a write that passed validation, so a
-block holds at least one valid write.
-
-A second proposal followed.
-
-- A block is cut when the previous sync returns, or at a size cap. A write to
-  an idle log forms a block at once, and a batch grows with load. A fixed time
-  adds that time to a lone write.
-- No conflict rule. A second write to one deployment is valid or not against
-  state that includes the first, and `expected_block_seq` catches a conflict
-  between users. A rule on overlap would reject two status reports for one instance.
-- Validation before the lock is advisory, because state can change before the
-  lock. A block with no writes is not written.
+The [Rust committer](../../rust/crates/engine/src/commit.rs) processes the
+ready operations for a tenant in one turn and seals any writes at its end.
+The next turn for that tenant waits until the previous block is durable
+and applied. Other tenants continue. The [appender](block-log-appender.md)
+independently groups sealed blocks that are ready when it begins a write.
 
 ### Order at a cut
 
-0. Run the scheduler step over what the block marked. This is the target.
-   Until it is built the mutation functions have already applied their
-   reconcile (see [The scheduler](#the-scheduler)).
+The Rust scheduler reconciles after each accepted operation within the batch.
+
 1. Hash the projection tree of each tenant in the block and sign each tenant
    block.
 2. Append the block and sync the log.
@@ -1224,15 +1198,12 @@ and a request number that makes a retried request apply once.
 
 - Is the log of a tenant one file or a directory of files? One file for each
   tenant was a stated preference.
-- What cuts a block (see [What cuts a block](#what-cuts-a-block))?
 - What is the size cap of a chunk, and which function of a tenant's stream blocks
   sets the boundary of a compacted file?
 - How long is the block log kept after compaction, for a standby that is
   slightly behind?
 - What finalises a chunk while a shard has no standby? A manual promotion of
   a copy that is further behind can void blocks that were already compacted.
-- Does a block hold one write in a self-hosted cluster, or are status writes
-  batched there too?
 - How will the Go service migrate its tenant writes and law checks to
   the [Rust state store](#state-store)?
 - What abandons a block before the append?
@@ -1247,8 +1218,6 @@ and a request number that makes a retried request apply once.
 - Is the `Block` passed to a mutation function beside `q`, or does `q` hold
   it (see
   [The block a mutation function writes to](#the-block-a-mutation-function-writes-to))?
-- Does a scheduler step before the cut run for every tenant block, or only
-  for one that marked something?
 
 ## Sources
 

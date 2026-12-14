@@ -7,14 +7,20 @@ use crate::{
 use datamodel::entities::core::*;
 use std::collections::HashSet;
 
+use crate::permissions::grants;
 mod deployment;
+mod enrollment;
+pub(crate) use enrollment::validate_enrollment;
 
 pub(crate) fn validate_change(item: &Item) -> Result<()> {
     let before = item.before.as_ref();
     let Some(value) = &item.value else {
         return validate_delete(item.header.entity_type, item.header.entity_id);
     };
-    if before == Some(value) && !matches!(value, Entity::InstanceStatus(_)) {
+    // Repeating a report or a reset advances its version even for identical data.
+    if before == Some(value)
+        && !matches!(value, Entity::InstanceStatus(_) | Entity::NixStoreReset(_))
+    {
         return Err(Error::Invalid("unchanged entity"));
     }
     match value {
@@ -23,11 +29,21 @@ pub(crate) fn validate_change(item: &Item) -> Result<()> {
         }
         Entity::Instance(i) => validate_instance_change(i, before.map(Instance::borrow))?,
         Entity::Node(n) => validate_node(n)?,
-        Entity::AcmeIssuanceAttempt(a) => validate_attempt(a, before.map(AcmeIssuanceAttempt::borrow))?,
+        Entity::AcmeIssuanceAttempt(a) => {
+            validate_attempt(a, before.map(AcmeIssuanceAttempt::borrow))?
+        }
         Entity::NodeAccessPolicy(p) => policies::node(p)?,
         Entity::SpaceDomainPolicy(p) => policies::domain(p)?,
         Entity::Space(s) => validate_space(s, before.is_some())?,
         Entity::NodeProfile(p) => label(&p.name)?,
+        Entity::NixStoreReset(r) => {
+            if r.repo.is_empty() || r.repo.len() > 512 {
+                return Err(Error::Invalid("repository must be 1 to 512 bytes"));
+            }
+            if before.is_some_and(|v| NixStoreReset::borrow(v).repo != r.repo) {
+                return Err(Error::Invalid("reset repository is fixed"));
+            }
+        }
         Entity::ServiceAccount(a) => label(&a.name)?,
         Entity::SystemConfig(c) => validate_config_change(c, before.map(SystemConfig::borrow))?,
         Entity::Secret(v) => {
@@ -45,6 +61,7 @@ pub(crate) fn validate_change(item: &Item) -> Result<()> {
             before.map(|v| PlainValue::borrow(v).space_id),
             false,
         )?,
+        Entity::AssetContent(v) => crate::assets::validate(v, before.map(AssetContent::borrow))?,
         Entity::Asset(v) => validate_file_change(
             &v.fs.key,
             v.space_id,
@@ -63,16 +80,15 @@ pub(crate) fn validate_change(item: &Item) -> Result<()> {
             before.map(|v| AssetDirectory::borrow(v).space_id),
             false,
         )?,
+        Entity::AuthzGrant(g) => grants::grant(g)?,
+        Entity::AuthzGrantTemplate(t) => grants::template(t)?,
         // No additional value or transition checks implemented for these series.
         Entity::NetworkPolicy(_)
-        | Entity::AuthzGrant(_)
-        | Entity::AuthzGrantTemplate(_)
         | Entity::User(_)
         | Entity::InstanceStatus(_)
         | Entity::NodeObservedStatus(_)
         | Entity::AgentSession(_)
         | Entity::UserSession(_)
-        | Entity::NixStoreReset(_)
         | Entity::SecretKeyslot(_)
         | Entity::LogChunk(_)
         | Entity::DeploymentMetricsChunk(_)
@@ -90,21 +106,29 @@ pub(crate) fn validate_change(item: &Item) -> Result<()> {
 
 fn validate_attempt(a: &AcmeIssuanceAttempt, previous: Option<&AcmeIssuanceAttempt>) -> Result<()> {
     use AcmeIssuanceState::*;
-    if a.attempt.0 == 0 || !a.answering_nodes.contains(&a.initiator)
+    if a.attempt.0 == 0
+        || !a.answering_nodes.contains(&a.initiator)
         || (matches!(a.state, ChallengePosted | ChallengeReady) && a.challenge.is_none())
         || (a.state == Issued) != a.certificate.is_some()
-        || (a.state == Failed) != a.failure.is_some() {
+        || (a.state == Failed) != a.failure.is_some()
+    {
         return Err(Error::Invalid("invalid issuance attempt"));
     }
     if let Some(old) = previous {
-        if old.hostname != a.hostname || old.initiator != a.initiator || old.method != a.method
-            || old.attempt != a.attempt || old.answering_nodes != a.answering_nodes {
+        if old.hostname != a.hostname
+            || old.initiator != a.initiator
+            || old.method != a.method
+            || old.attempt != a.attempt
+            || old.answering_nodes != a.answering_nodes
+        {
             return Err(Error::Invalid("issuance assignment is fixed"));
         }
-        if !matches!((old.state, a.state),
+        if !matches!(
+            (old.state, a.state),
             (Requested, ChallengePosted | Issued | Failed)
-            | (ChallengePosted, ChallengePosted | ChallengeReady | Failed)
-            | (ChallengeReady, Issued | Failed)) {
+                | (ChallengePosted, ChallengePosted | ChallengeReady | Failed)
+                | (ChallengeReady, Issued | Failed)
+        ) {
             return Err(Error::Invalid("invalid issuance transition"));
         }
     } else if a.state != Requested {
@@ -117,6 +141,7 @@ fn validate_delete(series: u32, id: u64) -> Result<()> {
     match series {
         SPACE if id < 2 => Err(Error::Invalid("built-in space is fixed")),
         SYSTEM_CONFIG => Err(Error::Invalid("system configuration is a singleton")),
+        NIX_STORE_RESET => Err(Error::Invalid("repository resets cannot be deleted")),
         INSTANCE | NODE => Err(Error::Invalid(
             "instances are finalised and nodes are evicted",
         )),
@@ -156,11 +181,49 @@ fn validate_node(n: &Node) -> Result<()> {
 }
 
 pub(crate) fn validate_operator_update(held: &Node, n: &Node) -> Result<()> {
+    use NodeLifecycleStatus::*;
+    let accepting = held.status == EnrollmentRequested && n.status == MemberNormal;
+    if held.status != n.status {
+        match (held.status, n.status) {
+            (EnrollmentRequested, MemberNormal) if n.operator.enrolled_time.is_some() => {}
+            (EnrollmentRequested, EnrollmentCancelled) => {}
+            (
+                MemberNormal | MemberMissing | MemberUnhealthy | MemberDraining,
+                MemberNormal | MemberDraining | MemberEvicted,
+            ) => {}
+            _ => return Err(Error::Invalid("invalid node status transition")),
+        }
+    }
+    if n.software != held.software {
+        if crate::resources::member(held).is_err() || crate::resources::member(n).is_err() {
+            return Err(Error::Invalid("only members can change worker software"));
+        }
+        if let Some(pair) = &n.software {
+            let version = &pair.agent.version.0;
+            if pair.agent.version != pair.reconciler.version
+                || pair.agent.sha256.is_none()
+                || pair.reconciler.sha256.is_none()
+                || !version.starts_with(|c: char| c.is_ascii_alphanumeric())
+                || !version
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.' | b'_'))
+            {
+                return Err(Error::Invalid(
+                    "expected one worker version and both binary hashes",
+                ));
+            }
+        }
+    }
     if n.reported != held.reported
-        || n.software != held.software
         || n.invite != held.invite
         || n.operator.roles != held.operator.roles
-        || n.operator.enrolled_time != held.operator.enrolled_time
+        || (!accepting && n.operator.enrolled_time != held.operator.enrolled_time)
+        || (!accepting
+            && matches!(
+                held.status,
+                EnrollmentRequested | EnrollmentCancelled | MemberEvicted
+            )
+            && n.profile != held.profile)
     {
         return Err(Error::Invalid(
             "operator write changes fields owned by the node or primary",
@@ -247,7 +310,7 @@ fn validate_instance_change(i: &Instance, before: Option<&Instance>) -> Result<(
 }
 
 /// Run each shared index or cross-series check once for its entire batch.
-pub(crate) fn validate_proposal(view: &View<'_>) -> Result<()> {
+pub(crate) fn validate_proposal(view: &View<'_>, protect_admin: bool) -> Result<()> {
     let changes = view.operation;
     let indexes = view.laws();
     if changes.affects(&[DEPLOYMENT]) {
@@ -276,6 +339,9 @@ pub(crate) fn validate_proposal(view: &View<'_>) -> Result<()> {
     }
     if changes.affects(&[SECRET, PLAIN_VALUE, VAULT_DIRECTORY]) {
         indexes.files.check_vault_names()?;
+    }
+    if changes.affects(&[ASSET_CONTENT]) {
+        indexes.files.check_content_keys()?;
     }
     if changes.affects(&[ASSET, ASSET_DIRECTORY]) {
         indexes.files.check_asset_names()?;
@@ -312,17 +378,52 @@ pub(crate) fn validate_proposal(view: &View<'_>) -> Result<()> {
                 validate_directory(view, VAULT_DIRECTORY, v.space_id, v.parent_id)?
             }
             Entity::Asset(v) => {
-                validate_directory(view, ASSET_DIRECTORY, v.space_id, v.fs.directory_id)?
+                validate_directory(view, ASSET_DIRECTORY, v.space_id, v.fs.directory_id)?;
+                if matches!(
+                    view.require::<AssetContent>(v.content_id)?.state,
+                    AssetContentState::Deleting(_)
+                ) {
+                    return Err(Error::Denied);
+                }
             }
             Entity::AssetDirectory(v) => {
                 validate_directory(view, ASSET_DIRECTORY, v.space_id, v.parent_id)?
             }
-            Entity::NetworkPolicy(_)
-            | Entity::NodeAccessPolicy(_)
+            Entity::AuthzGrantTemplate(t) => {
+                validate_references(view, value)?;
+                grants::check_dependants(view, t.id)?;
+            }
+            Entity::UserInvite(i) => {
+                validate_references(view, value)?;
+                grants::check_invite(view, i)?;
+            }
+            Entity::AuthzGrant(grant) => {
+                grants::check_binding(view, grant)?;
+                validate_references(view, value)?;
+                if let Some(users) = &grant.users.exact_users
+                    && users.iter().any(|&user| !indexes.access.approved(user))
+                {
+                    return Err(Error::Invalid("grant requires approved users"));
+                }
+            }
+            Entity::NetworkPolicy(policy) => {
+                validate_references(view, value)?;
+                let space = |peer: &NetworkPolicyPeer| -> Result<SpaceNumber> {
+                    match &peer.target {
+                        NetworkPolicyPeerTarget::SpacePeer(s) => Ok(s.space_id),
+                        NetworkPolicyPeerTarget::DeploymentPeer(d) => {
+                            Ok(view.require::<Deployment>(d.deployment_id)?.space_id)
+                        }
+                    }
+                };
+                if space(&policy.source)? == space(&policy.destination)? {
+                    return Err(Error::Invalid(
+                        "network policy peers must be in different spaces",
+                    ));
+                }
+            }
+            Entity::NodeAccessPolicy(_)
             | Entity::SpaceDomainPolicy(_)
-            | Entity::AuthzGrant(_)
-            | Entity::AuthzGrantTemplate(_)
-            | Entity::UserInvite(_)
             | Entity::User(_)
             | Entity::AgentSession(_)
             | Entity::UserSession(_)
@@ -342,8 +443,14 @@ pub(crate) fn validate_proposal(view: &View<'_>) -> Result<()> {
             | Entity::ServiceAccount(_)
             | Entity::RootKey(_)
             | Entity::NodeInvite(_)
+            | Entity::AssetContent(_)
             | Entity::InstanceSession(_) => {}
         }
+    }
+    if protect_admin && !grants::has_admin(view)? {
+        return Err(Error::Invalid(
+            "cannot remove the last cluster administrator",
+        ));
     }
     if changes.affects(&[NODE_ACCESS_POLICY]) {
         view.check_placements()?;
@@ -380,6 +487,19 @@ fn validate_references(view: &View<'_>, value: &Entity) -> Result<()> {
 }
 
 fn validate_node_references(view: &View<'_>, n: &Node) -> Result<()> {
+    if matches!(
+        n.status,
+        NodeLifecycleStatus::EnrollmentRequested
+            | NodeLifecycleStatus::MemberNormal
+            | NodeLifecycleStatus::MemberMissing
+            | NodeLifecycleStatus::MemberUnhealthy
+            | NodeLifecycleStatus::MemberDraining
+    ) && !view.laws().underlay_fits(&n.reported.underlay_address)
+    {
+        return Err(Error::Invalid(
+            "node underlay address family differs from members",
+        ));
+    }
     if let Some(id) = n.profile {
         require_live(view, NODE_PROFILE, id)?;
     }
@@ -453,7 +573,13 @@ fn validate_directory(
 
 fn pinned_space(view: &View<'_>, s: u32, id: u64, v: PositiveU32) -> Result<SpaceNumber> {
     Ok(match s {
-        SECRET => view.pinned::<Secret>(id, v.0)?.space_id,
+        SECRET => {
+            let secret = view.pinned::<Secret>(id, v.0)?;
+            if crate::permissions::internal_secret(&secret) {
+                return Err(Error::Denied);
+            }
+            secret.space_id
+        }
         PLAIN_VALUE => view.pinned::<PlainValue>(id, v.0)?.space_id,
         ASSET => view.pinned::<Asset>(id, v.0)?.space_id,
         _ => unreachable!(),

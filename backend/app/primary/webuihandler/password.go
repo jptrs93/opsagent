@@ -68,7 +68,7 @@ var decoyPasswordHash = func() string {
 }()
 
 // PostV1AuthPasswordLogin signs the named user in with that user's password
-// and opens an ordinary session; a pending user is activated by it.
+// and opens a session for an active account.
 func (h *Handler) PostV1AuthPasswordLogin(ctx apigen.Context, req *apigen.PasswordLoginRequest) (*apigen.LoginResponse, error) {
 	if h.requirePasskey() {
 		return nil, PasskeyRequiredErr
@@ -82,14 +82,15 @@ func (h *Handler) PostV1AuthPasswordLogin(ctx apigen.Context, req *apigen.Passwo
 		return nil, fmt.Errorf("looking up user: %w", err)
 	}
 	hash := decoyPasswordHash
-	if user != nil && user.PasswordHash.Present {
+	eligible := user != nil && user.Status == apigen.UserStatus_USER_STATUS_ACTIVE && user.PasswordHash.Present
+	if eligible {
 		hash = user.PasswordHash.Value
 	}
 	ok, err := authu.VerifyPassword(req.Password, hash)
 	if err != nil {
 		return nil, fmt.Errorf("verifying password: %w", err)
 	}
-	if !ok || user == nil || !user.PasswordHash.Present {
+	if !ok || !eligible {
 		slog.InfoContext(ctx, "password login refused", "user", username)
 		return nil, InvalidPasswordLoginErr
 	}

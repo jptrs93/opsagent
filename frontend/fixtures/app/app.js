@@ -8,7 +8,6 @@ import {dashboard} from "/src/pages/dashboard.js";
 import {loginPage} from "/src/pages/login.js";
 import {rootKeyPage} from "/src/pages/rootKey.js";
 import {linkLandingPage} from "/src/pages/linkLanding.js";
-import {lockedPage} from "/src/pages/locked.js";
 import {CURRENT_SESSION_ID, SIGNED_IN_USER} from "./data.js";
 import {installServer} from "./server.js";
 
@@ -48,10 +47,6 @@ const views = {
     rootKey: () => rootKeyPage(),
     invite: () => linkLandingPage("invite", "i_1.fixture0e1f04b7d2a9c3"),
     recover: () => linkLandingPage("recovery", "r_1.fixture0e1f04b7d2a9c3"),
-    locked: () => {
-        loginS.val = {token: "fixture-0-7", userId: 7, name: "nina", expiry: new Date(Date.now() + 6 * 864e5), status: 2, sessionId: "us_locked_fixture"};
-        return lockedPage();
-    },
 };
 
 const chrome = () => {

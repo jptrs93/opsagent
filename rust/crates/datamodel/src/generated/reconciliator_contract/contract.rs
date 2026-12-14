@@ -2,7 +2,7 @@
 
 use crate::generated::entities::core;
 use crate::generated::entities::reported;
-use crate::generated::materialised;
+use crate::generated::projections;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct DesiredState {
@@ -12,7 +12,7 @@ pub struct DesiredState {
     pub node_id: u64,
     pub prefix: [u8; 6],
     pub instances: Vec<InstanceState>,
-    pub live: Option<Vec<materialised::LiveDeployment>>,
+    pub live: Option<Vec<projections::LiveDeployment>>,
     pub net: Option<NodeNet>,
     pub acme: Option<DesiredAcme>,
     pub session_ended: bool,
@@ -32,7 +32,7 @@ pub struct InstanceState {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct DesiredAcme {
-    pub attempts: Vec<materialised::NodeAcmeAttempt>,
+    pub attempts: Vec<projections::NodeAcmeAttempt>,
     pub live: bool,
 }
 
@@ -55,7 +55,7 @@ pub struct NodeNet {
     pub local_wg_port: core::Port,
     pub peers: Vec<NodeNetPeer>,
     pub routes: Vec<NodeNetRoute>,
-    pub rules: Vec<materialised::Rule>,
+    pub rules: Vec<projections::Rule>,
     pub publish: Vec<NodeNetPublish>,
     pub services: Vec<NetService>,
 }

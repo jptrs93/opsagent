@@ -11,6 +11,7 @@ use datamodel::{
     block_codec::{CORE_FIELD, REPORTED_FIELD, stream_hash},
     entities::core::{NonEmptyBytes, PositiveU32, PositiveU64},
     materialised::{Acceptance, Authorship, AuthorshipSession, WriteMetadata},
+    storage::EntitySeriesFacts,
 };
 use sha2::{Digest, Sha256};
 
@@ -30,7 +31,15 @@ pub struct Proposal {
     pub reported: StreamHead,
 }
 
-/// The caller owns keys, replication and the durable tenant log.
+/// Prepared on the engine thread. Keep the MatDB batch local until the
+/// shared log confirms the matching tenant block.
+#[derive(Debug)]
+pub(crate) struct Sealed {
+    pub block: Block,
+    pub groups: BTreeMap<u32, Group>,
+}
+
+/// Synchronous path for tools and tests. The caller owns keys and the durable log.
 /// Successful append means the whole block is recoverable.
 pub trait BlockLog {
     fn sign(&mut self, proposal: &Proposal) -> io::Result<NonEmptyBytes>;
@@ -48,17 +57,17 @@ pub(crate) struct PendingBlock {
 
 /// Exclusive operation context. The engine owns the accepted batch between calls.
 #[derive(Debug)]
-pub struct OpenBlock<'a> {
+pub struct WriteContext<'a> {
     pub(crate) engine: &'a mut Engine,
     pub(crate) seq: u64,
     epoch: u64,
     pub(crate) now: i64,
     pending: PendingBlock,
     discard_on_drop: bool,
-    pub(crate) aborted: bool,
+    pub(crate) abort_on_error: bool,
 }
 
-impl<'a> OpenBlock<'a> {
+impl<'a> WriteContext<'a> {
     pub(crate) fn new(engine: &'a mut Engine, epoch: u64, now: i64) -> Self {
         let seq = engine.head().map_or(1, |b| b.block_seq.0 + 1);
         let pending = engine.pending.take().unwrap_or_else(|| PendingBlock {
@@ -72,17 +81,15 @@ impl<'a> OpenBlock<'a> {
             now,
             pending,
             discard_on_drop: true,
-            aborted: false,
+            abort_on_error: false,
         }
     }
 
     pub(crate) fn retain(mut self) {
-        if !self.aborted {
-            if !self.is_empty() {
-                self.engine.pending = Some(mem::take(&mut self.pending));
-            }
-            self.discard_on_drop = false;
+        if !self.is_empty() {
+            self.engine.pending = Some(mem::take(&mut self.pending));
         }
+        self.discard_on_drop = false;
     }
 
     pub fn block_seq(&self) -> u64 {
@@ -112,10 +119,32 @@ impl<'a> OpenBlock<'a> {
             .map(|(_, v)| v)
     }
 
+    pub(crate) fn space_ids(&self) -> impl Iterator<Item = u64> + '_ {
+        let spaces = self.engine.indexes().entities.ids(series::SPACE);
+        let created = self
+            .pending
+            .versions
+            .range((series::SPACE, 0, 0)..=(series::SPACE, u64::MAX, u32::MAX))
+            .filter_map(|(&(_, id, version), _)| (version == 1).then_some(id));
+        spaces
+            .chain(created)
+            .filter(|&id| self.exists(series::SPACE, id))
+    }
+
+    pub(crate) fn current_entity(&self, series: u32, id: u64) -> Result<Option<Entity>> {
+        if let Some(v) = self.staged(series, id) {
+            return Ok(v.value.clone());
+        }
+        if !self.engine.indexes().entities.live(series, id) {
+            return Ok(None);
+        }
+        self.engine.previous(series, id).map(Some)
+    }
+
     pub fn exists(&self, s: u32, id: u64) -> bool {
         match self.staged(s, id) {
             Some(v) => v.value.is_some(),
-            None => self.engine.indexes().trees.live(s, id),
+            None => self.engine.indexes().entities.live(s, id),
         }
     }
 
@@ -145,20 +174,6 @@ impl<'a> OpenBlock<'a> {
                 .next_entity_id
                 .map_or(first, |n| n.0)
         })
-    }
-
-    /// Trusted producers supply the IDs for creates, including space zero.
-    pub fn operate(
-        &mut self,
-        header: EventHeader,
-        build: impl FnOnce(&Self) -> Result<Vec<Mutation>>,
-    ) -> Result<Vec<MutationHeader>> {
-        let changes = build(self)?;
-        if changes.is_empty() {
-            return Ok(vec![]);
-        }
-        let delta = self.prepare_changes(changes)?;
-        self.accept_entities(header, None, delta)
     }
 
     pub(crate) fn view_of<'b>(&'b self, delta: &'b Delta) -> View<'b> {
@@ -236,7 +251,7 @@ impl<'a> OpenBlock<'a> {
         let current = earlier
             .map(|v| v.header.version)
             .or_else(|| staged.map(|v| v.metadata.authorship.version.0))
-            .or_else(|| self.engine.indexes().trees.versions.get(&key).copied());
+            .or_else(|| self.engine.indexes().entities.versions.get(&key).copied());
         let valid = match kind {
             MutationKind::Create | MutationKind::Clone => current.is_none() && version == 1,
             MutationKind::Update | MutationKind::Delete => {
@@ -273,33 +288,35 @@ impl<'a> OpenBlock<'a> {
         Ok(delta.items.last_mut().unwrap())
     }
 
-    /// A failed proposal discards only the keys added since the last
-    /// accepted operation. IDs, versions and events have not advanced yet.
-    pub(crate) fn stage(
+    /// Validate and record the entire proposal. The operation that prepared
+    /// it decides which operators to call once this returns successfully.
+    pub(crate) fn apply(
         &mut self,
         header: EventHeader,
         signature: Option<NonEmptyBytes>,
         delta: Delta,
-        check: impl FnOnce(&View<'_>) -> Result<()>,
     ) -> Result<Vec<MutationHeader>> {
-        self.accept_delta(&delta, check)?;
+        self.accept_delta(&delta)?;
         Ok(self.record_operation(header, signature, delta))
     }
 
-    fn accept_delta(
-        &mut self,
-        delta: &Delta,
-        check: impl FnOnce(&View<'_>) -> Result<()>,
-    ) -> Result<()> {
-        if self.aborted {
-            return Err(Error::BlockAborted);
+    fn accept_delta(&mut self, delta: &Delta) -> Result<()> {
+        for item in &delta.items {
+            crate::validation::validate_change(item)?;
         }
+        let protect_admin = delta.affects(&[series::GRANT, series::GRANT_TEMPLATE])
+            && crate::permissions::grants::has_admin(&self.view())?;
         self.engine.db.indexes.laws.stage_operation(delta);
-        if let Err(error) = check(&self.view_of(delta)) {
+        if let Err(error) =
+            crate::validation::validate_proposal(&self.view_of(delta), protect_admin)
+        {
             self.engine.db.indexes.laws.discard_operation();
             return Err(error);
         }
         self.engine.db.indexes.laws.accept_operation();
+        // A subsequent failure in this call is a failed consequence. The
+        // original operation has already been accepted into the pending block.
+        self.abort_on_error = true;
         Ok(())
     }
 
@@ -311,8 +328,7 @@ impl<'a> OpenBlock<'a> {
         change: Mutation,
     ) -> Result<()> {
         let delta = self.prepare_changes([change])?;
-        crate::validation::validate_change(&delta.items[0])?;
-        self.accept_delta(&delta, crate::validation::validate_proposal)?;
+        self.accept_delta(&delta)?;
         self.pending.next.extend(delta.next);
         for item in delta.items {
             event.mutations.push(self.record_item(&event.header, item));
@@ -387,6 +403,8 @@ impl<'a> OpenBlock<'a> {
     }
 
     pub(crate) fn replay_event(&mut self, event: &WriteEvent, reported: bool, delta: Delta) {
+        // Replay never stages live claims, even when verification fails.
+        self.discard_on_drop = false;
         self.pending.next.extend(delta.next);
         for item in delta.items {
             self.record(&event.header, &item.header, item.value);
@@ -424,9 +442,9 @@ impl<'a> OpenBlock<'a> {
                     &stored
                 }
             };
-            if let Some(sum) = &facts.group_hash {
+            if let Some(digest) = series_hash(facts) {
                 hash.update(spec.id.to_be_bytes());
-                hash.update(&sum.0);
+                hash.update(digest);
             }
         }
         head.state_root = hash.finalize().into();
@@ -434,9 +452,6 @@ impl<'a> OpenBlock<'a> {
     }
 
     fn prepare(&mut self) -> Result<(Proposal, BTreeMap<u32, Group>)> {
-        if self.aborted {
-            return Err(Error::BlockAborted);
-        }
         if self.pending.versions.is_empty() {
             return Err(Error::Invalid("empty block"));
         }
@@ -468,9 +483,12 @@ impl<'a> OpenBlock<'a> {
         ))
     }
 
-    pub(crate) fn commit(mut self, log: &mut impl BlockLog) -> Result<Block> {
+    pub(crate) fn seal(
+        &mut self,
+        sign: impl FnOnce(&Proposal) -> io::Result<NonEmptyBytes>,
+    ) -> Result<Sealed> {
         let (proposal, groups) = self.prepare()?;
-        let signature = log.sign(&proposal)?;
+        let signature = sign(&proposal)?;
         if signature.0.is_empty() {
             return Err(Error::Invalid("missing block signature"));
         }
@@ -486,10 +504,19 @@ impl<'a> OpenBlock<'a> {
                 signature,
             },
         };
+        Ok(Sealed { block, groups })
+    }
+
+    pub(crate) fn submitted(mut self) {
+        self.discard_on_drop = false;
+    }
+
+    pub(crate) fn commit(mut self, log: &mut impl BlockLog) -> Result<Block> {
+        let Sealed { block, groups } = self.seal(|p| log.sign(p))?;
         self.engine.recovery_required = true;
         log.append(&block)?;
         self.engine.publish(&block, groups)?;
-        self.discard_on_drop = false;
+        self.submitted();
         Ok(block)
     }
 
@@ -498,18 +525,19 @@ impl<'a> OpenBlock<'a> {
         if proposal.core != block.seal.core || proposal.reported != block.seal.reported {
             return Err(Error::Chain("block does not reproduce its stream heads"));
         }
-        self.discard_on_drop = false;
         if apply {
             self.engine.publish(block, groups)?;
+            // A new live writer must adopt the recovered head after catch-up.
+            self.engine.scheduler = None;
         }
         Ok(())
     }
 }
 
-impl Drop for OpenBlock<'_> {
+impl Drop for WriteContext<'_> {
     fn drop(&mut self) {
         // A successful commit already cleared staging inside MatDB's callback.
-        if self.discard_on_drop && (!self.is_empty() || self.aborted) {
+        if self.discard_on_drop && (!self.is_empty() || self.abort_on_error) {
             self.engine.discard_staging(self.now);
         }
     }
@@ -554,4 +582,24 @@ fn metadata(
             time: header.author_time,
         },
     }
+}
+
+/// The set sum covers retained versions. Allocation and retention facts
+/// survive the last row. Omit only a series with no information at all.
+fn series_hash(facts: &EntitySeriesFacts) -> Option<[u8; 32]> {
+    let next = facts.next_entity_id.map_or(0, |n| n.0);
+    let counts = &facts.pruned;
+    if facts.group_hash.is_none() && next == 0 && counts.entities == 0 && counts.versions == 0 {
+        return None;
+    }
+    let mut hash = Sha256::new();
+    // The optional sum adds exactly 32 bytes, so a present zero sum and
+    // an empty group have different encodings. Allocated IDs start at 1.
+    if let Some(sum) = &facts.group_hash {
+        hash.update(&sum.0);
+    }
+    hash.update(next.to_be_bytes());
+    hash.update(counts.entities.to_be_bytes());
+    hash.update(counts.versions.to_be_bytes());
+    Some(hash.finalize().into())
 }

@@ -1,0 +1,130 @@
+import {spawn} from 'node:child_process';
+import {Buffer} from 'node:buffer';
+import {once} from 'node:events';
+import {join} from 'node:path';
+import {createInterface} from 'node:readline';
+import {expect, test} from '@playwright/test';
+import {orderedCases} from '../cases/bootstrap-enroll-nixdocker.js';
+import {userInviteCases} from '../cases/user-invites.js';
+import {runCases} from '../cases/runner.js';
+import {
+  createNodeInvite, acceptWaitingWorker, revokeNodeInvite, createContainerImageDeployment, uploadAsset,
+  expectDeploymentStopped, expectDeploymentConfigVersion, updateNixDockerDeployment, deleteDeployment,
+} from '../helpers/ui.js';
+
+function scenario(id) {
+  const found = orderedCases.find(c => c.id === id);
+  if (!found) throw new Error('Unknown case ' + id);
+  return found;
+}
+
+// The VM suite continues into container networking, systemd and rollouts.
+// This host suite exercises actual browser and worker tunnels before any
+// privileged Linux provisioning is needed.
+test('self-hosted primary, browser WASM, durable resources and member tunnel', async ({page}) => {
+  const dir = process.env.OPD_SELF_HOSTED_DIR;
+  if (!dir) throw new Error('Run node browser.mjs to create an isolated primary');
+  const failures = [];
+  const legacy = [];
+  const wasm = [];
+  page.on('pageerror', error => {
+    failures.push(error.message);
+    console.error(error.message);
+  });
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname;
+    if (path.startsWith('/v1/')) legacy.push(path);
+  });
+  page.on('response', response => {
+    if (response.headers()['content-type']?.startsWith('application/wasm') && response.ok()) {
+      wasm.push(new URL(response.url()).pathname);
+    }
+  });
+  await runCases({page}, [
+    scenario('virtual-authenticator-installed'),
+    scenario('bootstrap'),
+    scenario('passkey-login'),
+    scenario('password-login'),
+    ...userInviteCases,
+    scenario('service-account-created'),
+    scenario('plain-value-created'),
+    scenario('secret-created'),
+    scenario('small-asset-created'),
+    scenario('vault-directories-explorer-verified'),
+    scenario('asset-directories-explorer-verified'),
+  ]);
+  await test.step('upload a file larger than the original tunnel buffer', async () => {
+    await uploadAsset(page, {key: 'e2e-binary.dat', content: Buffer.alloc(17 * 1024 * 1024, 0xab)});
+  });
+  await test.step('reload the UI and check the resumed session', async () => {
+    await page.reload();
+    await page.getByTestId('nav-assets').click();
+    await expect(page.getByRole('row', {name: /e2e-workload-asset.txt/})).toBeVisible();
+  });
+  await test.step('invite, approve and connect a Rust worker', async () => {
+    const label = 'e2e workers';
+    const link = await createNodeInvite(page, {label, handoff: false});
+    const worker = spawn(join(process.env.OPD_BIN_DIR, 'opendeploy-worker'), [
+      '--observe-only', '--data-dir', join(dir, 'worker'), '--cluster-addr', process.env.OPD_CLUSTER_ADDR,
+    ], {env: {...process.env, OPENDEPLOY_NODE_INVITE: link, OPENDEPLOY_UNDERLAY_ADDRESS: '127.0.0.1'},
+      stdio: ['ignore', 'pipe', 'inherit']});
+    const closed = once(worker, 'close');
+    const lines = createInterface({input: worker.stdout})[Symbol.asyncIterator]();
+    try {
+      const {value} = await lines.next();
+      expect(value).toMatch(/^Worker identity /);
+      const machineID = value.slice('Worker identity '.length);
+      await acceptWaitingWorker(page, {machineID, workerName: 'worker-1', expectNoPending: true});
+      await revokeNodeInvite(page, {label, expectedUses: 1, members: ['worker-1']});
+    } finally {
+      worker.kill();
+      await closed;
+    }
+  });
+  await test.step('create and revoke a one-time agent link', async () => {
+    await page.getByTestId('nav-sessions').click();
+    await page.getByTestId('sessions-tab-agent').click();
+    await page.getByTestId('agent-link-open').click();
+    await page.getByTestId('agent-link-label-input').fill('local-agent');
+    await page.getByTestId('agent-link-max-uses-input').fill('1');
+    await page.getByTestId('agent-link-create').click();
+    await expect(page.getByTestId('agent-link-url')).toContainText('/agent-instructions.txt?invite=ai_');
+    await page.getByTestId('agent-link-done').click();
+    await expect(page.getByTestId('agent-link-copy-url-1')).toHaveCount(0);
+    await page.getByRole('button', {name: 'Revoke the agent link local-agent'}).click();
+    const confirm = page.getByTestId('agent-link-revoke-overlay');
+    await confirm.getByRole('button', {name: 'Revoke', exact: true}).click();
+    await expect(page.getByTestId('agent-link-status-1')).toHaveText('Revoked');
+  });
+  await test.step('request a paired worker and reconciler upgrade for the offline member', async () => {
+    await page.getByTestId('nav-cluster').click();
+    await page.getByTestId('nodes-tab-nodes').click();
+    await page.getByTestId('node-software-open').click();
+    const dialog = page.getByTestId('node-software-dialog');
+    await expect(dialog.getByTestId('node-software-version')).toHaveValue('0.1.1');
+    await expect(dialog.getByTestId('node-software-row-primary')).toHaveCount(0);
+    await expect(dialog.getByTestId('node-software-select-worker-1')).toBeChecked();
+    await dialog.getByTestId('node-software-submit').click();
+    await expect(dialog.getByTestId('node-software-status-worker-1')).toHaveText('waiting for node');
+    await dialog.getByRole('button', {name: 'Stop and close'}).click();
+    const worker = page.locator('[data-testid^="machine-row-"]').filter({hasText: 'worker-1'});
+    await expect(worker.getByTestId('node-version')).toContainText('→ 0.1.1');
+  });
+  await test.step('create, edit and delete a stopped deployment', async () => {
+    const deployment = {name: 'e2e-container', machine: 'worker-1'};
+    await createContainerImageDeployment(page, {...deployment, image: 'alpine:latest', running: false});
+    await expectDeploymentStopped(page, deployment);
+    await updateNixDockerDeployment(page, {...deployment, env: {MARK: 'new-version'}});
+    await expectDeploymentConfigVersion(page, {...deployment, version: 2});
+    await deleteDeployment(page, deployment);
+  });
+  await test.step('open metrics and logs', async () => {
+    await page.getByTestId('nav-metrics').click();
+    await expect(page.getByTestId('metrics-panel-overview')).toBeVisible();
+    await page.getByTestId('nav-logs').click();
+    await expect(page.getByTestId('logs-space-filter')).toBeVisible();
+  });
+  expect(wasm, 'the WASM client was loaded').not.toHaveLength(0);
+  expect(legacy, 'all application operations used Rust tunnels').toEqual([]);
+  expect(failures).toEqual([]);
+});

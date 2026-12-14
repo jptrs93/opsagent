@@ -147,11 +147,11 @@ func RecoveryUser(q *pq.Queries, id uint64, key string, now time.Time) (*apigen.
 }
 
 // replaceCredentials is the mutations that leave a user with the given
-// password and no passkey, in the given status, end every session it holds
+// password and passkeys, in the given status, end every session it holds
 // and revoke every agent session invite of the user that is open.
-func replaceCredentials(ctx context.Context, q *pq.Queries, user *apigen.User, passwordHash apigen.Maybe[string], status apigen.UserStatus, now time.Time) ([]pq.Mutation, error) {
+func replaceCredentials(ctx context.Context, q *pq.Queries, user *apigen.User, passwordHash apigen.Maybe[string], credentials []apigen.WebAuthnCredential, status apigen.UserStatus, now time.Time) ([]pq.Mutation, error) {
 	user.PasswordHash = passwordHash
-	user.Authentication.Credentials = nil
+	user.Authentication.Credentials = credentials
 	user.Status = status
 	ended, err := endSessions(ctx, q, user.ID, now)
 	if err != nil {
@@ -175,7 +175,7 @@ func replaceCredentials(ctx context.Context, q *pq.Queries, user *apigen.User, p
 // RedeemRecovery sets the new credentials of the user a recovery names, as a
 // write of the recovery: every credential and session the user held is
 // dropped, and the user is locked until it is approved. It returns the user.
-func RedeemRecovery(store *state.Engine, recoveryID uint64, key string, passwordHash apigen.Maybe[string]) (*apigen.User, error) {
+func RedeemRecovery(store *state.Engine, recoveryID uint64, key string, passwordHash apigen.Maybe[string], credentials []apigen.WebAuthnCredential) (*apigen.User, error) {
 	ctx := context.Background()
 	var user *apigen.User
 	err := state.Write(store, apigen.UserRecoveryAuthor(recoveryID), func(q *pq.Queries, b *state.Block) error {
@@ -196,7 +196,7 @@ func RedeemRecovery(store *state.Engine, recoveryID uint64, key string, password
 		if err != nil {
 			return err
 		}
-		ms, err := replaceCredentials(ctx, q, user, passwordHash, apigen.UserStatus_USER_STATUS_RECOVERING_LOCKED, b.Now())
+		ms, err := replaceCredentials(ctx, q, user, passwordHash, credentials, apigen.UserStatus_USER_STATUS_RECOVERING_LOCKED, b.Now())
 		if err != nil {
 			return err
 		}
@@ -217,7 +217,7 @@ func RecoverWithRootKey(store *state.Engine, userID uint64, passwordHash apigen.
 		if user, err = found(ctx, q, userID); err != nil {
 			return err
 		}
-		ms, err := replaceCredentials(ctx, q, user, passwordHash, apigen.UserStatus_USER_STATUS_ACTIVE, b.Now())
+		ms, err := replaceCredentials(ctx, q, user, passwordHash, nil, apigen.UserStatus_USER_STATUS_ACTIVE, b.Now())
 		if err != nil {
 			return err
 		}

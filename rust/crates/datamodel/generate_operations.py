@@ -1,11 +1,13 @@
 """Run with 'e2e inspect datamodel | python3 rust/crates/datamodel/generate_operations.py'."""
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
 
+documents = json.load(sys.stdin)
 roots = []
-for module in json.load(sys.stdin):
+for module in documents:
     if module["module"] not in ("entities/core", "entities/reported"):
         continue
     for record in module["definitions"]:
@@ -91,5 +93,42 @@ for _, name, _ in roots:
     }}""")
 
 path = Path(__file__).parent / "src" / "operations.rs"
+path.write_text("\n".join(out) + "\n")
+subprocess.run(["rustfmt", "--edition", "2024", path.resolve()], cwd=path.parent, check=True)
+
+
+# The same numeric ID selects the operation in a request and identifies
+# its write in an event header. Message tags are local to the graph.
+enums = {d["name"]: d["body"]["members"] for doc in documents
+         if doc["module"] == "wire" for d in doc["definitions"]
+         if d["body"]["kind"] == "Enum"}
+partitions = {v["name"]: v["tag"] for v in enums["OperationPartition"]}
+members = {name: [] for name in partitions}
+for doc in documents:
+    for protocol in doc.get("protocols", []):
+        name = protocol["name"]
+        if partitions[name] != protocol["partition"] or name in ("Internal", "System"):
+            raise ValueError(f"Unexpected protocol partition for {name}")
+        members[name].extend(protocol["operations"])
+
+out = ["// @generated from datamodel by generate_operations.py. Do not edit."]
+for name, partition in partitions.items():
+    if not 1 <= partition <= 0xffff:
+        raise ValueError(f"Invalid operation partition {name}")
+    if name in ("System", "Internal"):
+        out.append(f"pub const {name.upper()}: u32 = 0x{partition:04x}_0000;")
+        continue
+    if not members[name]:
+        raise ValueError(f"Empty external protocol {name}")
+    out.append(f"pub mod {name.lower()} {{")
+    for op in sorted(members[name], key=lambda op: op["tag"]):
+        tag = op["tag"]
+        if not 1 <= tag <= 0xffff:
+            raise ValueError(f"Invalid operation tag for {name}.{op['name']}")
+        constant = re.sub(r"(?<!^)(?=[A-Z])", "_", op["name"]).upper()
+        out.append(f"pub const {constant}: u32 = 0x{partition:04x}_{tag:04x};")
+    out.append("}")
+
+path = path.with_name("operation_id.rs")
 path.write_text("\n".join(out) + "\n")
 subprocess.run(["rustfmt", "--edition", "2024", path.resolve()], cwd=path.parent, check=True)

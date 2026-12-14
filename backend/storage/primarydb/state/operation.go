@@ -329,6 +329,11 @@ func (s *Engine) Submit(ctx context.Context, op Operation) *Pending {
 	var rejected error
 	result := make(chan error, 1)
 	item := queued{author: op.Author, result: result, op: func(q *pq.Queries, b *Block) {
+		if s.trees.authorLocked(op.Author) {
+			denial := apigen.NoAccess(apigen.AuthzVerb_AUTHZ_VERB_UNSPECIFIED, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_UNSPECIFIED, ErrAuthor)
+			rejected = asRefusal(denial, op)
+			return
+		}
 		b.Group(op.Group)
 		applied, err := run(context.Background(), q, b)
 		if err != nil {

@@ -22,12 +22,14 @@ const productionDataDir = "/var/lib/opendeploy"
 
 func init() {
 	initArgs()
-	if Args.Installer || Args.Command == CommandRawLogConsumer {
+	if Args.Installer || Args.Command == CommandRawLogConsumer || Args.Command == CommandVersion {
 		return
 	}
 	StaticConfig = envu.MustParse[StaticConfiguration](os.LookupEnv)
 	if envu.IsTestBasedOnArgs() {
 		ensureStaticDirs(Args.Command, &StaticConfig, path.Join(erru.Must(os.UserConfigDir()), "opendeploy"))
+	} else if dir := os.Getenv("OPENDEPLOY_DATA_DIR"); Args.Command == CommandSecondary && dir != "" {
+		ensureStaticDirs(Args.Command, &StaticConfig, dir)
 	} else {
 		ensureStaticDirs(Args.Command, &StaticConfig, productionDataDir)
 	}

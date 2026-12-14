@@ -1,13 +1,14 @@
 type Asset@R6 {
+    reserve @4, @5, @6
     id@1: u64 [key]
     fs@2: type AssetFs@C2 {
         key@1: FileName
         directory_id@2: ?AssetDirectory.id
     }
     space_id@3: Space.id
-    size_bytes@4: u64
-    sha256@5: [32]u8
-    storage_key@6: NonEmptyString
+    /// A new or changed reference claims one fresh upload. A rename,
+    /// directory change or authorized move preserves the existing content.
+    content_id@7: AssetContent.id
     laws instance {
         fixed_after_creation@1 on update {
             immutable (space_id)

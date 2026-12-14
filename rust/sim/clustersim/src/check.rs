@@ -192,7 +192,7 @@ impl Checker {
             count.max_mutations = count.max_mutations.max(event.mutations.len() as u64);
             *summary
                 .authors
-                .entry((header.author_kind as u32, header.operation_group_id))
+                .entry((header.author_kind as u32, header.operation_id))
                 .or_default() += 1;
             for mutation in &event.mutations {
                 let header = &mutation.header;
@@ -283,9 +283,9 @@ impl Summary {
             };
             let _ = writeln!(out, "  {label}: {blocks}");
         }
-        let _ = writeln!(out, "authors (kind, group): writes");
-        for ((kind, group), writes) in &self.authors {
-            let _ = writeln!(out, "  {kind}, {group}: {writes}");
+        let _ = writeln!(out, "authors (kind, operation_id): writes");
+        for ((kind, operation_id), writes) in &self.authors {
+            let _ = writeln!(out, "  {kind}, {operation_id}: {writes}");
         }
         let _ = writeln!(out, "types: c/u/d, avg/max bytes, most versions");
         for (number, count) in &self.types {
@@ -322,7 +322,7 @@ mod tests {
                 author: 2,
                 session: Some(EventHeaderSession::UserSessionId(1)),
                 author_time: 10,
-                operation_group_id: 1,
+                operation_id: datamodel::operation_id::client::ENTITY_WRITES,
             },
             mutations: vec![Mutation {
                 header: MutationHeader {

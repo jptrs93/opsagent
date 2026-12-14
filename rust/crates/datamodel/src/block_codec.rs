@@ -85,8 +85,8 @@ pub fn encoded_header(header: &EventHeader) -> Vec<u8> {
     if header.author_time != 0 {
         codec::put_varint_field(&mut out, 6, codec::zigzag(header.author_time));
     }
-    if header.operation_group_id != 0 {
-        codec::put_varint_field(&mut out, 7, u64::from(header.operation_group_id));
+    if header.operation_id != 0 {
+        codec::put_varint_field(&mut out, 7, u64::from(header.operation_id));
     }
     out
 }
@@ -196,14 +196,14 @@ fn decode_header(bytes: &[u8]) -> Result<EventHeader, Malformed> {
         None => None,
     };
     let author_time = codec::unzigzag(codec::nonzero(fields.varint_field(6)?)?);
-    let operation_group_id = codec::u32_of(codec::nonzero(fields.varint_field(7)?)?)?;
+    let operation_id = codec::u32_of(codec::nonzero(fields.varint_field(7)?)?)?;
     fields.finish()?;
     Ok(EventHeader {
         author_kind,
         author,
         session,
         author_time,
-        operation_group_id,
+        operation_id,
     })
 }
 
@@ -300,4 +300,24 @@ pub fn stream_hash(
         hasher.update(event_hash(event));
     }
     hasher.finalize().into()
+}
+
+#[test]
+fn event_headers_preserve_the_full_operation_id() {
+    // The codec need not know which private operation owns a tag.
+    for operation_id in [
+        0,
+        1,
+        crate::operation_id::client::ENTITY_WRITES,
+        crate::operation_id::INTERNAL | 42,
+    ] {
+        let header = EventHeader {
+            author_kind: AuthorKind::Node,
+            author: 1,
+            session: None,
+            author_time: 10,
+            operation_id,
+        };
+        assert_eq!(decode_header(&encoded_header(&header)).unwrap(), header);
+    }
 }

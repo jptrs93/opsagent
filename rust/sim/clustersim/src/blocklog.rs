@@ -175,7 +175,7 @@ mod tests {
                             author: 4,
                             session: Some(EventHeaderSession::AgentSessionId(9)),
                             author_time: 1_799_020_800_000,
-                            operation_group_id: 1,
+                            operation_id: datamodel::operation_id::client::ENTITY_WRITES,
                         },
                         mutations: vec![
                             mutation(MutationKind::Update, 5, Some(vec![8, 5])),
@@ -189,7 +189,7 @@ mod tests {
                             author: 1,
                             session: None,
                             author_time: -3,
-                            operation_group_id: 0,
+                            operation_id: 0,
                         },
                         mutations: vec![mutation(MutationKind::Create, 8, Some(Vec::new()))],
                         signature: None,

@@ -25,6 +25,7 @@ pub struct Access {
     pub root_keys: BTreeSet<u64>,
     pub user_sessions: HashMap<NonEmptyString, u64>,
     pub agent_sessions: HashMap<NonEmptyString, u64>,
+    pub pending_agents: BTreeSet<(u64, u64)>,
     pub accounts: HashMap<Label, u64>,
     pub templates: HashMap<Identifier, u64>,
     pub grants: HashMap<Identifier, u64>,
@@ -35,6 +36,7 @@ pub struct Access {
     pub enabled_node_policies: BTreeSet<u64>,
     names: Staged<(Key, Option<u64>)>,
     approvals: Staged<(u64, bool)>,
+    pending: Staged<((u64, u64), bool)>,
     roots: Staged<(u64, bool)>,
     enabled: Staged<(u64, bool)>,
     domains: Staged<(u64, bool)>,
@@ -42,10 +44,11 @@ pub struct Access {
 }
 
 impl Access {
-    pub(super) fn stages(&mut self) -> [&mut dyn Staging; 6] {
+    pub(super) fn stages(&mut self) -> [&mut dyn Staging; 7] {
         [
             &mut self.names,
             &mut self.approvals,
+            &mut self.pending,
             &mut self.roots,
             &mut self.enabled,
             &mut self.domains,
@@ -74,7 +77,12 @@ impl Access {
                 }
             }
             Entity::RootKey(v) if v.revoked_at.is_none() => self.roots.entries.push((id, add)),
-            Entity::AgentSession(v) => name(Key::AgentSession(v.session_id.clone())),
+            Entity::AgentSession(v) => {
+                name(Key::AgentSession(v.session_id.clone()));
+                if v.status == AgentSessionStatus::Pending {
+                    self.pending.entries.push(((v.user_id, id), add));
+                }
+            }
             Entity::UserSession(v) => name(Key::UserSession(v.session_id.clone())),
             Entity::ServiceAccount(v) => name(Key::Account(v.name.clone())),
             Entity::AuthzGrantTemplate(v) => name(Key::Template(v.name.clone())),
@@ -100,6 +108,30 @@ impl Access {
             }
             _ => {}
         }
+    }
+
+    pub(crate) fn pending_requests(&self, user: u64) -> impl Iterator<Item = u64> + '_ {
+        self.pending
+            .range(&self.pending_agents, (user, 0)..=(user, u64::MAX))
+            .map(|(_, id)| id)
+    }
+
+    pub(crate) fn enabled_grant_ids(&self) -> impl Iterator<Item = u64> + '_ {
+        self.enabled.range(&self.enabled_grants, ..)
+    }
+
+    pub(crate) fn root_ids(&self) -> impl Iterator<Item = u64> + '_ {
+        self.roots.range(&self.root_keys, ..)
+    }
+    pub(crate) fn approved_ids(&self) -> impl Iterator<Item = u64> + '_ {
+        self.approvals.range(&self.approved_users, ..)
+    }
+
+    pub(crate) fn approved(&self, user: u64) -> bool {
+        self.approvals
+            .range(&self.approved_users, user..=user)
+            .next()
+            .is_some()
     }
 
     pub fn node_policy_ids(&self) -> impl Iterator<Item = u64> + '_ {
@@ -139,6 +171,7 @@ impl Access {
                 Key::Node(k) => update(&mut self.node_policies, k, v),
             }
         }
+        self.pending.apply_set(&mut self.pending_agents);
         self.approvals.apply_set(&mut self.approved_users);
         self.roots.apply_set(&mut self.root_keys);
         self.enabled.apply_set(&mut self.enabled_grants);

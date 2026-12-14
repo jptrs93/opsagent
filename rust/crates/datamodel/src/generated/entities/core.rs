@@ -4,6 +4,7 @@ mod acme_issuance_attempt;
 mod agent_session;
 mod agent_session_invite;
 mod asset;
+mod asset_content;
 mod asset_directory;
 mod authz;
 mod authz_grant;
@@ -40,6 +41,7 @@ pub use acme_issuance_attempt::{
 pub use agent_session::{AgentSession, AgentSessionStatus, AgentToken};
 pub use agent_session_invite::AgentSessionInvite;
 pub use asset::{Asset, AssetFs};
+pub use asset_content::*;
 pub use asset_directory::AssetDirectory;
 pub use authz::{
     AuthzAllow, AuthzArgument, AuthzDeny, AuthzEntityKind, AuthzEntityRef, AuthzEntityRefSelector,

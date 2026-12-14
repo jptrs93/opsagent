@@ -1,0 +1,19 @@
+[package]
+name = "sources"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+datamodel = { path = "../datamodel" }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+time = { version = "0.3", features = ["parsing"] }
+hex = "0.4"
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "macros"] }

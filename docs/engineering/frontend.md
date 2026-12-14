@@ -41,7 +41,7 @@ exposing `currentPath` (a `van.state`) and `navigate(path)`. The route
 table lives in `app.js`:
 - `/invite/<token>` and `/recover/<token>` — where an invite or a recovery link lands (`pages/linkLanding.js`).
 - `/root-key` — create or recover a cluster admin with the root key (`pages/rootKey.js`).
-- `/` — dashboard (renders the login page when unauthenticated, and the awaiting-approval page, `pages/locked.js`, for a locked user).
+- `/` — dashboard (renders the login page when signed out).
 - `renderRoute` matches the link and root key paths before it reads `loginS.val`, so those pages are not built again when they sign a user in.
 - anything else — falls back to the login page.
 
@@ -98,7 +98,7 @@ The dashboard uses a split-pane layout:
 ## Pages
 
 ### Auth card (`components/authCard.js`)
-- The shell shared by the login, root key, link landing and awaiting-approval pages: one centred card with a header line (mark, "OpenDeploy", the page title), a body, and a footer band. It mounts `themeCorner()` from `components/themePicker.js`, so the theme cog sits in the bottom-left corner of every page shown before sign-in.
+- The shell shared by the login, root key and link landing pages: one centred card with a header line (mark, "OpenDeploy", the page title), a body, and a footer band. It mounts `themeCorner()` from `components/themePicker.js`, so the theme cog sits in the bottom-left corner of every page shown before sign-in.
 - Colours, borders, radius and type live on `auth-*` classes in `styles/auth.css`, one block per theme; the JavaScript keeps only layout utilities. Classic is the card on a dot-grid backdrop with a brand glow. Slate is a flat card on the frame with a filled primary button and a quiet secondary one. Graphite is a square card with a 2px accent line across its top, uppercase micro labels, an outlined secondary button, and notices marked by a coloured left bar.
 - It also exports the primary and secondary button classes (`authButtonClass`, `authSecondaryButtonClass`), the grouped field box with in-field captions and the password reveal toggle, the toned notices (error, warning, success), the "or" divider, and the transport footer row (plain HTTP, HTTPS, or HTTPS under the local CA, with the "Trust the CA" button that opens `components/caTrustHelp.js`).
 
@@ -113,14 +113,12 @@ The dashboard uses a split-pane layout:
 - *Create a cluster admin* takes a username and a password; *Recover a cluster admin* lists the admins and takes a new password. Both answer with a session, which `setLoginFromResponse` stores, and go on to the passkey step.
 
 ### Link landing (`pages/linkLanding.js`)
-- `linkLandingPage(kind, token)` asks `POST /v1/auth/link/info` whether the link can still be followed. An invite then asks for a username and a password and posts `/v1/auth/invite/accept`; a recovery names its user and asks for a new password and posts `/v1/auth/recovery/redeem`. A link that can no longer be followed shows the server's one answer for every such link (`401 link_invalid`, "This link is not valid any more"), tells the visitor to ask a cluster admin for a new link, and keeps the link to the login page in the footer.
-- Both answer with the session of a locked user. After the passkey step the page navigates to `/`, which shows the awaiting-approval page.
+- The page checks the link with `POST /v1/auth/link/info`. An invite asks for a username. A recovery names the existing user. An invalid link directs the visitor to ask a cluster admin for a new one.
+- When password sign-in is enabled, the visitor sets a password and can also register a passkey. A passkey-only cluster requires registration. The browser obtains a challenge from `POST /v1/auth/link/passkey/start` and includes the result in `POST /v1/auth/invite/accept` or `POST /v1/auth/recovery/redeem`.
+- Both requests return `PendingApproval`. The page shows an approval notice and a link to sign in after approval. The browser remains signed out.
 
 ### Credential steps (`components/credentialSteps.js`)
-- Shared by the root key, link landing and awaiting-approval pages: `newPasswordInput`, `passwordRequired()` (false when the cluster requires a passkey), `offersPasskey()` and `passkeyStep`, which registers a passkey in the session the page just received or is skipped, and is not skippable when a passkey is required.
-
-### Awaiting approval (`pages/locked.js`)
-- What `/` shows a user whose login carries a status other than active (`isLocked` in `state/login.js`): the name, whether the account awaits its first approval or the approval of a recovery, a passkey button, and Sign out. A locked user has no event stream (`hasStateStreamAccess`), so the page polls `GET /v1/account` every 4 seconds, and when the status changes it reads `GET /v1/auth/current/session` and stores the login, which renders the dashboard. The poll uses the account route because the `/v1/auth` family is rate limited per address. A rejected user's poll answers 401, and the API client's error handler clears the login and shows the login page.
+- Root setup and link enrolment share `newPasswordInput`, `passwordRequired()` and `offersPasskey()`. Root setup receives an active session and uses `passkeyStep` to register a passkey in that session.
 
 ### Settings (`pages/settings.js`)
 - A `.page` whose `.page-strip` is the toolbar on the 30px baseline (a search box that filters rows by label or section title, and once anything is dirty an amber "Unsaved changes" count with Reset and Save changes), a status line (the one line of help, or an amber warning when the cluster settings changed elsewhere while the draft is dirty), then one dense table per group — Web UI, Authentication, Cluster, Repository credentials, Backup, Root key and recovery. Slate and Graphite head each group with a `.band` (title and row count). Classic puts the group name in a cell down the left, centred beside its rows, with a single rule between one group and the next. Nothing collapses and there are no lines between rows. Columns are label, source, value. Rows are `tr`s with `data-testid="setting-row-<KEY>"`. Rows a bool hides (the HTTP listen without HTTP, the backup S3 fields without backups, the separate large-asset S3 fields) stay mounted under `hidden` so a typed draft survives; a group whose rows a search leaves empty hides with them, and the first group still showing carries no rule above it.
@@ -349,4 +347,4 @@ Colours used from JavaScript (chart series, CodeMirror themes, log levels) are C
 
 ### Looking at every page
 
-`frontend/fixtures/app/` runs the real dashboard, login, root key, link landing and awaiting-approval pages over an in-memory event stream and API. Its `shots.mjs` takes a named set of screenshots in each theme; see the README there.
+`frontend/fixtures/app/` runs the real dashboard, login, root key and link landing pages over an in-memory event stream and API. Its `shots.mjs` takes a named set of screenshots in each theme; see the README there.

@@ -1,6 +1,7 @@
 //! The primary reconciles each accepted operation before the next one can
 //! observe the block. Replay consumes the recorded decisions directly.
-use crate::{Engine, Error, Mutation, OpenBlock, Result, deployments::node, series::INSTANCE};
+use crate::operations::system;
+use crate::{Engine, Error, Mutation, Result, WriteContext, deployments::node, series::INSTANCE};
 use datamodel::{
     block::WriteEvent,
     entities::{
@@ -9,7 +10,7 @@ use datamodel::{
     },
     materialised::Acceptance,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 mod resources;
 
@@ -20,45 +21,39 @@ pub(crate) struct Scheduler {
     pub(crate) primary: u64,
     pub(crate) epoch: u64,
     pub(crate) boot_seq: u64,
-    boot_time: i64,
-    routes_through: u64,
-    route_changed: BTreeMap<u64, u64>,
-    applied: BTreeMap<u64, u64>,
+    pub(crate) released: BTreeSet<u64>,
 }
 
 impl Scheduler {
-    fn deadline(&self, drain: &Acceptance) -> i64 {
-        if drain.block_seq <= self.boot_seq {
-            return self.boot_time.saturating_add(DRAIN_TIMEOUT_MS);
-        }
-        let applied = self.routes_through >= drain.block_seq
-            && self.route_changed.iter().all(|(node, &at)| {
-                at < drain.block_seq || self.applied.get(node).is_none_or(|&applied| applied >= at)
-            });
-        if applied {
-            drain.time
+    fn deadline(&self, id: u64, drain: &Acceptance) -> i64 {
+        // No projection session survives a primary restart.
+        if drain.block_seq <= self.boot_seq || self.released.contains(&id) {
+            i64::MIN
         } else {
             drain.time.saturating_add(DRAIN_TIMEOUT_MS)
         }
     }
 
-    pub(crate) fn next_wakeup(&self, engine: &Engine) -> Option<i64> {
+    // Staging excludes completed drains. The committed index excludes
+    // instances that entered draining in the still unpublished block.
+    fn deadlines<'a>(&'a self, engine: &'a Engine) -> impl Iterator<Item = (u64, i64)> + 'a {
         let indexes = engine.indexes();
-        if indexes.drains.is_empty() {
-            return None;
-        }
-        // A drain created in the pending block cannot complete until published.
         indexes
             .laws
             .deployments
-            .draining_instances()
-            .filter_map(|id| indexes.drains.get(&id))
-            .map(|drain| self.deadline(drain))
-            .min()
+            .draining()
+            .filter_map(|(deployment, id)| {
+                let drain = indexes.drains.get(&id)?;
+                Some((deployment, self.deadline(id, drain)))
+            })
     }
 
-    fn drain_complete(&self, drain: &Acceptance, seq: u64, now: i64) -> bool {
-        drain.block_seq < seq && self.deadline(drain) <= now
+    pub(crate) fn next_wakeup(&self, engine: &Engine) -> Option<i64> {
+        self.deadlines(engine).map(|(_, at)| at).min()
+    }
+
+    fn drain_complete(&self, id: u64, drain: &Acceptance, seq: u64, now: i64) -> bool {
+        drain.block_seq < seq && self.deadline(id, drain) <= now
     }
 }
 
@@ -76,34 +71,16 @@ impl Engine {
             primary: node_id,
             epoch,
             boot_seq,
-            boot_time: time,
-            routes_through: boot_seq,
-            route_changed: BTreeMap::new(),
-            applied: BTreeMap::new(),
+            released: BTreeSet::new(),
         });
         self.recheck = Some(time);
         self.write(time, |_| Ok(()))
     }
-
-    /// Report the projection of the committed head, including blocks with
-    /// no route changes. Read next_wakeup again after publishing.
-    pub fn routes_published(&mut self, changed: &[u64], removed: &[u64]) {
-        let seq = self.head().unwrap().block_seq.0;
-        let scheduler = self.scheduler.as_mut().unwrap();
-        for &id in changed {
-            scheduler.route_changed.insert(id, seq);
-        }
-        for id in removed {
-            scheduler.route_changed.remove(id);
-            scheduler.applied.remove(id);
-        }
-        scheduler.routes_through = seq;
-    }
 }
 
-impl OpenBlock<'_> {
+impl WriteContext<'_> {
     /// Startup also visits deleted deployments with surviving instances.
-    pub fn schedule_all(&mut self) -> Result<()> {
+    pub(crate) fn schedule_all(&mut self) -> Result<()> {
         let view = self.view();
         let index = &view.laws().deployments;
         let ids = index
@@ -114,34 +91,16 @@ impl OpenBlock<'_> {
         self.reconcile(ids, BTreeSet::new())
     }
 
-    /// Called after publication and on the primary's drain timer.
-    pub fn sweep_draining(&mut self) -> Result<()> {
+    pub(crate) fn sweep_draining(&mut self) -> Result<()> {
         let ids = self
-            .view()
-            .laws()
-            .deployments
-            .draining_deployments()
+            .engine
+            .scheduler
+            .as_ref()
+            .unwrap()
+            .deadlines(self.engine)
+            .filter_map(|(deployment, at)| (at <= self.now).then_some(deployment))
             .collect();
         self.reconcile(ids, BTreeSet::new())
-    }
-
-    /// Session progress survives a discarded block. No event is written
-    /// unless the new progress lets an instance leave draining.
-    pub fn record_applied(&mut self, node: u64, seq: u64) -> Result<()> {
-        let scheduler = self.engine.scheduler.as_mut().unwrap();
-        if scheduler.applied.get(&node).is_some_and(|&old| old >= seq) {
-            return Ok(());
-        }
-        scheduler.applied.insert(node, seq);
-        self.sweep_draining()
-    }
-
-    pub fn forget_node(&mut self, node: u64) -> Result<()> {
-        let scheduler = self.engine.scheduler.as_mut().unwrap();
-        if scheduler.applied.remove(&node).is_some() {
-            self.sweep_draining()?;
-        }
-        Ok(())
     }
 
     // Deployment writes and instance observations have the same effect:
@@ -150,7 +109,7 @@ impl OpenBlock<'_> {
         if ids.is_empty() && nodes.is_empty() {
             return Ok(());
         }
-        let header = self.primary_header();
+        let header = self.primary_header(system::SCHEDULE_INSTANCES);
         let mut pass = Pass {
             block: self,
             event: WriteEvent {
@@ -163,7 +122,7 @@ impl OpenBlock<'_> {
         if let Err(e) = pass.run(ids) {
             // The triggering operation was already accepted. Publishing a
             // partial reconciliation would make the next operation invalid.
-            pass.block.aborted = true;
+            pass.block.abort_on_error = true;
             return Err(e);
         }
         pass.block.finish_schedule(pass.event);
@@ -172,7 +131,7 @@ impl OpenBlock<'_> {
 }
 
 struct Pass<'a, 'engine> {
-    block: &'a mut OpenBlock<'engine>,
+    block: &'a mut WriteContext<'engine>,
     event: WriteEvent,
     freed: BTreeSet<u64>,
 }
@@ -303,6 +262,7 @@ impl Pass<'_, '_> {
                 let scheduler = self.block.engine.scheduler.as_ref().unwrap();
                 let drained = i.state == RunDraining
                     && scheduler.drain_complete(
+                        i.id,
                         &entry.accepted,
                         self.block.block_seq(),
                         self.block.now,
@@ -321,11 +281,13 @@ impl Pass<'_, '_> {
             }
             entries = self.placements(id)?;
         }
-        let pins = entries.iter()
+        let pins = entries
+            .iter()
             .filter(|p| !matches!(p.instance.state, Pending | Finalized))
             .map(|p| p.instance.deployment.version)
             .collect();
-        self.block.refresh_routes(id, current.value.as_ref(), version, &host, pins)
+        self.block
+            .refresh_routes(id, current.value.as_ref(), version, &host, pins)
     }
 
     fn place(

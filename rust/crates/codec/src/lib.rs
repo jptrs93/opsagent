@@ -160,14 +160,15 @@ impl<'a> Reader<'a> {
         Err(Malformed)
     }
 
-    pub fn len_prefixed(&mut self) -> Result<&'a [u8], Malformed> {
-        let length = usize::try_from(self.varint()?).map_err(|_| Malformed)?;
-        if length > self.bytes.len() {
-            return Err(Malformed);
-        }
-        let (bytes, rest) = self.bytes.split_at(length);
+    pub fn take(&mut self, len: usize) -> Result<&'a [u8], Malformed> {
+        let (bytes, rest) = self.bytes.split_at_checked(len).ok_or(Malformed)?;
         self.bytes = rest;
         Ok(bytes)
+    }
+
+    pub fn len_prefixed(&mut self) -> Result<&'a [u8], Malformed> {
+        let length = usize::try_from(self.varint()?).map_err(|_| Malformed)?;
+        self.take(length)
     }
 
     pub fn varint_field(&mut self, tag: u32) -> Result<Option<u64>, Malformed> {
@@ -193,7 +194,7 @@ impl<'a> Reader<'a> {
         Ok(Some(u32_of(self.clone().varint()? >> 3)?))
     }
 
-    fn at_field(&mut self, tag: u32, wire_type: u64) -> Result<bool, Malformed> {
+    pub fn at_field(&mut self, tag: u32, wire_type: u64) -> Result<bool, Malformed> {
         if self.bytes.is_empty() {
             return Ok(false);
         }

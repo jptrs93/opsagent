@@ -923,37 +923,7 @@ impl Body for PlainValue {
     }
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct Asset {
-    pub(crate) id: u64,
-    pub(crate) name: String,
-    pub(crate) space_id: u64,
-    pub(crate) storage_key: String,
-    pub(crate) sha256: Vec<u8>,
-    pub(crate) size_bytes: u64,
-    pub(crate) content_type: String,
-    pub(crate) updated_at: i64,
-}
-
-impl Body for Asset {
-    const TYPE: EntityType = EntityType::Asset;
-
-    fn id(&self) -> u64 {
-        self.id
-    }
-
-    fn encode(&self, fields: &mut Fields<'_>) {
-        fields
-            .uint(1, self.id)
-            .text(2, &self.name)
-            .uint(3, self.space_id)
-            .text(5, &self.storage_key)
-            .bytes(6, &self.sha256)
-            .uint(7, self.size_bytes)
-            .text(8, &self.content_type)
-            .int(9, self.updated_at);
-    }
-}
+pub(crate) use datamodel::entities::core::Asset;
 
 #[derive(Debug, Clone)]
 pub(crate) struct LogChunk {

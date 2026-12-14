@@ -30,7 +30,7 @@ func TestUserSessionLoginListRevoke(t *testing.T) {
 	if verified.Delegated {
 		t.Fatal("user session marked delegated")
 	}
-	if verified.Locked() || verified.SessionExpiresAt.IsZero() {
+	if verified.User.Status != apigen.UserStatus_USER_STATUS_ACTIVE || verified.SessionExpiresAt.IsZero() {
 		t.Fatalf("resolved context = %+v, want the session of an active user with an expiry", verified)
 	}
 

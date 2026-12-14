@@ -1,26 +1,30 @@
-//! Operation groups own shape checks and select their laws explicitly.
-use crate::{
-    Entity, Error, Mutation, OpenBlock, Operation, Result, delta::Delta, series::*, validation,
-};
+//! Operations own shape checks and select their laws explicitly.
+use crate::{Entity, Error, Mutation, Operation, Result, WriteContext, series::*, validation};
 use datamodel::{
-    block::{AuthorKind, EventHeader, MutationHeader},
+    block::{AuthorKind, MutationHeader},
     entities::core::*,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
-pub const ENTITY_WRITES: u32 = 1;
-pub const INSTANCE_STATUSES: u32 = 5;
-pub const ACME_ATTEMPT_FAILURE: u32 = 6;
-pub const ACME_ATTEMPT_REPORT: u32 = 7;
-pub const ACME_ATTEMPT_CERTIFICATE: u32 = 8;
-pub const SECRET_VALUE: u32 = 10;
-pub const SECRET_PLACEMENT: u32 = 11;
-pub const NODE_REPORT: u32 = 15;
-pub const NODE_STATUS: u32 = 16;
+mod invites;
+mod moves;
+mod users;
 
-impl OpenBlock<'_> {
-    /// The caller authorizes the original request against the pre-operation state.
-    pub fn submit(
+pub use datamodel::operation_id::{
+    client::{
+        ACCEPT_INVITE, ASSET_MOVE, DEPLOYMENT_MOVE, ENROLLMENT_REQUEST, ENTITY_WRITES,
+        PLAIN_VALUE_MOVE, REQUEST_AGENT_SESSION, SECRET_MOVE, SECRET_PLACEMENT, SECRET_VALUE,
+        USER_APPROVAL, VIEWED_UPDATES,
+    },
+    cluster::{
+        ACME_ATTEMPT_CERTIFICATE, ACME_ATTEMPT_FAILURE, ACME_ATTEMPT_REPORT,
+        INSTANCE_SESSION as CREATE_INSTANCE_SESSION, INSTANCE_STATUSES, NODE_REPORT, NODE_STATUS,
+    },
+};
+
+impl WriteContext<'_> {
+    /// Each operation checks its shape before authorizing the original request.
+    pub(crate) fn submit(
         &mut self,
         op: Operation,
         authorize: impl FnOnce(&Self, &Operation) -> Result<()>,
@@ -28,7 +32,35 @@ impl OpenBlock<'_> {
         if op.changes.is_empty() {
             return Err(Error::Invalid("empty operation"));
         }
-        match op.header.operation_group_id {
+        match op.header.operation_id {
+            ACCEPT_INVITE => self.accept_user_invite(op, authorize),
+            ENROLLMENT_REQUEST => self.request_enrollment(op, authorize),
+            REQUEST_AGENT_SESSION => self.request_agent_session(op, authorize),
+            USER_APPROVAL => self.user_approval(op, authorize),
+            _ if link_author(op.header.author_kind) => Err(Error::Denied),
+            DEPLOYMENT_MOVE | PLAIN_VALUE_MOVE | ASSET_MOVE => {
+                self.move_entity(op, authorize, |_, _, _| unreachable!())
+            }
+            VIEWED_UPDATES => self.viewed_updates(op, authorize),
+            datamodel::operation_id::client::CREATE_INVITE
+            | datamodel::operation_id::client::CREATE_RECOVERY => {
+                let valid = matches!(
+                    (op.header.operation_id, op.changes.as_slice()),
+                    (
+                        datamodel::operation_id::client::CREATE_INVITE,
+                        [Mutation::Create(Entity::UserInvite(_))]
+                    ) | (
+                        datamodel::operation_id::client::CREATE_RECOVERY,
+                        [Mutation::Create(Entity::UserRecovery(_))]
+                    )
+                );
+                if !valid {
+                    return Err(Error::Invalid("expected link creation"));
+                }
+                entities(&op)?;
+                authorize(self, &op)?;
+                self.entity_writes(op)
+            }
             ENTITY_WRITES => {
                 entities(&op)?;
                 authorize(self, &op)?;
@@ -44,13 +76,46 @@ impl OpenBlock<'_> {
                 }
                 distinct(&op.changes)?;
                 authorize(self, &op)?;
-                self.entity_writes(op)
+                self.secret_placement(op)
             }
             ACME_ATTEMPT_FAILURE | ACME_ATTEMPT_REPORT => self.attempt_report(op, authorize),
+            CREATE_INSTANCE_SESSION => self.create_instance_session(op, authorize),
             INSTANCE_STATUSES => self.instance_statuses(op, authorize),
             NODE_REPORT | NODE_STATUS => self.node_report(op, authorize),
-            _ => Err(Error::Invalid("unsupported operation group")),
+            _ => Err(Error::Invalid("unsupported operation")),
         }
+    }
+
+    fn create_instance_session(
+        &mut self,
+        mut op: Operation,
+        authorize: impl FnOnce(&Self, &Operation) -> Result<()>,
+    ) -> Result<Vec<MutationHeader>> {
+        let [Mutation::Create(Entity::InstanceSession(s))] = op.changes.as_slice() else {
+            return Err(Error::Invalid("expected one instance session create"));
+        };
+        if s.id != 0 || s.instance_id == 0 || s.node_id == 0 || s.service_account_id == 0 {
+            return Err(Error::Invalid("invalid instance session"));
+        }
+        authorize(self, &op)?;
+        let view = self.view();
+        let instance = view.require::<Instance>(s.instance_id)?;
+        if op.header.author_kind != AuthorKind::Node
+            || op.header.author != s.node_id
+            || instance.node_id != s.node_id
+            || !crate::resources::wants_running(instance.state)
+            || !view.exists(SERVICE_ACCOUNT, s.service_account_id)
+        {
+            return Err(Error::Denied);
+        }
+        let pin = instance.deployment;
+        let deployment = view.pinned::<Deployment>(pin.deployment_id, pin.version.0)?;
+        if deployment.spec.service_account != Some(s.service_account_id) {
+            return Err(Error::Denied);
+        }
+        self.assign_ids(&mut op.changes)?;
+        let delta = self.prepare_changes(op.changes)?;
+        self.apply(op.header, op.signature, delta)
     }
 
     fn instance_statuses(
@@ -94,7 +159,7 @@ impl OpenBlock<'_> {
             deployments.insert(i.deployment.deployment_id);
         }
         let delta = self.prepare_changes(op.changes)?;
-        let accepted = self.stage(op.header, op.signature, delta, |_| Ok(()))?;
+        let accepted = self.apply(op.header, op.signature, delta)?;
         self.reconcile(deployments, BTreeSet::new())?;
         Ok(accepted)
     }
@@ -104,7 +169,7 @@ impl OpenBlock<'_> {
         op: Operation,
         authorize: impl FnOnce(&Self, &Operation) -> Result<()>,
     ) -> Result<Vec<MutationHeader>> {
-        let node = match (op.header.operation_group_id, op.changes.as_slice()) {
+        let node = match (op.header.operation_id, op.changes.as_slice()) {
             (
                 NODE_REPORT,
                 [
@@ -142,26 +207,28 @@ impl OpenBlock<'_> {
         }
         let delta = self.prepare_changes(op.changes)?;
         let item = &delta.items[0];
-        if item.before == item.value {
-            return Err(Error::Invalid("unchanged entity"));
-        }
-        let (held, capacity_changed, addresses_changed) = if let Some(Entity::Node(old)) = &item.before {
-            let Some(Entity::Node(new)) = &item.value else {
-                unreachable!()
+        let (held, capacity_changed, addresses_changed) =
+            if let Some(Entity::Node(old)) = &item.before {
+                let Some(Entity::Node(new)) = &item.value else {
+                    unreachable!()
+                };
+                if old.reported.identifier != new.reported.identifier
+                    || old.operator != new.operator
+                    || old.status != new.status
+                    || old.invite != new.invite
+                    || old.software != new.software
+                    || old.profile != new.profile
+                {
+                    return Err(Error::Denied);
+                }
+                (
+                    old.status,
+                    old.reported.capacity != new.reported.capacity,
+                    old.reported.host_addresses != new.reported.host_addresses,
+                )
+            } else {
+                (self.view().require::<Node>(node)?.status, false, false)
             };
-            if old.reported.identifier != new.reported.identifier
-                || old.operator != new.operator
-                || old.status != new.status
-                || old.invite != new.invite
-                || old.software != new.software
-                || old.profile != new.profile
-            {
-                return Err(Error::Denied);
-            }
-            (old.status, old.reported.capacity != new.reported.capacity, old.reported.host_addresses != new.reported.host_addresses)
-        } else {
-            (self.view().require::<Node>(node)?.status, false, false)
-        };
         use NodeLifecycleStatus::*;
         if !matches!(
             held,
@@ -169,24 +236,32 @@ impl OpenBlock<'_> {
         ) {
             return Err(Error::Denied);
         }
-        let accepted = self.stage(op.header, op.signature, delta, |_| Ok(()))?;
-        let mut deployments = BTreeSet::new();
-        if addresses_changed {
-            deployments.extend(self.view().laws().deployments.deployments_on(node));
+        let accepted = self.apply(op.header, op.signature, delta)?;
+        if capacity_changed || addresses_changed {
+            let mut deployments = BTreeSet::new();
+            if addresses_changed {
+                deployments.extend(self.view().laws().deployments.deployments_on(node));
+            }
+            let nodes = capacity_changed.then_some(node).into_iter().collect();
+            self.reconcile(deployments, nodes)?;
         }
-        let nodes = capacity_changed.then_some(node).into_iter().collect();
-        self.reconcile(deployments, nodes)?;
         Ok(accepted)
     }
 
     /// The sealer receives the assigned ID. Plaintext never enters a delta.
-    pub fn submit_secret(
+    pub(crate) fn submit_secret(
         &mut self,
         mut op: Operation,
         authorize: impl FnOnce(&Self, &Operation) -> Result<()>,
         seal: impl FnOnce(u64, &[u8]) -> Result<SealedSecret>,
     ) -> Result<Vec<MutationHeader>> {
-        if op.header.operation_group_id != SECRET_VALUE {
+        if link_author(op.header.author_kind) {
+            return Err(Error::Denied);
+        }
+        if !matches!(
+            op.header.operation_id,
+            SECRET_VALUE | datamodel::operation_id::client::GENERATE_SECRET
+        ) {
             return Err(Error::Invalid("expected a secret value write"));
         }
         let (secret, id) = match op.changes.as_slice() {
@@ -229,12 +304,38 @@ impl OpenBlock<'_> {
         let sealed = seal(id, &bytes);
         bytes.fill(0);
         v.sealed = Some(sealed?);
-        self.entity_writes(op)
+        v.id = id;
+        let delta = self.prepare_changes(op.changes)?;
+        check_user_secret(&delta.items[0])?;
+        // A value update may also repin deployments to the new secret version.
+        let deployments: BTreeSet<_> = delta.items[1..]
+            .iter()
+            .map(|item| item.header.entity_id)
+            .collect();
+        let accepted = self.apply(op.header, op.signature, delta)?;
+        if !deployments.is_empty() {
+            self.reconcile(deployments, BTreeSet::new())?;
+        }
+        Ok(accepted)
     }
 
-    fn entity_writes(&mut self, mut op: Operation) -> Result<Vec<MutationHeader>> {
+    fn secret_placement(&mut self, op: Operation) -> Result<Vec<MutationHeader>> {
+        let mut delta = self.prepare_changes(op.changes)?;
+        for item in &mut delta.items {
+            check_user_secret(item)?;
+            let (Some(Entity::Secret(old)), Some(Entity::Secret(new))) =
+                (&item.before, &mut item.value)
+            else {
+                unreachable!()
+            };
+            new.sealed = old.sealed.clone();
+        }
+        self.apply(op.header, op.signature, delta)
+    }
+
+    fn assign_ids(&self, changes: &mut [Mutation]) -> Result<()> {
         let mut next = BTreeMap::new();
-        for change in &mut op.changes {
+        for change in changes {
             if let Mutation::Create(v) = change {
                 let id = next
                     .entry(v.series())
@@ -245,111 +346,84 @@ impl OpenBlock<'_> {
                     .ok_or(Error::Invalid("ID space exhausted"))?;
             }
         }
-        let mut delta = self.prepare_changes(op.changes)?;
-        for item in &mut delta.items {
-            for value in [&item.before, &item.value] {
-                if let Some(Entity::Secret(secret)) = value
-                    && secret.space_id == SpaceNumber(0) && secret.fs.key.0.starts_with("internal.") {
-                    return Err(Error::Denied);
-                }
-            }
-            if op.header.operation_group_id == SECRET_PLACEMENT {
-                let (Some(Entity::Secret(old)), Some(Entity::Secret(new))) =
-                    (&item.before, &mut item.value)
-                else {
-                    unreachable!()
-                };
-                new.sealed = old.sealed.clone();
-            }
-            if let (Some(Entity::Node(held)), Some(Entity::Node(n))) = (&item.before, &item.value) {
-                validation::validate_operator_update(held, n)?;
-            }
-        }
-        self.accept_entities(op.header, op.signature, delta)
+        Ok(())
     }
 
-    pub(crate) fn accept_entities(
-        &mut self,
-        header: EventHeader,
-        signature: Option<NonEmptyBytes>,
-        delta: Delta,
-    ) -> Result<Vec<MutationHeader>> {
+    fn entity_writes(&mut self, mut op: Operation) -> Result<Vec<MutationHeader>> {
+        self.assign_ids(&mut op.changes)?;
+        let delta = self.prepare_changes(op.changes)?;
         if delta.items.len() != delta.last.len() {
             return Err(Error::Invalid("entity named twice"));
         }
+
+        // Validate all claims before accepting the user write. Apply the
+        // primary's consequences only if the complete proposal succeeds.
         let mut deployments = BTreeSet::new();
-        let mut nodes = BTreeSet::new();
-        let mut evicted = Vec::new();
-        let mut observations = Vec::new();
-        let mut attempts = Vec::new();
-        let view = self.view_of(&delta);
+        let mut evictions = BTreeSet::new();
+        let mut claims = BTreeMap::new();
         for item in &delta.items {
-            validation::validate_change(item)?;
-            match &item.value {
-                Some(Entity::Deployment(d)) => {
+            match (&item.before, &item.value) {
+                (Some(Entity::Asset(old)), Some(Entity::Asset(v)))
+                    if old.content_id == v.content_id => {}
+                (_, Some(Entity::Asset(v))) => {
+                    let claim = self.claim_asset(v.content_id, op.header.session.as_ref())?;
+                    if claims.insert(v.content_id, claim).is_some() {
+                        return Err(Error::Denied);
+                    }
+                }
+                (_, Some(Entity::Deployment(d))) | (Some(Entity::Deployment(d)), None) => {
                     deployments.insert(d.id);
                 }
-                None if item.header.entity_type == DEPLOYMENT => {
-                    deployments.insert(item.header.entity_id);
-                }
-                Some(Entity::Instance(i)) => {
-                    deployments.insert(i.deployment.deployment_id);
-                    if i.state == InstanceTarget::Finalized {
-                        nodes.insert(i.node_id);
+                (Some(Entity::Node(old)), Some(Entity::Node(new))) => {
+                    validation::validate_operator_update(old, new)?;
+                    if new.status == NodeLifecycleStatus::MemberEvicted && old.status != new.status
+                    {
+                        evictions.insert(new.id);
                     }
                 }
-                Some(Entity::InstanceStatus(s)) => {
-                    let i = view.require::<Instance>(s.instance_id)?;
-                    deployments.insert(i.deployment.deployment_id);
-                }
-                Some(Entity::NodeObservedStatus(s)) => {
-                    let connected = matches!(&item.before, Some(Entity::NodeObservedStatus(old)) if old.is_connected);
-                    if s.is_connected != connected {
-                        observations.push((s.node_id, s.is_connected));
-                    }
-                }
-                Some(Entity::AcmeIssuanceAttempt(a)) => {
-                    attempts.push((a.hostname.clone(), a.id, true))
-                }
-                None if let Some(Entity::AcmeIssuanceAttempt(a)) = &item.before => {
-                    attempts.push((a.hostname.clone(), a.id, false))
-                }
-                Some(Entity::Node(n)) if let Some(Entity::Node(old)) = &item.before => {
-                    if n.reported.capacity != old.reported.capacity {
-                        nodes.insert(n.id);
-                    }
-                    if n.reported.host_addresses != old.reported.host_addresses {
-                        deployments.extend(view.laws().deployments.deployments_on(n.id));
-                    }
-                    if n.status == NodeLifecycleStatus::MemberEvicted && old.status != n.status {
-                        evicted.push(n.id);
-                        let index = &view.laws().deployments;
-                        deployments.extend(index.deployments_on(n.id));
-                        deployments.extend(index.reservations(n.id).map(|(id, _)| id));
-                    }
-                }
+                (None, Some(value)) => self.validate_create(&op.header, value)?,
+                (Some(Entity::Secret(_)), None) => check_user_secret(item)?,
                 _ => {}
             }
         }
-        let accepted = self.stage(header, signature, delta, validation::validate_proposal)?;
-        let consequences = (|| {
-            for id in evicted {
-                self.evict_node(id)?;
-            }
-            for (node, connected) in observations {
-                self.connection_changed(node, connected)?;
-            }
-            for (name, id, live) in attempts {
-                self.attempt_changed(name, id, live)?;
-            }
-            self.reconcile(deployments, nodes)
-        })();
-        if let Err(error) = consequences {
-            self.aborted = true;
-            return Err(error);
+        let accepted = self.apply(op.header, op.signature, delta)?;
+        if !claims.is_empty() {
+            let delta = self.prepare_changes(claims.into_values())?;
+            self.apply(
+                self.primary_header(crate::operations::system::ATTACH_ASSET_CONTENT),
+                None,
+                delta,
+            )?;
+        }
+        for node in evictions {
+            self.evict_node(node, &mut deployments)?;
+        }
+        if !deployments.is_empty() {
+            self.reconcile(deployments, BTreeSet::new())?;
         }
         Ok(accepted)
     }
+}
+
+fn link_author(author: AuthorKind) -> bool {
+    matches!(
+        author,
+        AuthorKind::UserInvite
+            | AuthorKind::UserRecovery
+            | AuthorKind::NodeInvite
+            | AuthorKind::AgentSessionInvite
+    )
+}
+
+fn check_user_secret(item: &crate::delta::Item) -> Result<()> {
+    for value in [&item.before, &item.value] {
+        if let Some(Entity::Secret(secret)) = value
+            && crate::permissions::internal_secret(secret)
+        {
+            return Err(Error::Denied);
+        }
+    }
+    Ok(())
 }
 
 fn distinct(changes: &[Mutation]) -> Result<()> {
@@ -381,9 +455,15 @@ fn entities(op: &Operation) -> Result<()> {
             DEPLOYMENT | SPACE | VAULT_DIRECTORY | ASSET_DIRECTORY | NETWORK_POLICY
             | SPACE_DOMAIN_POLICY | NODE_ACCESS_POLICY | GRANT | GRANT_TEMPLATE | PLAIN_VALUE
             | ASSET | NODE_PROFILE | SERVICE_ACCOUNT => {}
+            USER_INVITE | NODE_INVITE | AGENT_INVITE | USER_RECOVERY
+                if matches!(m, Mutation::Create(_)) => {}
             NODE | SYSTEM_CONFIG if matches!(m, Mutation::Update { .. }) => {}
             SECRET if matches!(m, Mutation::Delete { .. }) => {}
-            _ => return Err(Error::Invalid("entity is not writable through this group")),
+            _ => {
+                return Err(Error::Invalid(
+                    "entity is not writable through this operation",
+                ));
+            }
         }
     }
     distinct(&op.changes)

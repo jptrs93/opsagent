@@ -12,7 +12,7 @@
 //   be collected for fifteen. No write closes one that has expired: the
 //   time of its write says so, and its status stays as it was written.
 // - The create of a request is taken while every other pending request of
-//   its user has expired. This is a rule of the operation group, since it
+//   its user has expired. This is a rule of the operation, since it
 //   reads the time of the block.
 
 type AgentSession@R18 {

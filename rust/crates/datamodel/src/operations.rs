@@ -67,9 +67,10 @@ pub enum EntityType {
     InstanceSession = 34,
     RootKey = 35,
     AgentSessionInvite = 36,
+    AssetContent = 37,
 }
 impl EntityType {
-    pub const ALL: [Self; 35] = [
+    pub const ALL: [Self; 36] = [
         Self::Deployment,
         Self::Instance,
         Self::Node,
@@ -105,6 +106,7 @@ impl EntityType {
         Self::InstanceSession,
         Self::RootKey,
         Self::AgentSessionInvite,
+        Self::AssetContent,
     ];
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -144,6 +146,7 @@ pub enum Entity {
     InstanceSession(Box<InstanceSession>),
     RootKey(Box<RootKey>),
     AgentSessionInvite(Box<AgentSessionInvite>),
+    AssetContent(Box<AssetContent>),
 }
 impl Entity {
     pub fn series(&self) -> u32 {
@@ -186,6 +189,7 @@ impl Entity {
             Self::InstanceSession(_) => EntityType::InstanceSession,
             Self::RootKey(_) => EntityType::RootKey,
             Self::AgentSessionInvite(_) => EntityType::AgentSessionInvite,
+            Self::AssetContent(_) => EntityType::AssetContent,
         }
     }
     pub fn id(&self) -> u64 {
@@ -225,6 +229,7 @@ impl Entity {
             Self::InstanceSession(v) => v.id,
             Self::RootKey(v) => v.id,
             Self::AgentSessionInvite(v) => v.id,
+            Self::AssetContent(v) => v.id,
         }
     }
     pub fn assign(&mut self, id: u64) -> Result<(), Malformed> {
@@ -264,6 +269,7 @@ impl Entity {
             Self::InstanceSession(v) => v.id = id,
             Self::RootKey(v) => v.id = id,
             Self::AgentSessionInvite(v) => v.id = id,
+            Self::AssetContent(v) => v.id = id,
         }
         Ok(())
     }
@@ -304,6 +310,7 @@ impl Entity {
             Self::InstanceSession(v) => v.encoded(),
             Self::RootKey(v) => v.encoded(),
             Self::AgentSessionInvite(v) => v.encoded(),
+            Self::AssetContent(v) => v.encoded(),
         }
     }
     pub fn decode(series: u32, bytes: &[u8]) -> Result<Self, Malformed> {
@@ -343,6 +350,7 @@ impl Entity {
             34 => Ok(InstanceSession::decode(bytes)?.into()),
             35 => Ok(RootKey::decode(bytes)?.into()),
             36 => Ok(AgentSessionInvite::decode(bytes)?.into()),
+            37 => Ok(AssetContent::decode(bytes)?.into()),
             _ => Err(Malformed),
         }
     }
@@ -867,6 +875,21 @@ impl EntityRecord for AgentSessionInvite {
     const TYPE: EntityType = EntityType::AgentSessionInvite;
     fn borrow(entity: &Entity) -> &Self {
         let Entity::AgentSessionInvite(v) = entity else {
+            unreachable!("series and entity type agree")
+        };
+        v
+    }
+}
+
+impl From<AssetContent> for Entity {
+    fn from(v: AssetContent) -> Self {
+        Self::AssetContent(Box::new(v))
+    }
+}
+impl EntityRecord for AssetContent {
+    const TYPE: EntityType = EntityType::AssetContent;
+    fn borrow(entity: &Entity) -> &Self {
+        let Entity::AssetContent(v) = entity else {
             unreachable!("series and entity type agree")
         };
         v

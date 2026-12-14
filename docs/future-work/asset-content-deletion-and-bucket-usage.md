@@ -8,11 +8,9 @@ This note extends [../engineering/assets.md](../engineering/assets.md).
 
 ## Status
 
-Not implemented and not scheduled. Recorded from a design discussion on
-2026-11-24. The chosen direction is the bucket pass described under
-[Design](#design). A heavier alternative, content as a logged entity, is
-recorded under [Alternative considered](#alternative-considered). The open
-questions at the end are undecided.
+The Rust primary uses a logged [AssetContent entity](primary-asset-content.md).
+The remainder of this note describes the earlier Go design discussion
+from 2026-11-24. Its proposed bucket pass was never implemented.
 
 ## Current state
 
@@ -55,9 +53,10 @@ differ in kind:
 - `remote_status` is a fact about the shared bucket. Nothing verifies it. No
   code probes the bucket to rebuild it.
 
-The table travels with the database backup, so a restored or moved primary
-keeps it. A copy of the write log alone names every storage key, hash, and
-size, but not which keys the bucket holds.
+Copying the SQLite database preserves the table. The newer
+[block restore](../engineering/backup.md) omits it. The log names the
+storage keys, hashes and sizes of committed asset versions. Rebuilding
+placement on a replacement primary remains an [open point](block-backup-to-bucket.md#open-points).
 
 ## Design
 

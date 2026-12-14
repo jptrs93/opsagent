@@ -24,6 +24,8 @@ pub struct Files {
     pub assets: HashMap<Sibling, AssetEntry>,
     pub vault_parents: HashMap<u64, Parent>,
     pub asset_parents: HashMap<u64, Parent>,
+    content_keys: HashMap<NonEmptyString, u64>,
+    content_changes: Staged<(NonEmptyString, Option<u64>)>,
     vault_changes: Staged<(Sibling, Option<VaultEntry>)>,
     asset_changes: Staged<(Sibling, Option<AssetEntry>)>,
     vault_moves: Staged<(u64, Option<Parent>)>,
@@ -31,8 +33,9 @@ pub struct Files {
 }
 
 impl Files {
-    pub(super) fn stages(&mut self) -> [&mut dyn Staging; 4] {
+    pub(super) fn stages(&mut self) -> [&mut dyn Staging; 5] {
         [
+            &mut self.content_changes,
             &mut self.vault_changes,
             &mut self.asset_changes,
             &mut self.vault_moves,
@@ -41,6 +44,10 @@ impl Files {
     }
     pub(super) fn stage_mutation(&mut self, v: &Entity, add: bool) {
         match v {
+            Entity::AssetContent(v) => self
+                .content_changes
+                .entries
+                .push((v.storage_key.clone(), add.then_some(v.id))),
             Entity::Secret(v) => self.vault_changes.entries.push((
                 (v.space_id, v.fs.directory_id, v.fs.key.clone()),
                 add.then_some(VaultEntry::Secret(v.id)),
@@ -100,7 +107,12 @@ impl Files {
             .check_unique(|k| self.assets.contains_key(k))
     }
 
+    pub(crate) fn check_content_keys(&self) -> Result<()> {
+        self.content_changes
+            .check_unique(|k| self.content_keys.contains_key(k))
+    }
     pub(super) fn apply(&mut self) {
+        self.content_changes.apply_map(&mut self.content_keys);
         self.vault_changes.apply_map(&mut self.vault);
         self.asset_changes.apply_map(&mut self.assets);
         self.vault_moves.apply_map(&mut self.vault_parents);

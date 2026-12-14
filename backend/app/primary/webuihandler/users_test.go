@@ -33,7 +33,9 @@ func TestUserWritersPublishSequencedPersistedState(t *testing.T) {
 	}
 	statetest.WriteUser(s, &apigen.User{ID: 1, Name: apigen.Some("user")})
 	check()
-	users.UpdateMatching(s, func(u *apigen.User) bool { return u.ID == 1 }, func(u *apigen.User) { u.Name = apigen.Some("renamed") })
+	if err := users.UpdateMatching(s, func(u *apigen.User) bool { return u.ID == 1 }, func(u *apigen.User) { u.Name = apigen.Some("renamed") }); err != nil {
+		t.Fatal(err)
+	}
 	check()
 	if user, err := users.ByID(s.Queries(), 1); err != nil || user.Name.Value != "renamed" {
 		t.Fatalf("user after update = %+v, %v", user, err)

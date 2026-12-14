@@ -2,25 +2,25 @@ use super::*;
 use crate::tests::deployment;
 use InstanceTarget::*;
 
-fn bootstrap(b: &mut OpenBlock<'_>, host: Node) -> Result<()> {
-    b.operate(header(), |_| {
-        Ok(vec![
+fn bootstrap(b: &mut WriteContext<'_>, host: Node) -> Result<()> {
+    fixture(
+        b,
+        vec![
             Mutation::Create(space(1, "default").into()),
             Mutation::Create(host.into()),
             Mutation::Create(allow_nodes().into()),
-        ])
-    })?;
-    Ok(())
+        ],
+    )
 }
 
-pub(super) fn report(group: u32, mutations: Vec<Mutation>) -> Operation {
+pub(super) fn report(operation_id: u32, mutations: Vec<Mutation>) -> Operation {
     let mut request = op(mutations);
     request.header = EventHeader {
         author_kind: AuthorKind::Node,
         author: 1,
         session: None,
         author_time: 1,
-        operation_group_id: group,
+        operation_id,
     };
     request
 }
@@ -64,9 +64,74 @@ fn restart(rollover: bool) -> Mutation {
 }
 
 #[test]
+fn rotating_a_secret_and_repinning_a_deployment_schedules_after_both_changes() -> Result<()> {
+    let (_file, mut e) = File::create("secret-repin");
+    let mut b = e.open_block(1, 100)?;
+    bootstrap(&mut b, node())?;
+    let mut secret = Secret {
+        id: 0,
+        space_id: SpaceNumber(1),
+        fs: SecretFs {
+            key: FileName("token".into()),
+            directory_id: None,
+        },
+        value: Some(NonEmptyBytes(vec![1])),
+        sealed: None,
+    };
+    let seal = |_, bytes: &[u8]| {
+        Ok(SealedSecret {
+            smk_version: PositiveU32(1),
+            ciphertext: NonEmptyBytes(vec![!bytes[0]]),
+            nonce: NonEmptyBytes(vec![4]),
+        })
+    };
+    let mut create = op(vec![Mutation::Create(secret.clone().into())]);
+    create.header.operation_id = submission::SECRET_VALUE;
+    b.submit_secret(create, |_, _| Ok(()), seal)?;
+    let pinned = |id, version| {
+        let mut d = deployment(id, 1, 1);
+        let DeploymentSpecWorkload::ContainerSpec(spec) = &mut d.spec.workload;
+        spec.runtime.env_vars.insert(
+            EnvKey("TOKEN".into()),
+            ContainerRuntimeEnvVars::SecretEnv(SecretEnv {
+                secret: SecretRef {
+                    secret_id: 1,
+                    version: PositiveU32(version),
+                },
+            }),
+        );
+        d
+    };
+    b.submit(op(vec![Mutation::Create(pinned(0, 1).into())]), |_, _| {
+        Ok(())
+    })?;
+    assert_eq!(b.view().require::<Instance>(2)?.state, RunServing);
+    secret.id = 1;
+    secret.value = Some(NonEmptyBytes(vec![2]));
+    let mut rotate = op(vec![
+        Mutation::Update {
+            entity: secret.into(),
+            version: 2,
+        },
+        Mutation::Update {
+            entity: pinned(2, 2).into(),
+            version: 2,
+        },
+    ]);
+    rotate.header.operation_id = submission::SECRET_VALUE;
+    b.submit_secret(rotate, |_, _| Ok(()), seal)?;
+    assert_eq!(b.view().require::<Instance>(2)?.state, Terminate);
+    let events = b.commit(&mut Log::default())?.core.unwrap().events;
+    assert_eq!(events[4].header.operation_id, submission::SECRET_VALUE);
+    assert_eq!(events[4].mutations.len(), 2);
+    assert_eq!(events[5].mutations[0].header.entity_type, INSTANCE);
+    Ok(())
+}
+
+#[test]
 fn recreate_finishes_and_replaces_in_one_primary_event_before_the_next_operation() -> Result<()> {
     let (file, mut e) = File::create("recreate");
-    let mut b = e.begin(1, 100)?;
+    let mut b = e.open_block(1, 100)?;
     bootstrap(&mut b, node())?;
     b.submit(
         op(vec![Mutation::Create(deployment(0, 1, 1).into())]),
@@ -107,7 +172,7 @@ fn recreate_finishes_and_replaces_in_one_primary_event_before_the_next_operation
                 author: 1,
                 session: None,
                 author_time: 100,
-                operation_group_id: 0,
+                operation_id: crate::operations::system::SCHEDULE_INSTANCES,
             }
         );
         assert!(events[idx].signature.is_none());
@@ -123,7 +188,7 @@ fn recreate_finishes_and_replaces_in_one_primary_event_before_the_next_operation
 }
 
 pub(super) fn rollover(e: &mut Engine) -> Result<()> {
-    let mut b = e.begin(1, 100)?;
+    let mut b = e.open_block(1, 100)?;
     bootstrap(&mut b, node())?;
     b.submit(
         op(vec![Mutation::Create(deployment(0, 1, 1).into())]),
@@ -151,7 +216,6 @@ pub(super) fn rollover(e: &mut Engine) -> Result<()> {
         ),
         |_, _| Ok(()),
     )?;
-    b.record_applied(1, 0)?;
     b.sweep_draining()?;
     assert_eq!(b.view().require::<Instance>(2)?.state, RunDraining);
     assert_eq!(b.view().require::<Instance>(3)?.state, RunServing);
@@ -160,42 +224,59 @@ pub(super) fn rollover(e: &mut Engine) -> Result<()> {
 }
 
 #[test]
-fn draining_waits_for_published_routes_and_connected_nodes() -> Result<()> {
+fn unreleased_drain_waits_until_its_original_deadline() -> Result<()> {
     let (_file, mut e) = File::create("drain-routes");
     rollover(&mut e)?;
-    {
-        let mut b = e.begin(1, 101)?;
-        b.sweep_draining()?;
-        assert!(b.is_empty());
-    }
-    e.routes_published(&[1, 2], &[]);
-    let mut b = e.begin(1, 102)?;
-    b.record_applied(2, 0)?;
-    b.record_applied(1, 1)?;
-    assert!(b.is_empty());
-    b.forget_node(2)?;
-    assert_eq!(b.view().require::<Instance>(2)?.state, Terminate);
-    b.commit(&mut Log::default())?;
-    assert!(e.indexes().laws.deployments.draining.is_empty());
+    e.wake(30_099)?;
+    assert!(!e.has_pending_writes());
+    e.wake(30_100)?;
+    e.commit(&mut Log::default())?;
+    assert_eq!(
+        e.latest::<Instance>(2)?.unwrap().value.unwrap().state,
+        Terminate
+    );
     Ok(())
 }
 
 #[test]
-fn adopted_drain_waits_from_primary_start_and_sweeps_do_not_reset_its_deadline() -> Result<()> {
+fn startup_terminates_an_inherited_drain_before_its_original_deadline() -> Result<()> {
     let (file, mut e) = File::create("drain-boot");
     rollover(&mut e)?;
     e.close()?;
     let mut e = file.reopen();
-    e.start_primary(1, 1, 50_000)?;
-    let mut b = e.begin(1, 79_999)?;
-    b.schedule_all()?;
-    b.record_applied(1, 1)?;
-    assert!(b.is_empty());
-    drop(b);
-    let mut b = e.begin(1, 80_000)?;
-    b.sweep_draining()?;
-    assert_eq!(b.view().require::<Instance>(2)?.state, Terminate);
+    e.start_primary(1, 1, 101)?;
+    e.commit(&mut Log::default())?;
+    assert_eq!(
+        e.latest::<Instance>(2)?.unwrap().value.unwrap().state,
+        Terminate
+    );
+    assert_eq!(e.next_wakeup(), None);
+    Ok(())
+}
+
+#[test]
+fn startup_keeps_an_unready_replacement_on_standby() -> Result<()> {
+    let (file, mut e) = File::create("standby-boot");
+    let mut b = e.open_block(1, 100)?;
+    bootstrap(&mut b, node())?;
+    b.submit(
+        op(vec![Mutation::Create(deployment(0, 1, 1).into())]),
+        |_, _| Ok(()),
+    )?;
+    b.submit(op(vec![restart(true)]), |_, _| Ok(()))?;
     b.commit(&mut Log::default())?;
+    e.close()?;
+    let mut e = file.reopen();
+    e.start_primary(1, 1, 101)?;
+    assert!(!e.has_pending_writes());
+    assert_eq!(
+        e.latest::<Instance>(2)?.unwrap().value.unwrap().state,
+        RunServing
+    );
+    assert_eq!(
+        e.latest::<Instance>(3)?.unwrap().value.unwrap().state,
+        RunStandby
+    );
     Ok(())
 }
 
@@ -224,16 +305,57 @@ fn reserved(id: u64, name: &str) -> Deployment {
 }
 
 #[test]
+fn reversed_deployment_updates_compete_in_one_scheduler_pass() -> Result<()> {
+    let (_file, mut e) = File::create("batch-order");
+    let mut b = e.open_block(1, 100)?;
+    bootstrap(&mut b, capacity(1024, 1))?;
+    let stopped = |name| {
+        let mut d = reserved(0, name);
+        d.scheduling.running = false;
+        Mutation::Create(d.into())
+    };
+    b.submit(op(vec![stopped("a"), stopped("b")]), |_, _| Ok(()))?;
+    b.commit(&mut Log::default())?;
+
+    let start = |id, name| Mutation::Update {
+        entity: reserved(id, name).into(),
+        version: 2,
+    };
+    let changes = vec![start(3, "b"), start(2, "a")];
+    let accepted = e.submit_fixture(101, op(changes), |_, _| Ok(()))?;
+    assert_eq!(accepted.len(), 2);
+    let block = e.commit(&mut Log::default())?.unwrap();
+    let events = block.core.unwrap().events;
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].header, header());
+    assert_eq!(events[1].header.author_kind, AuthorKind::Node);
+    assert_eq!(events[1].mutations.len(), 2);
+    let first = e.latest::<Instance>(2)?.unwrap().value.unwrap();
+    let second = e.latest::<Instance>(3)?.unwrap().value.unwrap();
+    assert_eq!(
+        (first.deployment.deployment_id, first.state),
+        (2, RunServing)
+    );
+    assert_eq!(
+        (second.deployment.deployment_id, second.state),
+        (3, Pending)
+    );
+    Ok(())
+}
+
+#[test]
 fn capacity_and_finalization_wake_pending_deployments_in_id_order() -> Result<()> {
     let (file, mut e) = File::create("capacity");
-    let mut b = e.begin(1, 100)?;
+    let mut b = e.open_block(1, 100)?;
     bootstrap(&mut b, capacity(1024, 1))?;
-    b.operate(header(), |_| {
-        Ok(vec![
+    fixture(
+        &mut b,
+        vec![
             Mutation::Create(reserved(3, "b").into()),
             Mutation::Create(reserved(2, "a").into()),
-        ])
-    })?;
+        ],
+    )?;
+    b.schedule_all()?;
     assert_eq!(b.view().require::<Instance>(2)?.deployment.deployment_id, 2);
     assert_eq!(
         b.view().require::<Instance>(3)?.pending_resource,
@@ -243,7 +365,7 @@ fn capacity_and_finalization_wake_pending_deployments_in_id_order() -> Result<()
     e.close()?;
     let mut e = file.reopen();
     e.start_primary(1, 1, 110)?;
-    let mut b = e.begin(1, 110)?;
+    let mut b = e.open_block(1, 110)?;
     b.submit(
         report(
             submission::NODE_REPORT,
@@ -286,8 +408,6 @@ fn capacity_and_finalization_wake_pending_deployments_in_id_order() -> Result<()
 #[test]
 fn failed_internal_write_aborts_block_and_releases_all_claims() -> Result<()> {
     let (_file, mut e) = File::create("scheduler-abort");
-    let mut b = e.begin(1, 100)?;
-    bootstrap(&mut b, node())?;
     let last = Instance {
         id: u64::MAX - 1,
         node_id: 1,
@@ -300,24 +420,33 @@ fn failed_internal_write_aborts_block_and_releases_all_claims() -> Result<()> {
         pending_resource: None,
         ending: None,
     };
-    b.operate(header(), |_| {
-        Ok(vec![
-            Mutation::Create(deployment(2, 1, 1).into()),
-            Mutation::Create(last.into()),
-        ])
+    e.write(100, |w| {
+        fixture(
+            w,
+            vec![
+                Mutation::Create(space(1, "default").into()),
+                Mutation::Create(node().into()),
+                Mutation::Create(allow_nodes().into()),
+                Mutation::Create(deployment(2, 1, 1).into()),
+                Mutation::Create(last.into()),
+            ],
+        )
     })?;
     let mut d = deployment(0, 1, 1);
     d.name = NonEmptyString("overflow".into());
     assert!(matches!(
-        b.submit(op(vec![Mutation::Create(d.into())]), |_, _| Ok(())),
-        Err(Error::Invalid("ID space exhausted"))
+        e.submit_fixture(101,op(vec![Mutation::Create(d.into())]), |_, _| Ok(())),
+        Err(Error::Operator(cause)) if matches!(*cause, Error::Invalid("ID space exhausted"))
     ));
     let mut log = Log::default();
-    assert!(matches!(b.commit(&mut log), Err(Error::BlockAborted)));
+    assert!(!e.has_pending_writes());
+    assert!(e.commit(&mut log)?.is_none());
     assert!(log.blocks.is_empty());
-    let b = e.begin(1, 101)?;
-    assert_eq!(b.next_id(INSTANCE), 2);
-    assert_eq!(b.view().pins().len(), 0);
+    e.write(102, |w| {
+        assert_eq!(w.next_id(INSTANCE), 2);
+        assert_eq!(w.view().pins().len(), 0);
+        Ok(())
+    })?;
     Ok(())
 }
 
@@ -326,13 +455,14 @@ fn a_drain_with_no_changed_routes_can_end_in_the_next_block() -> Result<()> {
     let (_file, mut e) = File::create("no-routes");
     rollover(&mut e)?;
     assert_eq!(e.next_wakeup(), Some(30_100));
-    e.routes_published(&[], &[]);
-    assert_eq!(e.next_wakeup(), Some(100));
-    e.wake(101)?;
+    e.wake_with_releases(101, [2])?;
     assert_eq!(e.next_wakeup(), None);
     e.commit(&mut Log::default())?;
-    assert_eq!(e.latest::<Instance>(2)?.unwrap().value.unwrap().state, Terminate);
-    e.routes_published(&[], &[]);
+    assert_eq!(
+        e.latest::<Instance>(2)?.unwrap().value.unwrap().state,
+        Terminate
+    );
+    assert!(e.scheduler.as_ref().unwrap().released.is_empty());
     assert_eq!(e.next_wakeup(), None);
     Ok(())
 }
@@ -340,7 +470,7 @@ fn a_drain_with_no_changed_routes_can_end_in_the_next_block() -> Result<()> {
 #[test]
 fn a_pending_rollover_reserves_nothing_and_is_retired_when_superseded() -> Result<()> {
     let (_file, mut e) = File::create("rollover-gpu");
-    let mut b = e.begin(1, 100)?;
+    let mut b = e.open_block(1, 100)?;
     let mut host = capacity(4096, 4);
     host.reported
         .capacity
@@ -354,7 +484,7 @@ fn a_pending_rollover_reserves_nothing_and_is_retired_when_superseded() -> Resul
             memory_bytes: None,
         });
     bootstrap(&mut b, host)?;
-    let mut d = reserved(2, "gpu");
+    let mut d = reserved(0, "gpu");
     let DeploymentSpecWorkload::ContainerSpec(c) = &mut d.spec.workload;
     c.upgrade_strategy = ContainerUpgradeStrategy::Rollover;
     c.runtime
@@ -366,7 +496,8 @@ fn a_pending_rollover_reserves_nothing_and_is_retired_when_superseded() -> Resul
             kind: DeviceKind::NvidiaGpu,
             count: PositiveU32(1),
         });
-    b.operate(header(), |_| Ok(vec![Mutation::Create(d.clone().into())]))?;
+    b.submit(op(vec![Mutation::Create(d.clone().into())]), |_, _| Ok(()))?;
+    d.id = 2;
     d.scheduling.restart_generation = 1;
     b.submit(
         op(vec![Mutation::Update {
@@ -407,22 +538,78 @@ fn a_pending_rollover_reserves_nothing_and_is_retired_when_superseded() -> Resul
     Ok(())
 }
 
-#[test]
-fn eviction_finalizes_placements_even_after_deployment_deletion() -> Result<()> {
-    let (_file, mut e) = File::create("scheduler-eviction");
-    let mut b = e.begin(1, 100)?;
-    bootstrap(&mut b, node())?;
+fn secondary() -> Node {
     let mut worker = node();
     worker.id = 7;
     worker.operator.roles = vec![NodeRole::Secondary];
     worker.operator.name = Label("worker".into());
     worker.reported.identifier = "worker".into();
-    b.operate(header(), |_| {
-        Ok(vec![
+    worker
+}
+
+#[test]
+fn eviction_waits_for_the_whole_proposal_and_skips_rejected_writes() -> Result<()> {
+    let (_file, mut e) = File::create("batch-evict");
+    let mut b = e.open_block(1, 100)?;
+    bootstrap(&mut b, node())?;
+    let mut worker = secondary();
+    fixture(&mut b, vec![Mutation::Create(worker.clone().into())])?;
+    b.submit(
+        op(vec![Mutation::Create(deployment(0, 1, 7).into())]),
+        |_, _| Ok(()),
+    )?;
+    b.commit(&mut Log::default())?;
+
+    worker.status = NodeLifecycleStatus::MemberEvicted;
+    let evict = Mutation::Update {
+        entity: worker.into(),
+        version: 2,
+    };
+    // The node still has a deployment. No cleanup may have been staged.
+    assert!(matches!(
+        e.submit_fixture(101, op(vec![evict.clone()]), |_, _| Ok(())),
+        Err(Error::Referenced {
+            series: NODE,
+            id: 7
+        })
+    ));
+    assert!(!e.has_pending_writes());
+    assert_eq!(e.next_wakeup(), None);
+
+    let delete = Mutation::Delete {
+        entity_type: EntityType::Deployment,
+        id: 2,
+        version: 2,
+    };
+    e.submit_fixture(102, op(vec![evict, delete]), |_, _| Ok(()))?;
+    let block = e.commit(&mut Log::default())?.unwrap();
+    let core = block.core.unwrap().events;
+    assert_eq!(core[0].mutations.len(), 2);
+    assert_eq!(core[1].mutations.len(), 1);
+    assert_eq!(block.reported.unwrap().events.len(), 1);
+    let instance = e.latest::<Instance>(2)?.unwrap();
+    assert_eq!(instance.metadata.authorship.version, PositiveU32(2));
+    assert_eq!(
+        instance.value.unwrap().ending,
+        Some(InstanceEnding::NodeEvicted)
+    );
+    Ok(())
+}
+
+#[test]
+fn eviction_finalizes_placements_even_after_deployment_deletion() -> Result<()> {
+    let (_file, mut e) = File::create("scheduler-eviction");
+    let mut b = e.open_block(1, 100)?;
+    bootstrap(&mut b, node())?;
+    let mut worker = secondary();
+    fixture(
+        &mut b,
+        vec![
             Mutation::Create(worker.clone().into()),
             Mutation::Create(deployment(2, 1, 7).into()),
-        ])
-    })?;
+        ],
+    )?;
+    b.schedule_all()?;
     b.submit(
         op(vec![Mutation::Delete {
             entity_type: EntityType::Deployment,
@@ -433,19 +620,40 @@ fn eviction_finalizes_placements_even_after_deployment_deletion() -> Result<()> 
     )?;
     assert_eq!(b.view().require::<Instance>(2)?.state, Terminate);
     let chunk = |id, archive| LogChunk {
-        id, node_id: 7, deployment_id: 2, day: 12, level: 1, seq: id as i64,
-        min_time: 0, max_time: 1, row_count: ChunkRows(1), size_bytes: ChunkBytes(20), sha256: [0;32],
-        location: ChunkLocation { local: true, archive }
+        id,
+        node_id: 7,
+        deployment_id: 2,
+        day: 12,
+        level: 1,
+        seq: id as i64,
+        min_time: 0,
+        max_time: 1,
+        row_count: ChunkRows(1),
+        size_bytes: ChunkBytes(20),
+        sha256: [0; 32],
+        location: ChunkLocation {
+            local: true,
+            archive,
+        },
     };
-    b.operate(header(), |_| Ok(vec![
-        status(2, 1, RunningStatus::Running),
-        Mutation::Create(SecretKeyslot {
-            id:1, smk_version: PositiveU32(1), wrapped_smk: NonEmptyBytes(vec![1]), nonce: NonEmptyBytes(vec![2]),
-            wrapping: SecretKeyslotWrapping::MachineKey(MachineKey {node_id:7}),
-        }.into()),
-        Mutation::Create(chunk(1,None).into()),
-        Mutation::Create(chunk(2,Some(ChunkLocationArchive::S3Archive(S3Archive {}))).into()),
-    ]))?;
+    fixture(
+        &mut b,
+        vec![
+            status(2, 1, RunningStatus::Running),
+            Mutation::Create(
+                SecretKeyslot {
+                    id: 1,
+                    smk_version: PositiveU32(1),
+                    wrapped_smk: NonEmptyBytes(vec![1]),
+                    nonce: NonEmptyBytes(vec![2]),
+                    wrapping: SecretKeyslotWrapping::MachineKey(MachineKey { node_id: 7 }),
+                }
+                .into(),
+            ),
+            Mutation::Create(chunk(1, None).into()),
+            Mutation::Create(chunk(2, Some(ChunkLocationArchive::S3Archive(S3Archive {}))).into()),
+        ],
+    )?;
     worker.status = NodeLifecycleStatus::MemberEvicted;
     b.submit(
         op(vec![Mutation::Update {
@@ -458,8 +666,8 @@ fn eviction_finalizes_placements_even_after_deployment_deletion() -> Result<()> 
         b.view().require::<Instance>(2)?.ending,
         Some(InstanceEnding::NodeEvicted)
     );
-    assert!(!b.exists(SECRET_KEYSLOT,1));
-    assert!(!b.exists(LOG_CHUNK,1));
+    assert!(!b.exists(SECRET_KEYSLOT, 1));
+    assert!(!b.exists(LOG_CHUNK, 1));
     let location = b.view().require::<LogChunk>(2)?.location;
     assert!(!location.local && location.archive.is_some());
     assert!(b.view().require::<InstanceStatus>(2)?.runner.is_none());
@@ -474,7 +682,7 @@ fn cutting_between_operations_preserves_the_authored_and_scheduled_events() -> R
     fn walk(name: &str, cut: bool) -> Result<Vec<datamodel::block::WriteEvent>> {
         let (_file, mut e) = File::create(name);
         let mut log = Log::default();
-        let mut b = e.begin(1, 100)?;
+        let mut b = e.open_block(1, 100)?;
         bootstrap(&mut b, node())?;
         b.submit(
             op(vec![Mutation::Create(deployment(0, 1, 1).into())]),
@@ -482,12 +690,12 @@ fn cutting_between_operations_preserves_the_authored_and_scheduled_events() -> R
         )?;
         if cut {
             b.commit(&mut log)?;
-            b = e.begin(1, 100)?;
+            b = e.open_block(1, 100)?;
         }
         b.submit(op(vec![restart(false)]), |_, _| Ok(()))?;
         if cut {
             b.commit(&mut log)?;
-            b = e.begin(1, 100)?;
+            b = e.open_block(1, 100)?;
         }
         b.submit(
             report(
@@ -510,11 +718,11 @@ fn cutting_between_operations_preserves_the_authored_and_scheduled_events() -> R
 #[test]
 fn catch_up_preserves_recorded_history_and_startup_reconciles_once() -> Result<()> {
     let (file, mut e) = File::create("startup-schedule");
-    let mut b = e.begin(1, 100)?;
+    let mut b = e.open_block(1, 100)?;
     bootstrap(&mut b, node())?;
     // A log produced before automatic scheduling was introduced.
     let delta = b.prepare_changes([Mutation::Create(deployment(2, 1, 1).into())])?;
-    b.stage(header(), None, delta, crate::validation::validate_proposal)?;
+    b.apply(header(), None, delta)?;
     let block = b.commit(&mut Log::default())?;
     drop(e);
 
@@ -522,7 +730,7 @@ fn catch_up_preserves_recorded_history_and_startup_reconciles_once() -> Result<(
     recovered.catch_up([&block])?;
     assert!(recovered.latest::<Instance>(2)?.is_none());
     recovered.start_primary(1, 1, 200)?;
-    let mut b = recovered.begin(2, 201)?;
+    let mut b = recovered.open_block(2, 201)?;
     b.schedule_all()?;
     assert_eq!(b.view().require::<Instance>(2)?.state, RunServing);
     b.schedule_all()?;

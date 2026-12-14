@@ -17,7 +17,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/users"
 )
 
-var InvalidAuthTokenErr = apigen.NewApiErr("Unauthorized", "auth_invalid_token", http.StatusUnauthorized)
+var InvalidAuthTokenErr = apigen.InvalidAuthTokenErr
 var UsernameRequiredErr = apigen.NewApiErr("Username is required", "username_required", http.StatusBadRequest)
 
 // newLoginResponse describes a session to its holder.
@@ -88,9 +88,8 @@ func (h *Handler) resolveInstanceSession(sessionID, token string, now time.Time)
 // hash, and rejected if the session is revoked or expired; there is no
 // signature to verify and nothing to trust in the token itself. The token of
 // the session of an instance resolves to a service account and no user. The token of
-// an invite or a recovery is never a bearer and fails before any lookup. The
-// route policy then only asks whether a locked user may use the route; what
-// an active user may do is the authz layer's decision.
+// an invite or a recovery is never a bearer and fails before any lookup.
+// Both user and delegated sessions require an active owner on every request.
 func (h *Handler) VerifyAuth(ctx context.Context, _ http.ResponseWriter, r *http.Request, policy apigen.AccessPolicy) (apigen.Context, error) {
 	res := apigen.Context{Ctx: ctx}
 	if policy.PolicyType == apigen.AccessPolicyType_NO_AUTH {
@@ -129,6 +128,9 @@ func (h *Handler) VerifyAuth(ctx context.Context, _ http.ResponseWriter, r *http
 		res.Account, res.SessionExpiresAt, res.SessionEntityID = account, expires, session
 	default:
 		return res, InvalidAuthTokenErr
+	}
+	if res.User != nil && res.User.Status != apigen.UserStatus_USER_STATUS_ACTIVE {
+		return apigen.Context{}, InvalidAuthTokenErr
 	}
 	res.SessionID = sessionID
 	res.Token = tokenString

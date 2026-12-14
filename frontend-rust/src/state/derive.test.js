@@ -1,0 +1,231 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {deriveDeploymentRows} from './deploymentMerge.js';
+import {agentSessionInvitesS, deriveEnrollments, plainValueViewModel, authzGrantViewModel, machinesS, nodeAccessPoliciesS, nodeInvitesS, nodesS, nodeViewModel, publishDerived, spaceDomainPoliciesS, usersMapS} from './derive.js';
+
+import {createTree, applyMessage, frame, gone, put, status} from './frames.js';
+
+const DEPLOYMENT = 1, INSTANCE = 2, NODE = 3, USER = 9, INSTANCE_STATUS = 16, NODE_OBSERVED_STATUS = 17, NODE_REPORTED_STATUS = 32, SPACE_DOMAIN_POLICY = 22, NODE_ACCESS_POLICY = 23, NODE_INVITE = 30, AGENT_SESSION_INVITE = 36;
+const deployment = version => ({id: 7, spec: {workload: {value: {container: {version: `sha-${version}`}}}}});
+const instance = (id, version = 1, state = 0, ordinal = 0) => ({id, deployment: {deploymentId: 7, version}, state, instanceOrdinal: ordinal});
+const fold = (changes, blockSeq = 1) => {
+    const tree = createTree();
+    applyMessage(tree, frame(blockSeq, changes));
+    return tree;
+};
+const rows = (versions, instances = [], statuses = []) => deriveDeploymentRows(fold([
+    ...versions.map(v => put(DEPLOYMENT, 7, deployment(v), {blockSeq: v}, {version: v})),
+    ...instances.map(i => put(INSTANCE, i.id, i, {}, {deployment: 7})),
+    ...statuses.map(s => put(INSTANCE_STATUS, s.instanceId, s, {}, {deployment: 7})),
+]));
+
+test('stopped desired deployment remains without assignments', () => {
+    const [row] = rows([2]);
+    assert.equal(row.config.meta.version, 2);
+    assert.deepEqual(row.instances, []);
+    assert.equal(row.instance, undefined);
+});
+
+test('latest desired config and every live pinned config retain distinct versions', () => {
+    const [row] = rows([1, 2, 3], [instance(11, 2), instance(10, 1)]);
+    assert.equal(row.config.meta.version, 3);
+    assert.deepEqual(row.instances.map(s => s.instance.id), [10, 11]);
+    assert.deepEqual(row.instances.map(s => s.config.meta.version), [1, 2]);
+    assert.equal(row.instance.id, 11);
+    assert.equal(row.pinnedConfig.meta.version, 2);
+});
+
+test('a row holds every instance of the stream, oldest first', () => {
+    const [row] = rows([1], [instance(13, 1, 0, 1), instance(11, 1, 1), instance(12, 1, 4)]);
+    assert.deepEqual(row.instances.map(s => s.instance.id), [11, 12, 13]);
+    assert.equal(row.instance.id, 13);
+});
+
+test('the running version of a runner is the workload version its instance pins', () => {
+    const status = id => ({instanceId: id, updatedAt: new Date(10), runner: {status: 2}});
+    const [row] = rows([1, 2], [instance(10, 1), instance(11, 2)], [status(10), status(11)]);
+    assert.equal(row.instances[0].status.runner.runningVersion, 'sha-1');
+    assert.equal(row.instances[1].status.runner.runningVersion, 'sha-2');
+    assert.equal(row.status.runner.runningVersion, 'sha-2');
+    const [unpinned] = rows([2], [instance(10, 1)], [status(10)]);
+    assert.equal(unpinned.instances[0].status.runner.runningVersion, undefined, 'a runner whose pinned version is not held has no version');
+    const [preparing] = rows([1], [instance(10, 1)], [{instanceId: 10, updatedAt: new Date(10), preparer: {inputs: 1}}]);
+    assert.equal(preparing.instances[0].status.runner, undefined, 'a status with no runner is left as it is');
+});
+
+test('enrollments are the nodes that are no members, with the invite and what the primary observed', () => {
+    const tree = createTree();
+    const v4 = {value: {ipv4: {octets: Uint8Array.from([10, 0, 0, 2])}}};
+    applyMessage(tree, frame(4, [
+        put(NODE, 2, {status: 4, invite: 9}, {blockSeq: 2}),
+        put(NODE, 3, {status: 2, invite: 9, reported: {identifier: 'rejected'}}, {blockSeq: 2, createdTime: 100}),
+        put(NODE, 1, {status: 1, invite: 9, reported: {identifier: 'waiting', underlayAddress: v4, hostAddresses: [v4], agent: {version: 'v0.0.700'}}}, {blockSeq: 4, createdTime: 123}),
+        put(NODE_OBSERVED_STATUS, 1, {nodeId: 1, updatedAt: new Date(10), isConnected: false, remoteAddress: '203.0.113.7'}),
+    ]));
+    const result = deriveEnrollments(tree);
+    assert.deepEqual(result.map(r => r.id), [1, 3], 'a member is no enrolment, and the newest request is first');
+    const [waiting, rejected] = result;
+    assert.equal(waiting.status, 1);
+    assert.equal(waiting.invite, 9);
+    assert.equal(waiting.blockSeq, 4, 'an answer carries the block of the node the user reviewed');
+    assert.equal(waiting.isConnected, false, 'a machine that waits holds no session');
+    assert.equal(waiting.requestingMachineId, 'waiting');
+    assert.equal(waiting.requestingIpAddress, '203.0.113.7');
+    assert.equal(waiting.agentVersion, 'v0.0.700', 'the agent a machine runs is the one its request states');
+    assert.equal(waiting.underlayAddress, '10.0.0.2');
+    assert.deepEqual(waiting.hostAddresses, ['10.0.0.2']);
+    assert.equal(waiting.createdAt.getTime(), 123);
+    assert.equal(rejected.status, 2);
+    assert.equal(nodeViewModel(tree.nodes.get(2)).invite, 9);
+    assert.equal(nodeViewModel(tree.nodes.get(2)).enrollmentRequestedAt, undefined);
+});
+
+test('node invites are published newest first', () => {
+    const tree = createTree();
+    const changed = applyMessage(tree, frame(3, [
+        put(NODE_INVITE, 1, {id: 1, label: 'rack 1', uses: 2}, {blockSeq: 2, createdTime: 100}),
+        put(NODE_INVITE, 2, {id: 2, label: 'rack 2', maxUses: 3}, {blockSeq: 3, createdTime: 200}),
+    ]));
+    publishDerived(tree, changed);
+    assert.deepEqual(nodeInvitesS.val.map(invite => [invite.id, invite.label, invite.uses || 0, invite.maxUses]), [[2, 'rack 2', 0, 3], [1, 'rack 1', 2, undefined]]);
+    assert.equal(nodeInvitesS.val[0].createdAt.getTime(), 200);
+});
+
+test('the agent links of a user are published newest first, and leave with their path', () => {
+    const tree = createTree();
+    const expiresAt = new Date(900000);
+    publishDerived(tree, applyMessage(tree, frame(3, [
+        put(AGENT_SESSION_INVITE, 1, {id: 1, label: 'laptop', uses: 2, expiresAt, userId: 6}, {blockSeq: 2, createdTime: 100}, {user: 6}),
+        put(AGENT_SESSION_INVITE, 2, {id: 2, label: 'ci', maxUses: 3, expiresAt, userId: 6}, {blockSeq: 3, createdTime: 200}, {user: 6}),
+    ])));
+    assert.deepEqual(agentSessionInvitesS.val.map(link => [link.id, link.label, link.uses || 0, link.maxUses, link.userId]), [[2, 'ci', 0, 3, 6], [1, 'laptop', 2, undefined, 6]]);
+    assert.equal(agentSessionInvitesS.val[0].createdAt.getTime(), 200);
+    assert.equal(agentSessionInvitesS.val[0].expiresAt.getTime(), 900000);
+    publishDerived(tree, applyMessage(tree, frame(4, [gone(AGENT_SESSION_INVITE, 1, {user: 6})])));
+    assert.deepEqual(agentSessionInvitesS.val.map(link => link.id), [2]);
+});
+
+test('a rejected user stays in the tree and is published to no page', () => {
+    const tree = createTree();
+    publishDerived(tree, applyMessage(tree, frame(3, [
+        put(USER, 6, {id: 6, name: 'alice', status: 1}),
+        put(USER, 7, {id: 7, name: 'carol', status: 2}),
+    ])));
+    assert.deepEqual([...usersMapS.val.keys()], [6, 7]);
+    publishDerived(tree, applyMessage(tree, frame(4, [put(USER, 7, {id: 7, name: 'carol', status: 4})])));
+    assert.deepEqual([...usersMapS.val.keys()], [6]);
+    assert.equal(tree.users.get(7).status, 4);
+});
+
+test('evicted nodes are neither members nor pending enrollments', () => {
+    const tree = createTree();
+    applyMessage(tree, frame(2, [
+        put(NODE, 1, {status: 4, reported: {identifier: 'member'}}, {blockSeq: 1, time: 100}), put(NODE, 3, {status: 6, reported: {identifier: 'draining'}}, {blockSeq: 1, time: 100}),
+        put(NODE, 2, {status: 8, reported: {identifier: 'gone'}}, {blockSeq: 2, time: 500}),
+    ]));
+    assert.deepEqual(deriveEnrollments(tree).map(r => r.id), []);
+    const gone = nodeViewModel(tree.nodes.get(2));
+    assert.equal(gone.evicted, true);
+    assert.equal(gone.draining, false);
+    assert.equal(gone.eventTime, 500);
+    assert.equal(gone.blockSeq, 2);
+    assert.equal(nodeViewModel(tree.nodes.get(3)).draining, true);
+    assert.equal(nodeViewModel(tree.nodes.get(1)).evicted, false);
+});
+
+test('node views render reported addresses in their text form', () => {
+    const tree = createTree();
+    const v4 = {value: {ipv4: {octets: Uint8Array.from([10, 7, 20, 100])}}};
+    const v6 = {value: {ipv6: {octets: Uint8Array.from([0xfd, 0x12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1])}}};
+    applyMessage(tree, frame(1, [put(NODE, 1, {status: 4, operator: {enrolledTime: new Date(50)}, reported: {identifier: 'n', underlayAddress: v6, hostAddresses: [v4, v6]}}, {blockSeq: 1})]));
+    const node = nodeViewModel(tree.nodes.get(1));
+    assert.deepEqual(node.addresses, ['fd12::1']);
+    assert.deepEqual(node.hostAddresses, ['10.7.20.100', 'fd12::1']);
+    assert.equal(node.enrolledAt.getTime(), 50);
+});
+
+test('the software and the profile of a node are read from the status it stated of its version', () => {
+    const tree = createTree();
+    const node = {status: 4, profile: 3, software: {agent: {version: 'v2'}, reconciler: {version: 'v2'}}, reported: {identifier: 'n', agent: {version: 'v1'}}};
+    applyMessage(tree, frame(1, [put(NODE, 1, node, {blockSeq: 1, written: 5})]));
+    publishDerived(tree, new Set(['nodes']));
+    let machine = machinesS.val.find(m => m.id === 1);
+    assert.deepEqual([machine.agentVersion, machine.agentWanted, machine.netVersion, machine.settled], ['v1', 'v2', '', false]);
+
+    const stated = {nodeId: 1, nodeVersion: 4, proxy: {version: 'v1'}, failures: [{part: 1, reason: 'hash differs'}, {part: 3, reason: 'no Include'}, {part: 4, reason: 'no includedir'}],
+        profile: {profileId: 3, version: 2}, runtimeVersions: 'containerd 2.1',
+        nvidiaDriverVersion: '570.86.16', nvidiaContainerToolkitVersion: '1.20.1'};
+    applyMessage(tree, frame(2, status(NODE_REPORTED_STATUS, 1, stated, {version: 1})));
+    publishDerived(tree, new Set(['nodeReportedStatuses']));
+    machine = machinesS.val.find(m => m.id === 1);
+    assert.deepEqual([machine.settled, machine.agentFailure, machine.proxyFailure, machine.netVersion, machine.runtimeVersions], [false, null, null, 'v1', 'containerd 2.1'],
+        'a failure of the software of an earlier version of the node is not stated');
+    assert.deepEqual([machine.appliedProfile.version, machine.sshFailure, machine.sudoFailure], [2, 'no Include', 'no includedir'], 'the outcome of a profile names its own version');
+    assert.deepEqual([machine.nvidiaDriverVersion, machine.nvidiaToolkitVersion], ['570.86.16', '1.20.1']);
+
+    applyMessage(tree, frame(3, [gone(NODE_REPORTED_STATUS, 1, {version: 1}), ...status(NODE_REPORTED_STATUS, 1, {...stated, nodeVersion: 5, proxy: {version: 'v2'}, failures: [{part: 2, reason: 'the proxy crashed'}]}, {version: 2})]));
+    publishDerived(tree, new Set(['nodeReportedStatuses']));
+    machine = machinesS.val.find(m => m.id === 1);
+    assert.deepEqual([machine.settled, machine.agentFailure, machine.proxyFailure, machine.sshFailure], [true, null, 'the proxy crashed', null]);
+});
+
+// A value is one entry for each version. The newest carries the last write
+// of the value, which a rename or a move within the space makes without a
+// new version.
+test('a renamed value keeps the versions that can be pinned under its new key', () => {
+    const history = [
+        {plainValueId: 1, blockSeq: 10, eventTime: 100, author: {user: 3, agent: false}, valueVersion: 1, value: {fs: {key: 'new'}, spaceId: 1, value: 'a'}},
+        {plainValueId: 1, blockSeq: 12, eventTime: 300, author: {user: 4, agent: false}, valueVersion: 2, value: {fs: {key: 'new'}, spaceId: 1, value: 'b'}},
+    ];
+    const model = plainValueViewModel(history);
+    assert.equal(model.key, 'new');
+    assert.equal(model.name, 'new');
+    assert.equal(model.spaceId, 1);
+    assert.equal(model.version, 2);
+    assert.equal(model.blockSeq, 12);
+    assert.deepEqual(model.valueVersions.map(v => v.version), [2, 1]);
+    assert.deepEqual(model.valueVersions.map(v => v.value), ['b', 'a']);
+    assert.deepEqual(model.valueVersions.map(v => v.createdAt.getTime()), [300, 100]);
+});
+
+test('grant view preserves users, bindings, attribution and the block an update expects', () => {
+    const value = {id: 10, name: 'ops', disabled: true, users: {allUsersExcluding: {values: [7]}}, grant: {value: {template: {templateId: 2, args: [{argumentId: 1, values: {value: {spaces: {values: [3]}}}}]}}}};
+    const author = {user: 4, agent: false};
+    assert.deepEqual(authzGrantViewModel({authzGrantId: 10, blockSeq: 9, author, createdTime: 123, value}), {
+        ...value, id: 10, blockSeq: 9, author, createdAt: 123,
+    });
+});
+
+test('space domain policies derive in id order with the block an update expects', () => {
+    const policy = (id, name, disabled = false) => ({id, name, disabled});
+    const tree = createTree();
+    const changed = applyMessage(tree, frame(6, [
+        put(SPACE_DOMAIN_POLICY, 2, policy(2, 'prod-only', true), {blockSeq: 6}), put(SPACE_DOMAIN_POLICY, 1, policy(1, 'default_ingress_domains'), {blockSeq: 5}),
+    ]));
+    publishDerived(tree, changed);
+    assert.deepEqual(spaceDomainPoliciesS.val.map(p => [p.id, p.blockSeq, p.name, p.disabled]), [[1, 5, 'default_ingress_domains', false], [2, 6, 'prod-only', true]]);
+});
+
+test('node access policies derive in id order with the block an update expects', () => {
+    const policy = (id, name, builtin = 0) => ({id, name, disabled: false, builtin, nodes: {allNodesExcluding: {values: []}}});
+    const tree = createTree();
+    const changed = applyMessage(tree, frame(5, [
+        put(NODE_ACCESS_POLICY, 3, policy(3, 'edge is prod only'), {blockSeq: 5}), put(NODE_ACCESS_POLICY, 2, policy(2, 'all_spaces_everywhere', 2), {blockSeq: 5}),
+    ]));
+    publishDerived(tree, changed);
+    assert.deepEqual(nodeAccessPoliciesS.val.map(p => [p.id, p.blockSeq, p.name, p.builtin]), [[2, 5, 'all_spaces_everywhere', 2], [3, 5, 'edge is prod only', 0]]);
+});
+
+test('the spaces a node may run come from the node access sidecar, not the node', () => {
+    const tree = createTree();
+    const node = identifier => ({status: 4, operator: {name: identifier}, reported: {identifier}});
+    let changed = applyMessage(tree, frame(1, [put(NODE, 1, node('a'), {blockSeq: 1}), put(NODE, 2, node('b'), {blockSeq: 1})],
+        {nodeAccess: {items: [{nodeId: 1, runDeploymentSpaces: [1, 2]}, {nodeId: 2, runDeploymentSpaces: [2]}]}}));
+    publishDerived(tree, changed);
+    assert.deepEqual(nodesS.val.map(n => n.allowedSpaces), [[1, 2], [2]]);
+    assert.deepEqual(machinesS.val.map(n => n.allowedSpaces), [[1, 2], [2]]);
+
+    changed = applyMessage(tree, {nodeAccess: {items: [{nodeId: 1, runDeploymentSpaces: [1]}]}});
+    publishDerived(tree, changed);
+    assert.deepEqual(nodesS.val.map(n => n.allowedSpaces), [[1], []]);
+});

@@ -102,15 +102,21 @@ func HostArch() (string, error) {
 }
 
 func Fetch(ctx context.Context, c Component, arch, dir string, report Reporter) (Staged, error) {
+	dl := filepath.Join(dir, c.Name+"-download")
+	report.printf("downloading %s", c.URL(arch))
+	if err := Download(ctx, c.URL(arch), dl); err != nil {
+		return Staged{}, err
+	}
+	return Stage(c, arch, dir, dl, report)
+}
+
+// Stage verifies a downloaded or locally supplied release against the same
+// pinned checksum before unpacking any binaries.
+func Stage(c Component, arch, dir, dl string, report Reporter) (Staged, error) {
 	st := Staged{Component: c, Files: make(map[string]string, len(c.Binaries))}
 	want, ok := c.Checksum(arch)
 	if !ok {
 		return st, fmt.Errorf("no %s checksum for arch %s", c.Name, arch)
-	}
-	dl := filepath.Join(dir, c.Name+"-download")
-	report.printf("downloading %s", c.URL(arch))
-	if err := Download(ctx, c.URL(arch), dl); err != nil {
-		return st, err
 	}
 	if err := VerifySHA256(dl, want); err != nil {
 		return st, err

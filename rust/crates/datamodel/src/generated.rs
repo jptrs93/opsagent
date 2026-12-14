@@ -5,6 +5,7 @@
 pub mod block;
 pub mod entities;
 pub mod materialised;
+pub mod projections;
 pub mod reconciliator_contract;
 pub mod storage;
 pub mod wire;

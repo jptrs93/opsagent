@@ -22,8 +22,9 @@ activation remain to be implemented.
 The [state hash design](refining-the-engine.md#the-hash-of-the-minimum-materialised-state)
 uses an incremental set hash per entity type. It binds an entity version
 to the original bytes of its write metadata and value. Each stream hashes
-the nonempty groups in type order. A holder can check one whole group
-given the hashes of the others. The group hash is independent of
+series digests in type order, including any series that retains only
+counter information. A holder can check one series given the digests
+of the others. The group hash is independent of
 presentation paths and physical storage.
 
 ### Who vouches
@@ -60,8 +61,8 @@ The same log and protocol rules must yield the same retained entities
 and counters at a given block. The state includes retained versions,
 instances and reported statuses. It excludes derived views, search
 indexes, node projections, network maps and local tables such as
-`asset_store`. The exact commitment to facts that outlive pruned rows,
-including next IDs and pruned counts, still needs specification.
+`asset_store`. The provisional Rust series digest binds the next ID and
+both pruned counts even when no retained rows remain.
 
 A consumer can recompute a derived view if it has the inputs. Other
 options for checking remote results include a separate commitment to
@@ -134,8 +135,8 @@ before adopting this rule.
 ## Open questions
 
 - Which blocks carry state roots, and which parties must endorse them?
-- How are the position, protocol version, ID counters and pruned counts
-  encoded in the commitment? How is the snapshot's model version table
+- How are the position and protocol version encoded in the commitment?
+  Should the production scheme keep the provisional counter encoding? How is the snapshot's model version table
   authenticated?
 - Which checks run in a browser, CLI, worker or dedicated verifier?
   Which clients need their own implementation of the transition rules?

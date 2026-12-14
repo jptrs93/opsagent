@@ -1,12 +1,13 @@
 //! The primary schedules issuance and renewal. Issuers perform ACME I/O
 //! externally and submit the resulting changes through the writer.
-use crate::{Engine, EntityType, OpenBlock, Result, series::*};
+use crate::operations::system;
+use crate::{Engine, EntityType, Result, WriteContext, series::*};
 use AcmeIssuanceState::*;
 use datamodel::entities::{core::*, reported::NodeObservedStatus};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod reports;
-mod routes;
+pub(crate) mod routes;
 
 const TIMEOUT: i64 = 5 * 60_000;
 fn retry(attempt: PositiveU32) -> i64 {
@@ -57,6 +58,7 @@ impl Engine {
         self.write(now, |w| {
             w.engine.certificates.unlocked = unlocked;
             w.reschedule_certificates()
+                .inspect_err(|_| w.abort_on_error = true)
         })
     }
 }
@@ -76,16 +78,16 @@ fn fail(mut a: AcmeIssuanceAttempt, reason: &str, retry_after: i64) -> AcmeIssua
     a
 }
 
-impl OpenBlock<'_> {
+impl WriteContext<'_> {
     pub(crate) fn rebuild_certificates(&mut self) -> Result<()> {
         let mut index = CertificateManager {
             unlocked: self.engine.certificates.unlocked,
             ..Default::default()
         };
-        let trees = &self.engine.indexes().trees;
-        for id in trees
+        let entities = &self.engine.indexes().entities;
+        for id in entities
             .ids(NODE_OBSERVED_STATUS)
-            .filter(|&id| trees.live(NODE_OBSERVED_STATUS, id))
+            .filter(|&id| entities.live(NODE_OBSERVED_STATUS, id))
         {
             if self
                 .view()
@@ -95,9 +97,9 @@ impl OpenBlock<'_> {
                 index.connected.insert(id);
             }
         }
-        for id in trees
+        for id in entities
             .ids(ACME_ISSUANCE)
-            .filter(|&id| trees.live(ACME_ISSUANCE, id))
+            .filter(|&id| entities.live(ACME_ISSUANCE, id))
         {
             let a = self.view().require::<AcmeIssuanceAttempt>(id)?;
             index
@@ -251,26 +253,32 @@ impl OpenBlock<'_> {
     fn write_attempt(&mut self, a: AcmeIssuanceAttempt) -> Result<()> {
         let id = a.id;
         let name = a.hostname.clone();
-        self.apply_primary(vec![self.put(a)?])?;
-        self.attempt_changed(name, id, true)
+        let delta = self.prepare_changes([self.put(a)?])?;
+        self.apply(
+            self.primary_header(system::RECONCILE_CERTIFICATES),
+            None,
+            delta,
+        )?;
+        self.attempt_changed(name, id)
     }
 
-    pub(crate) fn attempt_changed(&mut self, name: Hostname, id: u64, live: bool) -> Result<()> {
+    fn attempt_changed(&mut self, name: Hostname, id: u64) -> Result<()> {
         let host = self
             .engine
             .certificates
             .hosts
             .entry(name.clone())
             .or_default();
-        if !live {
-            host.attempts.remove(&id);
-            return self.reschedule(&name);
-        }
         host.attempts.insert(id);
         let mut a = self.view().require::<AcmeIssuanceAttempt>(id)?;
         if a.state == ChallengePosted && self.challenge_ready(&a) {
             a.state = ChallengeReady;
-            self.apply_primary(vec![self.put(a)?])?;
+            let delta = self.prepare_changes([self.put(a)?])?;
+            self.apply(
+                self.primary_header(system::RECONCILE_CERTIFICATES),
+                None,
+                delta,
+            )?;
         } else if matches!(a.state, Requested | Issued) {
             // Keep the newest attempt and the last successfully issued one.
             let mut issued = a.state == Issued;
@@ -286,8 +294,16 @@ impl OpenBlock<'_> {
                 }
             }
             if !old.is_empty() {
-                let changes = old.iter().map(|&other| self.delete(EntityType::AcmeIssuanceAttempt, other)).collect::<Result<_>>()?;
-                self.apply_primary(changes)?;
+                let changes = old
+                    .iter()
+                    .map(|&other| self.delete(EntityType::AcmeIssuanceAttempt, other))
+                    .collect::<Result<Vec<_>>>()?;
+                let delta = self.prepare_changes(changes)?;
+                self.apply(
+                    self.primary_header(system::RECONCILE_CERTIFICATES),
+                    None,
+                    delta,
+                )?;
                 let host = self.engine.certificates.hosts.get_mut(&name).unwrap();
                 for other in old {
                     host.attempts.remove(&other);
@@ -328,6 +344,47 @@ impl OpenBlock<'_> {
                 }
             }
         }
-        self.reschedule_certificates()
+        // A deleted deployment may still be published by a placed instance.
+        let view = self.view();
+        let placements = &view.laws().deployments;
+        let names: BTreeSet<_> = placements
+            .deployments_on(node)
+            .chain(placements.reservations(node).map(|(id, _)| id))
+            .filter_map(|id| self.engine.certificates.deployments.get(&id))
+            .flatten()
+            .cloned()
+            .collect();
+        for name in names {
+            self.reschedule(&name)?;
+        }
+        Ok(())
+    }
+}
+
+impl Engine {
+    /// A publisher needs the newest issued certificate even while its
+    /// replacement is being challenged.
+    pub(crate) fn published_certificates(
+        &self,
+        node: u64,
+        mut add: impl FnMut(SecretRef),
+    ) -> Result<()> {
+        for host in self.certificates.hosts.values() {
+            if !host.claims.values().any(|(_, nodes)| nodes.contains(&node)) {
+                continue;
+            }
+            for &id in host.attempts.iter().rev() {
+                let a = self
+                    .latest::<AcmeIssuanceAttempt>(id)?
+                    .unwrap()
+                    .value
+                    .unwrap();
+                if a.state == Issued {
+                    add(a.certificate.unwrap().secret);
+                    break;
+                }
+            }
+        }
+        Ok(())
     }
 }

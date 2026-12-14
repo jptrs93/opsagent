@@ -97,10 +97,7 @@ func (h *Handler) author(ctx apigen.Context) apigen.Author {
 }
 
 // viewedUpdate submits the update of one entity as the caller, in the group
-// of viewed updates. It is the write of a request that names an entity and a
-// change, and whose caller holds no state tree to state the entity from: a
-// locked user, and an agent. e is the entity the update states, and the
-// fields no viewer receives are cleared from it.
+// of viewed updates. The handler clears fields no viewer receives.
 func (h *Handler) viewedUpdate(ctx apigen.Context, t apigen.CoreEntityType, id uint64, e apigen.CoreEntityValueOneof) (*state.Receipt, error) {
 	md, err := h.Store.Queries().MetadataOf(ctx, t, id)
 	if err != nil {

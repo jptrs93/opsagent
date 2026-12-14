@@ -5033,6 +5033,35 @@ func (m *LinkInfo) validate(seen map[any]bool) error {
 	return nil
 }
 
+func (m *LinkPasskeyStartRequest) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *LinkPasskeyStartRequest) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	if utf8.RuneCountInString(m.Token) < 1 {
+		return newValidationError([]string{"token"}, "must be at least 1 character")
+	}
+	return nil
+}
+
+func (m *PendingApproval) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *PendingApproval) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	return nil
+}
+
 func (m *InviteAcceptRequest) Validate() error { return m.validate(make(map[any]bool)) }
 func (m *InviteAcceptRequest) validate(seen map[any]bool) error {
 	if m == nil {
@@ -5062,6 +5091,19 @@ func (m *InviteAcceptRequest) validate(seen map[any]bool) error {
 		}
 		_ = value
 	}
+	{
+		v, present := m.Passkey.Value, m.Passkey.Present
+		var value *WebAuthNFinishRequest
+		if present {
+			value = &v
+		}
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "passkey")
+			}
+		}
+		_ = value
+	}
 	return nil
 }
 
@@ -5087,6 +5129,19 @@ func (m *RecoveryRedeemRequest) validate(seen map[any]bool) error {
 		if value != nil {
 			if utf8.RuneCountInString((*value)) < 1 {
 				return newValidationError([]string{"password"}, "must be at least 1 character")
+			}
+		}
+		_ = value
+	}
+	{
+		v, present := m.Passkey.Value, m.Passkey.Present
+		var value *WebAuthNFinishRequest
+		if present {
+			value = &v
+		}
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "passkey")
 			}
 		}
 		_ = value

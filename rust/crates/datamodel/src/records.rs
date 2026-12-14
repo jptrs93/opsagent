@@ -93,17 +93,71 @@ impl<T: Record> Value for T {
 
 impl<T: Value> Value for Option<T> {
     fn put(&self, pos: Position, out: &mut Vec<u8>) {
-        let Field(tag) = pos else { unreachable!() };
-        if let Some(value) = self {
-            value.put(Present(tag), out);
+        match (pos, self) {
+            (Field(tag) | Present(tag), Some(v)) => v.put(Present(tag), out),
+            (Field(_), None) => {}
+            (Present(tag), None) => codec::put_varint(out, u64::from(tag) << 3 | 3),
+            (Item, Some(v)) => {
+                out.push(1);
+                v.put(Item, out);
+            }
+            (Item, None) => out.push(0),
         }
     }
 
     fn get(pos: Position, r: &mut Reader<'_>) -> Result<Self, Malformed> {
-        let Field(tag) = pos else { unreachable!() };
-        (r.next_tag()? == Some(tag))
-            .then(|| T::get(Present(tag), r))
-            .transpose()
+        match pos {
+            Field(tag) if r.next_tag()? != Some(tag) => Ok(None),
+            Present(tag) if r.clone().varint()? == u64::from(tag) << 3 | 3 => {
+                r.varint()?;
+                Ok(None)
+            }
+            Field(tag) | Present(tag) => T::get(Present(tag), r).map(Some),
+            Item => codec::bool_of(r.varint()?)?
+                .then(|| T::get(Item, r))
+                .transpose(),
+        }
+    }
+}
+
+impl Value for f64 {
+    fn put(&self, pos: Position, out: &mut Vec<u8>) {
+        match pos {
+            Field(_) if *self == 0.0 => return,
+            Field(tag) | Present(tag) => codec::put_varint(out, u64::from(tag) << 3 | 1),
+            Item => {}
+        }
+        out.extend_from_slice(&self.to_le_bytes());
+    }
+    fn get(pos: Position, r: &mut Reader<'_>) -> Result<Self, Malformed> {
+        match pos {
+            Field(tag) if !r.at_field(tag, 1)? => return Ok(0.0),
+            Present(tag) if !r.at_field(tag, 1)? => return Err(Malformed),
+            _ => {}
+        }
+        let v = Self::from_le_bytes(r.take(8)?.try_into().unwrap());
+        if matches!(pos, Field(_)) && v == 0.0 {
+            return Err(Malformed);
+        }
+        Ok(v)
+    }
+}
+
+impl<T: Record> Record for std::sync::Arc<T> {
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.as_ref().encode(out);
+    }
+    fn decode(bytes: &[u8]) -> Result<Self, Malformed> {
+        T::decode(bytes).map(Self::new)
+    }
+}
+
+impl<T: Record> Record for Box<T> {
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.as_ref().encode(out);
+    }
+    fn decode(bytes: &[u8]) -> Result<Self, Malformed> {
+        T::decode(bytes).map(Box::new)
     }
 }
 
@@ -265,7 +319,9 @@ macro_rules! union {
     }
 }
 
+mod external;
 mod fields;
+mod frames;
 
 #[cfg(test)]
 mod tests {

@@ -1,13 +1,14 @@
 //! Node observations are primary-authored. Connections and clocks are supplied
 //! by the embedding runtime, including connection loss on primary restart.
-use crate::{Engine, Entity, EntityType, Mutation, OpenBlock, Result, series::*};
+use crate::operations::system;
+use crate::{Engine, Entity, EntityType, Result, WriteContext, series::*};
 use datamodel::entities::{core::*, reported::*};
 use std::collections::BTreeSet;
 
 impl Engine {
     pub fn node_connected(&mut self, now: i64, id: u64, address: String) -> Result<()> {
         self.write(now, |w| {
-            w.observe(id, |s| {
+            w.observe_member(id, |s| {
                 s.is_connected = true;
                 s.last_connected_at = Some(now);
                 s.remote_address = address;
@@ -20,18 +21,15 @@ impl Engine {
     }
 
     pub fn node_disconnected(&mut self, now: i64, id: u64) -> Result<()> {
-        self.write(now, |w| {
-            w.observe(id, |s| s.is_connected = false)?;
-            w.forget_node(id)
-        })
+        self.write(now, |w| w.observe_member(id, |s| s.is_connected = false))
     }
 
     /// Clear the restored node's observations without evicting it.
     pub fn invalidate_node_runtime(&mut self, now: i64, id: u64) -> Result<()> {
         self.write(now, |w| {
-            let changes = w.close_observations(id, false)?;
-            w.operate(w.primary_header(), |_| Ok(changes))?;
-            w.forget_node(id)
+            let mut deployments = BTreeSet::new();
+            w.close_observations(id, false, &mut deployments)?;
+            w.reconcile(deployments, BTreeSet::new())
         })
     }
 }
@@ -46,11 +44,27 @@ fn observation(node_id: u64, now: i64) -> NodeObservedStatus {
     }
 }
 
-impl OpenBlock<'_> {
+impl WriteContext<'_> {
     pub(crate) fn disconnect_previous_sessions(&mut self) -> Result<()> {
         let connected = self.engine.certificates.connected.clone();
         for id in connected {
             self.observe(id, |s| s.is_connected = false)?;
+        }
+        Ok(())
+    }
+
+    // A queued connection notice may follow eviction in this same block.
+    fn observe_member(
+        &mut self,
+        id: u64,
+        update: impl FnOnce(&mut NodeObservedStatus),
+    ) -> Result<()> {
+        if self
+            .view()
+            .latest::<Node>(id)?
+            .is_some_and(|n| crate::resources::member(&n).is_ok())
+        {
+            self.observe(id, update)?;
         }
         Ok(())
     }
@@ -63,16 +77,31 @@ impl OpenBlock<'_> {
             }
             None => observation(id, self.now),
         };
+        let was_connected = status.is_connected;
         update(&mut status);
-        let change = self.put(status)?;
-        self.operate(self.primary_header(), |_| Ok(vec![change]))?;
+        let connected = status.is_connected;
+        let delta = self.prepare_changes([self.put(status)?])?;
+        self.apply(self.primary_header(system::OBSERVE_NODE), None, delta)?;
+        if was_connected != connected {
+            self.connection_changed(id, connected)?;
+        }
         Ok(())
     }
 
-    fn close_observations(&self, id: u64, evicted: bool) -> Result<Vec<Mutation>> {
+    pub(crate) fn evict_node(&mut self, id: u64, deployments: &mut BTreeSet<u64>) -> Result<()> {
+        self.close_observations(id, true, deployments)
+    }
+
+    fn close_observations(
+        &mut self,
+        id: u64,
+        evicted: bool,
+        deployments: &mut BTreeSet<u64>,
+    ) -> Result<()> {
         let mut changes = Vec::new();
         let mut closing = observation(id, self.now);
-        if let Some(old) = self.view().latest::<NodeObservedStatus>(id)? {
+        let previous = self.view().latest::<NodeObservedStatus>(id)?;
+        if let Some(old) = &previous {
             closing.updated_at = self.now.max(old.updated_at.saturating_add(1));
         }
         changes.push(self.put(closing)?);
@@ -81,9 +110,14 @@ impl OpenBlock<'_> {
             match series {
                 INSTANCE => {
                     let instance = self.view().require::<Instance>(subject)?;
-                    if instance.state != InstanceTarget::Finalized
-                        && let Some(old) = self.view().latest::<InstanceStatus>(subject)?
-                    {
+                    if instance.state == InstanceTarget::Finalized {
+                        continue;
+                    }
+                    let status = self.view().latest::<InstanceStatus>(subject)?;
+                    if evicted || status.is_some() {
+                        deployments.insert(instance.deployment.deployment_id);
+                    }
+                    if let Some(old) = status {
                         changes.push(self.put(InstanceStatus {
                             instance_id: subject,
                             updated_at: self.now.max(old.updated_at.saturating_add(1)),
@@ -120,12 +154,24 @@ impl OpenBlock<'_> {
                 _ => {}
             }
         }
-        Ok(changes)
+        let delta = self.prepare_changes(changes)?;
+        self.apply(self.primary_header(system::OBSERVE_NODE), None, delta)?;
+        if evicted || previous.is_some_and(|s| s.is_connected) {
+            self.connection_changed(id, false)?;
+        }
+        Ok(())
     }
+}
 
-    pub(crate) fn evict_node(&mut self, id: u64) -> Result<()> {
-        self.apply_primary(self.close_observations(id, true)?)?;
-        self.connection_changed(id, false)?;
-        self.forget_node(id)
+impl WriteContext<'_> {
+    pub(crate) fn node_invite_used(&mut self, mut invite: NodeInvite) -> Result<()> {
+        invite.uses += 1;
+        let delta = self.prepare_changes([self.put(invite)?])?;
+        self.apply(
+            self.primary_header(system::CONSUME_NODE_INVITE),
+            None,
+            delta,
+        )?;
+        Ok(())
     }
 }

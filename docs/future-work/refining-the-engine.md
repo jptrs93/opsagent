@@ -6,7 +6,8 @@ page store, writes, queries, indexes, compaction and recovery.
 [Replay](../../rust/db/replay) exercises it with block logs. The Rust
 [tenant engine](../../rust/crates/engine/README.md) uses MatDB directly on
 the same thread for authored writes, internal operations, replay and
-state trees.
+committed reads. The [projection crate](../../rust/crates/projection)
+builds disposable forests on that thread.
 MatDB and the data model share a [binary codec](../../rust/crates/codec).
 MatDB has no dependency on the tenant model.
 
@@ -329,9 +330,24 @@ entity type, pinned versions, deletion and status history.
 
 ## The hash of the minimum materialised state
 
-The state hash commits to the logical state, independently of storage
-order, chunk boundaries, page layout, query indexes and view paths.
-The protocol design has the following levels.
+[Minimum materialised state](../../datamodel/materialised/min_materialised_state.dm)
+is a requirement about the existence of information at a block. Given that
+information and the applicable encoding and hash rules, a holder must be
+able to recompute each stream root from scratch. Retaining just a previous
+digest would fail that test. There is no required tree, table, record
+order or object graph. MatDB is one implementation. A checkpoint transfer
+can use a different physical representation.
+
+Retention selects the inputs. They include each retained identity and
+version, its write metadata and original value bytes, including the fact
+that a deletion has no value. After pruning, facts such as allocation
+high-water marks and counts can no longer be inferred from the remaining
+records and must still be available. Cached group sums, lookup indexes,
+viewer paths, node assignments and subscriber scopes are derived data.
+Rebuilding them leaves the roots unchanged.
+
+The hash scheme alone determines the grouping, ordering and combination
+of the inputs.
 
 1. An element identifies an entity version and binds the hash of the
    write metadata and the hash of the value. Hash the original encoding
@@ -339,20 +355,48 @@ The protocol design has the following levels.
    unchanged.
 2. A group covers one entity type. Maintain its set hash by adding and
    subtracting element contributions as records enter and leave the set.
-3. A stream hashes the ordered pairs of type number and group hash,
-   omitting empty groups. An ordinary hash at this level binds each
-   group independently. A verifier checking one group needs the hashes
-   of the others.
-4. The core and reported stream roots together identify the state.
+3. A series digest binds the group hash, next entity ID, pruned entity
+   count and pruned version count. These counts describe actual retention.
+   Display counts and other derived classifications are excluded.
+4. A stream hashes the ordered pairs of type number and series digest.
+   A verifier checking one series needs the digests of the others.
+5. The core and reported stream roots together identify the state.
    The [block model](../../datamodel/block/block.dm) carries them
    separately in the seal.
 
 The [benchmark](../../rust/db/replay/src/entity.rs) sums SHA-256
 contributions modulo 2²⁵⁶ and checks the sum against a fresh scan.
-The engine uses the same provisional sum. It hashes the ordered series
-IDs and sums to form each changed stream root. Replay recomputes both
-heads before committing. The production set hash and signing protocol
-remain open. A set hash gives no proof of inclusion
+The [engine](../../rust/crates/engine/src/store.rs) uses the same
+provisional sum. Each contribution is SHA-256 over the concatenation of
+the little-endian 64-bit entity ID, the little-endian 32-bit version,
+SHA-256 of the encoded metadata and SHA-256 of the value bytes (empty
+for deletion). Interpret each digest as a little-endian integer. Add
+within one series modulo 2²⁵⁶ and encode the sum in 32 little-endian bytes.
+
+The [writer](../../rust/crates/engine/src/writer.rs) computes each series
+digest as SHA-256 of the following concatenation in order.
+
+| Input | Encoding |
+|---|---|
+| Retained group sum | 32 bytes as above, or zero bytes when there are no retained elements |
+| Next entity ID | Big-endian u64, zero for an absent allocation counter |
+| Pruned entities | Big-endian u64 |
+| Pruned versions | Big-endian u64 |
+
+The input is 56 bytes for a populated series and 24 bytes for an empty
+series with independent facts. A present sum of 32 zero bytes is distinct
+from an absent sum. Omit a series only if its sum and next ID are absent
+and both prune counts are zero. In ascending tag order, concatenate each
+included series' big-endian 32-bit type tag and 32-byte digest. SHA-256
+of that concatenation is the changed stream's root. An untouched stream
+keeps its previous root, initially 32 zero bytes.
+
+Replay checks both heads before publication. This changes the provisional
+Rust seal from the earlier element-only scheme. Existing Rust logs using
+those roots require a history rewrite and fresh checkpoints before reuse.
+The engine still retains all versions, so normal prune counts remain zero.
+The production set hash and signing protocol remain open.
+A set hash gives no proof of inclusion
 for a single element. See [verification and checkpoints](write-log-state-hash-and-protocol-version.md#state-hash).
 
 ### Open hash and version questions
@@ -360,8 +404,8 @@ for a single element. See [verification and checkpoints](write-log-state-hash-an
 - Choose and specify a fixed-size, incrementally updatable set hash.
   Candidates include LtHash, a multiplicative group hash and a sum of
   curve points. Measure update cost and the space required in series
-  facts. Specify the exact input bytes and how counters, pruned counts,
-  next IDs and the block position enter the commitment.
+  facts. Decide whether to retain the provisional series encoding and
+  how the block position enters the production commitment.
 - Decide which seals carry roots, who vouches for a checkpoint and how
   a receiver authenticates the version table. Replaying the log can
   reconstruct that table. A snapshot receiver needs an independent check.
@@ -394,7 +438,8 @@ A part carries a run of blocks and can reuse compressed history.
 
 ### The snapshot
 
-The planned endpoint returns the [minimum materialised state](../../datamodel/materialised/min_materialised_state.dm)
+The planned checkpoint endpoint transfers the information required by the
+[minimum materialised state contract](../../datamodel/materialised/min_materialised_state.dm)
 at block N. The receiver applies it and separately asks for the log
 after N. A snapshot groups chunks by series. Each chunk carries its
 scheme, count, key bounds and blob. Assemble stored chunks from pages
@@ -443,8 +488,10 @@ from decoding. Keep invariant assertions active in release builds while
 the implementation is young. See the [coding style](../engineering/coding-style.md).
 
 The model convention gives inline types their own names, unique within
-a module. Keep each model file paired with its generated output. The
-scope of further codec and validator generation remains open.
+a module. Where a project tool generates an artifact, keep it aligned
+with its source. The [specification](../../datamodel/README.md) also
+supports handwritten implementations. Whether E2E will ever provide
+partial or full code generation is undecided.
 
 ### Entity laws and staged state
 
@@ -467,12 +514,12 @@ before taking any new ones, so ownership can move between series.
 | [Deployment identity](../../datamodel/entities/core/deployment.dm#L378) | [Deployment names](../../rust/crates/engine/src/deployments.rs) use the space and name across all placement nodes. Volume ownership uses the explicit volume ID or the deployment ID. |
 | Scheduling and ingress | Placements, serving ordinals, deployment versions pinned by non-final instances, forwarded ports, ingress listeners, routes, certificate sources and cluster-wide ACME methods. Fetch a pinned version by key when checking its hostnames. |
 | Sibling names and directory ancestry | [Files](../../rust/crates/engine/src/laws/files.rs) shares a namespace among secrets, plain values and vault directories. Assets and asset directories share a separate one. Each tree has its own parent links. |
-| [Access and policy](../../rust/crates/engine/src/laws/access.rs) | User names, emails and credential IDs, approved users, unrevoked root keys, session IDs, grant and template names, enabled grants and policies. The rules themselves remain available by ID. |
+| [Access and policy](../../rust/crates/engine/src/laws/access.rs) | User names, emails and credential IDs, approved users, unrevoked root keys, session IDs, grant and template names, enabled grants and policies. The [grant index](../../rust/crates/engine/src/permissions/index.rs) groups enabled grants by subject. The rules themselves remain available by ID. |
 | Other unique fields | Space, node, profile and service account names, node identifiers, repository resets, open issuance hostnames and the three reported chunk keys. |
 | Cross-entity checks | [Reverse references](../../rust/crates/engine/src/references.rs) find affected dependants. [Laws](../../rust/crates/engine/src/validation.rs) read the generated records they need by ID or pinned version. |
 
 The [record codecs](../../rust/crates/datamodel/src/records.rs) cover
-all 35 series and write metadata. The simulator and the engine share
+all 36 series and write metadata. The simulator and the engine share
 the [block codec](../../rust/crates/datamodel/src/block_codec.rs).
 The simulator uses its own payloads and placeholder roots.
 
@@ -492,11 +539,16 @@ Each index installs the changes it derives from these records. Replay
 uses the same callback. The block carries no index data.
 
 [Authored writes](../../rust/crates/engine/src/submission.rs) cover
-ordinary entity writes, node and instance reporting, and secret values
-and placements. The [scheduler](../../rust/crates/engine/src/operators/scheduler.rs)
-reconciles affected deployments after each accepted operation. The caller
-supplies admission, key operations, the durable log, route publication
-and drain timer input. The [crate notes](../../rust/crates/engine/README.md#scope)
+ordinary entity writes, node and instance reporting, secret values and
+placements, ACME attempt updates, invite requests, viewed updates and user
+approval. Once the entire operation is accepted,
+its handler calls the relevant operators, including the
+[scheduler](../../rust/crates/engine/src/operators/scheduler.rs) for affected deployments. The engine
+owns the pending block, node lifecycle and certificate scheduling. The caller
+supplies authenticated identities, key operations, the durable log,
+node observations and one timer driven by `next_wakeup()`. The runtime
+[tracks route withdrawals](route-flips-and-instance-draining.md) and calls
+`wake_with_releases(now, instances)` before queued work. The [crate notes](../../rust/crates/engine/README.md#scope)
 track the remaining differences from Go.
 
 ### Strict decoding and versions
@@ -515,19 +567,21 @@ the receiver supports. Retain codecs for every version still present.
 A model version applies to a whole block. Absence means version 0.
 The current block definition still needs that field. Decide how the
 model language represents multiple versions, whether compatible additions
-advance the block version, and where `BlockMeta` belongs if the logical
-`State` definition is retired. Keep encoding versions distinct from
+advance the block version. `BlockMeta` remains the checkpoint envelope
+in the materialised module. The logical `State` type is retired. Keep encoding versions distinct from
 [protocol versions](write-log-state-hash-and-protocol-version.md#protocol-version)
 that select the rules for applying writes.
 
 ## The view state and the reconciliation state
 
-The Rust [tree index](../../rust/crates/engine/src/trees.rs) holds version
-numbers and deployment membership. The engine resolves payloads through
-the MatDB key indexes when a caller requests a full core tree, a full
-reported tree or the live branches for one deployment. The full trees
-include counts and history. The deployment view follows non-final
-instance pins and reads only the latest status for each instance.
+The Rust [entity index](../../rust/crates/engine/src/entity_index.rs)
+tracks version numbers, tombstones and deployment membership alongside
+the committed law indexes. The [projection crate](../../rust/crates/projection)
+reads committed records through these indexes. It builds the viewer
+forest after replay and refreshes the affected branches on publication.
+A second forest serves node connections. Neither forest participates in
+the root calculation. The law checks still see earlier accepted changes
+in the pending block through the writer's staged indexes.
 
 The [Go implementation](../engineering/api.md#state-trees) has excluded
 final instances from the view since v0.0.651. A deployment view includes

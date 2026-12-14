@@ -5,7 +5,7 @@ use crate::{
     staging::{Staged, Staging, update},
 };
 use datamodel::entities::core::*;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 mod access;
 mod files;
@@ -21,7 +21,11 @@ pub struct LawIndexes {
     pub access: Access,
     pub reports: Reports,
     pub names: Names,
+    pub(crate) permissions: crate::permissions::GrantIndex,
     pub references: References,
+    // Underlay family and node ID for current members.
+    members: BTreeSet<(bool, u64)>,
+    membership: Staged<((bool, u64), bool)>,
 }
 
 impl LawIndexes {
@@ -32,12 +36,36 @@ impl LawIndexes {
     // Both live validation and MatDB use the same key extraction. Only the
     // MatDB callback installs entries. It starts with empty staging buffers.
     pub(crate) fn stage_mutation(&mut self, v: &Entity, add: bool) {
+        if let Entity::Node(node) = v
+            && matches!(
+                node.status,
+                NodeLifecycleStatus::MemberNormal
+                    | NodeLifecycleStatus::MemberUnhealthy
+                    | NodeLifecycleStatus::MemberMissing
+                    | NodeLifecycleStatus::MemberDraining
+            )
+        {
+            let v6 = matches!(
+                node.reported.underlay_address,
+                NodeReportedUnderlayAddress::IPv6Address(_)
+            );
+            self.membership.entries.push(((v6, node.id), add));
+        }
+        self.permissions.stage(v, add);
         self.names.stage_mutation(v, add);
         self.deployments.stage_mutation(v, add);
         self.files.stage_mutation(v, add);
         self.access.stage_mutation(v, add);
         self.reports.stage_mutation(v, add);
         self.references.stage_mutation(v, add);
+    }
+
+    pub(crate) fn underlay_fits(&self, address: &NodeReportedUnderlayAddress) -> bool {
+        let other = matches!(address, NodeReportedUnderlayAddress::IPv4Address(_));
+        self.membership
+            .range(&self.members, (other, 0)..=(other, u64::MAX))
+            .next()
+            .is_none()
     }
 
     pub(crate) fn stage_operation(&mut self, delta: &Delta) {
@@ -56,6 +84,10 @@ impl LawIndexes {
 
     fn stages(&mut self) -> impl Iterator<Item = &mut dyn Staging> {
         std::iter::once(&mut self.names.staged as &mut dyn Staging)
+            .chain(std::iter::once(&mut self.membership as &mut dyn Staging))
+            .chain(std::iter::once(
+                &mut self.permissions.staged as &mut dyn Staging,
+            ))
             .chain(self.references.stages())
             .chain(self.reports.stages())
             .chain(self.files.stages())
@@ -81,6 +113,8 @@ impl LawIndexes {
 
     /// Install only entries freshly derived from MatDB during open or apply.
     pub(crate) fn apply_committed(&mut self) {
+        self.membership.apply_set(&mut self.members);
+        self.permissions.apply();
         self.names.apply();
         self.files.apply();
         self.access.apply();
@@ -135,6 +169,12 @@ impl Names {
             }
             _ => {}
         }
+    }
+
+    pub(crate) fn reset(&self, repo: &str) -> Option<u64> {
+        self.staged.get(&NameKey::Reset(repo.to_owned()), || {
+            self.resets.get(repo).copied()
+        })
     }
 
     pub fn space(&self, name: &Label) -> Option<u64> {

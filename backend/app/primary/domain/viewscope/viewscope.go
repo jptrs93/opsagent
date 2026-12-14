@@ -231,9 +231,7 @@ func Compute(trees *state.Trees, v Viewer) *statetree.Scope {
 		s.Take(statetree.Users())
 		if !admin {
 			for id := range ix.LockedUsers {
-				if id != v.user() {
-					s.Except(statetree.User(id))
-				}
+				s.Except(statetree.User(id))
 			}
 		}
 	} else if v.user() != 0 {

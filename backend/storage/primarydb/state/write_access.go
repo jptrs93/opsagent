@@ -43,6 +43,16 @@ func HeldBy(trees *Trees) authz.Held {
 	return authz.Held{Templates: trees.Templates, Grants: trees.Grants, Approved: trees.Approved}
 }
 
+// Recovery can lock a user between authentication and execution. Both
+// submitted operations and handler-built writes check under the writer lock.
+func (t *Trees) authorLocked(author apigen.Author) bool {
+	if author.Kind != apigen.AuthorKind_AUTHOR_KIND_USER {
+		return false
+	}
+	_, locked := t.LockedUsers[author.ID]
+	return locked
+}
+
 // accessOf is the access of the author of an operation, read from the state
 // before the operation. A user holds what its grants give, and less in an
 // agent session where a grant says so. A service account holds what the

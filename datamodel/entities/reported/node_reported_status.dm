@@ -3,7 +3,7 @@ import "entities/core"
 // What a node states of its reconciliation: how the machine stands against
 // the node entity, the software and the profile the state holds for it. The
 // node writes it over its session, as a version of the statuses it stated,
-// through the operation group of the status of a node.
+// through the operation of the status of a node.
 //
 // - A node states a status once every part has an outcome: its agent runs
 //   the wanted release or failed to install it, its proxy runs the wanted

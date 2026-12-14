@@ -17,7 +17,7 @@ let loadedAt = 0;
  * API client reads the login state synchronously to build its auth header, and
  * a page constructed inside a reactive route binding would otherwise capture a
  * dependency on the login state and be rebuilt from scratch the moment a token
- * is stored, which is exactly what a link landing page does mid-flow.
+ * is stored, as happens during root setup.
  */
 export function loadAuthMethods() {
     queueMicrotask(async () => {

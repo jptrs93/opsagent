@@ -72,11 +72,17 @@ claims from the highest retained version of each ID, skipping tombstones.
 
 ## 4. Reconcile after each accepted operation
 
-The [scheduler](../../rust/crates/engine/src/operators/scheduler.rs) runs
-on the writer thread. Entity writes collect affected deployments and
-capacity changes during their first validation pass. Status submissions
-reuse the instance lookups made for ownership checks. Both call the same
-reconciliation logic after the complete operation succeeds.
+Each operation handler decides which operators to call. The shared
+[`apply` method](../../rust/crates/engine/src/writer.rs) validates and
+records the complete proposal before the handler runs its hooks. A rejected
+proposal leaves no operator work behind.
+
+Entity writes collect deployment IDs and evicted nodes. Eviction cleanup
+adds affected deployments to the same set before one
+[scheduler](../../rust/crates/engine/src/operators/scheduler.rs) pass on
+the writer thread. Node reports identify capacity and address changes.
+Instance reports reuse the lookups made for ownership checks. A secret
+rotation schedules only the deployments updated in that operation.
 
 The scheduler visits deployments in ID order until their instances settle.
 It then revisits pending deployments on nodes that gained capacity.
@@ -87,9 +93,48 @@ resource it waits for without changing its target.
 
 The primary records the resulting instance mutations in one core event
 before admitting the next operation. An internal failure aborts the block.
-Replay reads those decisions from the log. Route publication, node
-acknowledgements, startup and timers have separate
-[entry points](../../rust/crates/engine/README.md#scheduling).
+Replay reads those decisions from the log.
+
+The [invite handlers](../../rust/crates/engine/src/submission/invites.rs)
+accept one create from the link holder. The user, session or node operator
+records the use in a primary event before the next operation. A user
+approval and its chosen grants share one administrator-authored event.
+[Recovery](../../rust/crates/engine/src/operators/users.rs) replaces
+credentials before the session operator closes sessions and agent invites.
+Replay applies the recorded events once.
+
+## 5. The engine owns the pending block and operator deadlines
+
+[Writer calls](../../rust/crates/engine/src/operations.rs) use a short-lived
+`WriteContext` over the accepted changes. The first accepted write fixes
+the block time. Empty assessments have no effect on block numbering or time.
+The [committer](../../rust/crates/engine/src/commit.rs) seals the
+operations processed in a tenant turn and queues them with the
+[shared appender](block-log-appender.md). The next turn for this tenant
+waits for the log sync and MatDB application. The application chooses
+when to sync MatDB separately.
+
+The application supplies the clock and one timer. Read `next_wakeup()`
+after every writer interaction and replace the timer even when a new
+deadline is earlier. Call `wake(now)` when due. The engine checks drain
+timeouts and certificate deadlines against the current clock. The
+[embedding contract](../../rust/crates/engine/README.md#driving-the-writer)
+covers projection, node sessions, key availability and external ACME work.
+
+The [node operator](../../rust/crates/engine/src/operators/nodes.rs)
+records connection changes, clears stale observations and cleans up
+evicted nodes. The [certificate manager](../../rust/crates/engine/src/operators/certificates.rs)
+tracks current and pinned route claims and schedules issuance, retry and
+renewal by hostname. Startup rebuilds this state after log catch-up.
+
+## 6. The engine owns authorization
+
+The [runtime](../../rust/crates/runtime/README.md#authentication) binds
+a connection to an authenticated session. The [engine](../../rust/crates/engine/README.md#authorization)
+resolves its owner and checks the request against the grants in effect
+before that operation, including earlier accepted changes in the block.
+The connection has no read or write mode. Verification of a signature
+from a valid write session remains future work.
 
 ## Possible optimisations
 

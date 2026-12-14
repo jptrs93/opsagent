@@ -1,7 +1,7 @@
 use super::*;
 use crate::deployments::{certificate, node};
 
-fn addresses_match(listen: &IngressListen, host: &Node) -> bool {
+pub fn addresses_match(listen: &IngressListen, host: &Node) -> bool {
     use IngressListenAddresses as Prefix;
     use NodeReportedHostAddresses as Address;
     if matches!(&listen.node, Some(IngressListenNode::SpecificNode(n)) if n.node_id != host.id) {
@@ -60,7 +60,7 @@ impl CertificateManager {
     }
 }
 
-impl OpenBlock<'_> {
+impl WriteContext<'_> {
     fn take_routes(&mut self, id: u64) -> BTreeSet<Hostname> {
         let manager = &mut self.engine.certificates;
         let names = manager.deployments.remove(&id).unwrap_or_default();
@@ -84,14 +84,24 @@ impl OpenBlock<'_> {
 
     /// Current routes select the method. Assigned instances also publish their
     /// pinned versions until they finish, including after deployment deletion.
-    pub(crate) fn refresh_routes(&mut self, id: u64, current: Option<&Deployment>, version: PositiveU32, host: &Node, mut pins: BTreeSet<PositiveU32>) -> Result<()> {
+    pub(crate) fn refresh_routes(
+        &mut self,
+        id: u64,
+        current: Option<&Deployment>,
+        version: PositiveU32,
+        host: &Node,
+        mut pins: BTreeSet<PositiveU32>,
+    ) -> Result<()> {
         let mut names = self.take_routes(id);
         if let Some(d) = current {
             // As in the current projection, only the placement node is reachable.
-            let publishes = pins.remove(&version) || d.spec.networking.ingress.iter().any(|route| {
-                route.listen.is_empty() || route.listen.iter().any(|l| addresses_match(l, host))
-            });
-            self.engine.certificates.claim(d, version.0, true, publishes);
+            let publishes = pins.remove(&version)
+                || d.spec.networking.ingress.iter().any(|route| {
+                    route.listen.is_empty() || route.listen.iter().any(|l| addresses_match(l, host))
+                });
+            self.engine
+                .certificates
+                .claim(d, version.0, true, publishes);
         }
         for pin in pins {
             let d = self.view().pinned::<Deployment>(id, pin.0)?;

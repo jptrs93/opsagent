@@ -57,6 +57,7 @@ fn a_small_cluster_over_two_weeks_keeps_the_rules_of_a_log_and_writes_each_kind_
         EntityType::Node,
         EntityType::Secret,
         EntityType::Asset,
+        EntityType::AssetContent,
         EntityType::User,
         EntityType::UserSession,
         EntityType::AgentSession,
@@ -128,6 +129,9 @@ fn an_operator_gives_its_deployment_a_long_history_written_in_its_instance_sessi
         "{}",
         deployments.most_versions
     );
-    let by_service_account = checker.summary.authors[&(AuthorKind::ServiceAccount as u32, 1)];
+    let by_service_account = checker.summary.authors[&(
+        AuthorKind::ServiceAccount as u32,
+        datamodel::operation_id::client::ENTITY_WRITES,
+    )];
     assert!(by_service_account > 500, "{by_service_account}");
 }

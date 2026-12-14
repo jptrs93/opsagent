@@ -8,10 +8,8 @@ import "google/protobuf/timestamp.proto";
 
 option go_package = "github.com/jptrs93/opsagent/backend/apigen";
 
-// UserStatus says whether an admin has approved the credentials a user
-// holds. A locked user signs in, reads and writes its own account, and
-// nothing else: its grants do not apply. A rejected user does not sign in,
-// its sessions are of no use, and its name is free for another user.
+// Only active users may sign in or use a session. A locked user waits for
+// approval with credentials already set. Rejection releases the name.
 enum UserStatus {
   USER_STATUS_UNSPECIFIED = 0;
   USER_STATUS_ACTIVE = 1;

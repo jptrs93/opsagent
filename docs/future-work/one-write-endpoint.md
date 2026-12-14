@@ -32,7 +32,7 @@ The target changed on 2026-12-04. The phase of 2026-12-03 aimed at one general w
 | The generated validation of the mux goes. The value laws are written by hand and called explicitly | [The classes as built](#the-classes-as-built) | Stated by the user on 2026-12-06. Built for the one write. The mux runs the generated validation for every other endpoint |
 | A refusal of the caller's admission is a rule of the operation group | [The classes as built](#the-classes-as-built) | Stated by the user on 2026-12-06. Built: rules 42 to 45 of a write of the cluster settings, checked by the caller before `Submit` |
 | A write enforces what depends on the state alone. A check of what is outside the state, such as the repository of a Nix source or the content of a certificate secret, is a request of its own that changes nothing, which a client calls as a help to the user or before a submit | [Checks beside a write](#checks-beside-a-write) | Stated by the user on 2026-12-06. Built that day for the two checks of a deployment. The settings rules stay, on the user's word to leave what is not clearly the same case |
-| The data model is the specification, and the engine holds a materialised state that must be able to produce the state tree at a recent block | [Laws by level](#laws-by-level) | Stated by the user on 2026-12-06 |
+| The data model is the specification, and the engine retains the information required to recompute the state roots at a recent block | [Laws by level](#laws-by-level) | Stated by the user on 2026-12-06 |
 | The engine owns every cache and index a check reads | [Indexes](#indexes) | Agreed. Built for the laws of the write, with the walks and caches the section lists left |
 | The server changes no field inside the signed input. A body that is not in normal form is refused | [Normal form](#normal-form) | Decided by the user. Built |
 | A write of a secret states its raw value, and as a special case the server seals it. An intermediate state until secrets are wrapped twice | [The certificate of an ACME attempt](#the-certificate-of-an-acme-attempt) | Stated by the user on 2026-12-06. Built for the certificate of an ACME attempt, with a field of its own for the stated value, which the assistant chose |
@@ -228,9 +228,9 @@ The framing the user stated for these:
 - The data model is the specification of the state, of its laws and of how it may be mutated. Later it also defines the operation groups, and possibly more, such as read queries.
 - The engine accepts write operations. It evaluates whether one is valid, and which laws it violates when it is not.
 - In the purest model the mutation function of each operation group is specialist code, written for what that operation may do. It builds a staged delta and checks whether a law is violated, in the naive case by a replay of every block. A read query could be answered by a replay too.
-- The materialised state is an optimisation of that. It is equal to the state trees in concept, and a snapshot of it at block N is enough for a primary to resume and replay from N alone.
-- What the materialised state is in storage can be more, and separate: the tree as structure and metadata, the value data held apart in a form that serves lookups, further indexes, and some denormalised data.
-- **The minimum materialised state** is the tree snapshot at a recent block N: the structure, the metadata and all the value data under it. The storage must be able to produce it. Every further structure must be derivable from it.
+- A complete checkpoint at block N lets a primary resume by replaying the subsequent log.
+- Storage may include additional data such as cached hashes, query indexes and denormalised records.
+- **The minimum materialised state** specifies which information must exist to recompute each stream root at block N. The hash scheme defines how the inputs combine. Storage layout is independent. Viewer and node paths can be rebuilt.
 - Which structures exist is decided by the read queries and the law checks together, so one structure can serve both. An index of which entities refer to a secret is an example.
 - All of it is an internal concern of the engine and its storage. The engine may also keep structures in memory alone, and build them from the materialised state at a start.
 
@@ -244,7 +244,11 @@ Stated by the user in the same discussion:
 - The tags of the data model may be changed to match the proto, if the difference is numbering alone.
 - The generated validation of the mux is to go. The value laws are written by hand and called explicitly.
 - The HTTP status is to be 200 or an IO error. The errors of the API are in its own protocol, and HTTP is the request and reply mechanism alone.
-- The eventual goal is to generate the code from the model files of `../e2edesign` and skip the proto. Until then, hand-written `_ext.go` files in `apigen` hold what the proto does not generate.
+- **Superseded on 2026-12-13.** The earlier plan to replace protobuf with
+  generated code from the model is no longer a goal. The [model](../../datamodel/README.md)
+  specifies the system for implementation and audit. Partial or full
+  generation remains undecided. Handwritten `_ext.go` files in `apigen`
+  complement the existing protobuf tooling.
 
 Proposed by the assistant on 2026-12-06 and not confirmed, beyond the two points the first two lines settle. Built that day as proposed ([api.md](../engineering/api.md#the-reply-of-a-write)):
 
@@ -1634,6 +1638,10 @@ Proofs, authors other than the session's user, and secrets returned once. About 
 - node enrollment accept and reject, and node invite create and revoke. The create and the revoke of a node invite go through the write since 2026-12-06. Since 2026-12-06 the accept signs nothing and pushes to no session: the machine reads its certificate ([The request of a node for enrolment](#the-request-of-a-node-for-enrolment));
 - passkey delete (on hidden user fields until the user split).
 
+The [Rust primary](primary-go-divergences.md#cross-space-moves) restricts cross-space moves
+to human cluster administrators and drops the Go preview endpoint. The
+client computes the preview locally.
+
 ## What stays its own endpoint
 
 - Group E.
@@ -1646,7 +1654,6 @@ Proofs, authors other than the session's user, and secrets returned once. About 
 - The form of a placeholder in the request. The form that is built is the assistant's choice.
 - The split of `User` and `Secret`: the entity names, and where the value version of a secret lives.
 - The shape of a refusal. Since 2026-12-06 a write is refused with one class ([The classes as built](#the-classes-as-built)). The value laws are stated in full, and a later phase of the pathway stops at the first refusal it finds.
-- Whether the move preview stays an endpoint, or becomes a dry run of the generic write.
 - The [open points of the groups](#open-points-of-the-groups) and of the [explicit defaults](#explicit-defaults).
 
 ## Inconsistencies found

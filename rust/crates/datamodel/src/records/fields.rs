@@ -58,7 +58,22 @@ record!(
     user_id: 8,
     link_key: 9
 );
-record!(core::Asset, id: 1, fs: 2, space_id: 3, size_bytes: 4, sha256: 5, storage_key: 6);
+record!(core::Asset, id: 1, fs: 2, space_id: 3, content_id: 7);
+record!(
+    core::AssetContent,
+    id: 1,
+    storage_key: 2,
+    sha256: 3,
+    size_bytes: 4,
+    archive: 5,
+    state: 6
+);
+record!(core::AssetArchive, settings_version: 1, keep_local_copy: 2);
+union!(core::AssetContentState, Unclaimed: 1, Attached: 2, Deleting: 3);
+record!(core::Unclaimed, session_kind: 1, session_id: 2, expires_at: 3);
+enumeration!(core::UploadSessionKind, User, Agent, Instance);
+record!(core::Attached,);
+record!(core::Deleting,);
 record!(core::AssetFs, key: 1, directory_id: 2);
 record!(core::AssetDirectory, id: 1, space_id: 2, key: 3, parent_id: 4);
 union!(core::AuthzRuleEffect, AuthzAllow: 1, AuthzDeny: 2);
@@ -274,7 +289,7 @@ record!(
     agent: 8
 );
 record!(core::SoftwareRelease, version: 1, sha256: 2);
-record!(core::NodeSoftware, agent: 1, net: 2);
+record!(core::NodeSoftware, agent: 1, reconciler: 2);
 record!(core::NodeAccessPolicy, id: 1, name: 2, disabled: 3, builtin: 4, nodes: 5, rule: 6);
 enumeration!(core::NodeAccessBuiltin, None, Default);
 record!(core::NodeSelector, exact_nodes: 1, all_nodes_excluding: 2);

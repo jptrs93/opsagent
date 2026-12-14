@@ -1,0 +1,8 @@
+OpenDeploy agent access
+
+Use the Rust client WebSocket transport at the same origin, path /tunnel.
+Pass the invite query parameter to RequestAgentSession. Show the approval
+code to the user and retain the pickup secret privately. After approval,
+collect the issued credential through CollectAgentSession and bind the
+tunnel with ResumeSession. Use SubscribeState to follow your authorized
+view. Never log the invite, pickup secret or resulting credential.

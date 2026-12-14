@@ -1,0 +1,22 @@
+# Rust browser scenarios
+
+From the parent directory run `./run.sh browser`. The launcher builds the
+Rust binaries and `frontend-rust`, then starts an isolated self-hosted
+primary. `flows/self-hosted.spec.js` runs shared cases from this fork with
+a new root proof, new browser data and a real Rust worker. Output from the
+worker and Chromium is captured by the test runner. Traces can contain
+temporary credentials and stay in ignored test output directories.
+
+The suite checks that the WASM binary loaded and the page used the new
+protocol. `helpers/tunnel.js` observes only frame sizes and message tags,
+pairing requests and replies by exchange ID. Register the observer before
+navigating. Invoke `nextReply` before the UI action, then await the function
+it returns after the action. Shared operations use the tags from the
+data model. Keep these in sync when operations are renumbered.
+
+The original, larger flows are `bootstrap-enroll-nixdocker` and
+`global-state-stream`. Run these through `./run.sh vm`, which supplies the
+VM addresses and credentials. The full suite still includes legacy
+integration assumptions. See the [harness notes](../README.md) for its
+current limits. The `/v1/*` routes in the protocol streaming fixture belong
+to the deployed example service.

@@ -1,11 +1,10 @@
-// A user comes into existence by following an invite and is locked until a
-// cluster admin approves it or rejects it. A recovery sets new credentials
-// and locks the user until a cluster admin approves it. A locked user signs
-// in and reaches its own record and credentials, and its grants do not
-// apply. A rejected user stays as it is: it does not sign in, its sessions
-// are of no use, and its name and its email are free for another user. No
-// user is deleted. See docs/engineering/auth.md.
-//
+// An invite or recovery sets credentials before the user awaits approval.
+// Only Active users can sign in, use sessions or manage their account.
+// UnapprovedLocked and RecoveringLocked users have no access until a cluster
+// admin approves them. Recovery preserves grants and ends existing sessions.
+// A rejected user releases its name and email. No user is deleted.
+// See docs/engineering/auth.md.
+
 // With keys, locked means the user has no approved key. The key of a user is
 // not a field yet.
 

@@ -10,7 +10,13 @@ import (
 // anything.
 func Write(e *Engine, author apigen.Author, op func(q *pq.Queries, b *Block) error) error {
 	var rejected error
-	if err := <-e.QueueOperation(author, func(q *pq.Queries, b *Block) { rejected = op(q, b) }); err != nil {
+	if err := <-e.QueueOperation(author, func(q *pq.Queries, b *Block) {
+		if e.trees.authorLocked(author) {
+			rejected = apigen.InvalidAuthTokenErr
+			return
+		}
+		rejected = op(q, b)
+	}); err != nil {
 		return err
 	}
 	return rejected

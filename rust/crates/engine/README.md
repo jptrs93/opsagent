@@ -1,46 +1,144 @@
 # Tenant state engine
 
-One writer owns an `Engine` and its MatDB state file. An `OpenBlock`
-borrows that engine until commit or discard. The caller decides when
-to cut a block and when to sync the materialisation. No server, runtime
-or background writer is required.
+One writer owns the engine, its pending block and MatDB. The application
+owns the event loop, timer, key custody, durable block log and the decisions
+to cut a block and sync the materialisation.
+
+## Shared log
+
+Use one [blocklog](../blocklog/src/lib.rs) appender per log directory.
+Create a `Committer<R>` on each engine thread with a clone of the appender.
+Assign each tenant to exactly one thread. `R` contains the host's replies
+for a batch. The [multi-tenant tests](src/integration/appender.rs) run
+several engine threads against one file.
+
+```rust
+use blocklog::{Log, TenantId};
+use datamodel::block::Block;
+use datamodel::entities::core::NonEmptyBytes;
+use engine::{Committer, Engine, Proposal, Result};
+use std::{io, path::Path};
+
+fn start(
+    directory: &Path,
+    id: TenantId,
+    engine: Engine,
+    now: i64,
+    verify: impl FnMut(&TenantId, &Block) -> Result<()>,
+    sign: impl FnOnce(&Proposal) -> io::Result<NonEmptyBytes>,
+) -> Result<(Committer<()>, std::thread::JoinHandle<()>)> {
+    // Example chunk and group limits in bytes. Start the thread once per log.
+    let (appender, thread) = Log::open(directory, 1 << 30)?.start(1 << 20)?;
+    let mut writer = Committer::new(appender);
+    writer.attach(id, engine, verify)?;
+    writer.run(id, |e| e.start_primary(1, 1, now), sign)?;
+    Ok((writer, thread))
+}
+```
+
+`attach` takes a newly created or reopened engine. It authenticates the
+MatDB anchor and missing blocks through the supplied verifier and replays
+the missing tail before the first live call. The host must bind signing
+and verification to the tenant and protocol. The example uses primary
+node 1 and epoch 1.
+
+```rust
+use blocklog::TenantId;
+use datamodel::{block::Block, entities::core::NonEmptyBytes};
+use engine::{Committer, Engine, Proposal, Result};
+use std::io;
+
+fn service<R>(
+    writer: &mut Committer<R>,
+    id: TenantId,
+    drain_ready: impl FnOnce(&mut Engine) -> Result<R>,
+    sign: impl FnOnce(&Proposal) -> io::Result<NonEmptyBytes>,
+    mut publish: impl FnMut(TenantId, Option<Block>, R),
+) -> Result<()> {
+    while let Some(done) = writer.try_accept()? {
+        publish(done.tenant, Some(done.block), done.replies);
+    }
+    // The caller's queue stays intact while this tenant is busy.
+    if writer.ready(&id).is_some()
+        && let Some(replies) = writer.run(id, drain_ready, sign)?
+    {
+        publish(id, None, replies);
+    }
+    Ok(())
+}
+```
+
+- Drain a bounded batch of available operations inside `run`. Include
+  ordinary per-request refusals in `R`. Returning an error from the
+  closure abandons the whole batch. Propagate operator failures this way.
+  Keep all externally visible effects outside the closure.
+- With no writes, `run` returns the replies immediately. Otherwise it seals
+  once, queues the signed block and retains the replies. Queue incoming
+  writes and timer events for that tenant until it becomes ready again.
+- After each successful sync the appender sends one ordered notice batch
+  per participating committer and unparks its engine thread once. Drain
+  `try_accept` before taking new input. Each call applies one block to MatDB
+  and returns the block, entity changes and replies. Refresh the tenant's
+  timer and project the committed block before processing its next batch.
+  Replication and any required standby acknowledgements belong to the host.
+- At shutdown, stop admitting work and drain `wait()?` until it returns
+  `None`. Process the completions, `detach` and `close` each engine, drop
+  every committer and appender handle, then join the appender thread.
+
+## Committed reads and changes
+
+`Engine::query(now, caller, query)` reads the committed head and committed
+permission grants. Queries create no events. Authored writes continue to
+use `submit` and include earlier accepted operations in the open block when
+checking permissions. Application-only queries can return sensitive results
+to the trusted host. See the [runtime protocol](../runtime/README.md).
+
+A successful `Committer` completion includes `EntityChanges`, indexed by
+entity series and ID across both core and reported streams. Each entry
+records the preceding version, final version and deletion flag. The
+block retains the intervening events. These transient changes identify
+affected entries for readers. Consumers can read the published engine for
+the corresponding values before advancing the tenant. The runtime owns
+subscriber state, filtering and delivery.
 
 ## Write a block
 
-After creation or log catch-up, call `engine.start_primary(node_id, time)`
-once before the first live `begin`. Supply the local primary's node ID and
-Unix time in milliseconds. On restart call `block.schedule_all()?` in the
-first open block to reconcile current deployments and surviving instances.
-A sweep that makes no changes leaves the block empty. Drop an empty block
-or use it for subsequent operations.
+After creation or log catch-up call `engine.start_primary(node_id, epoch, now)?`
+once. All clock inputs are Unix milliseconds. Startup reconciles deployments
+and surviving instances, rebuilds certificate deadlines and disconnects
+sessions from the previous primary. This can leave writes waiting for commit.
+
+Each operation gets exclusive access for the duration of the call. The first
+accepted mutation establishes the block timestamp. Operations and wakeups
+share the pending block until the end of the turn. For standalone tools
+and tests, `engine.commit(log)?` runs the same seal and apply steps with
+a synchronous `BlockLog`. An empty batch leaves the log untouched.
+Use only one commit path for a tenant.
 
 The engine re-exports `datamodel::operations::{Entity, EntityType, Mutation}`.
 Convert a generated record with `.into()` to mix types in one operation.
 The wire and log codecs still use `datamodel::block::Mutation` with a
 header and encoded payload.
 
-To regenerate the unions from the repository root, run
+To regenerate the unions and external operation IDs from the repository root, run
 `e2e inspect datamodel | python3 rust/crates/datamodel/generate_operations.py`.
-
 
 ```rust
 use datamodel::block::{Block, EventHeader};
 use datamodel::entities::core::{Label, Space, SpaceNumber};
-use engine::{BlockLog, Mutation, Engine, OpenBlock, Operation, Result, submission};
+use engine::{BlockLog, Caller, Mutation, Engine, Operation, Result, submission};
 
 fn add_space(
     engine: &mut Engine,
     log: &mut impl BlockLog,
-    epoch: u64,
     time: i64,
     author: EventHeader,
     name: Label,
-    authorize: impl FnOnce(&OpenBlock<'_>, &Operation) -> Result<()>,
+    caller: Caller,
 ) -> Result<(u64, Block)> {
-    let mut block = engine.begin(epoch, time)?;
     let request = Operation {
         header: EventHeader {
-            operation_group_id: submission::ENTITY_WRITES,
+            operation_id: submission::ENTITY_WRITES,
             ..author
         },
         changes: vec![Mutation::Create(Space {
@@ -49,72 +147,220 @@ fn add_space(
         }.into())],
         signature: None,
     };
-    let applied = block.submit(request, authorize)?;
-    let accepted = block.commit(log)?;
+    let applied = engine.submit(time, caller, request)?;
+    let accepted = engine.commit(log)?.unwrap();
     Ok((applied[0].entity_id, accepted))
 }
 ```
 
-- `submit` takes an authored operation and a required admission function.
-  The group checks the request shape first. The admission function then
-  authenticates the original request and checks permissions against the
-  state before the operation. The engine checks version order, ownership
-  of reports and the implemented entity laws.
-  The caller must supply real authorization before accepting untrusted requests.
+- `submit` takes the authenticated caller and an authored operation. The
+  operation handler checks the request shape. The [engine](src/permissions.rs) checks
+  the author, session and permissions against the state before the operation.
+  It then checks version order, ownership of reports and entity laws.
 - `submit_secret` also takes a sealer. The sealer receives the assigned
   secret ID and plaintext. Only the sealed value reaches a mutation.
   Placement updates reuse the stored ciphertext.
-- `operate` is for trusted internal producers such as genesis. Its closure
-  can query the current block, then return a batch of changes or no work.
+- Specialist engine methods use the crate-private `Engine::write` directly.
+  The closure sees the latest accepted writes through `&mut WriteContext`.
+  It can return without writing if there is no work.
 - For authored entity creates, supply ID zero. The engine assigns IDs
   from the tentative series counters. Deployment and instance IDs start
   at 2 because the node proxy uses 1. Status creates use the subject ID.
-  Trusted producers supply explicit IDs for creates and clones, including
-  space 0 at genesis. They can peek at `block.next_id(series)`.
+  Internal operations supply explicit IDs and can peek at
+  `context.next_id(series)`.
 - `Update { entity, version }` and `Delete { entity_type, id, version }`
   specify the version they produce. A rename writes a new version under
   the same ID. At commit the index reads the previous committed version
   and uses the final version in the batch to update name ownership.
-- Rejected requests leave the open block unchanged. `Error::Scheduler`
-  aborts the whole block and carries the underlying failure. Drop the
-  block and resume from the committed head after resolving the cause.
-  All results are tentative until `commit` succeeds.
+- Rejected requests preserve earlier accepted operations. An error during
+  reconciliation after acceptance returns `Error::Operator` and discards
+  the batch. The next write or wakeup rebuilds the transient operator
+  state from the committed head. All results are tentative until commit.
+
+## Cross-space moves
+
+Only human cluster administrators can submit the four [move operations](src/submission/moves.rs).
+The client computes any preview locally and sends one authored write.
+For a deployment, first update or delete any grants or grant templates
+that name its old ID. These optional leading mutations use the existing
+grant permissions. An unchanged reference blocks the move.
+
+Next clone the source with ID zero and its new space, update each referring
+deployment or network policy exactly once, then delete the original.
+References to the clone use `2^52 + position` with a zero-based mutation
+position. A deployment must be stopped and keep its resolved volume ID.
+A file may change directory. All pins must reference the current source
+version and become version 1 of the clone. An active instance that still
+needs the old file blocks deletion.
+
+The engine checks the supplied rewrites and validates the final state
+against the staged reverse-reference index before accepting any mutation.
+Use `submit` for deployment, plain value and asset moves. Asset moves
+preserve the source content ID. A new asset or a content replacement
+claims one [registered upload](src/assets.rs) in the same block. The
+upload belongs to one session until its deadline. Use `submit_secret_move`
+with a host resealer for secrets. Supply neither plaintext nor ciphertext
+in the clone. The host opens the stored ciphertext under the source ID
+and seals it under the assigned ID. Replay uses the resulting ciphertext.
 
 ## Entity validation
 
-Ordinary entity writes and trusted operations share two passes in
+Operation handlers prepare the full set of mutations with
+`WriteContext::prepare_changes`. Calling `apply` validates, accepts and
+records the proposal. The handler then calls any operators that need to
+see the result. Rejection skips those calls.
+
+Authored and internal writes share two passes in
 [validation.rs](src/validation.rs). `validate_change` checks individual
 values and transitions. `validate_proposal` checks uniqueness and
 relationships against the complete staged operation. Both dispatch on
 the generated entity union. The [deployment module](src/validation/deployment.rs)
 lists the checks for a deployment and the checks on its dependants.
 
+## Authorization
+
+The host authenticates the credential and supplies a tenant-local `Caller`
+independently of the request. A connection binds one user, agent or
+instance session. The engine resolves the owner and expiry, checks the
+session on every write and requires the header to match. Node and invite
+callers can only use their specific operations. Verification of
+individual operation signatures remains future work.
+
+The [grant index](src/permissions/index.rs) stores enabled grant IDs by
+user, service account and the all-users selector. The evaluator loads the
+matching grants and templates once per operation. Deny takes precedence.
+Agents need delegated allows. The [write checks](src/permissions/writes.rs)
+use the saved entity for ownership and the proposed values for new access.
+A grant can affect the next operation in the same block. It cannot authorize
+its own creation. The complete proposed state must preserve an existing
+last administrator.
+
+For a new tenant, trusted provisioning can call `bootstrap_access` after
+`start_primary` and before the first commit to install initial users,
+sessions, root keys, templates and grants with explicit IDs. This entry
+point is unavailable through connection requests.
+
+## Cluster identity
+
+[Cluster provisioning](src/cluster.rs) runs after `start_primary`. System 9
+creates the system space and configured primary if needed and installs six
+sealed secrets in one write. The cluster CA, primary and independent
+workload CA each have a certificate and key. Each secret is sealed under its
+assigned ID. System 10 replaces only the primary certificate. User writes, reveal,
+deployment pins and system settings cannot use system-space `internal.*`
+secrets.
+
+`enrollment_state` resolves the public key identifier through the existing
+committed node index. Approval and rejection are ordinary node updates.
+A cancelled request or evicted member cannot obtain certificates. Collection
+and renewal require no per-node certificate table, stored CSR or log event.
+
+[Member inputs](src/resources.rs) use the placement index and the exact
+deployment versions each running instance pins. Serving, standby and
+draining targets can start sessions and fetch inputs. Existing sessions
+can finish during termination. The [observability reads](src/observability.rs)
+resolve log access, historical placement and run metadata at the committed head.
+
+[Chunk inventory](src/archive.rs) uses a node and day index for reconciliation
+and a pending subset for upload assignment. A missing kind leaves its rows
+alone. An empty list releases local copies in the range. The primary authors
+System 11 on change. System 12 marks verified objects after checking ownership,
+identity, size and digest again against staged rows. Retries that change
+nothing produce no event.
+
+## Invites, approval and recovery
+
+Create links with `ENTITY_WRITES` and revoke them with `VIEWED_UPDATES`. The engine checks the authenticated link or session and
+requires a human cluster administrator for user approval.
+
+Each [invite request](src/submission/invites.rs) states one create with
+ID zero. The event author and the new entity's invite field identify the
+same link. The caller supplies no invite version or counter.
+
+| Operation | Author | Created entity |
+|---|---|---|
+| `ENROLLMENT_REQUEST` | Node invite | Node requesting enrolment |
+| `REQUEST_AGENT_SESSION` | Agent session invite | Pending session for the link owner |
+| `ACCEPT_INVITE` | User invite | Locked user awaiting approval |
+
+The engine checks the link at the request time.
+After admission the responsible operator increments `uses` in a separate
+primary event before the next request. Rejection during admission consumes
+nothing. Rejecting the resulting user, node or session leaves the use spent.
+
+[User approval](src/submission/users.rs) takes one user update
+from a human administrator and any chosen grant creates for that user
+alone. The engine
+preserves hidden credentials, assigns grant IDs and keeps the supplied
+signature on the single approver event. Rejecting an invited user and
+reactivating a recovering user each require just the status update.
+`VIEWED_UPDATES` also handles account renames and session decisions. Pending agent
+requests expire after ten minutes without a timer write.
+
+For [account recovery](src/operators/users.rs), the host checks the link
+or root key and supplies an already hashed password, or `None` for
+passwordless recovery. `redeem_recovery` locks the user until approval.
+For `recover_with_root_key` the engine checks that the target is an
+administrator and leaves the account active. Both clear passkeys. The
+[session operator](src/operators/sessions.rs) then closes sessions and
+revokes open agent invites in a primary event when needed.
+
 ## Scheduling
 
-The [scheduler](src/operators/scheduler.rs) runs synchronously after each
-accepted operation. The next operation sees its decisions. The returned
-mutation headers describe the caller's own writes. The primary records
-its instance mutations in a separate core event in the same block.
-Replay applies those events directly.
+An entity write collects deployment IDs and node evictions while preparing
+the proposal. After acceptance, eviction cleanup adds any other affected
+deployments. The [scheduler](src/operators/scheduler.rs) reconciles the
+combined set once in ID order. A secret value write only invokes the
+scheduler if it also updates deployments.
+
+Reconciliation finishes before the next operation. The returned mutation
+headers describe the caller's own writes. The primary records its instance
+mutations in a separate core event in the same block. Replay applies those
+events directly.
 
 For a recreate upgrade the old instance holds its reservation until the
 node confirms it stopped. For rollover the new instance can run in standby
 while the old one serves. Promotion starts a drain. A drain can finish
 only in a later block.
 
-The embedding primary drives the following calls on the writer thread.
+### Driving the writer
 
-- After projecting each committed block, call
-  `engine.routes_published(&changed_nodes, &removed_nodes)` before the next
-  block. Pass empty slices when no routes changed. If it returns true,
-  call `block.sweep_draining()?` in the next block.
-- Call `block.record_applied(node_id, seq)?` when a connected node reports
-  its applied routing sequence and `block.forget_node(node_id)?` when it
-  disconnects. Both reconsider drains. Session progress is independent of
-  block durability.
-- Call `block.sweep_draining()?` on a timer as well. The timeout is 30
-  seconds from the drain decision or from primary startup for inherited
-  drains. A drain without published routing information waits for timeout.
+After each interaction with the engine, including startup, commit and
+drain release, read `engine.next_wakeup()`. Arm or replace one timer
+for the returned absolute time. Cancel it on `None`. A write can bring the
+next wakeup forward. If already due, run the writer again immediately.
+
+On timer delivery, call `engine.wake(now)?` with the current clock and read
+the deadline again. The engine checks which operators are due. An early or
+superseded timer is harmless. A due assessment can leave no pending writes.
+A wakeup shares the same batch policy as other operations.
+
+- The [runtime tracker](../runtime/src/drains.rs) determines which drains
+  have no outstanding worker sessions. At the start of the next writable
+  turn call `engine.wake_with_releases(now, instances)?` before ordinary
+  requests, even when no timer is due. The scheduler reconciles deployments
+  with released or expired drains. Publication retires the releases.
+  Live drains expire 30 seconds after acceptance. The startup sweep moves
+  inherited drains to `Terminate` immediately. Standby promotion still
+  follows the normal readiness rules.
+- Feed the [node lifecycle operator](src/operators/nodes.rs) through
+  `node_connected`, `node_requested` and `node_disconnected`. The primary
+  writes these observations under `System.ObserveNode@3`.
+  `invalidate_node_runtime` resets a node's
+  observations after restore. Eviction also retires its instances,
+  removes machine keyslots and local-only chunks, and clears the local
+  flag on archived chunks.
+- Signal key availability with `engine.set_secrets_unlocked(now, unlocked)?`.
+  The [certificate manager](src/operators/certificates.rs) tracks current
+  and pinned HTTPS routes, answering nodes, open attempts, retry times and
+  renewal at two thirds of certificate lifetime. It requests work through
+  state changes. Issuers perform ACME I/O outside the writer.
+- Submit challenge, readiness and failure reports through `submit`.
+  Use `submit_certificate` to record the certificate and its secret in
+  one operation. The application callback must verify the hostname,
+  certificate, key and validity interval and seal the supplied bytes.
+  For a new secret the authored reference uses the first mutation's
+  placeholder ID `1 << 52`. The engine assigns the actual secret ID.
 
 ## Index staging
 
@@ -123,26 +369,33 @@ of key changes. An accepted length separates earlier operations from the
 current proposal. A rejected operation truncates only the proposal.
 Releases precede claims so two entities can exchange names in one write.
 
-Use `block.view().deployment_owner(space, &name)`, `block.view().space(&label)`
-or `block.view().vault_entry(&key)` to see accepted changes in the open
+Use `context.view().deployment_owner(space, &name)`, `context.view().space(&label)`
+or `context.view().vault_entry(&key)` to see accepted changes in the open
 block. Outside a block, the corresponding committed indexes are
 `engine.indexes().laws.deployments.names`, `engine.indexes().laws.names`
 and `engine.indexes().laws.files`.
 
-Dropping an uncommitted block clears staging. On commit, MatDB's
+Discarding a pending block clears staging. On commit, MatDB's
 `TenantIndexes::apply` clears it before deriving changes from the published
-batch. The same callback handles replay. The tree index only needs
+batch. The same callback handles replay. The entity index only needs
 committed state.
 
 ## Durability and recovery
 
-The caller implements `BlockLog` to sign the proposal and durably append
-the block, including any required replication. A successful append precedes
+A write is atomic across all its mutations. During normal operation the
+runtime processes queued writes and replies to live callers. Only shutdown
+or a crash can abandon work without a decision or lose a decision on a
+still-live tunnel. A missing reply does not establish whether a write
+committed. See the [runtime contract](../runtime/README.md#write-and-shutdown-contract).
+
+The synchronous adapter uses the caller’s `BlockLog` to sign and durably
+append a block. A successful append precedes
 one MatDB commit for both streams. Only then does the engine return the
 accepted block. An append with an uncertain outcome, a failed materialisation
 or a failed sync stops further writes. Reopen and check the accepted log.
 
-Use `sync` periodically and `close` on graceful shutdown. Dropping an engine
+Use `sync` periodically for committed state. Commit or discard the pending
+batch before `close` on graceful shutdown. Dropping an engine
 does no final sync. Use `open` to read the last durable MatDB root, then
 `catch_up` with the matching head block and its successors. For an empty
 file start with block 1. `rebuild` creates and syncs a new file from genesis.
@@ -153,7 +406,12 @@ epoch, mutations, stream hashes and state roots without applying a block.
 `replay` and `replay_encoded` perform the same checks and materialise the
 result without invoking authorization, sealing secrets or appending again.
 The group hash uses the provisional additive SHA-256 calculation from the
-replay benchmark. The production hash and signature protocol remain open.
+replay benchmark. Each series digest additionally binds the next entity ID
+and the counts of pruned entities and versions. A series with only these
+facts still contributes to its stream root. See the [hash scheme](../../../docs/future-work/refining-the-engine.md#the-hash-of-the-minimum-materialised-state)
+for the byte order and input selection. Logs sealed with the previous
+element-only roots require rewriting and rebuilding their checkpoints.
+The production set hash and signature protocol remain open.
 
 ## Read state
 
@@ -161,24 +419,31 @@ Read a generated record with `engine.latest::<Deployment>(id)`,
 `engine.version::<Deployment>(id, version)` or `engine.history::<Deployment>(id)`.
 Each `Version<Deployment>` has write metadata and an optional value. A
 retained delete has metadata alone. `indexes().laws` exposes committed
-claims, references and enabled policy IDs. `indexes().trees` holds latest
+claims, references and enabled policy IDs. `indexes().entities` holds latest
 version numbers, tombstones and instance membership by deployment.
-Use `block.view()` for staged name ownership, references and policy checks.
+Use `context.view()` for staged name ownership, references and policy checks.
 
-`core_tree` and `reported_tree` build the model's full trees and counts on
-demand. The core tree requires the singleton system configuration.
-`deployment_view` fetches the current deployment, distinct historical
-versions pinned by non-final instances, those instances and their latest
-statuses. A deleted deployment disappears from this view with its last
-non-final instance. Full trees contain private tenant data. Viewer scoping
-and node projections belong to later work.
+The [history queries](src/history.rs) check deployment view access against
+the last live space. A deployment keeps its space throughout its lifetime.
+`deployment_history` includes finalized instances and all retained status
+versions. `recently_deleted` scans a disposable index of deletion write,
+deployment ID and space. Only the selected page loads bodies. On deletion
+and index rebuild the engine reads the last live version to recover the
+space. Retention must keep that version while the deletion is listed.
+
+The [minimum materialised state](../../../datamodel/materialised/min_materialised_state.dm)
+describes the information needed to recompute each stream root. Its
+[hash scheme](../../../docs/future-work/refining-the-engine.md#the-hash-of-the-minimum-materialised-state)
+fixes how the inputs combine. The physical layout and indexes are local
+choices. The [projection crate](../projection) derives viewer and node
+forests from published state. The engine never constructs full nested
+trees or uses presentation paths for validation or hashing.
 
 ## Scope
 
-All 35 entity series have typed storage and replay. The authored groups
-implemented here are entity writes, instance statuses, secret values,
-secret placements, node reports and node statuses. Other authored groups
-are rejected. The Go permission evaluator, remaining specialist operations,
-full model validation, eviction cleanup beyond instance finalisation,
-retention and subscriber delivery still need ports. The engine currently retains
-every written version. MatDB compaction is independent of retention.
+All [36 entity series](../datamodel/src/operations.rs) have typed storage and replay. The authored operations
+implemented here are entity writes, cross-space moves, instance statuses, secret values,
+secret placements, repository store resets, node reports, node statuses, ACME attempt writes,
+instance sessions, invite requests, viewed updates and user approval.
+Other authored operations are rejected. Remaining specialist operations, full model validation and retention still need ports. The engine currently retains every written
+version. MatDB compaction is independent of retention.

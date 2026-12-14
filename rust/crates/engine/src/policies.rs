@@ -76,26 +76,37 @@ fn space(s: &AuthzSpaceSelector, id: SpaceNumber) -> bool {
     selects(&s.exact_spaces, &s.all_spaces_excluding, |v| *v == id)
 }
 
+/// None for an unrelated rule. A matching denial wins over every allowance.
+pub fn run_decision(p: &NodeAccessPolicy, node: u64, owner: SpaceNumber) -> Option<bool> {
+    let s = &p.rule.selector;
+    if space(&s.spaces, owner)
+        && selects(&p.nodes.exact_nodes, &p.nodes.all_nodes_excluding, |n| {
+            *n == node
+        })
+        && selects(
+            &s.permissions.exact_permissions,
+            &s.permissions.all_permissions_excluding,
+            |v| *v == NodePermission::RunDeployments,
+        )
+    {
+        Some(matches!(
+            p.rule.effect,
+            NodeAccessRuleEffect::NodeAccessAllow(_)
+        ))
+    } else {
+        None
+    }
+}
+
 impl View<'_> {
     pub fn can_run(&self, node: u64, owner: SpaceNumber) -> Result<bool> {
         let mut allowed = false;
         for id in self.laws().access.node_policy_ids() {
-            let p = self.require::<NodeAccessPolicy>(id)?;
-            let s = &p.rule.selector;
-            if space(&s.spaces, owner)
-                && selects(&p.nodes.exact_nodes, &p.nodes.all_nodes_excluding, |n| {
-                    *n == node
-                })
-                && selects(
-                    &s.permissions.exact_permissions,
-                    &s.permissions.all_permissions_excluding,
-                    |v| *v == NodePermission::RunDeployments,
-                )
-            {
-                if matches!(p.rule.effect, NodeAccessRuleEffect::NodeAccessDeny(_)) {
-                    return Ok(false);
-                }
-                allowed = true;
+            let policy = self.require::<NodeAccessPolicy>(id)?;
+            match run_decision(&policy, node, owner) {
+                Some(false) => return Ok(false),
+                Some(true) => allowed = true,
+                None => {}
             }
         }
         Ok(allowed)

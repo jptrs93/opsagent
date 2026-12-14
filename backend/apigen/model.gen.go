@@ -444,10 +444,8 @@ const (
 	GroupRule_GROUP_RULE_AGENT_SESSION_REQUEST_PENDING GroupRule = 183
 )
 
-// UserStatus says whether an admin has approved the credentials a user
-// holds. A locked user signs in, reads and writes its own account, and
-// nothing else: its grants do not apply. A rejected user does not sign in,
-// its sessions are of no use, and its name is free for another user.
+// Only active users may sign in or use a session. A locked user waits for
+// approval with credentials already set. Rejection releases the name.
 type UserStatus int32
 
 const (
@@ -2437,23 +2435,33 @@ type LinkInfo struct {
 	UserName      Maybe[string] `json:"user_name,omitzero"`
 }
 
-// InviteAcceptRequest creates a user from an invite. The user is locked
-// until an admin approves it. The response is a session of the new user.
-type InviteAcceptRequest struct {
+// Begin registration before consuming an invite or recovery link.
+// An invite supplies the chosen name. A recovery names its user.
+type LinkPasskeyStartRequest struct {
 	unknownFields []byte
-	Token         string        `json:"token,omitempty"`
-	Name          string        `json:"name,omitempty"`
-	Password      Maybe[string] `json:"password,omitzero"`
+	Token         string `json:"token,omitempty"`
+	Name          string `json:"name,omitempty"`
 }
 
-// RecoveryRedeemRequest sets the new credentials of the user a recovery
-// names, once. Every credential and session the user held is dropped, and
-// the user is locked until an admin approves it. The response is a session
-// of the user.
+type PendingApproval struct {
+	unknownFields []byte
+	UserID        uint64 `json:"user_id"`
+}
+
+// Link completion installs the credentials and leaves the user locked.
+type InviteAcceptRequest struct {
+	unknownFields []byte
+	Token         string                       `json:"token,omitempty"`
+	Name          string                       `json:"name,omitempty"`
+	Password      Maybe[string]                `json:"password,omitzero"`
+	Passkey       Maybe[WebAuthNFinishRequest] `json:"passkey,omitzero"`
+}
+
 type RecoveryRedeemRequest struct {
 	unknownFields []byte
-	Token         string        `json:"token,omitempty"`
-	Password      Maybe[string] `json:"password,omitzero"`
+	Token         string                       `json:"token,omitempty"`
+	Password      Maybe[string]                `json:"password,omitzero"`
+	Passkey       Maybe[WebAuthNFinishRequest] `json:"passkey,omitzero"`
 }
 
 type LoginResponse struct {

@@ -1,0 +1,737 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rust primary runtime · OpenDeploy</title>
+<style>
+  * { box-sizing: border-box }
+  :root {
+    --ink: #142c38;
+    --muted: #506574;
+    --line: #d6e0e4;
+    --accent: #006e66;
+    --mono: ui-monospace, "SFMono-Regular", Consolas, monospace;
+    font: 15px/1.5 system-ui, -apple-system, sans-serif;
+    color: var(--ink);
+    background: #f4f7f8;
+  }
+  body, h1, h2, h3, p, figure { margin: 0 }
+  a { color: var(--accent); text-underline-offset: 3px }
+  button, summary { cursor: pointer }
+  button { background: none; border: none; padding: 0; font: inherit; color: inherit }
+  button:disabled { opacity: .35; cursor: default }
+  :focus-visible { outline: 3px solid #1585ab; outline-offset: 3px }
+  [hidden] { display: none !important }
+  svg { width: 1.25em; height: 1.25em; flex: none; stroke: currentColor; stroke-width: 1.7;
+        stroke-linecap: round; stroke-linejoin: round; fill: none; vertical-align: middle }
+  .wrap { width: min(94%, 1540px); margin: auto }
+  .row { display: flex; align-items: center; gap: 10px }
+  header { background: white; border-bottom: 1px solid var(--line) }
+  header .wrap { height: 58px }
+  .brand { font-weight: 730; letter-spacing: -.04em; font-size: 18px; gap: 8px }
+  .brand svg { color: var(--accent); width: 26px; height: 26px; stroke-width: 2.2 }
+  .section { font-size: 14px; color: var(--muted) }
+  .section::before { content: '/'; color: #b2c1c9; margin: 0 14px 0 4px }
+  #print { margin-left: auto; font-size: 13px; gap: 6px; font-weight: 550; color: var(--muted) }
+  #print:hover { color: var(--accent) }
+  .intro { margin: 24px 0 20px }
+  h1 { font-size: clamp(28px, 2.5vw, 40px); line-height: 1.18; letter-spacing: -.045em; font-weight: 690 }
+  .intro p { color: var(--muted); font-size: clamp(14px, 1.15vw, 17px); margin-top: 7px }
+  figure, details {
+    border-radius: 14px; border: 1px solid #d1dee3; background: white;
+    box-shadow: 0 2px 5px #132b3706; overflow: hidden;
+  }
+  .bar { padding: 13px 20px; justify-content: space-between; flex-wrap: wrap; border-bottom: 1px solid var(--line) }
+  #traces { gap: 3px; flex-wrap: wrap }
+  #traces button, .control {
+    border-radius: 7px; padding: 7px 13px; font-size: 13px; font-weight: 570; color: #405763;
+  }
+  #traces button:hover, .control:enabled:hover { background: #eaf0f2 }
+  #traces button[aria-pressed=true] { color: white; background: var(--ink) }
+  .legend { color: var(--muted); font-size: 12px; gap: 15px }
+  .legend span { gap: 5px }
+  .legend svg { width: 17px; height: 17px }
+  #map {
+    container-type: inline-size;
+    --header: 5.2cqw;
+    --inset: calc(.63cqw + 1px);
+    display: grid;
+    grid-template-columns: 1fr 10.2% 1fr 10.2% 1fr 10.2% 1fr;
+    background: radial-gradient(#dfe7ea .8px, transparent 1px) 0 0 / 15px 15px, #fbfcfd;
+    padding: clamp(18px, 2vw, 33px) 1.7%;
+  }
+  .tokio { --tone: #00746a; --pale: #def4ef; --edge: #9ccfc6 }
+  .app { --tone: #205fad; --pale: #e6f0ff; --edge: #adc9f1 }
+  .engine { --tone: #6746a2; --pale: #f0eafd; --edge: #cabbeb }
+  .log { --tone: #a14b1c; --pale: #fff0de; --edge: #ebc199 }
+  .lane {
+    min-width: 0; display: flex; flex-direction: column; border-radius: 13px; border: 1px solid var(--edge);
+    background: #fff; box-shadow: 0 4px 8px #223a4807;
+  }
+  .laneHead {
+    text-align: left; color: var(--tone); background: var(--pale); border-radius: 12px 12px 0 0;
+    height: var(--header); padding: 0 .9cqw; gap: .68cqw; border-bottom: 1px solid var(--edge);
+  }
+  .laneHead > svg {
+    width: 2.55cqw; height: 2.55cqw; padding: .45cqw; border-radius: .64cqw;
+    background: var(--tone); color: white;
+  }
+  .laneHead strong { display: block; font-size: 1.32cqw; letter-spacing: -.037em; line-height: 1.28 }
+  .laneHead small { display: block; font-weight: 510; font-size: .88cqw; margin-top: .14cqw }
+  .nodes { flex: 1; padding: .63cqw; display: grid; grid-auto-rows: 1fr }
+  .log .nodes { grid-template-rows: 1fr repeat(3, 1.333fr) 1fr }
+  .node {
+    position: relative; text-align: left; gap: .58cqw; border-radius: .5cqw;
+    border: 1px solid transparent; padding: .53cqw .41cqw; width: 100%; min-height: 4.44cqw; margin: .12cqw 0;
+  }
+  .node + .node:not(.queue, .queue + .node)::before {
+    content: ""; position: absolute; height: 1px; background: #e9eef0; left: .5cqw; right: .5cqw; top: -.2cqw;
+  }
+  .node svg { width: 1.35cqw; height: 1.35cqw; color: var(--tone) }
+  .node b, .node small { display: block; line-height: 1.4 }
+  .node b { font-size: 1.04cqw; letter-spacing: -.02em; font-weight: 630 }
+  .node small { margin-top: .15cqw; font-size: .855cqw; color: var(--muted) }
+  .queue { background: color-mix(in srgb, var(--pale) 60%, white); border-color: var(--edge) }
+  .queue b, .queue small { color: var(--tone) }
+  .queue svg { stroke-width: 2 }
+  .node:hover, .node:focus-visible { border-color: var(--tone); background: var(--pale) }
+  .laneHead:hover { box-shadow: inset 0 0 0 1px var(--tone) }
+  .routes {
+    position: relative; margin: calc(var(--header) + var(--inset)) 0 var(--inset);
+    color: #425c6b; --wire: #64828f; min-width: 0;
+  }
+  .route {
+    position: absolute; top: var(--at); width: 100%; height: calc(100% / 6);
+    display: grid; grid-template-rows: 1fr 1fr; gap: .81cqw;
+    font-size: .93cqw; font-weight: 620; line-height: 1.32; text-align: center;
+  }
+  .route > span { align-self: end }
+  .route small { font-size: .84cqw; font-weight: 440; color: var(--muted) }
+  .route.bent { padding-right: 1.3cqw }
+  .route.back.bent { padding-right: 0; padding-left: 1.3cqw }
+  .route:hover, .route:focus-visible { color: var(--accent); --wire: var(--accent); z-index: 2 }
+  .route:hover { text-decoration: underline; text-underline-offset: 2px }
+  .arrow { position: absolute; top: 50%; left: 0; width: 100%; height: 100%; pointer-events: none }
+  .arrow svg { display: block; width: 100%; height: 100%; overflow: visible; stroke: var(--wire); stroke-width: 1.6 }
+  .arrow path { vector-effect: non-scaling-stroke }
+  .bridge { stroke: #fbfcfd; stroke-width: 5px }
+  .arrow .end { fill: var(--wire); stroke: none }
+  .direct .line { stroke-dasharray: 5 4 }
+  .back .arrow svg { transform: scaleX(-1) }
+  .node, .route, .laneHead { transition: background-color .18s, opacity .18s }
+  .faded { opacity: .39 }
+  .faded:hover, .faded:focus-visible { opacity: 1 }
+  .lane .current { background: var(--pale); box-shadow: 0 0 0 2px var(--tone) }
+  .routes .current { color: var(--accent); --wire: #008479; background: #e3f5f1; z-index: 1 }
+  .routes .current small { color: var(--accent) }
+  .current .line { stroke-width: 2.4 }
+  .packet { display: none }
+  .current .packet { display: block; stroke-dasharray: 5 95; stroke-width: 5; animation: send 1.8s ease-in-out infinite }
+  .tracing .current .inactive { display: none }
+  @keyframes send { from { stroke-dashoffset: 5 } to { stroke-dashoffset: -100 } }
+  figcaption { padding: 19px 24px 21px; min-height: 120px; gap: 24px; align-items: flex-start !important;
+               border-top: 1px solid var(--line) }
+  #info { flex: 1; min-width: 0; scroll-margin-bottom: 25px }
+  #eyebrow { color: var(--accent); font: 600 11px/1.4 var(--mono); letter-spacing: .08em; text-transform: uppercase }
+  h2 { font-size: 18px; letter-spacing: -.025em; margin: 3px 0 }
+  #info p, details p { font-size: 14px; color: var(--muted); max-width: 99ch }
+  #source { display: inline-flex; gap: 4px; font: 12px/1.4 var(--mono); margin-top: 7px; word-break: break-word }
+  #actions { margin-left: auto; flex-shrink: 0; gap: 6px }
+  .control { border: 1px solid #c9d6dc; gap: 6px; padding: 8px 10px }
+  #play { min-width: 84px; justify-content: center }
+  #steps { display: flex; gap: 4px; padding: 0 0 4px }
+  #steps button { flex: 1; padding: 5px 0 }
+  #steps button::after { content: ""; display: block; height: 4px; background: #d6e3e6; border-radius: 1px }
+  #steps button.done::after { background: #83bcb5 }
+  #steps button[aria-current]::after, #steps button:hover::after { background: var(--accent) }
+  #hint { align-self: center; color: var(--muted); font-size: 13px; max-width: 29ch }
+  details { margin: 18px 0 36px }
+  summary { padding: 15px 21px; font-size: 15px; font-weight: 630; color: #294550 }
+  summary::marker { color: var(--accent) }
+  summary:hover { background: #f9fbfb }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; text-align: left }
+  th, td { padding: 12px 20px; border-top: 1px solid var(--line); vertical-align: top }
+  thead th { background: #f4f8f9; font-size: 12px; color: var(--muted) }
+  tbody th { width: 18%; font-weight: 600 }
+  tbody td:nth-child(2) { width: 19% }
+  tbody td:nth-child(3) { width: 19% }
+  details p { margin: 12px 20px 20px }
+  code { font: .94em var(--mono) }
+  @media screen and (max-width: 1150px) {
+    .wrap { width: 97% }
+    #map { padding-inline: 1% }
+    .node b { font-size: 1.16cqw }
+    .node small, .route { font-size: .97cqw }
+    .laneHead small { font-size: .97cqw }
+    .node { min-height: 5.2cqw }
+    .route small { font-size: .87cqw }
+  }
+  @media screen and (max-width: 960px) {
+    .wrap { width: 94%; max-width: 730px }
+    .bar { padding: 10px }
+    .legend, #hint { display: none }
+    #map { display: flex; flex-direction: column; padding: 18px 3.5% }
+    .laneHead { height: auto; padding: 12px 15px; gap: 10px }
+    .laneHead > svg { width: 31px; height: 31px; padding: 5px; border-radius: 6px }
+    .laneHead strong { font-size: 17px }
+    .laneHead small { font-size: 12px }
+    .nodes { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 7px; gap: 4px }
+    .node { padding: 9px; gap: 8px; border-radius: 7px }
+    .node svg { width: 18px; height: 18px }
+    .node b { font-size: 14px }
+    .node small { font-size: 12px }
+    .node::before { display: none }
+    .log .nodes { grid-template-rows: none }
+    .routes { margin: 0; display: flex; justify-content: space-around; flex-wrap: wrap; padding: 6px 0 }
+    #map.tracing .lane:not(:has(.node.current)), #map.tracing .routes:not(:has(.current)),
+    #map.tracing .faded { display: none }
+    #map.tracing .nodes, #map.tracing .routes { grid-template-columns: 1fr }
+    .route, .route.bent, .route.back.bent { height: auto; display: grid; width: auto; grid-template-columns: 16px 1fr; column-gap: 5px; align-items: center;
+             text-align: left; font-size: 12px; padding: 6px; position: static; transform: none; border-radius: 6px }
+    .route small { font-size: 11px; grid-column: 2 }
+    .route .arrow {
+      position: relative; top: 0; left: -6px; width: 25px; height: 0; border-top: 1.8px solid var(--wire);
+      grid-area: 1 / 1 / 3 / 2; transform: rotate(90deg);
+    }
+    .arrow svg { display: none }
+    .arrow::before, .arrow::after {
+      content: ""; position: absolute; top: -1px; transform: translateY(-50%);
+    }
+    .arrow::before { left: -2px; background: var(--wire); width: 5px; height: 5px; border-radius: 50% }
+    .arrow::after { right: 0; border-block: 4.5px solid transparent; border-left: 8px solid var(--wire) }
+    .direct .arrow { border-top-style: dashed }
+    .route.back .arrow { transform: rotate(-90deg) }
+    .intro { margin: 20px 0 }
+    figcaption { padding: 15px; flex-direction: column-reverse; gap: 12px }
+    #actions { margin-left: 0 }
+    #info { width: 100% }
+    #traces button { padding: 6px 9px }
+    #reference { overflow-x: auto }
+    table { min-width: 680px }
+    th, td { padding: 10px 13px }
+  }
+  @media screen and (max-width: 520px) {
+    .section { display: none }
+    .nodes { padding: 5px; gap: 2px }
+    .node { align-items: flex-start; padding: 6px 4px; gap: 4px }
+    .node svg { width: 14px; height: 14px; margin-top: 2px }
+    .node b { font-size: 12px }
+    .node small { font-size: 11px }
+    .routes { display: grid; grid-template-columns: 1fr 1fr }
+    .route small { font-size: 10px }
+    #traces button { font-size: 12px; padding: 6px }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .current .packet { display: none }
+    .node, .route, .laneHead { transition: none }
+  }
+  @page { size: landscape; margin: 8mm }
+  @media print {
+    :root { -webkit-print-color-adjust: exact; print-color-adjust: exact; background: white }
+    header, #traces, #hint, #actions, #steps, #source, details { display: none !important }
+    .wrap { width: 100% }
+    .intro { margin: 0 0 14px }
+    .bar { padding: 7px 15px }
+    figcaption { padding: 12px 15px; min-height: 0 }
+    .current .packet { display: none }
+    .faded { opacity: .7 }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap row">
+    <div class="brand row">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg>
+      OpenDeploy
+    </div>
+    <span class="section">Engineering</span>
+    <button id="print" class="row">Print diagram</button>
+  </div>
+</header>
+<main class="wrap">
+  <div class="intro">
+    <h1>Rust primary runtime</h1>
+    <p>Each tunnel belongs to one application thread. Each tenant belongs to one engine thread. All tenants share one log appender.</p>
+  </div>
+  <figure aria-label="Rust primary threads and message queues">
+    <div class="bar row">
+      <div id="traces" class="row" role="group" aria-label="Trace a request"></div>
+      <div class="legend row">
+        <span class="row" data-icon="queue">Queue</span>
+        <span class="row" data-icon="message">Message</span>
+        <span class="row" data-icon="direct">Direct handoff</span>
+      </div>
+    </div>
+    <div id="map"></div>
+    <figcaption class="row">
+      <div id="info">
+        <div id="steps" hidden></div>
+        <div role="status" aria-atomic="true">
+          <div id="eyebrow"></div>
+          <h2 id="title"></h2>
+          <p id="description"></p>
+          <a id="source" target="_blank" rel="noopener"></a>
+        </div>
+      </div>
+      <div id="hint" class="row" data-icon="cursor">Select a component or arrow to inspect its role and Rust source.</div>
+      <div id="actions" class="row" hidden>
+        <button class="control row" id="previous" aria-label="Previous step"></button>
+        <button class="control row" id="play"></button>
+        <button class="control row" id="next" aria-label="Next step"></button>
+        <button class="control row" id="close" aria-label="Return to overview"></button>
+      </div>
+    </figcaption>
+  </figure>
+  <details id="queues">
+    <summary>Queue capacities and backpressure</summary>
+    <div id="reference">
+      <table>
+        <thead><tr><th>Queue</th><th>Receiver</th><th>Capacity</th><th>Behaviour</th></tr></thead>
+        <tbody>
+          <tr><th><a href="../../rust/crates/runtime/src/application.rs">Application inbox</a></th><td>One per application thread</td><td>Unbounded MPSC</td><td>Frames, transfers, engine replies, service completions and messages from other owners share the same receiver. Four read permits per tunnel limit incoming frames.</td></tr>
+          <tr><th><a href="../../rust/crates/runtime/src/application/wire.rs">Tunnel return queue</a></th><td>One per tunnel task</td><td>32 Tokio MPSC commands</td><td>The owner uses <code>try_send</code>. Overflow disconnects the tunnel. A separate one-shot signal interrupts a stalled write.</td></tr>
+          <tr><th><a href="../../rust/crates/runtime/src/router.rs">Engine inbox</a></th><td>One per engine thread</td><td>Unbounded MPSC</td><td>Enqueue, then unpark the owner. The request budget limits how many commands a turn drains.</td></tr>
+          <tr><th><a href="../../rust/crates/runtime/src/scheduler.rs">Ready tenants</a></th><td>Engine scheduler</td><td>Local deque</td><td>Each ready tenant appears once. Due deadlines enter this queue. One tenant runs per turn.</td></tr>
+          <tr><th><a href="../../rust/crates/runtime/src/engine_thread.rs">Pending requests</a></th><td>One per tenant</td><td>Local deque</td><td>Ordered requests and disconnects wait behind that tenant’s outstanding block. Other tenants can run.</td></tr>
+          <tr><th><a href="../../rust/crates/blocklog/src/appender.rs">Submissions</a></th><td>One shared appender</td><td>Unbounded MPSC</td><td>At most one sealed block per tenant is outstanding. The grouping limits apply to a single append.</td></tr>
+          <tr><th><a href="../../rust/crates/blocklog/src/appender.rs">Durable notices</a></th><td>One per committer</td><td>Unbounded MPSC</td><td>One ordered batch and one wake per participating committer per sync. The engine drains these before admitting new inputs.</td></tr>
+          <tr><th><a href="../../rust/crates/runtime/src/engine_thread.rs">Engine outbox</a></th><td>Outbound router</td><td>Local deque</td><td>The engine drains outputs to the application inbox named by each connection ID.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>MPSC means multiple producers and one consumer. The cross-thread inboxes, submissions and notices use <code>std::sync::mpsc</code>. Service permits limit concurrent jobs. A full budget returns <code>Busy</code> immediately.</p>
+  </details>
+</main>
+<script>
+'use strict'
+const $ = id => document.getElementById(id)
+const icons = {
+  print: 'M6 8V3h12v5M6 17H3V9h18v8h-3M6 14h12v7H6zM17 11h1',
+  queue: 'M2 5h5v14H2zM10 5h4v14h-4zM17 5h5v14h-5z',
+  message: 'M2 12h19m-5-5 5 5-5 5',
+  direct: 'M2 12h3m4 0h3m4 0h5m-5-5 5 5-5 5',
+  cursor: 'M4 3l16 8-7 2-2 7zM14 14l6 6',
+  previous: 'M15 5l-7 7 7 7',
+  next: 'M9 5l7 7-7 7',
+  play: 'M6 4l13 8-13 8z',
+  pause: 'M8 5v14M16 5v14',
+  close: 'M5 5l14 14M19 5 5 19',
+  link: 'M5 19 19 5M7 5h12v12',
+  tokio: 'M5 16c-6-3-2-11 3-7l8 6c5 4 9-4 3-7-4-2-6 3-8 5s-4 4-6 3z',
+  app: 'M3 4h18v16H3zM3 9h18M9 9v11M6 6.5h.1',
+  engine: 'M6 6h12v12H6zM10 10h4v4h-4zM9 3v3m6-3v3M9 18v3m6-3v3M3 9h3m-3 6h3m12-6h3m-3 6h3',
+  log: 'M4 3h12l4 4v14H4zM15 3v5h5M8 12h8m-8 4h6',
+  listen: 'M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0M3 12h18M12 3q-8 9 0 18 8-9 0-18',
+  tunnel: 'M3 8h17l-4-4M21 16H4l4 4',
+  upload: 'M12 16V3m-5 5 5-5 5 5M4 14v6h16v-6',
+  network: 'M9 3h6v5H9zM3 16h6v5H3zM15 16h6v5h-6zM12 8v4m-6 4v-4h12v4',
+  key: 'M8 14a5.5 5.5 0 1 1 3 3l-4 4H3v-4zM16 8h.1',
+  wire: 'M8 5l-6 7 6 7M16 5l6 7-6 7M14 3l-4 18',
+  exchanges: 'M3 4h15v11H9l-5 4v-4H3zM10 18h6l4 3v-3h1V8',
+  inline: 'M14 2 4 14h7l-1 8 10-12h-7z',
+  dispatch: 'M3 12h7c5 0 1-7 7-7h4l-3-3m3 3-3 3M9 12c5 0 2 7 8 7h4l-3-3m3 3-3 3',
+  clock: 'M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0M12 7v5l4 2',
+  state: 'M4 6a8 3 0 1 0 16 0 8 3 0 1 0-16 0v12a8 3 0 0 0 16 0V6M4 12a8 3 0 0 0 16 0',
+  seal: 'M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0M8 12l3 3 5-6',
+  group: 'M3 7l9-5 9 5-9 5zM3 12l9 5 9-5M3 17l9 5 9-5',
+  sync: 'M4 3h13l4 4v14H4zM8 3v6h8V3M8 21v-7h9v7',
+  notify: 'M4 6h16v13H4zM4 6l8 7 8-7',
+}
+function icon(name) {
+  return '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="' + icons[name] + '"/></svg>'
+}
+for (const el of document.querySelectorAll('[data-icon]')) {
+  el.insertAdjacentHTML('afterbegin', icon(el.dataset.icon))
+}
+for (const id of ['print', 'previous', 'next', 'close']) $(id).insertAdjacentHTML('afterbegin', icon(id))
+$('print').onclick = () => window.print()
+
+const owner = 'runtime/src/application.rs'
+const wire = 'runtime/src/application/wire.rs'
+const transfer = 'runtime/src/application/transfer.rs'
+const router = 'runtime/src/router.rs'
+const engine = 'runtime/src/engine_thread.rs'
+const commit = 'engine/src/commit.rs'
+const appender = 'blocklog/src/appender.rs'
+const work = 'application/src/work.rs'
+const services = 'runtime/src/services.rs'
+const tunnel = 'edge/src/tunnel.rs'
+
+// Each row names a component, its short caption, what it owns and the source of that behaviour.
+const lanes = [
+  {
+    id: 'tokio', title: 'Tokio', caption: 'Shared runtime', source: owner,
+    detail: 'The host can supply a multithreaded Tokio runtime. A standalone synchronous caller gets two async workers. The network edge and all application owners share this runtime. Tokio also manages a separate blocking pool.',
+    nodes: [
+      ['listener', 'listen', 'TLS listener', 'HTTP/1.1 · host routing',
+        'The listener admits up to 256 simultaneous TLS handshakes. The host maps the HTTP authority to a tenant. GET /tunnel upgrades to a WebSocket. GET and PUT /transfer take a separate HTTP path.', 'edge/src/lib.rs'],
+      ['socket', 'tunnel', 'WebSocket task', 'One per live tunnel',
+        'One task handles socket reads, writes, keepalive and reassembly. It acquires one of four tunnel permits before reading a message, reassembles 16 KiB chunks and passes complete bytes to the application. The owner releases the permit after dispatch.', tunnel],
+      ['http', 'upload', 'HTTP transfer', 'File spool · local or S3',
+        'An HTTP task claims the ticket from the owning application, waits for approval and streams the file via temporary disk. File bytes bypass both owner inboxes. The default is 32 concurrent transfers across the primary.', transfer],
+      ['async', 'network', 'Async services', 'Discovery · archives',
+        'Archive operations use async tasks. Remote GitHub and registry discovery is opt-in with a separate concurrency limit and a 30-second deadline. The task returns its result to the original owner.', 'application/src/discovery.rs'],
+      ['blocking', 'key', 'Blocking pool', 'Argon2 · sync providers',
+        'Tokio runs password and root-key derivation with two shared permits by default. Synchronous Git providers share a separate budget of 16 jobs with archive metadata queries. These limits count jobs, independently of the number of Tokio threads.', work],
+      ['returns', 'queue', 'Return queue', '32 commands per tunnel',
+        'The application sends encoded bytes, limit changes and graceful close commands through a bounded Tokio channel. Only this tunnel task drains it. A failed try_send ends the connection. A separate one-shot signal can interrupt a stalled write.', wire],
+    ],
+  },
+  {
+    id: 'app', title: 'Application', caption: 'N dedicated OS threads', source: owner,
+    detail: 'The gateway chooses an application worker round-robin for each new tunnel, independently of the tenant. That thread owns the connection until it closes. A worker processes one event at a time and waits on its inbox or its next deadline.',
+    nodes: [
+      ['exchange', 'exchanges', 'Exchanges', 'Request IDs · tickets',
+        'The application keeps up to 64 simultaneous client exchanges per tunnel. Each internal call gets a fresh request ID. On completion, the owner can issue another call, wait for the client or send a reply.', 'runtime/src/exchange.rs'],
+      ['events', 'queue', 'Event inbox', 'Unbounded · per worker',
+        'One standard MPSC channel receives frames, transfer claims, service completions, engine replies and routes from peer workers. The owner waits for the next event or deadline. It never scans idle connections.', owner],
+      ['reverse', 'dispatch', 'Member queries', 'Route between owners',
+        'After engine authorisation, an observation can reach a member on another application thread. Each owner sends Event::Route to the other’s inbox. The shared directory resolves the current connection. Idle queries expire after 30 seconds.', 'runtime/src/application/reverse.rs'],
+      ['inline', 'inline', 'Inline services', 'Passkeys · certificates',
+        'The owner handles short steps directly, including public catalog lookups, passkey ceremonies and certificate checks. When a step needs slower work, the owner dispatches it and continues processing other events.', services],
+      ['jobs', 'network', 'Service dispatch', 'Reserve permit · spawn',
+        'The application checks the shared service budget before dispatch. If it is full, the exchange gets Busy immediately. A one-use completion handle sends the result back to this worker with the connection and request IDs.', work],
+      ['protocol', 'wire', 'Tunnel protocol', 'Decode · encode',
+        'The owner decodes each inner frame, checks the exchange transition and dispatches it in the same turn. It encodes replies, pushes and reverse requests. Clients open odd exchange IDs and the primary opens even ones.', wire],
+    ],
+  },
+  {
+    id: 'engine', title: 'Engine', caption: 'M dedicated OS threads', source: engine,
+    detail: 'The host assigns each tenant to exactly one engine thread for the lifetime of the runtime. Many tenants can share a thread. Each has its own Engine, sessions, pending work, subscriptions and projection forest. The engine and MatDB run synchronously together.',
+    nodes: [
+      ['commands', 'queue', 'Engine inbox', 'Unbounded · per thread',
+        'Each engine thread receives one stream of EngineCommand values. Client input registers a connection, requests work or disconnects. A trusted host can also register a node follower. Enqueueing an input unparks the thread.', router],
+      ['scheduler', 'clock', 'Tenant scheduler', 'Ready queue · deadlines',
+        'The thread first publishes waiting durable notices, then drains up to requests_per_turn inputs and runs one ready tenant. Each tenant has a pending deque. Operator wake-ups and session expiry set deadlines. The idle thread parks until a message or deadline.', engine],
+      ['tenant', 'engine', 'Tenant engine', 'Access · laws · operators',
+        'The engine wakes due operators and processes a bounded run of consecutive writes or reads. It checks permissions and entity laws. A read behind a write waits for the resulting committed head.', 'runtime/src/dispatch.rs'],
+      ['committer', 'seal', 'Committer', '1 block in flight per tenant',
+        'One committer per engine thread seals and signs a turn containing writes. It submits the encoded block and retains the prepared MatDB changes and replies. Each tenant can have one block in flight. Other tenants continue to run.', commit],
+      ['state', 'state', 'MatDB & views', 'Indexes · subscriptions',
+        'After a durable notice, the engine applies the block to MatDB and updates indexes and projections. It prepares receipts and subscription updates. MatDB root sync is separate. On restart the engine replays the log beyond the last durable MatDB root.', 'engine/src/store.rs'],
+      ['notices', 'queue', 'Durable notices', 'Unbounded · per committer',
+        'A dedicated channel receives ordered batches of tenant IDs and block numbers from the appender. The committer matches these against retained blocks. The engine drains this channel before its ordinary inbox.', appender],
+    ],
+  },
+  {
+    id: 'log', title: 'Log appender', caption: '1 dedicated OS thread', source: appender,
+    detail: 'The host starts one block-log thread and shares the appender handle across the engine threads. The appender owns log I/O. Tenants keep independent block sequences even when they share a sync.',
+    nodes: [
+      ['submissions', 'queue', 'Submissions', 'Unbounded · shared',
+        'Each submission carries the encoded log record, the submitting committer’s notice sender and the thread to wake. Prepared MatDB data and caller replies stay on the engine thread.', appender],
+      ['group', 'group', 'Group records', 'Up to 1,023 records',
+        'After the first submission, the appender greedily drains available records up to the configured byte target or 1,023 records. It preserves order and starts the next group with an overflowing record. There is no batching timer.', appender],
+      ['append', 'log', 'Append to log', 'One vectored write',
+        'The appender writes the group header and records into the shared append-only log. A short write leaves the outcome uncertain and requires recovery.', 'blocklog/src/lib.rs'],
+      ['sync', 'sync', 'Sync log', 'One sync per group',
+        'File::sync_data makes the group durable before log readers see the new entries. If append or sync fails, the appender aborts the process. No durable notices go out for a failed group.', 'blocklog/src/lib.rs'],
+      ['notify', 'notify', 'Notify engines', 'Batch notices · unpark',
+        'For each participating committer the appender sends one ordered batch of Durable { tenant, seq } values, then unparks the submitting thread once. The engine can now publish those blocks.', appender],
+    ],
+  },
+]
+
+// Arrows connect execution areas. The highlighted endpoints identify the actual receiver.
+const routes = [
+  [
+    ['frames', 'Frames', '4 read permits', 'socket', 'events',
+      'The gateway assigns each new tunnel round-robin. The tunnel submits complete bytes and their read permit to the selected worker’s event inbox. The permit is held through protocol dispatch.', wire],
+    ['claim', 'HTTP claims', 'ticket owner', 'http', 'events',
+      'The ticket identifies the owner. A claim reaches its event inbox, then the owner checks the ticket and calls the engine for current authority. A one-shot channel carries the approval back to the HTTP task.', transfer],
+    ['complete', 'Completions', 'event inbox', 'async blocking http', 'events',
+      'The one-use callback posts Event::Completed with the connection and internal request ID. The application resumes the exchange. It drops results for retired requests.', services],
+    ['spawn', 'Service jobs', 'Tokio handle', 'jobs', 'blocking async',
+      'The worker uses the shared runtime handle to spawn async work or run a blocking closure. The operation reserves a permit before dispatch. This handoff has no application job queue.', work],
+    ['send', 'Commands', 'per tunnel', 'protocol', 'returns',
+      'The application maps the request back to a live exchange, encodes the result and tries the connection’s bounded return queue. The WebSocket task writes it to the peer.', wire],
+  ],
+  [
+    ['request', 'Requests', 'by tenant', 'exchange', 'commands',
+      'The gateway resolves a tenant’s engine assignment once at connection time. All application threads use that same mapping. The selected engine inbox receives registration, requests and disconnects in order for the connection.', router],
+    ['reply', 'Outputs', 'replies · pushes', 'state', 'events',
+      'The router drains the engine outbox to Event::Engine on the worker identified by ConnectionId.application. The owner matches each reply to its exchange and forwards visible updates to the correct tunnel.', router],
+  ],
+  [
+    ['submit', 'Sealed block', 'encoded record', 'committer', 'submissions',
+      'At the end of a write turn the committer submits the signed block. The appender can group it with other tenants’ blocks without coupling their block boundaries.', commit],
+    ['durable', 'Durable batch', 'then unpark', 'notify', 'notices',
+      'After log sync the appender sends one batch per participating committer to its notice channel and wakes the engine thread. The tenant still needs MatDB publication before the application can receive a successful reply.', appender],
+  ],
+]
+
+const items = new Map()
+// Six equal rows keep connectors aligned when the diagram is scaled or printed.
+// The appender stretches its three middle steps across four rows.
+function row(id) {
+  for (const lane of lanes) {
+    const index = lane.nodes.findIndex(node => node[0] === id)
+    if (index !== -1) return id === 'notify' ? 5 : index
+  }
+}
+
+function connector(from, to) {
+  const senders = from.split(' ')
+  const receivers = to.split(' ')
+  const base = row(senders[0])
+  let lines = ''
+  for (const sender of senders) {
+    for (const receiver of receivers) {
+      // Additional branches enter near the closest edge of the adjacent row.
+      const start = 68 * (row(sender) - base)
+      const end = (receiver === receivers[0] ? 100 : 68) * (row(receiver) - base)
+      const path = 'M0 ' + start + ' H9 V0 H86 V' + end + ' H100'
+      lines += '<g data-from="' + sender + '" data-to="' + receiver + '">' +
+        (receiver === 'async' ? '<path class="bridge" d="M88 -68 H98"/>' : '') +
+        '<path class="line" d="' + path + '"/><path class="packet" pathLength="100" d="' + path + '"/>' +
+        '<ellipse class="end" cy="' + start + '" rx="2" ry="4"/>' +
+        '<path class="end" d="M100 ' + end + 'l-6 -7v14z"/></g>'
+    }
+  }
+  return '<i class="arrow"><svg aria-hidden="true" viewBox="0 0 100 100" preserveAspectRatio="none">' + lines + '</svg></i>'
+}
+
+function makeButton(id, label, detail, source, category, className, html, related = '') {
+  const element = document.createElement('button')
+  element.className = className
+  element.innerHTML = html
+  element.onclick = () => inspect(id)
+  items.set(id, { label, detail, source, category, element, related })
+  return element
+}
+
+for (const [index, lane] of lanes.entries()) {
+  const panel = document.createElement('section')
+  panel.className = 'lane ' + lane.id
+  panel.setAttribute('aria-label', lane.title)
+  panel.append(makeButton(lane.id, lane.title, lane.detail, lane.source, 'Execution model', 'laneHead row',
+    icon(lane.id) + '<span><strong>' + lane.title + '</strong><small>' + lane.caption + '</small></span>',
+    lane.nodes.map(row => row[0]).join(' ')))
+  const nodes = document.createElement('div')
+  nodes.className = 'nodes'
+  for (const [id, symbol, label, caption, detail, source] of lane.nodes) {
+    const queue = symbol === 'queue'
+    nodes.append(makeButton(id, label, detail, source, lane.title + (queue ? ' · Queue' : ' · Component'),
+      'node row' + (queue ? ' queue' : ''),
+      icon(symbol) + '<span><b>' + label + '</b><small>' + caption + '</small></span>'))
+  }
+  panel.append(nodes)
+  $('map').append(panel)
+  if (index === routes.length) break
+  const gap = document.createElement('div')
+  gap.className = 'routes'
+  for (const [id, name, caption, from, to, detail, source] of routes[index]) {
+    const sender = from.split(' ')[0]
+    const receiver = to.split(' ')[0]
+    const back = lane.nodes.some(([key]) => key === receiver)
+    const ends = [lane.title, lanes[index + 1].title]
+    if (back) ends.reverse()
+    const arrow = makeButton(id, name, detail, source, ends.join(' → '),
+      'route' + (back ? ' back' : '') + (id === 'spawn' ? ' direct' : ''),
+      '<span>' + name + '</span>' + connector(from, to) + '<small>' + caption + '</small>', from + ' ' + to)
+    arrow.setAttribute('aria-label', name + ' from ' + ends[0] + ' to ' + ends[1])
+    arrow.classList.toggle('bent', row(sender) !== row(receiver))
+    arrow.style.setProperty('--at', row(sender) * 100 / 6 + '%')
+    gap.append(arrow)
+  }
+  $('map').append(gap)
+}
+
+// Traces start on an established tunnel and follow one successful operation.
+const receive = ['frames socket events', 'Receive a complete message',
+  'The WebSocket task reserves read credit, reassembles the frame and sends it to the application worker that owns this tunnel.']
+const seal = [
+  ['submit committer submissions', 'Seal the tenant’s block',
+    'The committer signs one block for the write turn and submits its encoded bytes. The tenant waits while the engine can run other tenants. Replies and prepared MatDB changes stay with the committer.'],
+  ['sync group append', 'Make the group durable',
+    'The appender takes other available submissions up to the grouping limits. One vectored write and one sync cover the group. Every tenant keeps its own block sequence.'],
+  ['durable notify notices', 'Wake the participating engines',
+    'Each participating committer receives an ordered batch of durable notices. The appender unparks the engine thread. The engine drains these notices before ordinary requests.'],
+  ['state committer', 'Publish the committed state',
+    'The engine applies the block to MatDB, refreshes indexes and projections, and prepares replies and subscriber updates. The durable log allows the MatDB root to sync later.', engine],
+]
+const routeBack = ['reply state events exchange', 'Return to the connection owner',
+  'The engine drains its local outbox. ConnectionId.application identifies the worker inbox. The owner resolves the request ID back to the client’s exchange.']
+const flows = {
+  'Read': [
+    receive,
+    ['request protocol exchange commands', 'Route a head query',
+      'On an authenticated tunnel, the owner turns Head into a typed query, allocates a fresh request ID and enqueues it for the engine thread assigned to this tenant.'],
+    ['tenant scheduler state', 'Read the committed head',
+      'The scheduler runs the tenant when it is ready. A read queued behind a write waits for publication. A read-only turn returns directly without sealing a block.'],
+    routeBack,
+    ['send protocol returns socket', 'Send the committed sequence',
+      'The application encodes the reply into the tunnel’s return queue. The WebSocket task drains that queue and writes the chunks to the client.'],
+  ],
+  'Write': [
+    receive,
+    ['request protocol exchange commands', 'Route an entity write',
+      'The application decodes EntityWrites and forwards a typed request with the tenant, connection and internal request ID. Every worker uses the same tenant assignment.'],
+    ['tenant scheduler', 'Validate and stage the write',
+      'The engine checks access and laws for the proposed operation. Accepted changes and immediate operator consequences join the block. Consecutive writes can share this turn.'],
+    ...seal,
+    routeBack,
+    ['send protocol returns socket', 'Deliver the receipt',
+      'The owner sends the scoped receipt on the original exchange. Matching subscriptions receive their own updates. A lost reply leaves the caller uncertain about the outcome.'],
+  ],
+  'Password login': [
+    receive,
+    ['request exchange commands tenant', 'Look up the account',
+      'The application keeps the submitted password and asks the engine for the account’s password record and revision.'],
+    ['reply state events jobs', 'Continue the login exchange',
+      'The private result reaches the same application inbox. The owner allocates a new request ID and attempts to reserve an expensive-work permit.', services],
+    ['spawn jobs blocking', 'Verify the password',
+      'Tokio runs Argon2 on a blocking thread. By default, two derivations can run across the primary. The application owner continues processing other connections.', services],
+    ['complete blocking events', 'Resume on the owning thread',
+      'The one-use completion posts the next step to the inbox. The worker checks that the request is still live before advancing the exchange.'],
+    ['request exchange commands tenant', 'Issue a session',
+      'The engine verifies the account revision and current login policy again, then stages a session write using the new token digest.', 'runtime/src/dispatch.rs'],
+    ...seal,
+    ['reply state events exchange', 'Bind the session',
+      'After publication the engine binds the new identity to the connection. The private result returns to the application worker.', engine],
+    ['send protocol returns socket', 'Return the credential',
+      'The owner sends the bearer and session information to the client and raises the inbound message limit for this tunnel.'],
+  ],
+  'Asset upload': [
+    receive,
+    ['request exchange commands tenant', 'Authorise the upload',
+      'The application opens UploadAsset on the tunnel. The engine checks the caller’s upload rights. The tunnel exchange stays open.', 'runtime/src/exchange.rs'],
+    ['reply state events exchange', 'Create a transfer ticket',
+      'On approval, the owner issues a single-use ticket bound to the connection, request, tenant, direction and size. Unclaimed tickets expire after five minutes.', transfer],
+    ['send protocol returns socket', 'Offer the HTTP transfer',
+      'The client receives the ticket on the existing WebSocket exchange. It starts a separate HTTP PUT to /transfer with the exact content length.'],
+    ['claim http events', 'Claim the ticket',
+      'The ticket routes the HTTP task to the original application owner. The owner consumes the ticket and asks the engine to check authority again before the HTTP task reads any body bytes.'],
+    ['request exchange commands tenant', 'Resolve the storage target',
+      'PrepareUpload returns the authorised storage plan. The owner reserves a transfer permit and sends approval to the waiting HTTP task over a one-shot channel.', transfer],
+    ['http', 'Stream the file outside the inboxes',
+      'The HTTP task writes to a temporary file, checks length, calculates the digest and stores the object. Only metadata crosses into the application. The default transfer budget is 32 jobs.'],
+    ['complete http events', 'Report storage completion',
+      'The HTTP task reports the stored object to the owner. HTTP 204 confirms storage. The tunnel exchange still awaits the registration of unclaimed content.', transfer],
+    ['request exchange commands tenant', 'Register asset content',
+      'The owner asks the engine to record the stored object’s key, digest and size. The engine rechecks permission and stages the write.', 'runtime/src/dispatch.rs'],
+    ...seal,
+    routeBack,
+    ['send protocol returns socket', 'Confirm registration on the tunnel',
+      'The tunnel receipt confirms the committed AssetContent. Attaching that content to an asset is a separate operation.'],
+  ],
+}
+
+let flow = 'Overview'
+let selected
+let index = 0
+let timer
+const tabs = new Map()
+for (const name of ['Overview', ...Object.keys(flows)]) {
+  const button = document.createElement('button')
+  button.textContent = name
+  button.onclick = () => select(name)
+  $('traces').append(button)
+  tabs.set(name, button)
+}
+
+function show(active, eyebrow, title, description, source) {
+  const keys = new Set(active.split(' '))
+  for (const [key, item] of items) {
+    item.element.classList.toggle('current', keys.has(key))
+    item.element.classList.toggle('faded', active !== '' && !keys.has(key) && !item.element.classList.contains('laneHead'))
+    item.element.setAttribute('aria-pressed', key === selected)
+  }
+  for (const branch of document.querySelectorAll('.current g[data-from]')) {
+    branch.classList.toggle('inactive', !keys.has(branch.dataset.from) || !keys.has(branch.dataset.to))
+  }
+  $('eyebrow').textContent = eyebrow
+  $('title').textContent = title
+  $('description').textContent = description
+  $('source').href = '../../rust/crates/' + source
+  $('source').textContent = source
+  $('source').insertAdjacentHTML('beforeend', icon('link'))
+  $('hint').hidden = active !== ''
+  $('actions').hidden = active === ''
+}
+
+function select(name) {
+  pause()
+  selected = undefined
+  flow = name
+  for (const [label, tab] of tabs) tab.setAttribute('aria-pressed', label === name)
+  const overview = name === 'Overview'
+  $('map').classList.toggle('tracing', !overview)
+  for (const id of ['previous', 'next', 'play', 'steps']) $(id).hidden = overview
+  $('steps').replaceChildren()
+  if (overview) {
+    show('', 'Thread ownership', 'Connections and tenants are assigned independently',
+      'The gateway distributes tunnels round-robin across N workers. The host assigns each tenant to one of M engine threads. A single tenant can use all N workers while its writes remain serial on one engine.', owner)
+    return
+  }
+  for (const [i, step] of flows[name].entries()) {
+    const button = document.createElement('button')
+    button.title = (i + 1) + '. ' + step[1]
+    button.setAttribute('aria-label', button.title)
+    button.onclick = () => { pause(); move(i) }
+    $('steps').append(button)
+  }
+  move(0)
+  revealInfo()
+}
+
+function revealInfo() {
+  $('info').scrollIntoView({block: 'nearest'})
+}
+
+function inspect(id) {
+  if (selected === id) {
+    select('Overview')
+    return
+  }
+  select('Overview')
+  selected = id
+  const { label, detail, source, category, related } = items.get(id)
+  show(id + ' ' + related, category, label, detail, source)
+  revealInfo()
+}
+
+function move(i) {
+  index = i
+  const steps = flows[flow]
+  const [active, title, detail, source] = steps[i]
+  show(active, flow + ' · Step ' + (i + 1) + ' of ' + steps.length, title, detail,
+    source ?? items.get(active.split(' ')[0]).source)
+  $('previous').disabled = i === 0
+  $('next').disabled = i === steps.length - 1
+  for (const [n, button] of [...$('steps').children].entries()) {
+    button.classList.toggle('done', n < i)
+    if (n === i) button.setAttribute('aria-current', 'step')
+    else button.removeAttribute('aria-current')
+  }
+  if ($('next').disabled) pause()
+}
+function pause() {
+  clearInterval(timer)
+  timer = undefined
+  $('play').innerHTML = icon('play') + 'Play'
+}
+$('play').onclick = () => {
+  if (timer !== undefined) {
+    pause()
+    return
+  }
+  if ($('next').disabled) move(0)
+  $('play').innerHTML = icon('pause') + 'Pause'
+  timer = setInterval(() => move(index + 1), 5500)
+}
+$('previous').onclick = () => { pause(); move(index - 1) }
+$('next').onclick = () => { pause(); move(index + 1) }
+$('close').onclick = () => select('Overview')
+document.addEventListener('keydown', event => {
+  if (event.altKey || event.ctrlKey || event.metaKey) return
+  if (event.key === 'Escape') select('Overview')
+  if (flow === 'Overview') return
+  if (event.key === 'ArrowLeft') $('previous').click()
+  if (event.key === 'ArrowRight') $('next').click()
+})
+select('Overview')
+</script>
+</body>
+</html>

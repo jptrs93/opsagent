@@ -2,7 +2,7 @@
 
 The whole web UI running in the browser with no backend. It mounts the real
 `dashboard()` and every page, plus the login page, the root key page, the
-landing pages of an invite and of a recovery link and the page of a locked user,
+landing pages of an invite and of a recovery link,
 over an in-memory cluster with realistic data. Use it to look at any page under
 any theme, and to take screenshots.
 
@@ -16,7 +16,7 @@ pnpm run dev:app
 
 This opens `/fixtures/app/`. The URL takes two parameters:
 
-- `view`: `app` (default, signed in as `joss`), `login`, `rootKey`, `invite`, `recover` or `locked`.
+- `view`: `app` (default, signed in as `joss`), `login`, `rootKey`, `invite`, or `recover`.
 - `chrome=0`: hides the small view switcher in the top-right corner.
 
 The theme comes from the cog in the sidebar footer. It is stored in
@@ -84,7 +84,7 @@ Shots:
   three presets saved through the menu and the name field showing, and on Vault with a query typed.
 - `deployment-select` and `deployment-select-search` are the Logs page's deployment select open: with a
   deployment selected, and with a query typed.
-- `login`, `root-key`, `root-key-choose`, `invite-landing`, `recover-landing` and `locked` are the pages outside the dashboard.
+- `login`, `root-key`, `root-key-choose`, `invite-landing`, and `recover-landing` are the pages outside the dashboard.
 
 ## Add a shot
 

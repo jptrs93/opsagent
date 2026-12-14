@@ -22,8 +22,7 @@ import (
 // creates a user, locked until a cluster admin approves it. A recovery is a
 // link for one user to set new credentials, locked again until approved. The
 // root key creates or recovers a cluster admin with no approval, on requests
-// that carry the key and no session. Every request that sets credentials
-// answers with a session of the user, as a sign-in with them would.
+// that carry the key and no session. Only root requests open a session immediately.
 
 const (
 	defaultInviteDays = 7
@@ -62,8 +61,8 @@ func hashPassword(password string) (string, error) {
 }
 
 // newPasswordHash is the hash of the password a request sets. A request may
-// leave the password out only when a passkey is required, where the page
-// registers one in the session the request answers with.
+// leave the password out only when a passkey is required, where link enrolment
+// registers one up front and root setup opens an active session.
 func (h *Handler) newPasswordHash(password apigen.Maybe[string]) (apigen.Maybe[string], error) {
 	if !password.Present {
 		if h.requirePasskey() {
@@ -215,47 +214,52 @@ func (h *Handler) PostV1RootAdminsRecover(ctx apigen.Context, req *apigen.RootAd
 	return h.startUserSession(ctx, user)
 }
 
-// PostV1AuthLinkInfo says whether a link can still be followed and, for a
-// recovery, whose it is. Every failure is the same error.
-func (h *Handler) PostV1AuthLinkInfo(ctx apigen.Context, req *apigen.LinkInfoRequest) (*apigen.LinkInfo, error) {
-	token := strings.TrimSpace(req.Token)
+// openLink checks the link without consuming it. An invite has no user
+// yet. A recovery identifies the user whose credentials will be replaced.
+func (h *Handler) openLink(token string) (id uint64, recoveryUser *apigen.User, err error) {
+	token = strings.TrimSpace(token)
 	now := time.Now()
 	if id, key, ok := splitLinkToken(token, inviteTokenKind); ok {
 		open, err := users.InviteOpen(h.Store.Queries(), id, key, now)
 		if err != nil {
-			return nil, err
+			return 0, nil, err
 		}
 		if !open {
-			return nil, LinkInvalidErr
+			return 0, nil, LinkInvalidErr
 		}
-		return &apigen.LinkInfo{}, nil
+		return id, nil, nil
 	}
 	if id, key, ok := splitLinkToken(token, recoveryTokenKind); ok {
 		user, err := users.RecoveryUser(h.Store.Queries(), id, key, now)
 		if errors.Is(err, users.ErrLinkInvalid) {
-			return nil, LinkInvalidErr
+			return 0, nil, LinkInvalidErr
 		}
-		if err != nil {
-			return nil, err
-		}
-		return &apigen.LinkInfo{UserName: apigen.Some(user.DisplayName())}, nil
+		return id, user, err
 	}
-	return nil, LinkInvalidErr
+	return 0, nil, LinkInvalidErr
 }
 
-// PostV1AuthInviteAccept creates the user that follows an invite, locked,
-// and opens its session.
-func (h *Handler) PostV1AuthInviteAccept(ctx apigen.Context, req *apigen.InviteAcceptRequest) (*apigen.LoginResponse, error) {
+func (h *Handler) PostV1AuthLinkInfo(ctx apigen.Context, req *apigen.LinkInfoRequest) (*apigen.LinkInfo, error) {
+	_, user, err := h.openLink(req.Token)
+	if err != nil {
+		return nil, err
+	}
+	info := &apigen.LinkInfo{}
+	if user != nil {
+		info.UserName = apigen.Some(user.DisplayName())
+	}
+	return info, nil
+}
+
+// PostV1AuthInviteAccept creates the user that follows an invite, locked until approval.
+func (h *Handler) PostV1AuthInviteAccept(ctx apigen.Context, req *apigen.InviteAcceptRequest) (*apigen.PendingApproval, error) {
 	token := strings.TrimSpace(req.Token)
 	inviteID, key, ok := splitLinkToken(token, inviteTokenKind)
 	if !ok {
 		return nil, LinkInvalidErr
 	}
-	user, err := newUser(req.Name)
+	user, err := h.linkCredentials(inviteTokenKind, inviteID, req.Name, req.Password, req.Passkey)
 	if err != nil {
-		return nil, err
-	}
-	if user.PasswordHash, err = h.newPasswordHash(req.Password); err != nil {
 		return nil, err
 	}
 	err = users.AcceptInvite(h.Store, inviteID, key, user)
@@ -269,22 +273,22 @@ func (h *Handler) PostV1AuthInviteAccept(ctx apigen.Context, req *apigen.InviteA
 		return nil, fmt.Errorf("accepting invite: %w", err)
 	}
 	slog.InfoContext(ctx, "invite created a user", "invite", inviteID, "user", user.ID)
-	return h.startUserSession(ctx, user)
+	return &apigen.PendingApproval{UserID: user.ID}, nil
 }
 
 // PostV1AuthRecoveryRedeem sets the new credentials of the user a recovery
-// names, locks it, and opens its session.
-func (h *Handler) PostV1AuthRecoveryRedeem(ctx apigen.Context, req *apigen.RecoveryRedeemRequest) (*apigen.LoginResponse, error) {
+// names and locks it until approval.
+func (h *Handler) PostV1AuthRecoveryRedeem(ctx apigen.Context, req *apigen.RecoveryRedeemRequest) (*apigen.PendingApproval, error) {
 	token := strings.TrimSpace(req.Token)
 	recoveryID, key, ok := splitLinkToken(token, recoveryTokenKind)
 	if !ok {
 		return nil, LinkInvalidErr
 	}
-	hash, err := h.newPasswordHash(req.Password)
+	credentials, err := h.linkCredentials(recoveryTokenKind, recoveryID, "", req.Password, req.Passkey)
 	if err != nil {
 		return nil, err
 	}
-	user, err := users.RedeemRecovery(h.Store, recoveryID, key, hash)
+	user, err := users.RedeemRecovery(h.Store, recoveryID, key, credentials.PasswordHash, credentials.Authentication.Credentials)
 	if errors.Is(err, users.ErrLinkInvalid) {
 		slog.InfoContext(ctx, "recovery refused", "recovery", recoveryID)
 		return nil, LinkInvalidErr
@@ -293,7 +297,7 @@ func (h *Handler) PostV1AuthRecoveryRedeem(ctx apigen.Context, req *apigen.Recov
 		return nil, fmt.Errorf("redeeming recovery: %w", err)
 	}
 	slog.InfoContext(ctx, "recovery set new credentials", "recovery", recoveryID, "user", user.ID)
-	return h.startUserSession(ctx, user)
+	return &apigen.PendingApproval{UserID: user.ID}, nil
 }
 
 func (h *Handler) PostV1UserInvitesCreate(ctx apigen.Context, req *apigen.UserInviteCreateRequest) (*apigen.UserLinkCreated, error) {

@@ -1,5 +1,9 @@
 # Block backup to a bucket
 
+This note covers the Go primary. The [Rust backup proposal](primary-log-backup.md)
+describes physical log uploads, concurrent compaction and tenant selection
+during restore.
+
 What is left of a planning note from a discussion on 2026-12-04. The backup
 is built: the primary uploads the blocks of its write log to the backup
 bucket, compacts the files, and a restore replays them. Litestream is

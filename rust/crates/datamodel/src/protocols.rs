@@ -1,0 +1,2039 @@
+// @generated from datamodel by protocol/generate.py. Do not edit.
+use crate::{
+    block,
+    entities::{core, reported},
+    materialised, projections, wire,
+};
+use std::collections::BTreeMap;
+#[derive(Clone, PartialEq)]
+pub struct AgentRequest {
+    pub pickup_secret: Vec<u8>,
+    pub approval_code: String,
+    pub status: core::AgentSessionStatus,
+    pub expires_at: i64,
+}
+impl std::fmt::Debug for AgentRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AgentRequest([redacted])")
+    }
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct AgentCredential {
+    pub session_id: u64,
+    pub credential: Credential,
+    pub expires_at: i64,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct AgentPickup {
+    pub status: core::AgentSessionStatus,
+    pub issued: Option<AgentCredential>,
+}
+#[derive(Clone, PartialEq)]
+pub struct TransferTicket {
+    pub token: String,
+    pub size_bytes: u64,
+}
+impl std::fmt::Debug for TransferTicket {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TransferTicket([redacted])")
+    }
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct StoredContent {
+    pub sha256: [u8; 32],
+    pub size_bytes: u64,
+    pub content_id: u64,
+    pub expires_at: i64,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct PasskeyOptions {
+    pub challenge: [u8; 32],
+    pub relying_party_id: String,
+    pub require_user_verification: bool,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct RegistrationOptions {
+    pub options: PasskeyOptions,
+    pub relying_party_name: String,
+    pub user_handle: Vec<u8>,
+    pub user_name: String,
+    pub display_name: String,
+    pub algorithms: Vec<i32>,
+    pub excluded_credential_ids: Vec<Vec<u8>>,
+    pub require_resident_key: bool,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct PasskeyAssertion {
+    pub credential_id: Vec<u8>,
+    pub client_data_json: Vec<u8>,
+    pub authenticator_data: Vec<u8>,
+    pub signature: Vec<u8>,
+    pub user_handle: Option<Vec<u8>>,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct PasskeyRegistration {
+    pub credential_id: Vec<u8>,
+    pub client_data_json: Vec<u8>,
+    pub attestation_object: Vec<u8>,
+    pub transports: Vec<String>,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct SignedIn {
+    pub session: SessionInfo,
+    pub credential: Credential,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct LoginMethods {
+    pub passkey_enabled: bool,
+    pub passkey_required: bool,
+    pub local_ca_available: bool,
+    pub password_enabled: bool,
+}
+#[derive(Clone, PartialEq)]
+pub struct PasswordCredentials {
+    pub username: String,
+    pub password: String,
+}
+impl std::fmt::Debug for PasswordCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PasswordCredentials([redacted])")
+    }
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct AccountView {
+    pub user_id: u64,
+    pub name: Option<String>,
+    pub email: Option<String>,
+    pub has_password: bool,
+    pub passkeys: Vec<AccountPasskey>,
+    pub status: core::UserStatus,
+    pub cluster_admin: bool,
+}
+#[derive(Clone, PartialEq)]
+pub struct PasswordChange {
+    pub current: Option<String>,
+    pub next: String,
+}
+impl std::fmt::Debug for PasswordChange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PasswordChange([redacted])")
+    }
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct AccountPasskey {
+    pub id: Vec<u8>,
+    pub label: String,
+    pub created_at: i64,
+    pub last_used_at: Option<i64>,
+}
+#[derive(Clone, PartialEq)]
+pub struct RootProof {
+    pub root_key: String,
+}
+impl std::fmt::Debug for RootProof {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RootProof([redacted])")
+    }
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct RootAdmin {
+    pub user_id: u64,
+    pub name: String,
+    pub status: core::UserStatus,
+}
+#[derive(Clone, PartialEq)]
+pub struct NewAdmin {
+    pub proof: RootProof,
+    pub name: String,
+    pub password: Option<String>,
+}
+impl std::fmt::Debug for NewAdmin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("NewAdmin([redacted])")
+    }
+}
+#[derive(Clone, PartialEq)]
+pub struct AdminRecovery {
+    pub proof: RootProof,
+    pub user_id: u64,
+    pub password: Option<String>,
+}
+impl std::fmt::Debug for AdminRecovery {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AdminRecovery([redacted])")
+    }
+}
+#[derive(Clone, PartialEq, Debug)]
+pub enum DeploymentChangesEntries {
+    InstanceStatusWrapper(Box<projections::Wrapper<reported::InstanceStatus>>),
+    DeploymentWrapper(Box<projections::Wrapper<core::Deployment>>),
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct DeploymentChanges {
+    pub entries: Vec<DeploymentChangesEntries>,
+    pub instances: Vec<core::Instance>,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct DeletedFilter {
+    pub limit: u32,
+    pub space_id: Option<u64>,
+    pub offset: u32,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct DeletedPage {
+    pub total: u32,
+    pub items: Vec<DeletedDeployment>,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct VersionQuery {
+    pub deployment_id: u64,
+    pub selected_branch: Option<String>,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub enum SourceVersionsSource {
+    RepositoryVersions(RepositoryVersions),
+    ImageVersions(ImageVersions),
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct SourceVersions {
+    pub source: SourceVersionsSource,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct DeletedDeployment {
+    pub last: projections::Wrapper<core::Deployment>,
+    pub deleted: materialised::WriteMetadata,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct RepositoryVersions {
+    pub branches: Vec<String>,
+    pub selected_branch: String,
+    pub commits: Vec<Version>,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct ImageVersions {
+    pub tags: Vec<Version>,
+}
+#[derive(Clone, PartialEq)]
+pub struct Enrollment {
+    pub invite: String,
+    pub write: AuthoredWrite,
+    pub certificate_request: Vec<u8>,
+    pub cluster_protocol_version: u32,
+}
+impl std::fmt::Debug for Enrollment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Enrollment([redacted])")
+    }
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct CertificateRequest {
+    pub certificate_request: Vec<u8>,
+    pub cluster_protocol_version: u32,
+    pub software_version: String,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct NodeCertificate {
+    pub node_id: u64,
+    pub node_name: String,
+    pub ca_certificate: Vec<u8>,
+    pub node_certificate: Vec<u8>,
+}
+#[derive(Clone, PartialEq)]
+pub struct UserLink {
+    pub token: String,
+}
+impl std::fmt::Debug for UserLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("UserLink([redacted])")
+    }
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct LinkDetails {
+    pub user_name: Option<String>,
+}
+#[derive(Clone, PartialEq)]
+pub struct NewCredentials {
+    pub password: Option<String>,
+    pub register_passkey: bool,
+}
+impl std::fmt::Debug for NewCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("NewCredentials([redacted])")
+    }
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct InviteAcceptance {
+    pub link: UserLink,
+    pub name: String,
+    pub credentials: NewCredentials,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct RecoveryRedemption {
+    pub link: UserLink,
+    pub credentials: NewCredentials,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub enum InvitationGrants {
+    AuthzRule(core::AuthzRule),
+    AuthzTemplateGrant(core::AuthzTemplateGrant),
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct Invitation {
+    pub label: String,
+    pub max_uses: u32,
+    pub expires_in_days: Option<u32>,
+    pub grants: Vec<InvitationGrants>,
+}
+#[derive(Clone, PartialEq)]
+pub struct CreatedLink {
+    pub token: String,
+    pub id: u64,
+    pub expires_at: i64,
+}
+impl std::fmt::Debug for CreatedLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CreatedLink([redacted])")
+    }
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct ArchiveCounts {
+    pub chunks: u32,
+    pub size_bytes: u64,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct ArchiveKind {
+    pub local: ArchiveCounts,
+    pub archived: ArchiveCounts,
+    pub pending: ArchiveCounts,
+    pub last_archived_at: Option<i64>,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct ArchiveSummary {
+    pub enabled: bool,
+    pub nodes: Vec<NodeArchive>,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct Run {
+    pub instance_id: u64,
+    pub run: u32,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct Report {
+    pub deployment: DeploymentVersion,
+    pub node_id: u64,
+    pub instance_ordinal: u32,
+    pub run: u32,
+    pub started_at: i64,
+    pub stopped_at: Option<i64>,
+    pub exit_code: Option<i32>,
+    pub log_lines: Vec<String>,
+    pub warnings: Vec<String>,
+    pub status: reported::RunningStatus,
+    pub crash_reason: Option<reported::CrashReason>,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct WorkloadFilter {
+    pub deployment_id: Option<u64>,
+    pub node_id: Option<u64>,
+    pub version: Option<u32>,
+    pub instance_id: Option<u64>,
+    pub run: Option<u32>,
+    pub component: Option<NodeComponent>,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct TimeRange {
+    pub start: Option<i64>,
+    pub end: Option<i64>,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct LogQuery {
+    pub scope: WorkloadFilter,
+    pub time: TimeRange,
+    pub filters: Vec<Filter>,
+    pub limit: u32,
+    pub histogram_buckets: u32,
+    pub include_raw: bool,
+    pub newest_first: bool,
+}
+#[derive(Clone, PartialEq, Default, Debug)]
+pub struct LogResults {
+    pub records: Vec<LogRecord>,
+    pub stats: Stats,
+    pub histogram: Option<Histogram>,
+    pub fields: Vec<FieldStats>,
+    pub warnings: Vec<String>,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub enum MetricsQueryScope {
+    WorkloadFilter(WorkloadFilter),
+    Nodes(Nodes),
+}
+#[derive(Clone, PartialEq, Debug)]
+pub enum MetricsQueryMode {
+    Latest(MetricsQueryLatest),
+    Range(MetricsQueryRange),
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct MetricsQuery {
+    pub scope: MetricsQueryScope,
+    pub mode: MetricsQueryMode,
+    pub fields: Vec<String>,
+}
+#[derive(Clone, PartialEq, Default, Debug)]
+pub struct MetricSource {
+    pub node_id: u64,
+    pub instance: Option<MetricSourceInstance>,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub enum MetricResultsData {
+    Latest(MetricResultsLatest),
+    Range(MetricResultsRange),
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct MetricResults {
+    pub data: MetricResultsData,
+    pub warnings: Vec<String>,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct NodeArchive {
+    pub node_id: u64,
+    pub logs: ArchiveKind,
+    pub deployment_metrics: ArchiveKind,
+    pub node_metrics: ArchiveKind,
+}
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[repr(u32)]
+pub enum NodeComponent {
+    Agent = 1,
+    Net = 2,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct Filter {
+    pub field: String,
+    pub operator: String,
+    pub values: Vec<String>,
+    pub text: bool,
+}
+#[derive(Clone, PartialEq, Default, Debug)]
+pub struct LogRecord {
+    pub time: i64,
+    pub level: String,
+    pub message: String,
+    pub fields: BTreeMap<String, String>,
+    pub raw: Option<Vec<u8>>,
+    pub version: u32,
+    pub stream: i32,
+    pub ordinal: u32,
+    pub run: u32,
+    pub node_id: u64,
+    pub seq: u64,
+}
+#[derive(Clone, PartialEq, Default, Debug)]
+pub struct Stats {
+    pub start: i64,
+    pub end: i64,
+    pub scanned: u64,
+    pub matched: u64,
+    pub sampled: u64,
+    pub truncated: bool,
+    pub took_ms: u32,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct Histogram {
+    pub start: i64,
+    pub bucket_ms: u64,
+    pub counts_by_level: BTreeMap<String, Vec<u64>>,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct FieldStats {
+    pub name: String,
+    pub coverage: f64,
+    pub distinct: u64,
+    pub top: BTreeMap<String, u64>,
+    pub other: u64,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct Nodes {
+    pub node_id: Option<u64>,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct MetricsQueryLatest {}
+#[derive(Clone, PartialEq, Debug)]
+pub struct MetricsQueryRange {
+    pub time: TimeRange,
+    pub step_ms: u64,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct MetricSourceInstance {
+    pub deployment: DeploymentVersion,
+    pub id: u64,
+    pub ordinal: u32,
+    pub run: u32,
+}
+#[derive(Clone, PartialEq, Default, Debug)]
+pub struct Sample {
+    pub source: MetricSource,
+    pub time: i64,
+    pub terminal: bool,
+    pub counters: BTreeMap<String, i64>,
+    pub gauges: BTreeMap<String, f64>,
+    pub rates_per_second: BTreeMap<String, f64>,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct Volume {
+    pub deployment_id: u64,
+    pub node_id: u64,
+    pub time: i64,
+    pub size_bytes: u64,
+    pub inodes: u64,
+    pub walk_ms: u32,
+}
+#[derive(Clone, PartialEq, Default, Debug)]
+pub struct MetricResultsLatest {
+    pub samples: Vec<Sample>,
+    pub volumes: Vec<Volume>,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct Series {
+    pub source: MetricSource,
+    pub field: String,
+    pub kind: i32,
+    pub values: Vec<Option<f64>>,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct MetricResultsRange {
+    pub start: i64,
+    pub step_ms: u64,
+    pub buckets: u32,
+    pub series: Vec<Series>,
+    pub scanned_rows: u64,
+    pub took_ms: u32,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub enum GeneratePasswordSpace {
+    SystemSpace(SystemSpace),
+    NamedSpace(NamedSpace),
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct GeneratePassword {
+    pub key: String,
+    pub space: GeneratePasswordSpace,
+    pub directory_id: Option<u64>,
+    pub length: u32,
+    pub include_symbols: bool,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct CertificateQuery {
+    pub secret: core::SecretRef,
+    pub hostname: String,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct CertificateCheck {
+    pub result: CertificateCheckResult,
+    pub not_after: Option<i64>,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct SecretsStatus {
+    pub unlocked: bool,
+    pub root_key_configured: bool,
+    pub root_key_rotation_due: bool,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct SystemSpace {}
+#[derive(Clone, PartialEq, Debug)]
+pub struct NamedSpace {
+    pub id: u64,
+}
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[repr(u32)]
+pub enum CertificateCheckResult {
+    Ok = 1,
+    InvalidCertificateOrKey = 2,
+    HostnameNotCovered = 3,
+    Expired = 4,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub enum SourceCheckSource {
+    Repository(Repository),
+    Image(Image),
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct SourceCheck {
+    pub source: SourceCheckSource,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct SourceFindings {
+    pub checks: Vec<Finding>,
+    pub branches: Option<Vec<String>>,
+    pub versions: Option<Vec<Version>>,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct Release {
+    pub version: Version,
+    pub binaries: Vec<Binary>,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct Repository {
+    pub url: String,
+    pub branch: Option<String>,
+    pub commit: Option<String>,
+    pub flake_path: Option<String>,
+    pub list_branches: bool,
+    pub list_commits: bool,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct Image {
+    pub image: String,
+    pub list_tags: bool,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct Finding {
+    pub field: String,
+    pub ok: bool,
+    pub message: String,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct Binary {
+    pub architecture: core::CpuArchitecture,
+    pub sha256: [u8; 32],
+    pub reconciler_sha256: [u8; 32],
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct CommittedHead {
+    pub seq: Option<u64>,
+}
+#[derive(Clone, PartialEq)]
+pub struct Credential {
+    pub secret: Vec<u8>,
+}
+impl std::fmt::Debug for Credential {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Credential([redacted])")
+    }
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct SessionInfo {
+    pub kind: SessionKind,
+    pub session_id: u64,
+    pub expires_at: i64,
+    pub principal_id: u64,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct Follow {
+    pub series: Option<u32>,
+}
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[repr(u32)]
+pub enum SessionKind {
+    User = 1,
+    Agent = 2,
+    Instance = 3,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct ChunkInventory {
+    pub from_day: u32,
+    pub to_day: u32,
+    pub logs: Option<Vec<reported::LogChunk>>,
+    pub deployment_metrics: Option<Vec<reported::DeploymentMetricsChunk>>,
+    pub node_metrics: Option<Vec<reported::NodeMetricsChunk>>,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct SyncCounts {
+    pub created: u32,
+    pub released: u32,
+    pub conflicts: u32,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct ChunkRef {
+    pub kind: ChunkRefKind,
+    pub id: u64,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct WorkRequest {
+    pub limit: u32,
+    pub exclude: Vec<ChunkRef>,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct UploadWork {
+    pub uploads: Vec<Upload>,
+    pub archived: u32,
+}
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[repr(u32)]
+pub enum ChunkRefKind {
+    Log = 1,
+    DeploymentMetrics = 2,
+    NodeMetrics = 3,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub enum UploadChunk {
+    LogChunk(reported::LogChunk),
+    DeploymentMetricsChunk(reported::DeploymentMetricsChunk),
+    NodeMetricsChunk(reported::NodeMetricsChunk),
+}
+#[derive(Clone, PartialEq)]
+pub struct Upload {
+    pub chunk: UploadChunk,
+    pub url: String,
+    pub headers: BTreeMap<String, String>,
+}
+impl std::fmt::Debug for Upload {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Upload([redacted])")
+    }
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct NodeHello {
+    pub software_version: String,
+    pub cluster_protocol_version: u32,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct NodeWelcome {
+    pub cluster_protocol_version: u32,
+    pub api: wire::ApiEndpoint,
+    pub opening: wire::WriteStreamOpening,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct StoreReset {
+    pub repo: String,
+    pub requested_at: i64,
+    pub version: u32,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct NetworkProgress {
+    pub persisted_seq: u64,
+    pub applied_seq: u64,
+    pub reconciliation_error: Option<String>,
+}
+#[derive(Clone, PartialEq)]
+pub struct RepositoryCredential {
+    pub token: String,
+    pub changed_at: i64,
+}
+impl std::fmt::Debug for RepositoryCredential {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RepositoryCredential([redacted])")
+    }
+}
+#[derive(Clone, PartialEq)]
+pub struct SecretValue {
+    pub reference: core::SecretRef,
+    pub value: Vec<u8>,
+}
+impl std::fmt::Debug for SecretValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SecretValue([redacted])")
+    }
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct PlainValue {
+    pub reference: core::PlainValueRef,
+    pub value: String,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct RuntimeInputRefs {
+    pub secrets: Vec<core::SecretRef>,
+    pub plain_values: Vec<core::PlainValueRef>,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct RuntimeInputValues {
+    pub secrets: Vec<SecretValue>,
+    pub plain_values: Vec<PlainValue>,
+}
+#[derive(Clone, PartialEq)]
+pub struct IssuedTls {
+    pub certificate_pem: Vec<u8>,
+    pub key_pem: Vec<u8>,
+    pub ca_pem: Vec<u8>,
+    pub issued_at: i64,
+    pub not_after: i64,
+}
+impl std::fmt::Debug for IssuedTls {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("IssuedTls([redacted])")
+    }
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct RenewedCertificate {
+    pub certificate_pem: Vec<u8>,
+    pub ca_pem: Vec<u8>,
+    pub not_after: i64,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct NodeReceipt {
+    pub entity_ids: Vec<u64>,
+}
+#[derive(Clone, PartialEq)]
+pub struct AuthoredWrite {
+    pub author_kind: block::AuthorKind,
+    pub author: u64,
+    pub session: Option<block::EventHeaderSession>,
+    pub author_time: i64,
+    pub mutations: Vec<block::Mutation>,
+    pub signature: Option<core::NonEmptyBytes>,
+}
+impl std::fmt::Debug for AuthoredWrite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AuthoredWrite([redacted])")
+    }
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct Empty {}
+#[derive(Clone, PartialEq, Debug)]
+pub struct Failure {
+    pub reason: Reason,
+    pub detail: String,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct Version {
+    pub id: String,
+    pub label: String,
+    pub author: String,
+    pub time: i64,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct DeploymentVersion {
+    pub deployment_id: u64,
+    pub version: u32,
+}
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Reason {
+    Invalid = 1,
+    Denied = 2,
+    Missing = 3,
+    Conflict = 4,
+    Expired = 5,
+    Unavailable = 6,
+}
+pub mod messages {
+    use super::*;
+    impl std::fmt::Debug for Head {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Result(_) => f.write_str("Result"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum Head {
+        Request(Empty),
+        Result(CommittedHead),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for ResumeSession {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Authenticated(_) => f.write_str("Authenticated"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum ResumeSession {
+        Request(Credential),
+        Authenticated(SessionInfo),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for Logout {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::LoggedOut(_) => f.write_str("LoggedOut"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum Logout {
+        Request(Empty),
+        LoggedOut(Empty),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for Subscribe {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Subscribed(_) => f.write_str("Subscribed"),
+                Self::Committed(_) => f.write_str("Committed"),
+                Self::Stop(_) => f.write_str("Stop"),
+                Self::Stopped(_) => f.write_str("Stopped"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum Subscribe {
+        Request(Follow),
+        Subscribed(CommittedHead),
+        Committed(u64),
+        Stop(Empty),
+        Stopped(Empty),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for PasskeyLogin {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Begin(_) => f.write_str("Begin"),
+                Self::Challenge(_) => f.write_str("Challenge"),
+                Self::Proof(_) => f.write_str("Proof"),
+                Self::Authenticated(_) => f.write_str("Authenticated"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum PasskeyLogin {
+        Begin(Empty),
+        Challenge(PasskeyOptions),
+        Proof(PasskeyAssertion),
+        Authenticated(SignedIn),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for DeploymentHistory {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Result(_) => f.write_str("Result"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum DeploymentHistory {
+        Request(u64),
+        Result(DeploymentChanges),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for AuthMethods {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Result(_) => f.write_str("Result"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum AuthMethods {
+        Request(Empty),
+        Result(LoginMethods),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for PasswordLogin {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Authenticated(_) => f.write_str("Authenticated"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum PasswordLogin {
+        Request(PasswordCredentials),
+        Authenticated(SignedIn),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for RevokeSession {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Result(_) => f.write_str("Result"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum RevokeSession {
+        Request(u64),
+        Result(Empty),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for Account {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Result(_) => f.write_str("Result"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum Account {
+        Request(Empty),
+        Result(AccountView),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for RenameAccount {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Result(_) => f.write_str("Result"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum RenameAccount {
+        Request(String),
+        Result(Box<wire::BlockFrame>),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for ChangePassword {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Result(_) => f.write_str("Result"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum ChangePassword {
+        Request(PasswordChange),
+        Result(Empty),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for PasskeyRegister {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Begin(_) => f.write_str("Begin"),
+                Self::Challenge(_) => f.write_str("Challenge"),
+                Self::Proof(_) => f.write_str("Proof"),
+                Self::Registered(_) => f.write_str("Registered"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum PasskeyRegister {
+        Begin(Empty),
+        Challenge(RegistrationOptions),
+        Proof(PasskeyRegistration),
+        Registered(AccountView),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for DeletePasskey {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Result(_) => f.write_str("Result"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum DeletePasskey {
+        Request(Vec<u8>),
+        Result(Empty),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for RootAdmins {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Result(_) => f.write_str("Result"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum RootAdmins {
+        Request(RootProof),
+        Result(Vec<RootAdmin>),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for CreateRootAdmin {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Authenticated(_) => f.write_str("Authenticated"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum CreateRootAdmin {
+        Request(NewAdmin),
+        Authenticated(SignedIn),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for RecoverRootAdmin {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Authenticated(_) => f.write_str("Authenticated"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum RecoverRootAdmin {
+        Request(AdminRecovery),
+        Authenticated(SignedIn),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for RotateRootKey {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Result(_) => f.write_str("Result"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum RotateRootKey {
+        Request(Empty),
+        Result(RootProof),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for LinkInfo {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Result(_) => f.write_str("Result"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum LinkInfo {
+        Request(UserLink),
+        Result(LinkDetails),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for AcceptInvite {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Begin(_) => f.write_str("Begin"),
+                Self::Challenge(_) => f.write_str("Challenge"),
+                Self::Proof(_) => f.write_str("Proof"),
+                Self::PendingApproval(_) => f.write_str("PendingApproval"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum AcceptInvite {
+        Begin(InviteAcceptance),
+        Challenge(RegistrationOptions),
+        Proof(PasskeyRegistration),
+        PendingApproval(u64),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for RedeemRecovery {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Begin(_) => f.write_str("Begin"),
+                Self::Challenge(_) => f.write_str("Challenge"),
+                Self::Proof(_) => f.write_str("Proof"),
+                Self::PendingApproval(_) => f.write_str("PendingApproval"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum RedeemRecovery {
+        Begin(RecoveryRedemption),
+        Challenge(RegistrationOptions),
+        Proof(PasskeyRegistration),
+        PendingApproval(u64),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for CreateInvite {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Result(_) => f.write_str("Result"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum CreateInvite {
+        Request(Invitation),
+        Result(CreatedLink),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for CreateRecovery {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Result(_) => f.write_str("Result"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum CreateRecovery {
+        Request(u64),
+        Result(CreatedLink),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for RequestAgentSession {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Result(_) => f.write_str("Result"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum RequestAgentSession {
+        Request(String),
+        Result(AgentRequest),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for CollectAgentSession {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Result(_) => f.write_str("Result"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum CollectAgentSession {
+        Request(Vec<u8>),
+        Result(AgentPickup),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for CreateAgentSession {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Result(_) => f.write_str("Result"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum CreateAgentSession {
+        Request(Empty),
+        Result(AgentCredential),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for RevokeAgentSession {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Result(_) => f.write_str("Result"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum RevokeAgentSession {
+        Request(u64),
+        Result(Empty),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for EntityWrites {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Written(_) => f.write_str("Written"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum EntityWrites {
+        Request(AuthoredWrite),
+        Written(wire::BlockFrame),
+        Refused(wire::OperationError),
+    }
+    impl std::fmt::Debug for StateSnapshot {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Result(_) => f.write_str("Result"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum StateSnapshot {
+        Request(Empty),
+        Result(Box<wire::ViewerMessage>),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for SubscribeState {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Sidecars(_) => f.write_str("Sidecars"),
+                Self::Snapshot(_) => f.write_str("Snapshot"),
+                Self::Update(_) => f.write_str("Update"),
+                Self::Stopped(_) => f.write_str("Stopped"),
+                Self::Refused(_) => f.write_str("Refused"),
+                Self::Stop(_) => f.write_str("Stop"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum SubscribeState {
+        Request(Empty),
+        Sidecars(std::sync::Arc<wire::ViewerMessage>),
+        Snapshot(std::sync::Arc<wire::BlockFrame>),
+        Update(std::sync::Arc<wire::ViewerMessage>),
+        Stopped(Empty),
+        Refused(Failure),
+        Stop(Empty),
+    }
+    impl std::fmt::Debug for RecentlyDeleted {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Result(_) => f.write_str("Result"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum RecentlyDeleted {
+        Request(DeletedFilter),
+        Result(DeletedPage),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for DeploymentVersions {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Result(_) => f.write_str("Result"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum DeploymentVersions {
+        Request(VersionQuery),
+        Result(SourceVersions),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for ResetNixStore {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Result(_) => f.write_str("Result"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum ResetNixStore {
+        Request(String),
+        Result(Box<wire::BlockFrame>),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for ValidateRepository {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Result(_) => f.write_str("Result"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum ValidateRepository {
+        Request(SourceCheck),
+        Result(SourceFindings),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for Releases {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Result(_) => f.write_str("Result"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum Releases {
+        Request(String),
+        Result(Vec<Release>),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for ArchiveStatus {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Result(_) => f.write_str("Result"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum ArchiveStatus {
+        Request(Empty),
+        Result(ArchiveSummary),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for DeploymentLogs {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Result(_) => f.write_str("Result"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum DeploymentLogs {
+        Request(LogQuery),
+        Result(LogResults),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for RunReport {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Result(_) => f.write_str("Result"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum RunReport {
+        Request(Run),
+        Result(Report),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for PrepareOutput {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Chunk(_) => f.write_str("Chunk"),
+                Self::Finished(_) => f.write_str("Finished"),
+                Self::Failed(_) => f.write_str("Failed"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum PrepareOutput {
+        Request(DeploymentVersion),
+        Chunk(Vec<u8>),
+        Finished(Empty),
+        Failed(Failure),
+    }
+    impl std::fmt::Debug for Metrics {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Result(_) => f.write_str("Result"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum Metrics {
+        Request(MetricsQuery),
+        Result(MetricResults),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for DownloadAsset {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Ready(_) => f.write_str("Ready"),
+                Self::Finished(_) => f.write_str("Finished"),
+                Self::Failed(_) => f.write_str("Failed"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum DownloadAsset {
+        Request(core::AssetRef),
+        Ready(TransferTicket),
+        Finished(Empty),
+        Failed(Failure),
+    }
+    impl std::fmt::Debug for UploadAsset {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Begin(_) => f.write_str("Begin"),
+                Self::Ready(_) => f.write_str("Ready"),
+                Self::Stored(_) => f.write_str("Stored"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum UploadAsset {
+        Begin(u64),
+        Ready(TransferTicket),
+        Stored(StoredContent),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for GenerateSecret {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Result(_) => f.write_str("Result"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum GenerateSecret {
+        Request(GeneratePassword),
+        Result(Box<wire::BlockFrame>),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for RevealSecret {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Result(_) => f.write_str("Result"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum RevealSecret {
+        Request(core::SecretRef),
+        Result(Vec<u8>),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for CheckCertificate {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Result(_) => f.write_str("Result"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum CheckCertificate {
+        Request(CertificateQuery),
+        Result(CertificateCheck),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for UnlockSecrets {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Result(_) => f.write_str("Result"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum UnlockSecrets {
+        Request(RootProof),
+        Result(SecretsStatus),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for ClusterCaFingerprint {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Result(_) => f.write_str("Result"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum ClusterCaFingerprint {
+        Request(Empty),
+        Result([u8; 32]),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for EnrollmentRequest {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Written(_) => f.write_str("Written"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum EnrollmentRequest {
+        Request(Enrollment),
+        Written(wire::BlockFrame),
+        Refused(wire::OperationError),
+    }
+    impl std::fmt::Debug for EnrollmentStatus {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Unknown(_) => f.write_str("Unknown"),
+                Self::Pending(_) => f.write_str("Pending"),
+                Self::Rejected(_) => f.write_str("Rejected"),
+                Self::Accepted(_) => f.write_str("Accepted"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum EnrollmentStatus {
+        Request(CertificateRequest),
+        Unknown(Empty),
+        Pending(Empty),
+        Rejected(Empty),
+        Accepted(NodeCertificate),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for DeploymentMove {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Written(_) => f.write_str("Written"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum DeploymentMove {
+        Request(AuthoredWrite),
+        Written(wire::BlockFrame),
+        Refused(wire::OperationError),
+    }
+    impl std::fmt::Debug for PlainValueMove {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Written(_) => f.write_str("Written"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum PlainValueMove {
+        Request(AuthoredWrite),
+        Written(wire::BlockFrame),
+        Refused(wire::OperationError),
+    }
+    impl std::fmt::Debug for AssetMove {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Written(_) => f.write_str("Written"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum AssetMove {
+        Request(AuthoredWrite),
+        Written(wire::BlockFrame),
+        Refused(wire::OperationError),
+    }
+    impl std::fmt::Debug for SecretValue {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Written(_) => f.write_str("Written"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum SecretValue {
+        Request(AuthoredWrite),
+        Written(wire::BlockFrame),
+        Refused(wire::OperationError),
+    }
+    impl std::fmt::Debug for SecretPlacement {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Written(_) => f.write_str("Written"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum SecretPlacement {
+        Request(AuthoredWrite),
+        Written(wire::BlockFrame),
+        Refused(wire::OperationError),
+    }
+    impl std::fmt::Debug for SecretMove {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Written(_) => f.write_str("Written"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum SecretMove {
+        Request(AuthoredWrite),
+        Written(wire::BlockFrame),
+        Refused(wire::OperationError),
+    }
+    impl std::fmt::Debug for ViewedUpdates {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Written(_) => f.write_str("Written"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum ViewedUpdates {
+        Request(AuthoredWrite),
+        Written(wire::BlockFrame),
+        Refused(wire::OperationError),
+    }
+    impl std::fmt::Debug for UserApproval {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Written(_) => f.write_str("Written"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum UserApproval {
+        Request(AuthoredWrite),
+        Written(wire::BlockFrame),
+        Refused(wire::OperationError),
+    }
+    impl std::fmt::Debug for GithubCredentials {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Result(_) => f.write_str("Result"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum GithubCredentials {
+        Request(Empty),
+        Result(Option<RepositoryCredential>),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for Asset {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Ready(_) => f.write_str("Ready"),
+                Self::Finished(_) => f.write_str("Finished"),
+                Self::Failed(_) => f.write_str("Failed"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum Asset {
+        Request(core::AssetRef),
+        Ready(TransferTicket),
+        Finished(Empty),
+        Failed(Failure),
+    }
+    impl std::fmt::Debug for RuntimeInputs {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Result(_) => f.write_str("Result"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum RuntimeInputs {
+        Request(RuntimeInputRefs),
+        Result(RuntimeInputValues),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for IssuedTls {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Result(_) => f.write_str("Result"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum IssuedTls {
+        Request(DeploymentVersion),
+        Result(super::IssuedTls),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for RenewCertificate {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Result(_) => f.write_str("Result"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum RenewCertificate {
+        Request(Empty),
+        Result(RenewedCertificate),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for ChunksSync {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Result(_) => f.write_str("Result"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum ChunksSync {
+        Request(ChunkInventory),
+        Result(SyncCounts),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for ChunksUploadWork {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Result(_) => f.write_str("Result"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum ChunksUploadWork {
+        Request(WorkRequest),
+        Result(UploadWork),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for ChunksUploaded {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Result(_) => f.write_str("Result"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum ChunksUploaded {
+        Request(Vec<ChunkRef>),
+        Result(u32),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for Connect {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Hello(_) => f.write_str("Hello"),
+                Self::Welcome(_) => f.write_str("Welcome"),
+                Self::Resets(_) => f.write_str("Resets"),
+                Self::Evicted(_) => f.write_str("Evicted"),
+                Self::Closed(_) => f.write_str("Closed"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum Connect {
+        Hello(NodeHello),
+        Welcome(NodeWelcome),
+        Resets(Vec<StoreReset>),
+        Evicted(Empty),
+        Closed(Empty),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for FollowProjection {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Snapshot(_) => f.write_str("Snapshot"),
+                Self::Update(_) => f.write_str("Update"),
+                Self::Stopped(_) => f.write_str("Stopped"),
+                Self::Refused(_) => f.write_str("Refused"),
+                Self::Stop(_) => f.write_str("Stop"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum FollowProjection {
+        Request(Empty),
+        Snapshot(wire::ProjectionFrame),
+        Update(wire::ProjectionFrame),
+        Stopped(Empty),
+        Refused(Failure),
+        Stop(Empty),
+    }
+    impl std::fmt::Debug for InstanceStatuses {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Written(_) => f.write_str("Written"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum InstanceStatuses {
+        Request(AuthoredWrite),
+        Written(NodeReceipt),
+        Refused(wire::OperationError),
+    }
+    impl std::fmt::Debug for NetworkStatus {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Result(_) => f.write_str("Result"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum NetworkStatus {
+        Request(NetworkProgress),
+        Result(Empty),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for QueryLogs {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Result(_) => f.write_str("Result"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum QueryLogs {
+        Request(LogQuery),
+        Result(LogResults),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for QueryMetrics {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Result(_) => f.write_str("Result"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum QueryMetrics {
+        Request(MetricsQuery),
+        Result(MetricResults),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for ClusterPrepareOutput {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Chunk(_) => f.write_str("Chunk"),
+                Self::Finished(_) => f.write_str("Finished"),
+                Self::Failed(_) => f.write_str("Failed"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum ClusterPrepareOutput {
+        Request(DeploymentVersion),
+        Chunk(Vec<u8>),
+        Finished(Empty),
+        Failed(Failure),
+    }
+    impl std::fmt::Debug for AcmeAttemptFailure {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Written(_) => f.write_str("Written"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum AcmeAttemptFailure {
+        Request(AuthoredWrite),
+        Written(NodeReceipt),
+        Refused(wire::OperationError),
+    }
+    impl std::fmt::Debug for AcmeAttemptReport {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Written(_) => f.write_str("Written"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum AcmeAttemptReport {
+        Request(AuthoredWrite),
+        Written(NodeReceipt),
+        Refused(wire::OperationError),
+    }
+    impl std::fmt::Debug for AcmeAttemptCertificate {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Written(_) => f.write_str("Written"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum AcmeAttemptCertificate {
+        Request(AuthoredWrite),
+        Written(NodeReceipt),
+        Refused(wire::OperationError),
+    }
+    impl std::fmt::Debug for NodeReport {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Written(_) => f.write_str("Written"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum NodeReport {
+        Request(AuthoredWrite),
+        Written(NodeReceipt),
+        Refused(wire::OperationError),
+    }
+    impl std::fmt::Debug for NodeStatus {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Written(_) => f.write_str("Written"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum NodeStatus {
+        Request(AuthoredWrite),
+        Written(NodeReceipt),
+        Refused(wire::OperationError),
+    }
+    impl std::fmt::Debug for InstanceSession {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Written(_) => f.write_str("Written"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum InstanceSession {
+        Request(AuthoredWrite),
+        Written(NodeReceipt),
+        Refused(wire::OperationError),
+    }
+}

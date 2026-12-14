@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+export PATH="$HOME/.cargo/bin:$PATH"
+export OPD_BIN_DIR="${OPD_BIN_DIR:-$(cd ../rust && pwd)/target/debug}"
+case "${1:-local}" in
+  local|native|browser)
+    mode=${1:-local}
+    if [[ ${OPD_PREBUILT:-false} != true ]]; then
+      (cd ../rust && cargo build --locked -p primary -p worker --bin opendeploy-primary --bin opendeploy-worker -p runtime --bin restore)
+    fi
+    if [[ $mode != browser ]]; then
+      toolchain=$(cd ../rust && rustup show active-toolchain | cut -d ' ' -f 1)
+      CARGO_TARGET_DIR=../rust/target cargo "+$toolchain" test --locked -- --nocapture
+    fi
+    if [[ $mode != native ]]; then
+      if [[ ${OPD_PREBUILT:-false} != true ]]; then
+        (cd ../frontend-rust && pnpm install --frozen-lockfile && pnpm run build)
+      fi
+      (cd e2e && npm ci --prefer-offline --no-audit --no-fund)
+      node browser.mjs
+    fi
+    ;;
+  systemd) exec ./systemd.sh ;;
+  remote) exec ./remote.sh ;;
+  vm)
+    shift
+    go run ./test-orchestrator run "$@"
+    ;;
+  *)
+    echo "usage: $0 [local | native | browser | systemd | remote | vm]" >&2
+    exit 2
+    ;;
+esac

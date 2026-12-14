@@ -1,0 +1,1357 @@
+import van from "vanjs-core";
+import {api} from "../browser/index.js";
+import {
+    caretRightIcon,
+    checkIcon,
+    columnsIcon,
+    copyIcon,
+    searchIcon,
+    xIcon,
+} from "../lib/icons.js";
+import {loginS} from "../state/login.js";
+import {deploymentsS, machinesS} from "../state/deployments.js";
+import {componentTarget, nodeComponentItems} from "../lib/nodeComponents.js";
+import {deletedScopeItems, openedDeletedS} from "../state/deletedDeployments.js";
+import {deletedLine, deletedTag} from "../components/deletedDeployment.js";
+import {deploymentDeleted, historyRecords, placementNodeId} from "../lib/deployment.js";
+import {LOG_LEVELS as LEVELS, LOG_NAMED_LEVELS, logLevelFilters, logLevelMeta as levelMeta} from "../lib/logLevels.js";
+import {logLevelPicker} from "../components/logLevelPicker.js";
+import {logScopePicker} from "../components/logScopePicker.js";
+import {spacesFilter} from "../components/spacesFilter.js";
+import {deploymentSelect} from "../components/deploymentSelect.js";
+import {fmtShortTime as fmtShort, resolveRange as resolveRangeOf, timeRangePicker} from "../components/timeRangePicker.js";
+
+const {button, div, input, p, pre, span} = van.tags;
+const {svg: svgEl, rect, line: svgLine} = van.tags("http://www.w3.org/2000/svg");
+
+const LOG_LINE_LIMIT = 5000;
+const HISTOGRAM_BUCKETS = 90;
+const MIN = 60_000;
+const HOUR = 3_600_000;
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const pad2 = (n) => String(n).padStart(2, '0');
+
+const NL = LEVELS.length;
+
+// Width hints for well-known fields; anything else gets a generic column.
+const COLUMN_DEFS = {
+    time: {label: 'Time', px: 152},
+    level: {label: 'Level', px: 58},
+    msg: {label: 'Message', flex: true, minPx: 320, mono: true},
+    service: {label: 'Service', px: 90},
+    host: {label: 'Host', px: 74},
+    version: {label: 'Version', px: 76},
+    node: {label: 'Node', px: 52, num: true},
+    run: {label: 'Run', px: 46, num: true},
+    instance_ordinal: {label: 'Inst', px: 46, num: true},
+    stream: {label: 'Stream', px: 60},
+    logger: {label: 'Logger', px: 100},
+    method: {label: 'Method', px: 68},
+    path: {label: 'Path', px: 170, mono: true},
+    status: {label: 'Status', px: 58, num: true},
+    duration_ms: {label: 'Duration', px: 78, num: true},
+    trace_id: {label: 'Trace', px: 136, mono: true},
+    err: {label: 'Err', px: 130, mono: true},
+};
+
+const META_FIELDS = new Set(['version', 'node', 'run', 'instance_ordinal', 'stream']);
+
+const DEFAULT_PRESET = '12h';
+
+// A row is as tall as the lines its message occupies: leading per line plus the
+// cell's py-[3px] and the row's border-b. Embedded newlines always count;
+// wrapping adds the soft-wrapped lines on top. Either way a row runs from one
+// line up to WRAP_MAX_LINES.
+const LINE_H = 15;
+const CELL_PAD_Y = 6;
+const ROW_BORDER = 1;
+const WRAP_MAX_LINES = 3;
+const rowHeight = (lines) => lines * LINE_H + CELL_PAD_Y + ROW_BORDER;
+const DETAIL_H = 320;
+// Multi-line messages in the detail pane and the context view show this many
+// lines before folding the rest behind a "+N more lines" toggle.
+const FOLD_LINES = 24;
+const HEADER_H = 25;
+const OVERSCAN = 12;
+
+const CONTEXT_WINDOW = 30 * MIN;
+const CONTEXT_LIMIT = 100;
+
+const HIDDEN_SPACES_KEY = 'opsagent_logs_hidden_spaces';
+
+function loadHiddenSpaces() {
+    try {
+        const raw = localStorage.getItem(HIDDEN_SPACES_KEY);
+        if (raw) return new Set(JSON.parse(raw).map(Number));
+    } catch {}
+    return new Set();
+}
+
+function saveHiddenSpaces(set) {
+    try { localStorage.setItem(HIDDEN_SPACES_KEY, JSON.stringify([...set])); } catch {}
+}
+
+function fmtRowTime(ts) {
+    const d = new Date(ts);
+    return `${MONTHS[d.getMonth()]} ${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}.${String(d.getMilliseconds()).padStart(3, '0')}`;
+}
+
+function fmtClock(ts) {
+    const d = new Date(ts);
+    return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}.${String(d.getMilliseconds()).padStart(3, '0')}`;
+}
+
+function fmtNum(n) {
+    if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
+    if (n >= 1e4) return `${Math.round(n / 1e3)}k`;
+    return n.toLocaleString();
+}
+
+function deploymentSpaceID(item) {
+    return item?.config?.deployment?.spaceId || 0;
+}
+
+function selectedDeployment(items, id) {
+    return items.find(item => item.config?.deployment?.id === id) || null;
+}
+
+function wrapRecord(r) {
+    return {
+        ts: r.time,
+        level: r.level || '',
+        msg: r.message,
+        fields: r.fields || {},
+        version: Number(r.version || 0),
+        stream: Number(r.stream || 0) === 1 ? 'stderr' : 'stdout',
+        node: r.nodeId,
+        run: Number(r.run || 0),
+        instance: r.ordinal,
+        seq: Number(r.seq || 0),
+    };
+}
+
+// Unwrapped cells still break on embedded newlines — only soft-wrapping of
+// long lines is opt-in — so their height is the newline count, capped like
+// wrapped rows.
+const newlineLines = (text) => {
+    let n = 1, i = -1;
+    while (n < WRAP_MAX_LINES && (i = text.indexOf('\n', i + 1)) !== -1) n++;
+    return n;
+};
+
+// Wrapped row heights are computed rather than measured: the message column is
+// monospaced and breaks on any character (break-all), so a record's line count
+// follows from its text and the column width in characters. Measuring 10k rows
+// in the DOM is not an option, and a uniform worst-case height would make every
+// row three lines tall.
+function segColumns(seg) {
+    if (!seg.includes('\t')) return seg.length;
+    let w = 0;
+    for (const ch of seg) w += ch === '\t' ? 8 - (w % 8) : 1;
+    return w;
+}
+
+function wrappedLines(text, cols) {
+    if (cols <= 0) return 1;
+    let lines = 0;
+    for (const seg of text.split('\n')) {
+        lines += Math.max(1, Math.ceil(segColumns(seg) / cols));
+        if (lines >= WRAP_MAX_LINES) return WRAP_MAX_LINES;
+    }
+    return Math.max(1, lines);
+}
+
+// posAt returns the last row whose top offset is at or above y.
+function posAt(offsets, len, y) {
+    let lo = 0, hi = len - 1;
+    while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (offsets[mid] <= y) lo = mid; else hi = mid - 1;
+    }
+    return lo;
+}
+
+function recordField(rec, key) {
+    if (key === 'time') return fmtRowTime(rec.ts);
+    if (key === 'level') return rec.level;
+    if (key === 'msg') return rec.msg;
+    if (key === 'version') return rec.version ? `v${rec.version}` : '';
+    if (key === 'node') return rec.node ? String(rec.node) : '';
+    if (key === 'run') return rec.run ? String(rec.run) : '';
+    if (key === 'instance_ordinal') return String(rec.instance);
+    if (key === 'stream') return rec.stream;
+    return rec.fields[key];
+}
+
+function recordJson(rec) {
+    const obj = {time: new Date(rec.ts).toISOString()};
+    if (rec.level) obj.level = rec.level;
+    obj.msg = rec.msg;
+    for (const [k, v] of Object.entries(rec.fields)) obj[k] = v;
+    if (rec.version) obj.deployment_version = rec.version;
+    if (rec.node) obj.node = rec.node;
+    if (rec.run) obj.run = rec.run;
+    obj.instance_ordinal = rec.instance;
+    obj.stream = rec.stream;
+    if (rec.seq) obj.seq = rec.seq;
+    return JSON.stringify(obj, null, 2);
+}
+
+// --- query language --------------------------------------------------------
+// One string is the whole filter state: bare words and "quoted phrases" match
+// the message, key:value matches a field (key:* = field exists), key>10,
+// key>=10, key<10 and key<=10 are numeric range filters, a leading - negates,
+// and a "quoted" value compares as text only. Sidebar and row actions edit
+// this string rather than owning side-channel filter state.
+
+const RANGE_OPS = {'>': 'gt', '>=': 'gte', '<': 'lt', '<=': 'lte'};
+
+function parseQuery(text) {
+    const tokens = [];
+    const re = /(-)?(?:([\w.]+)(:|>=|<=|>|<))?(?:"([^"]*)"|([^\s"]+))/g;
+    let m;
+    while ((m = re.exec(text))) {
+        const neg = Boolean(m[1]);
+        const key = m[2] ? m[2].toLowerCase() : '';
+        const sep = m[3] || ':';
+        const quoted = m[4] !== undefined;
+        const value = (quoted ? m[4] : (m[5] || '')).toLowerCase();
+        if (!value && !key) continue;
+        tokens.push(key ? {type: 'pair', key, sep, value, neg, quoted} : {type: 'text', value, neg});
+    }
+    return tokens;
+}
+
+const quoteValue = (v, force = false) => (force || /\s/.test(v)) ? `"${v}"` : v;
+const tokenText = (t) => `${t.neg ? '-' : ''}${t.type === 'pair' ? `${t.key}${t.sep || ':'}${quoteValue(t.value, t.quoted)}` : quoteValue(t.value)}`;
+
+// tokensToRequest converts parsed tokens into wire filters. A non-negated
+// integer version:N token addresses the deployment config version rather than
+// a parsed field.
+function tokensToRequest(tokens) {
+    const filters = [];
+    let deploymentVersion = 0;
+    for (const t of tokens) {
+        if (t.type === 'text') {
+            filters.push({op: t.neg ? 'not_contains' : 'contains', value: t.value});
+            continue;
+        }
+        if (t.sep && t.sep !== ':') {
+            filters.push({field: t.key, op: RANGE_OPS[t.sep], value: t.value});
+            continue;
+        }
+        if (t.key === 'version' && !t.neg && /^\d+$/.test(t.value)) {
+            deploymentVersion = Number(t.value);
+            continue;
+        }
+        if (t.value === '*') {
+            filters.push({field: t.key, op: t.neg ? 'not_exists' : 'exists'});
+            continue;
+        }
+        filters.push({field: t.key, op: t.neg ? 'neq' : 'eq', value: t.value, text: t.quoted});
+    }
+    return {filters, deploymentVersion};
+}
+
+// legendLevels lists the buckets the legend and histogram tooltip show: the
+// named four always, OTHER and NONE only once the result holds such lines.
+const legendLevels = (totals) => LEVELS.map((lvl, l) => [lvl, l]).filter(([lvl, l]) => LOG_NAMED_LEVELS.includes(lvl) || totals[l] > 0);
+
+export function logsPage(selectedDeploymentId) {
+    // --- state -------------------------------------------------------------
+    const hiddenSpaces = van.state(loadHiddenSpaces());
+    const deploymentId = van.state(selectedDeploymentId.val || 0);
+    const queryText = van.state('');
+    // workloadScope narrows the search to a config version / instance ordinal /
+    // run; version and run 0 and instance null mean "all".
+    const workloadScope = van.state({version: 0, instance: null, run: 0});
+    const workloadVersionsS = van.state(null);
+    const range = van.state({kind: 'preset', key: DEFAULT_PRESET});
+    const levelOn = van.state(Object.fromEntries(LEVELS.map(l => [l, true])));
+    const columns = van.state(['time', 'msg', 'level']);
+    const wrap = van.state(false);
+    const result = van.state(null);
+    const searching = van.state(false);
+    const errorMsg = van.state('');
+    const expanded = van.state(null);       // {pos} — display position (oldest first)
+    const detailTab = van.state('fields');
+    const context = van.state(null);        // {rec}
+    const sidebarOpen = van.state(true);
+    const fieldOpen = van.state('');
+    const jsonCopied = van.state(false);
+    let searchGen = 0;
+    let autoSearchedDeploymentId = 0;
+    let scroller;
+
+    const liveDeployments = () => (deploymentsS.val || []).filter(item => item.config?.deployment?.id && !deploymentDeleted(item.config));
+
+    const scopeDeployments = () => [...liveDeployments(), ...nodeComponentItems(machinesS.val), ...deletedScopeItems()];
+    const selectedDeleted = () => {
+        const selected = selectedDeployment(scopeDeployments(), Number(deploymentId.val || 0));
+        return deploymentDeleted(selected?.config) ? selected.config : null;
+    };
+
+    // scopePayload resolves the scope of a request: the agent and the proxy
+    // of a node query as their component on that node.
+    const scopePayload = () => {
+        const component = componentTarget(deploymentId.val);
+        if (component) return {deploymentId: 0, targetNodeId: component.nodeId, nodeComponent: component.component};
+        const selected = selectedDeployment(scopeDeployments(), Number(deploymentId.val || 0));
+        if (deploymentDeleted(selected?.config)) return {deploymentId: Number(deploymentId.val || 0), targetNodeId: 0};
+        return {deploymentId: Number(deploymentId.val || 0), targetNodeId: placementNodeId(selected?.config)};
+    };
+
+    const resolveRange = () => resolveRangeOf(range.val);
+
+    const currentRequest = () => {
+        const {filters, deploymentVersion} = tokensToRequest(parseQuery(queryText.val));
+        const scope = workloadScope.val;
+        if (scope.instance != null) filters.push({field: 'instance_ordinal', op: 'eq', value: String(scope.instance)});
+        if (scope.run) filters.push({field: 'run', op: 'eq', value: String(scope.run)});
+        filters.push(...logLevelFilters(levelOn.val));
+        // An explicit version:N token in the query text outranks the picker.
+        return {...scopePayload(), deploymentVersion: deploymentVersion || Number(scope.version || 0), filters};
+    };
+
+    const runSearch = async () => {
+        if (!Number(deploymentId.val || 0)) {
+            errorMsg.val = 'Select a deployment to search.';
+            return;
+        }
+        const gen = ++searchGen;
+        const {startTs, endTs} = resolveRange();
+        searching.val = true;
+        errorMsg.val = '';
+        expanded.val = null;
+        try {
+            const t0 = performance.now();
+            const resp = await api.queryLogs({
+                ...currentRequest(),
+                timeStart: new Date(startTs),
+                timeEnd: new Date(endTs),
+                limit: LOG_LINE_LIMIT,
+                histogramBuckets: HISTOGRAM_BUCKETS,
+            });
+            if (gen !== searchGen) return;
+            const built = buildResult(resp);
+            built.feMs = Math.round(performance.now() - t0);
+            result.val = built;
+            // Test hook: the virtualised table only renders a window, so e2e
+            // assertions read the full result set from here.
+            window.__logsResult = result.val;
+            searching.val = false;
+            pendingScrollBottom = true;
+        } catch (e) {
+            if (gen !== searchGen) return;
+            searching.val = false;
+            errorMsg.val = `Search failed: ${e.message || e}`;
+        }
+    };
+
+    const buildResult = (resp) => {
+        const stats = resp.stats || {};
+        const hist = resp.histogram;
+        let startTs = stats.timeStart instanceof Date ? stats.timeStart.getTime() : 0;
+        let endTs = stats.timeEnd instanceof Date ? stats.timeEnd.getTime() : startTs;
+        const bucketMs = Number(hist?.bucketMs || 0);
+        const series = hist?.series || [];
+        const bucketN = series.length ? series[0].counts.length : 0;
+        if (bucketN && bucketMs && hist.startTime instanceof Date) {
+            startTs = hist.startTime.getTime();
+            endTs = startTs + bucketN * bucketMs;
+        }
+        const counts = new Array(bucketN * NL).fill(0);
+        const totals = new Array(NL).fill(0);
+        for (const s of series) {
+            const li = LEVELS.indexOf(s.level || '');
+            if (li < 0) continue;
+            for (let b = 0; b < bucketN; b++) {
+                const n = Number(s.counts[b] || 0);
+                counts[b * NL + li] += n;
+                totals[li] += n;
+            }
+        }
+        return {
+            records: (resp.records || []).map(wrapRecord).reverse(),  // oldest first; newest at the bottom
+            fields: resp.fields || [],
+            sampled: Number(stats.sampledRows || 0),
+            warnings: resp.warnings || [],
+            matched: Number(stats.matchedRows || 0),
+            scanned: Number(stats.scannedRows || 0),
+            truncated: Boolean(stats.truncated),
+            tookMs: Number(stats.tookMs || 0),
+            startTs, endTs, bucketMs, bucketN, counts, totals,
+        };
+    };
+
+    const addFilter = (key, value, neg = false) => {
+        const token = `${neg ? '-' : ''}${key}:${quoteValue(String(value).toLowerCase())}`;
+        if (queryText.val.split(/\s+/).includes(token)) return;
+        queryText.val = `${queryText.val} ${token}`.trim();
+        void runSearch();
+    };
+
+    const removeToken = (pos) => {
+        const tokens = parseQuery(queryText.val);
+        tokens.splice(pos, 1);
+        queryText.val = tokens.map(tokenText).join(' ');
+        void runSearch();
+    };
+
+    const toggleColumn = (key) => {
+        columns.val = columns.val.includes(key)
+            ? columns.val.filter(k => k !== key || k === 'msg')
+            : [...columns.val, key];
+    };
+
+    const moveColumn = (key, dir) => {
+        const cols = [...columns.val];
+        const i = cols.indexOf(key);
+        const j = i + dir;
+        if (i < 0 || j < 0 || j >= cols.length) return;
+        [cols[i], cols[j]] = [cols[j], cols[i]];
+        columns.val = cols;
+    };
+
+    const levelTotals = (res) => res ? res.totals : new Array(NL).fill(0);
+
+    // --- deployment scope ----------------------------------------------------
+
+    const spaceFilter = spacesFilter({
+        hiddenS: hiddenSpaces,
+        onChange: saveHiddenSpaces,
+        testid: "logs-space-filter",
+        buttonClass: "logs-ctl inline-flex items-center gap-1.5 cursor-pointer",
+    });
+
+    const shownDeployments = () => scopeDeployments().filter(item => !hiddenSpaces.val.has(deploymentSpaceID(item)));
+
+    const deploymentPicker = deploymentSelect({
+        deployments: shownDeployments,
+        value: () => Number(deploymentId.val || 0),
+        onChange: (id) => {
+            deploymentId.val = id;
+            void runSearch();
+        },
+        buttonClass: "logs-ctl logs-deployment",
+        width: 400,
+        testid: "logs-deployment-select",
+    });
+
+    // rawVal: reacting to deploymentId here would snap a manual dropdown
+    // switch back to the deployment the page was opened for. Navigating to a
+    // deployment in a hidden space unhides that space, else the reset-on-
+    // filter derive would immediately clear the selection.
+    van.derive(() => {
+        if (selectedDeploymentId.val && selectedDeploymentId.val !== deploymentId.rawVal) {
+            deploymentId.val = selectedDeploymentId.val;
+            const item = selectedDeployment([...(deploymentsS.rawVal || []), ...deletedScopeItems(openedDeletedS.rawVal)], selectedDeploymentId.val);
+            const sid = deploymentSpaceID(item);
+            if (item && hiddenSpaces.rawVal.has(sid)) {
+                const next = new Set(hiddenSpaces.rawVal);
+                next.delete(sid);
+                hiddenSpaces.val = next;
+                saveHiddenSpaces(next);
+            }
+        }
+    });
+
+    // --- version / instance / run scope --------------------------------------
+
+    const workloadOrdinals = van.derive(() => {
+        const item = selectedDeployment(liveDeployments(), Number(deploymentId.val || 0));
+        const ordinals = [...new Set((item?.instances || []).map(s => Number(s.instance?.instanceOrdinal || 0)))].sort((a, b) => a - b);
+        return ordinals.length ? ordinals : [0];
+    });
+
+    let versionsForDeployment = 0;
+    const ensureWorkloadVersions = async () => {
+        const id = Number(deploymentId.val || 0);
+        if (!id || componentTarget(id)) { workloadVersionsS.val = []; return; }
+        if (versionsForDeployment === id && workloadVersionsS.val) return;
+        versionsForDeployment = id;
+        workloadVersionsS.val = null;
+        const current = Number(selectedDeployment(liveDeployments(), id)?.config?.meta?.version || 0);
+        try {
+            const resp = historyRecords(await api.deploymentHistory({deploymentId: id}));
+            if (versionsForDeployment !== id) return;
+            const versions = new Set((resp.entries || []).filter(e => !deploymentDeleted(e.value?.deployment)).map(e => Number(e.value?.deployment?.meta?.version || 0)));
+            if (current) versions.add(current);
+            workloadVersionsS.val = [...versions].filter(v => v > 0).sort((a, b) => b - a);
+        } catch {
+            if (versionsForDeployment !== id) return;
+            versionsForDeployment = 0;   // allow a retry on the next open
+            workloadVersionsS.val = current ? [current] : [];
+        }
+    };
+
+    // Run numbers only exist in the log store, so they come from an
+    // aggregates-only query's sampled field stats over the current range.
+    const fetchWorkloadRuns = async (version, instance) => {
+        const {startTs, endTs} = resolveRange();
+        const filters = [];
+        if (instance != null) filters.push({field: 'instance_ordinal', op: 'eq', value: String(instance)});
+        const resp = await api.queryLogs({
+            ...scopePayload(),
+            deploymentVersion: Number(version || 0),
+            filters,
+            timeStart: new Date(startTs),
+            timeEnd: new Date(endTs),
+            limit: -1,
+            histogramBuckets: 0,
+        });
+        const stats = (resp.fields || []).find(f => f.field === 'run');
+        const runs = [...new Set((stats?.top || []).map(e => Number(e.value)))]
+            .filter(n => Number.isFinite(n) && n > 0)
+            .sort((a, b) => b - a);
+        return {runs, distinct: Number(stats?.distinct || 0)};
+    };
+
+    van.derive(() => {
+        void deploymentId.val;
+        workloadScope.val = {version: 0, instance: null, run: 0};
+        workloadVersionsS.val = null;
+        versionsForDeployment = 0;
+    });
+
+    van.derive(() => {
+        const filtered = shownDeployments();
+        if (deploymentId.val && filtered.length > 0 && !selectedDeployment(filtered, Number(deploymentId.val))) {
+            deploymentId.val = 0;
+        }
+    });
+
+    van.derive(() => {
+        const id = Number(deploymentId.val || 0);
+        if (!id || !loginS.val || autoSearchedDeploymentId === id) return;
+        autoSearchedDeploymentId = id;
+        setTimeout(() => {
+            if (Number(deploymentId.val || 0) === id) void runSearch();
+        }, 0);
+    });
+
+    // --- search bar ----------------------------------------------------------
+
+    const queryInput = input({
+        "data-testid": "logs-query-input",
+        class: "logs-ctl search-input-iconed w-full pr-2 font-mono text-xs",
+        placeholder: 'free text and field filters — e.g. level:error "pool exhausted" status:500 err:* -host:node-2',
+        value: () => queryText.val,
+        oninput: (e) => { queryText.val = e.target.value; },
+        onkeydown: (e) => { if (e.key === 'Enter') void runSearch(); },
+    });
+
+    const timePicker = timeRangePicker({
+        rangeS: range,
+        testid: "logs",
+        onChange: () => void runSearch(),
+    });
+
+    const chip = (token, pos) => span(
+        {class: `logs-chip ${token.neg ? "logs-chip-neg" : ""}`},
+        token.neg ? span({class: "font-sans text-[9px] uppercase text-red-400"}, "not") : '',
+        token.type === 'pair' ? `${token.key}${token.sep || ':'}${quoteValue(token.value, token.quoted)}` : `"${token.value}"`,
+        button({
+            type: "button",
+            class: "cursor-pointer text-gray-500 hover:text-gray-200",
+            "aria-label": "Remove filter",
+            onclick: () => removeToken(pos),
+        }, xIcon({size: 10})),
+    );
+
+    const searchBar = div(
+        {class: "page-strip"},
+        spaceFilter,
+        deploymentPicker,
+        logScopePicker({
+            scopeS: workloadScope,
+            ordinalsS: workloadOrdinals,
+            versionsS: workloadVersionsS,
+            ensureVersions: ensureWorkloadVersions,
+            fetchRuns: fetchWorkloadRuns,
+            disabledS: van.derive(() => !Number(deploymentId.val || 0)),
+            onChange: () => { if (Number(deploymentId.val || 0)) void runSearch(); },
+        }),
+        logLevelPicker({
+            onS: levelOn,
+            onChange: () => { if (Number(deploymentId.val || 0)) void runSearch(); },
+        }),
+        div(
+            {class: "relative min-w-56 flex-1 basis-56 max-xl:order-last max-xl:basis-full"},
+            span({class: "pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-gray-500"}, searchIcon({class: "w-3.5 h-3.5"})),
+            queryInput,
+        ),
+        div({class: "max-xl:ml-auto"}, timePicker),
+        // Not btn-primary: its un-layered padding beats utility overrides,
+        // and the border keeps the button the same box as the controls.
+        button({
+            "data-testid": "logs-search-button",
+            type: "button",
+            class: "logs-run",
+            disabled: () => searching.val,
+            onclick: () => void runSearch(),
+        }, () => searching.val ? 'Searching…' : 'Search'),
+    );
+
+    const chipsBar = () => {
+        const tokens = parseQuery(queryText.val);
+        return tokens.length === 0 ? '' : div(
+            {class: "page-toolbar gap-1"},
+            ...tokens.map(chip),
+        );
+    };
+
+    // --- histogram -----------------------------------------------------------
+
+    const histTooltip = div({class: "logs-tip pointer-events-none absolute z-30 hidden"});
+    const histHover = div({class: "pointer-events-none absolute inset-y-0 hidden bg-white/5"});
+    const histBrush = div({class: "pointer-events-none absolute inset-y-0 hidden border-x border-brand/70 bg-brand/15"});
+    const histSvgHost = div({class: "absolute inset-0"});
+    const histHost = div(
+        {"data-testid": "logs-histogram", class: "relative h-[76px] min-w-0 flex-1 cursor-crosshair"},
+        histSvgHost, histHover, histBrush, histTooltip,
+    );
+    const histMax = span({class: "logs-axis w-10 flex-none self-start text-right"});
+    const histAxis = div({class: "logs-axis flex justify-between pl-12 pr-1"});
+
+    let drag = null;
+
+    const bucketTotal = (res, b) => {
+        let total = 0;
+        for (let l = 0; l < NL; l++) total += res.counts[b * NL + l];
+        return total;
+    };
+
+    const renderHistogram = () => {
+        const res = result.val;
+        const w = histHost.clientWidth;
+        if (!res || !res.bucketN || !w) { histSvgHost.replaceChildren(); histMax.textContent = ''; histAxis.replaceChildren(); return; }
+        const h = 76;
+        const bucketW = w / res.bucketN;
+        let maxTotal = 1;
+        for (let b = 0; b < res.bucketN; b++) {
+            const total = bucketTotal(res, b);
+            if (total > maxTotal) maxTotal = total;
+        }
+        const bars = [];
+        // Stack bottom→top NONE, OTHER, DEBUG, INFO, WARN, ERROR so errors
+        // ride on top, with a 2px gap between bars and a 1px surface gap between
+        // segments tall enough to afford one. Segments keep their exact share
+        // of the bucket height — a non-empty bucket gets a 1px presence mark
+        // in its dominant level rather than every level being inflated to 1px.
+        for (let b = 0; b < res.bucketN; b++) {
+            const x = b * bucketW + 1;
+            const barW = Math.max(1, bucketW - 2);
+            const total = bucketTotal(res, b);
+            if (!total) continue;
+            const totalH = (total / maxTotal) * (h - 4);
+            if (totalH < 1) {
+                let top = 0;
+                for (let l = 1; l < NL; l++) if (res.counts[b * NL + l] > res.counts[b * NL + top]) top = l;
+                bars.push(rect({x: x.toFixed(1), y: String(h - 1), width: barW.toFixed(1), height: "1", style: `fill:${levelMeta(LEVELS[top]).fill}`}));
+                continue;
+            }
+            let y = h;
+            let topDrawn = false;
+            for (let l = NL - 1; l >= 0; l--) {
+                const count = res.counts[b * NL + l];
+                if (!count) continue;
+                const segH = (count / total) * totalH;
+                y -= segH;
+                if (segH < 0.5) continue;
+                let isTop = true;
+                for (let u = 0; u < l; u++) if (res.counts[b * NL + u]) { isTop = false; break; }
+                bars.push(rect({
+                    x: x.toFixed(1), y: Math.max(0, y).toFixed(1),
+                    width: barW.toFixed(1), height: Math.max(0.5, segH - (!topDrawn || segH < 3 ? 0 : 1)).toFixed(1),
+                    rx: isTop && segH >= 3 ? 1.5 : 0,
+                    style: `fill:${levelMeta(LEVELS[l]).fill}`,
+                }));
+                topDrawn = true;
+            }
+        }
+        histSvgHost.replaceChildren(svgEl(
+            {width: String(w), height: String(h), viewBox: `0 0 ${w} ${h}`},
+            svgLine({x1: "0", y1: String(h / 2), x2: String(w), y2: String(h / 2), style: "stroke:var(--logs-grid)", "stroke-width": "1"}),
+            ...bars,
+        ));
+        histMax.textContent = fmtNum(maxTotal);
+        const mid = res.startTs + (res.endTs - res.startTs) / 2;
+        histAxis.replaceChildren(span(fmtShort(res.startTs)), span(fmtShort(mid)), span(fmtShort(res.endTs)));
+    };
+
+    histHost.onpointerdown = (e) => {
+        const rectBox = histHost.getBoundingClientRect();
+        drag = {x0: e.clientX - rectBox.left, x1: e.clientX - rectBox.left};
+        histHost.setPointerCapture(e.pointerId);
+    };
+    histHost.onpointermove = (e) => {
+        const res = result.val;
+        const rectBox = histHost.getBoundingClientRect();
+        const x = Math.max(0, Math.min(rectBox.width, e.clientX - rectBox.left));
+        if (drag) {
+            drag.x1 = x;
+            const lo = Math.min(drag.x0, drag.x1), hi = Math.max(drag.x0, drag.x1);
+            histBrush.style.left = `${lo}px`;
+            histBrush.style.width = `${hi - lo}px`;
+            histBrush.classList.remove('hidden');
+            histTooltip.classList.add('hidden');
+            histHover.classList.add('hidden');
+            return;
+        }
+        if (!res || !res.bucketN) return;
+        const bucketW = rectBox.width / res.bucketN;
+        const b = Math.max(0, Math.min(res.bucketN - 1, Math.floor(x / bucketW)));
+        histHover.style.left = `${b * bucketW}px`;
+        histHover.style.width = `${bucketW}px`;
+        histHover.classList.remove('hidden');
+        const t0 = res.startTs + b * res.bucketMs;
+        histTooltip.replaceChildren(
+            div({class: "mb-0.5 text-gray-400"}, `${fmtShort(t0)} – ${fmtClock(t0 + res.bucketMs).slice(0, 5)}`),
+            ...legendLevels(res.totals).map(([lvl, l]) => div(
+                {class: "flex items-center gap-1.5"},
+                span({class: "h-2 w-2 rounded-[2px]", style: `background:${levelMeta(lvl).fill}`}),
+                span({class: "w-10 text-gray-300"}, levelMeta(lvl).label),
+                span({class: "tabular-nums text-gray-100"}, res.counts[b * NL + l].toLocaleString()),
+            )),
+        );
+        histTooltip.classList.remove('hidden');
+        const tipX = Math.min(rectBox.width - 130, x + 10);
+        histTooltip.style.left = `${Math.max(0, tipX)}px`;
+        histTooltip.style.top = `-6px`;
+    };
+    histHost.onpointerleave = () => { histTooltip.classList.add('hidden'); histHover.classList.add('hidden'); };
+    histHost.onpointerup = () => {
+        const res = result.val;
+        const d = drag;
+        drag = null;
+        histBrush.classList.add('hidden');
+        if (!d || !res || Math.abs(d.x1 - d.x0) < 5) return;
+        const w = histHost.clientWidth;
+        const t0 = res.startTs + (Math.min(d.x0, d.x1) / w) * (res.endTs - res.startTs);
+        const t1 = res.startTs + (Math.max(d.x0, d.x1) / w) * (res.endTs - res.startTs);
+        range.val = {kind: 'custom', startTs: Math.floor(t0), endTs: Math.ceil(t1)};
+        void runSearch();
+    };
+
+    // The legend reads the histogram: swatch, label and total per bucket, dimmed
+    // for a level the picker on the search bar has switched off.
+    const legend = () => {
+        const totals = levelTotals(result.val);
+        return div(
+            {"data-testid": "logs-level-legend", class: "flex items-center gap-2"},
+            ...legendLevels(totals).map(([lvl, l]) => span(
+                {class: () => `flex items-center gap-1 px-1 py-px transition-opacity ${levelOn.val[lvl] ? '' : 'opacity-35'}`},
+                span({class: "h-2 w-2 rounded-[2px]", style: `background:${levelMeta(lvl).fill}`}),
+                span({class: "text-[10px] text-gray-400"}, levelMeta(lvl).label),
+                span({class: "text-[10px] tabular-nums text-gray-500"}, fmtNum(totals[l])),
+            )),
+        );
+    };
+
+    const statusLine = () => {
+        if (errorMsg.val) return errorMsg.val;
+        if (searching.val) return 'Searching…';
+        const res = result.val;
+        if (!res) return 'No search yet.';
+        let text = `${res.scanned.toLocaleString()} events scanned in ${res.tookMs} ms (fe ${res.feMs} ms) · ${res.matched.toLocaleString()} match${res.matched === 1 ? '' : 'es'}`;
+        if (res.truncated) text += ` · list shows newest ${res.records.length.toLocaleString()}`;
+        if (res.warnings.length) text += ` · ${res.warnings[0]}`;
+        return text;
+    };
+
+    const histogramBand = div(
+        {class: "logs-hist"},
+        div(
+            {class: "flex items-center gap-3 pb-1"},
+            () => {
+                const deleted = selectedDeleted();
+                return deleted
+                    ? span({class: "inline-flex flex-none items-center gap-1.5 text-[11px] text-gray-400", "data-testid": "logs-deleted-note"},
+                        deletedTag(), `This deployment was ${deletedLine(deleted)}.`)
+                    : '';
+            },
+            p({class: () => `min-w-0 flex-1 truncate text-[11px] text-gray-500 ${errorMsg.val ? 'slate:text-red-400 graphite:text-red-400' : ''}`, "aria-live": "polite", "data-testid": "logs-status"}, statusLine),
+            () => range.val.kind !== 'custom' ? '' : button({
+                type: "button",
+                class: "logs-mini",
+                onclick: () => { range.val = {kind: 'preset', key: DEFAULT_PRESET}; void runSearch(); },
+            }, "clear zoom"),
+            legend,
+            button({
+                type: "button",
+                class: "logs-mini",
+                "aria-pressed": () => String(wrap.val),
+                onclick: () => { wrap.val = !wrap.val; },
+            }, "wrap"),
+        ),
+        div({class: "flex items-end gap-2"}, histMax, histHost),
+        histAxis,
+    );
+
+    // --- sidebar: columns + fields ------------------------------------------
+
+    const microHeader = (text) => div({class: "logs-micro px-2 pb-0.5 pt-2 slate:px-3 graphite:px-3"}, text);
+
+    const columnRow = (key) => div(
+        {class: "group flex items-center gap-1 px-2 py-0.5 text-[11px] text-gray-300 hover:bg-gray-800/40 slate:px-3 slate:hover:bg-white/[0.03] graphite:px-3 graphite:hover:bg-white/[0.04]"},
+        span({class: "min-w-0 flex-1 truncate font-mono"}, COLUMN_DEFS[key] ? COLUMN_DEFS[key].label.toLowerCase() : key),
+        div(
+            {class: "hidden items-center gap-0.5 group-hover:flex"},
+            button({type: "button", class: "cursor-pointer rounded px-1 text-gray-500 hover:text-gray-200", title: "Move left", onclick: () => moveColumn(key, -1)}, "↑"),
+            button({type: "button", class: "cursor-pointer rounded px-1 text-gray-500 hover:text-gray-200", title: "Move right", onclick: () => moveColumn(key, 1)}, "↓"),
+            key === 'msg' ? '' : button({
+                type: "button", class: "cursor-pointer rounded px-0.5 text-gray-500 hover:text-red-400",
+                title: "Remove column", onclick: () => toggleColumn(key),
+            }, xIcon({size: 11})),
+        ),
+    );
+
+    const fieldValueRow = (key, entry) => div(
+        {class: "group/val px-2 py-0.5 slate:px-3 graphite:px-3"},
+        div(
+            {class: "flex items-center gap-1 text-[11px]"},
+            span({class: "min-w-0 flex-1 truncate font-mono text-gray-300", title: entry.value}, entry.value),
+            span({class: "tabular-nums text-gray-500"}, `${Math.round(entry.frac * 100)}%`),
+            div(
+                {class: "hidden gap-0.5 group-hover/val:flex"},
+                button({
+                    type: "button", class: "cursor-pointer rounded bg-gray-800 px-1 text-gray-300 hover:text-green-400",
+                    title: `Filter for ${key}:${entry.value}`, onclick: () => addFilter(key, entry.value),
+                }, "+"),
+                button({
+                    type: "button", class: "cursor-pointer rounded bg-gray-800 px-1 text-gray-300 hover:text-red-400",
+                    title: `Filter out ${key}:${entry.value}`, onclick: () => addFilter(key, entry.value, true),
+                }, "−"),
+            ),
+        ),
+        div({class: "mt-px h-[3px] rounded-sm bg-gray-800"},
+            div({class: "h-full rounded-sm bg-brand/70", style: `width:${Math.max(2, entry.frac * 100)}%`})),
+    );
+
+    // Per-field stats ride in the query response, sampled server-side over
+    // the newest matched records of the current search.
+    const fieldStatsPanel = (key) => {
+        const s = (result.val?.fields || []).find(f => f.field === key);
+        const sampled = result.val?.sampled || 0;
+        if (!s || !sampled) return div({class: "logs-note px-2 py-1 slate:px-3 graphite:px-3"}, "No matches to sample.");
+        const withField = Number(s.coverage || 0) * sampled;
+        if (!withField) return div({class: "logs-note px-2 py-1 slate:px-3 graphite:px-3"}, "Not in the sampled matches.");
+        const other = Number(s.other || 0);
+        return div(
+            {class: "border-b border-gray-800/60 pb-1 slate:border-line graphite:border-line"},
+            div({class: "px-2 py-0.5 text-[10px] text-gray-500 slate:px-3 graphite:px-3"},
+                `in ${Math.round(Number(s.coverage || 0) * 100)}% of ${fmtNum(sampled)} sampled · ${Number(s.distinct || 0)} distinct`),
+            ...(s.top || []).map(entry => fieldValueRow(key, {
+                value: entry.value,
+                frac: sampled ? Number(entry.count) / sampled : 0,
+            })),
+            other > 0 ? div({class: "logs-note px-2 py-0.5 text-[10px] slate:px-3 graphite:px-3"},
+                `+ ${fmtNum(other)} in ${fmtNum(Number(s.distinct || 0) - (s.top || []).length)} other values`) : '',
+        );
+    };
+
+    const fieldRow = (key) => div(
+        div(
+            {class: "flex cursor-pointer items-center gap-1 px-1 py-0.5 hover:bg-gray-800/40 slate:pl-2 slate:hover:bg-white/[0.03] graphite:pl-2 graphite:hover:bg-white/[0.04]",
+                "data-testid": `logs-field-${key}`,
+                onclick: () => { fieldOpen.val = fieldOpen.val === key ? '' : key; }},
+            caretRightIcon({class: () => `w-3 h-3 flex-none text-gray-600 slate:text-gray-500 graphite:text-gray-500 transition-transform ${fieldOpen.val === key ? 'rotate-90' : ''}`}),
+            span({class: "min-w-0 flex-1 truncate font-mono text-[11px] text-gray-300"}, key),
+            button({
+                type: "button",
+                class: () => `cursor-pointer rounded p-0.5 ${columns.val.includes(key) ? 'text-brand' : 'text-gray-600 hover:text-gray-300 slate:text-gray-500 slate:hover:text-gray-300 graphite:text-gray-500 graphite:hover:text-gray-300'}`,
+                title: () => columns.val.includes(key) ? "Remove column" : "Add as column",
+                onclick: (e) => { e.stopPropagation(); toggleColumn(key); },
+            }, columnsIcon({size: 12})),
+        ),
+        () => fieldOpen.val === key ? div(fieldStatsPanel(key)) : '',
+    );
+
+    const sidebar = () => !sidebarOpen.val
+        ? div(
+            {class: "logs-side flex w-7 flex-none flex-col items-center pt-1.5"},
+            button({
+                type: "button", class: "cursor-pointer rounded p-1 text-gray-500 hover:bg-gray-800 hover:text-gray-200 slate:hover:bg-white/[0.07] graphite:hover:bg-white/[0.06]",
+                title: "Show fields", onclick: () => { sidebarOpen.val = true; },
+            }, columnsIcon({size: 14})),
+        )
+        : div(
+            {class: "logs-side flex w-60 flex-none flex-col"},
+            div(
+                {class: "logs-side-head flex flex-none items-center"},
+                span({class: "logs-micro flex-1"}, "Fields"),
+                button({
+                    type: "button", class: "cursor-pointer rounded p-1 text-gray-500 hover:bg-gray-800 hover:text-gray-200 slate:hover:bg-white/[0.07] graphite:hover:bg-white/[0.06]",
+                    title: "Hide fields", onclick: () => { sidebarOpen.val = false; },
+                }, caretRightIcon({class: "w-3 h-3 rotate-180"})),
+            ),
+            div(
+                {class: "app-scroll min-h-0 flex-1 overflow-y-auto pb-2"},
+                microHeader("Columns"),
+                () => div(...columns.val.map(columnRow)),
+                microHeader("Available fields"),
+                () => {
+                    const names = (result.val?.fields || []).map(f => f.field);
+                    return names.length === 0
+                        ? div({class: "logs-note px-2 py-1 slate:px-3 graphite:px-3"}, "No parsed fields in results.")
+                        : div(...names.map(fieldRow));
+                },
+            ),
+        );
+
+    // --- results table (virtualised) ----------------------------------------
+
+    const colTemplate = (cols) => cols.map(k => {
+        const d = COLUMN_DEFS[k] || {px: 110};
+        return d.flex ? `minmax(${d.minPx}px,1fr)` : `${d.px}px`;
+    }).join(' ');
+
+    const colMinWidth = (cols) => cols.reduce((n, k) => {
+        const d = COLUMN_DEFS[k] || {px: 110};
+        return n + (d.flex ? d.minPx : d.px);
+    }, 0);
+
+    const headerRow = div({class: "logs-head sticky top-0 z-20 grid"});
+    const rowsHost = div({class: "relative"});
+    const inner = div({}, headerRow, rowsHost);
+
+    // Off-screen probe for the message cell's character width. It mirrors the
+    // real nesting — .font-mono is a base-layer 0.92em rule, so it must resolve
+    // against an inherited text-[11px] parent the way a cell does, not against
+    // a text size set on the same element.
+    const charProbe = span({class: "font-mono", style: "white-space:pre"}, 'x'.repeat(100));
+    const probeHost = div(
+        {class: "text-[11px] leading-[15px]", style: "position:absolute;left:-9999px;top:0;visibility:hidden;pointer-events:none"},
+        charProbe,
+    );
+    let charW = 0;
+    const charWidth = () => {
+        const w = charProbe.getBoundingClientRect().width / 100;
+        if (w > 0) charW = w;
+        return charW || 6.1;   // pre-layout fallback; refined on the next render
+    };
+
+    scroller = div({
+        "data-testid": "logs-results",
+        class: "logs-results app-scroll min-h-0 flex-1 overflow-auto",
+    }, probeHost, inner);
+
+    const headerCell = (key) => {
+        const d = COLUMN_DEFS[key] || {label: key};
+        return div(
+            {class: "logs-head-cell col-head group flex h-6 items-center gap-1 px-2 classic:text-[10px] classic:font-medium classic:tracking-wide"},
+            span({class: "truncate"}, d.label || key),
+            key === 'msg' ? '' : span(
+                {class: "hidden items-center group-hover:inline-flex"},
+                button({
+                    type: "button", class: "cursor-pointer px-0.5 text-gray-600 hover:text-red-400",
+                    title: "Remove column", onclick: () => toggleColumn(key),
+                }, xIcon({size: 10})),
+            ),
+        );
+    };
+
+    const cellEl = (key, rec, lines) => {
+        const d = COLUMN_DEFS[key] || {};
+        const base = "logs-cell";
+        if (key === 'time') return div({class: `${base} logs-row-time whitespace-nowrap font-mono tabular-nums`}, fmtRowTime(rec.ts));
+        if (key === 'level') return rec.level
+            ? div({class: `${base} font-medium ${levelMeta(rec.level).text}`}, rec.level)
+            : div({class: `${base} logs-empty-cell`}, "—");
+        // Newlines always render as line breaks (the row is sized for them);
+        // wrap only adds soft-wrapping of long lines. The inline clamp pins
+        // the message to the lines the row was sized for, so a mis-estimate
+        // ellipsizes cleanly instead of leaving a clipped sliver of an extra
+        // line.
+        if (key === 'msg') return div({
+            class: `${base} font-mono text-gray-200 line-clamp-3 ${wrap.val ? 'whitespace-pre-wrap break-all' : 'whitespace-pre'}`,
+            style: `-webkit-line-clamp:${lines}`,
+            title: rec.msg,
+        }, rec.msg);
+        const value = recordField(rec, key);
+        if (value === undefined || value === '') return div({class: `${base} logs-empty-cell`}, "—");
+        return div({class: `${base} truncate whitespace-nowrap ${d.num ? 'text-right tabular-nums' : ''} ${d.mono ? 'font-mono' : ''} text-gray-300`}, String(value));
+    };
+
+    const toggleExpand = (pos) => {
+        expanded.val = expanded.val && expanded.val.pos === pos ? null : {pos};
+        detailTab.val = 'fields';
+        jsonCopied.val = false;
+    };
+
+    // Long multi-line text folds after FOLD_LINES lines; the toggle re-renders
+    // the same span in place so surrounding layout is unaffected.
+    const foldedText = (text, cls) => {
+        const lines = text.split('\n');
+        if (lines.length <= FOLD_LINES) return span({class: cls}, text);
+        const open = van.state(false);
+        const hidden = lines.length - FOLD_LINES;
+        return span({class: cls},
+            () => open.val ? text : lines.slice(0, FOLD_LINES).join('\n'),
+            '\n',
+            button({
+                type: "button", "data-testid": "logs-fold-toggle",
+                class: "cursor-pointer text-[11px] text-green-400 hover:underline slate:text-blue-300 graphite:text-blue-300",
+                onclick: (e) => { e.stopPropagation(); open.val = !open.val; },
+            }, () => open.val ? 'show less' : `+${hidden} more lines`),
+        );
+    };
+
+    const detailFieldRow = (rec, key, value) => div(
+        {class: "group grid grid-cols-[9rem_minmax(0,1fr)_auto] items-baseline gap-2 rounded px-1 py-0.5 hover:bg-gray-800/40 slate:hover:bg-white/[0.04] graphite:hover:bg-white/[0.04]"},
+        span({class: "truncate font-mono text-[11px] text-gray-500"}, key),
+        key === 'msg'
+            ? foldedText(String(value), "whitespace-pre-wrap break-all font-mono text-[11px] text-gray-200")
+            : span({class: "whitespace-pre-wrap break-all font-mono text-[11px] text-gray-200"}, String(value)),
+        key === 'time' || key === 'msg' ? span() : div(
+            {class: "hidden gap-0.5 group-hover:flex"},
+            button({
+                type: "button", class: "cursor-pointer rounded bg-gray-800 px-1 text-[11px] text-gray-300 hover:text-green-400",
+                title: `Filter for ${key}:${value}`, onclick: () => addFilter(key, value),
+            }, "+"),
+            button({
+                type: "button", class: "cursor-pointer rounded bg-gray-800 px-1 text-[11px] text-gray-300 hover:text-red-400",
+                title: `Filter out ${key}:${value}`, onclick: () => addFilter(key, value, true),
+            }, "−"),
+            button({
+                type: "button",
+                class: () => `cursor-pointer rounded bg-gray-800 px-1 ${columns.val.includes(key) ? 'text-brand' : 'text-gray-300 hover:text-gray-100'}`,
+                title: "Toggle column", onclick: () => toggleColumn(key),
+            }, columnsIcon({size: 11})),
+        ),
+    );
+
+    const detailEl = (y, rec) => {
+        const tabButton = (key, text) => button({
+            type: "button",
+            class: "logs-seg-btn",
+            "aria-pressed": () => String(detailTab.val === key),
+            onclick: () => { detailTab.val = key; },
+        }, text);
+        const kvPairs = [
+            ['time', new Date(rec.ts).toISOString()],
+            ['level', rec.level],
+            ['version', rec.version ? String(rec.version) : ''],
+            ['node', rec.node ? String(rec.node) : ''],
+            ['run', rec.run ? String(rec.run) : ''],
+            ['instance_ordinal', String(rec.instance)],
+            ['stream', rec.stream],
+            ...Object.entries(rec.fields).filter(([k]) => !META_FIELDS.has(k)),
+            ['msg', rec.msg],
+        ];
+        return div(
+            {style: `position:absolute;top:${y}px;left:0;right:0;`},
+            div(
+                {"data-testid": "logs-detail",
+                    class: "logs-detail sticky left-0 z-10 flex flex-col overflow-hidden",
+                    style: `height:${DETAIL_H}px;width:${scroller.clientWidth}px`,
+                    onclick: (e) => e.stopPropagation()},
+                div(
+                    {class: "logs-detail-head flex flex-none items-center gap-1"},
+                    div({class: "logs-seg"},
+                        tabButton('fields', 'Fields'),
+                        tabButton('json', 'JSON')),
+                    div({class: "flex-1"}),
+                    button({
+                        type: "button",
+                        class: "logs-ghost",
+                        "data-testid": "logs-context-button",
+                        onclick: () => { context.val = {rec}; },
+                    }, "View in context"),
+                    button({
+                        type: "button", class: "cursor-pointer rounded p-1 text-gray-500 hover:bg-gray-800 hover:text-gray-200 slate:hover:bg-white/[0.07] graphite:hover:bg-white/[0.06]",
+                        title: () => jsonCopied.val ? "Copied" : "Copy JSON",
+                        onclick: async () => {
+                            await navigator.clipboard.writeText(recordJson(rec));
+                            jsonCopied.val = true;
+                            setTimeout(() => { jsonCopied.val = false; }, 1500);
+                        },
+                    }, () => jsonCopied.val ? checkIcon({class: "w-3.5 h-3.5 text-green-400"}) : copyIcon({class: "w-3.5 h-3.5"})),
+                    button({
+                        type: "button", class: "cursor-pointer rounded p-1 text-gray-500 hover:bg-gray-800 hover:text-gray-200 slate:hover:bg-white/[0.07] graphite:hover:bg-white/[0.06]",
+                        "aria-label": "Close details", onclick: () => { expanded.val = null; },
+                    }, xIcon({size: 13})),
+                ),
+                div(
+                    {class: "app-scroll min-h-0 flex-1 overflow-y-auto p-2"},
+                    () => detailTab.val === 'json'
+                        ? pre({class: "logs-json"}, recordJson(rec))
+                        : div(...kvPairs.filter(([, v]) => v !== undefined && v !== '').map(([k, v]) => detailFieldRow(rec, k, v))),
+                ),
+            ),
+        );
+    };
+
+    const rowEl = (pos, y, rowH, lines, cols, template, rec) => {
+        const exp = expanded.val;
+        const isExp = exp && exp.pos === pos;
+        const tint = rec.level === 'ERROR' || rec.level === 'WARN' ? levelMeta(rec.level).fill : '';
+        return div(
+            {"data-testid": "logs-row",
+                class: `logs-row ${isExp ? 'logs-row-open' : ''}`,
+                style: `position:absolute;top:${y}px;left:0;right:0;height:${rowH}px;grid-template-columns:${template}`,
+                onclick: () => toggleExpand(pos)},
+            tint ? span({style: `position:absolute;left:0;top:0;bottom:0;width:2px;background:${tint};opacity:.7`}) : '',
+            ...cols.map(k => cellEl(k, rec, lines)),
+        );
+    };
+
+    // msgColumns is the message column's width in characters: the grid gives it
+    // whatever the fixed columns leave over (floored at its minmax minimum),
+    // less px-2 and the cell's right border.
+    const msgColumns = (cols) => {
+        const i = cols.indexOf('msg');
+        if (i < 0) return 0;
+        let fixed = 0;
+        for (const k of cols) {
+            const d = COLUMN_DEFS[k] || {px: 110};
+            if (!d.flex) fixed += d.px;
+        }
+        const innerW = Math.max(scroller.clientWidth, colMinWidth(cols));
+        const cellW = Math.max(COLUMN_DEFS.msg.minPx, innerW - fixed);
+        const textW = cellW - 16 - (i === cols.length - 1 ? 0 : 1);
+        return Math.max(1, Math.floor(textW / charWidth()));
+    };
+
+    // rowLayout caches the prefix sum of row heights. It is rebuilt only when
+    // something that can change a height changes — result set, columns, wrap,
+    // or the resulting message width — never per scroll frame.
+    let layout = null;
+    const rowLayout = () => {
+        const res = result.val;
+        const records = res?.records || [];
+        const cols = columns.val;
+        const wrapped = wrap.val;
+        const msgCols = wrapped ? msgColumns(cols) : 0;
+        const sig = `${cols.join(',')}|${wrapped}|${msgCols}`;
+        if (layout && layout.res === res && layout.sig === sig) return layout;
+        const len = records.length;
+        const offsets = new Float64Array(len + 1);
+        const lines = new Uint8Array(len);
+        for (let i = 0; i < len; i++) {
+            const n = msgCols > 0 ? wrappedLines(records[i].msg, msgCols) : newlineLines(records[i].msg);
+            lines[i] = n;
+            offsets[i + 1] = offsets[i] + rowHeight(n);
+        }
+        layout = {res, sig, offsets, lines};
+        return layout;
+    };
+
+    let renderQueued = false;
+    let pendingScrollBottom = false;
+    const renderRows = () => {
+        renderQueued = false;
+        const res = result.val;
+        const cols = columns.val;
+        const template = colTemplate(cols);
+        const minW = colMinWidth(cols);
+        inner.style.minWidth = `${minW}px`;
+        headerRow.style.gridTemplateColumns = template;
+        headerRow.replaceChildren(...cols.map(headerCell));
+
+        const records = res?.records || [];
+        const len = records.length;
+        const exp = expanded.val;
+        const {offsets, lines} = rowLayout();
+        rowsHost.style.height = `${offsets[len] + (exp ? DETAIL_H : 0)}px`;
+        if (pendingScrollBottom) {
+            pendingScrollBottom = false;
+            scroller.scrollTop = scroller.scrollHeight;
+        }
+        if (len === 0) {
+            rowsHost.replaceChildren(div(
+                {class: "flex h-24 items-center justify-center text-xs text-gray-600 slate:text-gray-500 graphite:text-gray-500"},
+                searching.val ? 'Searching…' : (res ? 'No events match.' : ''),
+            ));
+            return;
+        }
+        // Work in row-space: below the open detail pane, scroll offsets carry
+        // its height, so take that back off before locating the window.
+        const stAdj = Math.max(0, scroller.scrollTop - HEADER_H);
+        const topY = exp && stAdj > offsets[exp.pos + 1] ? Math.max(0, stAdj - DETAIL_H) : stAdj;
+        const botY = topY + scroller.clientHeight + (exp ? DETAIL_H : 0);
+        const first = Math.max(0, posAt(offsets, len, topY) - OVERSCAN);
+        const last = Math.min(len, posAt(offsets, len, botY) + 1 + OVERSCAN);
+
+        const children = [];
+        for (let pos = first; pos < last; pos++) {
+            const y = offsets[pos] + (exp && pos > exp.pos ? DETAIL_H : 0);
+            // records are oldest first: the last position is the newest match.
+            children.push(rowEl(pos, y, offsets[pos + 1] - offsets[pos], lines[pos], cols, template, records[pos]));
+        }
+        // The pane is taller than a row, so it can be on screen while its own
+        // row has already scrolled past the top.
+        if (exp && exp.pos < len) {
+            const detailY = offsets[exp.pos + 1];
+            if (detailY <= botY && detailY + DETAIL_H >= topY) children.push(detailEl(detailY, records[exp.pos]));
+        }
+        rowsHost.replaceChildren(...children);
+    };
+
+    const scheduleRender = () => {
+        if (renderQueued) return;
+        renderQueued = true;
+        requestAnimationFrame(() => {
+            renderRows();
+            renderHistogram();
+        });
+    };
+
+    scroller.onscroll = () => {
+        if (renderQueued) return;
+        renderQueued = true;
+        requestAnimationFrame(renderRows);
+    };
+    window.addEventListener('resize', scheduleRender);
+
+    van.derive(() => {
+        void result.val; void columns.val; void wrap.val; void expanded.val;
+        void searching.val; void detailTab.val; void jsonCopied.val;
+        scheduleRender();
+    });
+
+    // --- context view --------------------------------------------------------
+    // No row addressing exists server-side: context is a pair of unfiltered
+    // time-range queries centred on the anchor's timestamp — newest-limit
+    // before it, oldest-limit after it — extended the same way on demand.
+
+    const contextQuery = async (startMs, endMs, order) => {
+        const resp = await api.queryLogs({
+            ...scopePayload(),
+            timeStart: new Date(startMs),
+            timeEnd: new Date(endMs),
+            limit: CONTEXT_LIMIT,
+            order,
+            histogramBuckets: 0,
+        });
+        const recs = (resp.records || []).map(wrapRecord);
+        if (order === 'desc') recs.reverse();  // oldest first for display
+        return recs;
+    };
+
+    const contextPanel = (ctx) => {
+        const anchor = ctx.rec;
+        let loTs = anchor.ts + 1;   // exclusive upper bound of the loaded "before" block
+        let hiTs = anchor.ts + 1;   // inclusive lower bound of the next "after" block
+        let anchorEl;
+
+        const lineEl = (rec) => {
+            const isAnchor = rec.ts === anchor.ts && rec.msg === anchor.msg && !anchorEl;
+            const el = div(
+                {class: `whitespace-pre-wrap break-all px-3 ${isAnchor ? 'border-l-2 border-amber-400 bg-amber-500/10' : 'border-l-2 border-transparent'}`},
+                span({class: "text-gray-500"}, fmtClock(rec.ts)), '  ',
+                rec.level ? span({class: levelMeta(rec.level).text}, rec.level.padEnd(5)) : span({class: "logs-empty-cell"}, '·    '),
+                ' ',
+                foldedText(rec.msg, "text-gray-200"),
+            );
+            if (isAnchor) anchorEl = el;
+            return el;
+        };
+
+        const linesHost = div({class: "py-1"});
+        const body = div({class: "app-scroll min-h-0 flex-1 overflow-y-auto font-mono text-[11px] leading-5"});
+        const loading = div({class: "px-3 py-2 text-[11px] text-gray-500"}, "Loading context…");
+
+        const moreButton = (text, onclick) => button({
+            type: "button",
+            class: "logs-more",
+            onclick,
+        }, text);
+
+        const earlierButton = moreButton("· · · load earlier", async () => {
+            earlierButton.disabled = true;
+            const first = linesHost.firstChild?._rec;
+            const end = first ? first.ts : loTs;
+            const add = await contextQuery(end - CONTEXT_WINDOW, end, 'desc');
+            const before = body.scrollHeight;
+            linesHost.prepend(...add.map(r => { const el = lineEl(r); el._rec = r; return el; }));
+            body.scrollTop += body.scrollHeight - before;
+            earlierButton.disabled = add.length === 0;
+        });
+        const laterButton = moreButton("load later · · ·", async () => {
+            laterButton.disabled = true;
+            const start = hiTs;
+            const add = await contextQuery(start, start + CONTEXT_WINDOW, 'asc');
+            for (const r of add) {
+                const el = lineEl(r);
+                el._rec = r;
+                linesHost.append(el);
+                hiTs = Math.max(hiTs, r.ts + 1);
+            }
+            laterButton.disabled = add.length === 0;
+        });
+        earlierButton.disabled = true;
+        laterButton.disabled = true;
+        body.append(earlierButton, loading, linesHost, laterButton);
+
+        (async () => {
+            try {
+                const [before, after] = await Promise.all([
+                    contextQuery(anchor.ts + 1 - CONTEXT_WINDOW, anchor.ts + 1, 'desc'),
+                    contextQuery(anchor.ts + 1, anchor.ts + 1 + CONTEXT_WINDOW, 'asc'),
+                ]);
+                loading.remove();
+                for (const r of before) {
+                    const el = lineEl(r);
+                    el._rec = r;
+                    linesHost.append(el);
+                }
+                if (!anchorEl && linesHost.lastChild) anchorEl = linesHost.lastChild;
+                for (const r of after) {
+                    const el = lineEl(r);
+                    el._rec = r;
+                    linesHost.append(el);
+                    hiTs = Math.max(hiTs, r.ts + 1);
+                }
+                earlierButton.disabled = before.length === 0;
+                laterButton.disabled = false;
+                anchorEl?.scrollIntoView({block: 'center'});
+            } catch (e) {
+                loading.textContent = `Failed loading context: ${e.message || e}`;
+            }
+        })();
+
+        const overlay = div(
+            {"data-testid": "logs-context",
+                class: "fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-6",
+                tabindex: "-1",
+                onkeydown: (e) => { if (e.key === 'Escape') context.val = null; },
+                onclick: (e) => { if (e.target === overlay) context.val = null; }},
+            div(
+                {class: "logs-context flex h-[82vh] w-full max-w-5xl flex-col overflow-hidden"},
+                div(
+                    {class: "logs-context-head flex flex-none items-center gap-2"},
+                    span({class: "text-xs text-gray-200"}, `Context around ${fmtRowTime(anchor.ts)}`),
+                    span({class: "text-[10px] text-gray-500"}, "search filters do not apply here"),
+                    div({class: "flex-1"}),
+                    button({
+                        type: "button", class: "cursor-pointer rounded p-1 text-gray-500 hover:bg-gray-800 hover:text-gray-200 slate:hover:bg-white/[0.07] graphite:hover:bg-white/[0.06]",
+                        "aria-label": "Close context view", onclick: () => { context.val = null; },
+                    }, xIcon({size: 14})),
+                ),
+                body,
+            ),
+        );
+        setTimeout(() => overlay.focus(), 0);
+        return overlay;
+    };
+
+    // --- assemble ------------------------------------------------------------
+
+    return div(
+        {class: "page overflow-hidden"},
+        searchBar,
+        div(
+            {class: "page-body flex flex-col overflow-hidden"},
+            chipsBar,
+            histogramBand,
+            div(
+                {class: "flex min-h-0 flex-1"},
+                () => sidebar(),
+                div({class: "flex min-w-0 flex-1 flex-col"}, scroller),
+            ),
+        ),
+        () => context.val ? contextPanel(context.val) : '',
+    );
+}

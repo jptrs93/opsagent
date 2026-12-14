@@ -9,7 +9,7 @@ use datamodel::storage::{Element, EntitySeriesFacts, StateFacts};
 use matstate::{Changes, Database, PageSize, Record};
 use sha2::{Digest, Sha256};
 
-use crate::{Entity, EntityRecord, Error, OpenBlock, Result, TenantIndexes, key, series};
+use crate::{Entity, EntityRecord, Error, Result, TenantIndexes, WriteContext, key, series};
 
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub struct Version<T> {
@@ -77,22 +77,14 @@ impl Engine {
         &self.db.indexes
     }
 
-    #[cfg(test)]
-    pub(crate) fn begin(&mut self, epoch: u64, time: i64) -> Result<OpenBlock<'_>> {
-        if self.scheduler.is_none() {
-            return Err(Error::Invalid("start the primary before writing"));
-        }
-        self.open_block(epoch, time)
-    }
-
-    pub(crate) fn open_block(&mut self, epoch: u64, time: i64) -> Result<OpenBlock<'_>> {
+    pub(crate) fn open_block(&mut self, epoch: u64, time: i64) -> Result<WriteContext<'_>> {
         if self.recovery_required {
             return Err(Error::RecoveryRequired);
         }
         if self.head.as_ref().is_some_and(|h| epoch < h.epoch) {
             return Err(Error::Chain("epoch went backwards"));
         }
-        Ok(OpenBlock::new(self, epoch, time))
+        Ok(WriteContext::new(self, epoch, time))
     }
 
     // Version continuity has already established that this entity is live.
@@ -211,6 +203,11 @@ impl Engine {
         write.commit(bytes)?;
         if let Some(error) = self.db.indexes.read_error.take() {
             return Err(error.into());
+        }
+        if let Some(scheduler) = &mut self.scheduler {
+            scheduler
+                .released
+                .retain(|id| self.db.indexes.drains.contains_key(id));
         }
         self.head = Some(facts.block);
         self.recovery_required = false;

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -193,12 +194,24 @@ func TestAgentSessionsCreateRouteRejectsALockedUser(t *testing.T) {
 		}
 	})
 
-	// A locked user reaches the routes of its own account and no other.
-	t.Run("locked user is rejected", func(t *testing.T) {
-		statetest.WriteUser(h.Store, &apigen.User{ID: 2, Name: apigen.Some("waiting"), Status: apigen.UserStatus_USER_STATUS_UNAPPROVED_LOCKED})
-		w := call("Bearer " + h.mustToken(t, 2, time.Hour))
-		if w.Code != http.StatusForbidden {
-			t.Fatalf("status = %d, want 403 (body %s)", w.Code, w.Body.String())
+	t.Run("existing token stops working when the account locks", func(t *testing.T) {
+		owner := &apigen.User{ID: 2, Name: apigen.Some("waiting"), Status: active}
+		statetest.WriteUser(h.Store, owner)
+		token := h.mustToken(t, owner.ID, time.Hour)
+		if _, err := users.Update(h.Store, owner.ID, h.Store.Self(), func(u *apigen.User) error {
+			u.Status = recovering
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if w := call("Bearer " + token); w.Code != http.StatusUnauthorized {
+			t.Fatalf("status = %d, want 401", w.Code)
+		}
+		if _, err := h.verifyToken(token); !errors.Is(err, InvalidAuthTokenErr) {
+			t.Fatalf("locked bearer: %v", err)
+		}
+		if _, err := h.startUserSession(bg(), owner); !errors.Is(err, InvalidAuthTokenErr) {
+			t.Fatalf("login racing with recovery: %v", err)
 		}
 	})
 

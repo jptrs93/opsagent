@@ -65,7 +65,7 @@ service ApiServer {
   }
 
   rpc GetV1AuthCurrentSession(cp.Empty) returns (LoginResponse) {
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" scopes: "locked" };
+    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
   }
 
   rpc PostV1AuthLinkInfo(LinkInfoRequest) returns (LinkInfo) {
@@ -73,12 +73,17 @@ service ApiServer {
     option (cp.policy) = { policy_type: NO_AUTH };
   }
 
-  rpc PostV1AuthInviteAccept(InviteAcceptRequest) returns (LoginResponse) {
+  rpc PostV1AuthLinkPasskeyStart(LinkPasskeyStartRequest) returns (WebAuthNOptionsResponse) {
+    option (cp.url) = "/v1/auth/link/passkey/start";
+    option (cp.policy) = { policy_type: NO_AUTH };
+  }
+
+  rpc PostV1AuthInviteAccept(InviteAcceptRequest) returns (PendingApproval) {
     option (cp.url) = "/v1/auth/invite/accept";
     option (cp.policy) = { policy_type: NO_AUTH };
   }
 
-  rpc PostV1AuthRecoveryRedeem(RecoveryRedeemRequest) returns (LoginResponse) {
+  rpc PostV1AuthRecoveryRedeem(RecoveryRedeemRequest) returns (PendingApproval) {
     option (cp.url) = "/v1/auth/recovery/redeem";
     option (cp.policy) = { policy_type: NO_AUTH };
   }
@@ -94,27 +99,27 @@ service ApiServer {
   }
 
   rpc GetV1Account(cp.Empty) returns (AccountView) {
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" scopes: "locked" };
+    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
   }
 
   rpc PostV1AccountRename(AccountRenameRequest) returns (BlockFrame) {
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" scopes: "locked" };
+    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
   }
 
   rpc PostV1AccountPassword(AccountPasswordRequest) returns (cp.Empty) {
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" scopes: "locked" };
+    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
   }
 
   rpc PostV1AccountPasskeysDelete(AccountPasskeyDeleteRequest) returns (cp.Empty) {
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" scopes: "locked" };
+    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
   }
 
   rpc PostV1AuthPasskeyRegisterStart(cp.Empty) returns (WebAuthNOptionsResponse) {
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" scopes: "locked" };
+    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
   }
 
   rpc PostV1AuthPasskeyRegisterFinish(WebAuthNFinishRequest) returns (LoginResponse) {
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" scopes: "locked" };
+    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
   }
 
   rpc PostV1AuthPasskeyLoginStart(cp.Empty) returns (WebAuthNOptionsResponse) {
@@ -153,7 +158,7 @@ service ApiServer {
 
   rpc PostV1UserSessionsRevoke(UserSessionRevokeRequest) returns (cp.Empty) {
     option (cp.url) = "/v1/user-sessions/revoke";
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" scopes: "locked" };
+    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
   }
 
   rpc PostV1GlobalEvents(EventStreamRequest) returns (EventStreamMsg) {

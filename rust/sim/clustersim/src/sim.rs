@@ -367,7 +367,8 @@ impl Sim<'_> {
         node.observed.last_connected_at = Some(self.now);
         let mut observed = Self::internal();
         observed.create(&node.observed);
-        let mut reported = Write::by(AuthorKind::Node, id).group(16);
+        let mut reported = Write::by(AuthorKind::Node, id)
+            .operation(datamodel::operation_id::cluster::NODE_STATUS);
         node.reported.updated_at = self.now;
         reported.create(&node.reported);
         self.submit(observed);
@@ -475,6 +476,6 @@ impl Sim<'_> {
         let user = self.world.people[person].user.id;
         Write::by(AuthorKind::User, user)
             .session(EventHeaderSession::UserSessionId(session))
-            .group(1)
+            .operation(datamodel::operation_id::client::ENTITY_WRITES)
     }
 }

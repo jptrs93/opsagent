@@ -1,6 +1,10 @@
 # Setup notes
 
-# Install
+For the Rust implementation, see the [self-hosted build, installation and recovery guide](rust/crates/primary/README.md),
+[worker](rust/crates/worker/README.md) and [end-to-end tests](testing-vms-rust/README.md).
+It uses a separate browser build and a new data directory.
+
+# Install the Go version
 
 Installs from GitHub releases on Ubuntu (amd64 or arm64). The `opendeploy` binary
 is its own installer; the shell wrappers only detect the host architecture,

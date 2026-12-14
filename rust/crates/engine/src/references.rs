@@ -48,7 +48,10 @@ pub(crate) fn references(value: &Entity, mut add: impl FnMut((u32, u64))) {
         Entity::Secret(v) => file(v.space_id, VAULT_DIRECTORY, v.fs.directory_id, add),
         Entity::PlainValue(v) => file(v.space_id, VAULT_DIRECTORY, v.fs.directory_id, add),
         Entity::VaultDirectory(d) => file(d.space_id, VAULT_DIRECTORY, d.parent_id, add),
-        Entity::Asset(v) => file(v.space_id, ASSET_DIRECTORY, v.fs.directory_id, add),
+        Entity::Asset(v) => {
+            file(v.space_id, ASSET_DIRECTORY, v.fs.directory_id, &mut add);
+            add((ASSET_CONTENT, v.content_id));
+        }
         Entity::AssetDirectory(d) => file(d.space_id, ASSET_DIRECTORY, d.parent_id, add),
         Entity::NodeAccessPolicy(p) => {
             for &id in p
@@ -145,6 +148,7 @@ pub(crate) fn references(value: &Entity, mut add: impl FnMut((u32, u64))) {
         | Entity::ServiceAccount(_)
         | Entity::RootKey(_)
         | Entity::NodeInvite(_)
+        | Entity::AssetContent(_)
         | Entity::InstanceSession(_) => {}
     }
 }
@@ -210,7 +214,7 @@ fn binding(t: &AuthzTemplateGrant, add: &mut impl FnMut((u32, u64))) {
     }
 }
 
-pub(crate) fn settings(s: &ClusterSettings, mut add: impl FnMut(u32, u64, PositiveU32)) {
+pub fn settings(s: &ClusterSettings, mut add: impl FnMut(u32, u64, PositiveU32)) {
     let web = &s.https_web;
     let backup = &s.backup;
     let assets = &s.large_assets;

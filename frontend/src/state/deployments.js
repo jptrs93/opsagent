@@ -1,6 +1,6 @@
 import van from 'vanjs-core';
 import {capi} from '../capi/index.js';
-import {isLocked, loginS} from './login.js';
+import {loginS} from './login.js';
 import {createTree, applyMessage, resetTree, entityOf} from './tree.js';
 import {publishDerived, SEEDED_SPACES} from './derive.js';
 import {createStreamStats} from '../lib/streamStats.js';
@@ -31,9 +31,6 @@ export const heldEntity = (type, id) => entityOf(tree, type, id);
 const streamStats = createStreamStats(bytesReceivedOn(EVENT_STREAM_PATH));
 
 export const deploymentsStreamStats = streamStats.stats;
-
-// A locked user is refused the stream: it reaches its own account alone.
-const hasStateStreamAccess = () => loginS.val != null && !isLocked(loginS.val);
 
 const setStreamState = (status, sentence, lastError = '') => {
     deploymentsStreamS.val = { status, sentence, lastError };
@@ -80,7 +77,7 @@ const stopDeploymentsStream = ({ clearDeployments = false } = {}) => {
 };
 
 const scheduleReconnect = (generation, lastError) => {
-    if (!hasStateStreamAccess() || generation !== sessionGeneration) return;
+    if (!loginS.val || generation !== sessionGeneration) return;
 
     if (streamRetryTimer) {
         clearTimeout(streamRetryTimer);
@@ -96,7 +93,7 @@ const scheduleReconnect = (generation, lastError) => {
 };
 
 async function startDeploymentsStream(generation = sessionGeneration) {
-    if (!hasStateStreamAccess() || generation !== sessionGeneration) return;
+    if (!loginS.val || generation !== sessionGeneration) return;
 
     if (streamRetryTimer) {
         clearTimeout(streamRetryTimer);
@@ -146,7 +143,7 @@ async function startDeploymentsStream(generation = sessionGeneration) {
 van.derive(() => {
     const token = loginS.val?.token || null;
 
-    if (!token || !hasStateStreamAccess()) {
+    if (!token) {
         activeToken = null;
         sessionGeneration += 1;
         stopDeploymentsStream({ clearDeployments: true });

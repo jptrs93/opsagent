@@ -6,7 +6,7 @@ use crate::{
 use datamodel::entities::core::*;
 use std::collections::{BTreeSet, HashMap};
 
-pub(crate) fn node(d: &Deployment) -> u64 {
+pub fn node(d: &Deployment) -> u64 {
     let SchedulingPlacement::DedicatedNodesScheduling(p) = &d.scheduling.placement;
     p.nodes[0]
 }
@@ -25,7 +25,7 @@ pub(crate) fn certificate(https: &HttpsConfig) -> HttpsConfigCertSource {
         }))
 }
 
-pub(crate) fn pins(d: &Deployment, mut add: impl FnMut(u32, u64, PositiveU32)) {
+pub fn pins(d: &Deployment, mut add: impl FnMut(u32, u64, PositiveU32)) {
     let c = runtime(d);
     for env in c.env_vars.values() {
         use ContainerRuntimeEnvVars::*;
@@ -156,7 +156,12 @@ impl Deployments {
         self.placement_changes.range(&self.placements, ..)
     }
     pub(crate) fn deployments_on(&self, node: u64) -> impl Iterator<Item = u64> + '_ {
-        self.placement_changes.range(&self.placements, (node,SpaceNumber(0),0)..=(node,SpaceNumber(u64::MAX),u64::MAX)).map(|(_,_,id)| id)
+        self.placement_changes
+            .range(
+                &self.placements,
+                (node, SpaceNumber(0), 0)..=(node, SpaceNumber(u64::MAX), u64::MAX),
+            )
+            .map(|(_, _, id)| id)
     }
     pub fn pins(&self) -> impl Iterator<Item = Pin> + '_ {
         self.pin_changes.range(&self.pins, ..)
@@ -168,6 +173,14 @@ impl Deployments {
                 (deployment, PositiveU32(1), 0)..=(deployment, PositiveU32(u32::MAX), u64::MAX),
             )
             .map(|(_, _, instance)| instance)
+    }
+    pub(crate) fn assigned(&self, node: u64) -> impl Iterator<Item = u64> + '_ {
+        self.placed_changes
+            .range(
+                &self.placed,
+                (node, 0, PositiveU32(1), 0)..=(node, u64::MAX, PositiveU32(u32::MAX), u64::MAX),
+            )
+            .map(|(_, _, _, instance)| instance)
     }
     pub(crate) fn reservations(&self, node: u64) -> impl Iterator<Item = (u64, PositiveU32)> + '_ {
         self.placed_changes
@@ -182,15 +195,8 @@ impl Deployments {
             .range(&self.pending, (node, 0, 0)..=(node, u64::MAX, u64::MAX))
             .map(|(_, deployment, _)| deployment)
     }
-    pub(crate) fn draining_instances(&self) -> impl Iterator<Item = u64> + '_ {
-        self.draining_changes
-            .range(&self.draining, ..)
-            .map(|(_, id)| id)
-    }
-    pub(crate) fn draining_deployments(&self) -> impl Iterator<Item = u64> + '_ {
-        self.draining_changes
-            .range(&self.draining, ..)
-            .map(|(deployment, _)| deployment)
+    pub(crate) fn draining(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
+        self.draining_changes.range(&self.draining, ..)
     }
     pub fn forward_owner(&self, key: &Forward) -> Option<u64> {
         self.forward_changes

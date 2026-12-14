@@ -1,7 +1,7 @@
 // A node is created by its request for enrolment and is a member once a user
 // accepts the request. See docs/engineering/api.md, Node enrolment.
 //
-// - The request is a write of the operation group of enrolment requests,
+// - The request is a write of the operation of enrolment requests,
 //   authored by the node invite whose link the machine followed. It states
 //   the node whole, in the status EnrollmentRequested.
 // - identifier is the SHA-256 of the public key of the node, so no other
@@ -33,13 +33,11 @@
 //   reads them and stops when it cannot. They are absent on a node of a
 //   release up to v0.0.643 until its first report. A node that fails to
 //   read them later states the values it holds.
-// - software is what a user wants the node to run, stated as operator is:
-//   a member states it, a node that waits for an accept states none, and a
-//   write that changes a version states its hash. The node upgrades its
-//   agent itself and runs its proxy, opendeploy-net, as a container; neither
-//   is a deployment. reported.agent is the release of the agent that runs,
-//   which an accept reads for the software it states. A hash is absent only
-//   on a node that storage format 7 wrote.
+// - software pins one worker release for a member. Both the Rust agent
+//   and its Go reconciler have a required hash on a new software write.
+//   The node installs the pair together. The Go executable also supplies
+//   the proxy container image. reported.agent names the running Rust
+//   binary. Enrollment requests have no desired software.
 // - profile is the profile whose configuration the node applies to its
 //   machine. With none, the node configures nothing beyond itself.
 // - Whether the node runs the software and applied the profile is in its
@@ -119,7 +117,9 @@ type Node@R3 {
             // of the release binary of the architecture of the node
             sha256@2: ?[32]u8
         }
-        net@2: SoftwareRelease
+        // The worker and the Go reconciler are installed as a single
+        // version. The two hashes pin the pair for this architecture.
+        reconciler@2: SoftwareRelease
     }
     profile@9: ?NodeProfile.id
     laws value {

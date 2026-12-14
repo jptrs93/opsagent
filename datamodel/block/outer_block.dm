@@ -1,4 +1,5 @@
-// Proposed. Not built. See docs/future-work/event-log-storage.md.
+// The Rust block log implements this layout with fixed-width entries.
+// See docs/future-work/event-log-storage.md and rust/crates/blocklog/src/frame.rs.
 //
 // A practicality of the managed service, where one process writes for many
 // tenants. The log of a tenant is a sequence of records, and a record is one

@@ -1,4 +1,5 @@
-// A session of a user. Every session names its user.
+// Only an Active user can open or use a session. Following an invite or
+// a recovery link never opens one. Approval enables a fresh sign-in.
 //
 // A session is an entity of core: a holder of core has the sessions, so a
 // write made in a session is checked against the session it names and

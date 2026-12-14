@@ -237,9 +237,7 @@ fn element(series: u32, name: Option<&str>) -> Vec<u8> {
                     key,
                     directory_id: None,
                 },
-                size_bytes: 1,
-                sha256: [1; 32],
-                storage_key: NonEmptyString("asset".into()),
+                content_id: 1,
             }),
             SECRET => Entity::from(Secret {
                 id: 9,

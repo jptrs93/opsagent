@@ -23,21 +23,11 @@ func TestContextAuthor(t *testing.T) {
 	}
 }
 
-func TestALockedUserReachesOnlyRoutesOpenToIt(t *testing.T) {
-	locked := Context{User: &User{ID: 7, Status: UserStatus_USER_STATUS_UNAPPROVED_LOCKED}}
-	active := Context{User: &User{ID: 7, Status: UserStatus_USER_STATUS_ACTIVE}}
-	if !locked.Locked() || active.Locked() {
-		t.Fatalf("locked = %v, active = %v", locked.Locked(), active.Locked())
-	}
+func TestPolicyLabels(t *testing.T) {
 	full := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full"}}
-	both := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full", "locked"}}
-	if full.CanAccess(active.PolicyLabel()) != nil || both.CanAccess(active.PolicyLabel()) != nil {
-		t.Fatal("an active user is refused a route")
-	}
-	if full.CanAccess(locked.PolicyLabel()) == nil {
-		t.Fatal("a locked user reaches a route that is not open to it")
-	}
-	if err := both.CanAccess(locked.PolicyLabel()); err != nil {
-		t.Fatalf("a locked user is refused a route open to it: %v", err)
+	user := Context{User: &User{ID: 7, Status: UserStatus_USER_STATUS_ACTIVE}}
+	instance := Context{Account: &ServiceAccount{ID: 7}}
+	if full.CanAccess(user.PolicyLabel()) != nil || full.CanAccess(instance.PolicyLabel()) == nil {
+		t.Fatal("full routes admit users only")
 	}
 }

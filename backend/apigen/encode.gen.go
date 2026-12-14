@@ -16206,6 +16206,125 @@ func mergeLinkInfo(b []byte, m *LinkInfo) (*LinkInfo, error) {
 }
 
 // Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *LinkPasskeyStartRequest) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *LinkPasskeyStartRequest) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *LinkPasskeyStartRequest) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendStringField(b, m.Token, 1)
+	b = AppendStringField(b, m.Name, 2)
+	return append(b, m.unknownFields...)
+}
+
+func (m *LinkPasskeyStartRequest) UnknownFields() []byte {
+	return append([]byte(nil), m.unknownFields...)
+}
+
+func DecodeLinkPasskeyStartRequest(b []byte) (*LinkPasskeyStartRequest, error) {
+	return mergeLinkPasskeyStartRequest(b, nil)
+}
+
+func mergeLinkPasskeyStartRequest(b []byte, m *LinkPasskeyStartRequest) (*LinkPasskeyStartRequest, error) {
+	if m == nil {
+		m = new(LinkPasskeyStartRequest)
+	}
+	var num Number
+	var typ Type
+	var err error
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			b, m.Token, err = ConsumeString(b, typ)
+		case 2:
+			b, m.Name, err = ConsumeString(b, typ)
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *PendingApproval) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *PendingApproval) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *PendingApproval) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendUint64Field(b, m.UserID, 1)
+	return append(b, m.unknownFields...)
+}
+
+func (m *PendingApproval) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodePendingApproval(b []byte) (*PendingApproval, error) {
+	return mergePendingApproval(b, nil)
+}
+
+func mergePendingApproval(b []byte, m *PendingApproval) (*PendingApproval, error) {
+	if m == nil {
+		m = new(PendingApproval)
+	}
+	var num Number
+	var typ Type
+	var err error
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			b, m.UserID, err = ConsumeVarUint64(b, typ)
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
 func (m *InviteAcceptRequest) Encode() []byte {
 	b, err := m.EncodeChecked()
 	if err != nil {
@@ -16232,6 +16351,16 @@ func (m *InviteAcceptRequest) encodeUnchecked() []byte {
 			b = AppendStringFieldOpt(b, value, 3)
 		}
 	}
+	{
+		if m.Passkey.Present {
+			v := m.Passkey.Value
+			value := &v
+			if value != nil {
+				b = AppendTag(b, 4, BytesType)
+				b = AppendBytes(b, value.encodeUnchecked())
+			}
+		}
+	}
 	return append(b, m.unknownFields...)
 }
 
@@ -16248,6 +16377,7 @@ func mergeInviteAcceptRequest(b []byte, m *InviteAcceptRequest) (*InviteAcceptRe
 	var num Number
 	var typ Type
 	var err error
+	var msgBytes []byte
 	for len(b) > 0 {
 		original := b
 		b, num, typ, err = ConsumeTag(b)
@@ -16268,6 +16398,23 @@ func mergeInviteAcceptRequest(b []byte, m *InviteAcceptRequest) (*InviteAcceptRe
 			b, value, err = ConsumeStringOpt(b, typ)
 			if err == nil {
 				m.Password = Maybe[string]{Value: *value, Present: true}
+			}
+		case 4:
+			var value *WebAuthNFinishRequest
+			if m.Passkey.Present {
+				v := m.Passkey.Value
+				value = &v
+			}
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *WebAuthNFinishRequest
+				item, err = mergeWebAuthNFinishRequest(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Passkey = Maybe[WebAuthNFinishRequest]{Value: *value, Present: true}
 			}
 		default:
 			b, err = SkipFieldValue(b, num, typ)
@@ -16308,6 +16455,16 @@ func (m *RecoveryRedeemRequest) encodeUnchecked() []byte {
 			b = AppendStringFieldOpt(b, value, 2)
 		}
 	}
+	{
+		if m.Passkey.Present {
+			v := m.Passkey.Value
+			value := &v
+			if value != nil {
+				b = AppendTag(b, 3, BytesType)
+				b = AppendBytes(b, value.encodeUnchecked())
+			}
+		}
+	}
 	return append(b, m.unknownFields...)
 }
 
@@ -16326,6 +16483,7 @@ func mergeRecoveryRedeemRequest(b []byte, m *RecoveryRedeemRequest) (*RecoveryRe
 	var num Number
 	var typ Type
 	var err error
+	var msgBytes []byte
 	for len(b) > 0 {
 		original := b
 		b, num, typ, err = ConsumeTag(b)
@@ -16344,6 +16502,23 @@ func mergeRecoveryRedeemRequest(b []byte, m *RecoveryRedeemRequest) (*RecoveryRe
 			b, value, err = ConsumeStringOpt(b, typ)
 			if err == nil {
 				m.Password = Maybe[string]{Value: *value, Present: true}
+			}
+		case 3:
+			var value *WebAuthNFinishRequest
+			if m.Passkey.Present {
+				v := m.Passkey.Value
+				value = &v
+			}
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *WebAuthNFinishRequest
+				item, err = mergeWebAuthNFinishRequest(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Passkey = Maybe[WebAuthNFinishRequest]{Value: *value, Present: true}
 			}
 		default:
 			b, err = SkipFieldValue(b, num, typ)

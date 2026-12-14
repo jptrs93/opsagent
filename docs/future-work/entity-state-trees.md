@@ -1,33 +1,40 @@
 # Entity state trees
 
-The [Go API](../engineering/api.md#state-trees) describes the live
-implementation of the state trees and the browser stream.
-[The materialised data model](../../datamodel/materialised) describes
-the target shapes. The [Rust state store](refining-the-engine.md)
-provides storage for the planned tenant engine.
+The [Go API](../engineering/api.md#state-trees) describes the existing Go
+service. Rust uses the word tree for a logical set of presentation paths.
 
-## One tree for each stream
+## Retained facts and disposable forests
 
-| Tree | Contents |
+The [minimum materialised state](../../datamodel/materialised/min_materialised_state.dm)
+specifies the information required to recompute the core and reported
+roots at a block. There is no prescribed shape. The hash scheme specifies
+how the pieces combine. A holder may discard every distribution path
+and compute exactly the same roots. A browser or node with a partial view
+cannot reconstruct the retained information.
+
+The [Rust projection crate](../../rust/crates/projection) builds the following
+paths from the committed state after recovery.
+
+| Path schema | Contents |
 |---|---|
-| `CoreStateTree` | Deployments and versions, instances, nodes, spaces, values, policies, users, grants, settings, keyslots and sessions. |
-| `ReportedStateTree` | Instance and node status histories and chunk records. |
+| [ViewerCore](../../datamodel/projections/viewer_core.dm) | Current entities, active instances, pinned versions, list descriptors and administrative counts. Credentials and secret material are excluded. |
+| [ViewerReported](../../datamodel/projections/viewer_reported.dm) | Latest node statuses and latest statuses of active instances, grouped by the deployment they belong to. No chunk inventory. |
+| [NodeProjectionTree](../../datamodel/projections/node_projection_tree.dm) | Node assignments, pinned configuration, live volumes and network and certificate information. |
 
-A tenant's trees include all retained entities of their streams. The Go
-tables hold history and the in-memory trees hold the view state. A
-reported status can depend on core state for its placement under a
-deployment. The [node projection](node-projection-tree.md#the-projection-tree-as-a-local-concern)
-is derived separately from core. The control stream has no entity tree.
-Local data such as `asset_store` stays outside the log and trees.
+The committer publishes affected entity IDs only after a durable block
+has been applied. The forest replaces affected branches once per block.
+An instance can change deployment pins and remove an unchanged reported
+status. The runtime compares old and new access when distributing changes.
+The control stream has no entity forest. Asset bodies remain outside the log.
 
 ### The state root
 
 The [state hash](refining-the-engine.md#the-hash-of-the-minimum-materialised-state)
-covers retained entity versions and their write metadata. Each stream
-binds the set hashes of its nonempty entity groups in type order.
-Changes to presentation paths, view markers, descriptors, indexes or
-chunk layout leave the root unchanged. The precise treatment of ID
-counters and pruned counts still needs specification.
+covers retained versions and their write metadata. Each series digest
+also binds its next entity ID and counts of pruned entities and versions.
+Those facts survive the last retained element. Each stream combines the
+digests in type order. Changes to presentation paths, viewer counts,
+descriptors, indexes or chunk layout leave the root unchanged.
 
 The target block seal covers both stream heads. The Go service currently
 maintains the stream chains. Signed state roots and
@@ -59,7 +66,7 @@ would place only write sessions in core.
 
 ### Write metadata in the assignment
 
-The assignment embeds an instance and a `DeploymentRecord`. The record
+The Go assignment embeds an instance and a `DeploymentRecord`. The record
 carries the deployment version's metadata and deleted flag. The instance
 has no separate metadata field there. If consumers need the two writes
 independently, proposed sibling fields are `instance_metadata` and
@@ -74,7 +81,7 @@ Scope selects what a viewer may read. The server selects what appears
 in the initial view. A frame carries the visible structure, the view
 data and counts for lists held in part. The Go implementation places
 `versions_descriptor` and `instances_descriptor` beside their lists.
-History is available through entity-specific queries.
+Go serves history through entity-specific queries. The Rust viewer leaves out older versions unless they are pinned. History queries remain separate work.
 
 A final instance leaves the view and remains in history. A non-final
 instance can keep a deployment version in the view. The browser reads
@@ -99,6 +106,14 @@ Evaluate separate version hashes, avoiding duplicate payload storage,
 and whether reported leaves should expose additional write metadata.
 
 ## Scope
+
+The [Rust runtime](../../rust/crates/runtime/src/subscriptions.rs)
+groups viewer registrations by principal and delegation class. Each
+session retains its own expiry and revocation checks. The viewer scope
+contains the permission rules, reachable nodes, ACME hostnames and
+network policies. A scope change can require checking unchanged paths.
+Identical scopes within a group share each delivered update. A block
+with no visible changes produces no update.
 
 The Go service implements [scope by permission](../engineering/api.md#scope).
 It holds the result per connection. A deployment write can require
@@ -144,8 +159,8 @@ sealed ciphertext also depends on the secret distribution design.
 Node visibility can follow a space's node access policy. Network
 policy visibility can follow a peer in another space. Node status
 follows the node. Evaluate enumerating each path, deriving groups for
-these relations or changing where the policy lives. Decide whether a
-delegated agent's scope is computed independently of its user's.
+these relations or changing where the policy lives. Rust computes a
+delegated agent's scope separately using the delegation rules.
 
 ### Where a scope is held
 

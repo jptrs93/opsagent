@@ -1,38 +1,61 @@
 #![doc = include_str!("../README.md")]
 
+pub mod archive;
+pub mod assets;
+pub mod cluster;
+mod commit;
 mod delta;
 mod deployments;
+mod entity_index;
 mod error;
+mod history;
+pub mod hosting;
 mod laws;
+pub mod observability;
 mod operations;
 mod operators;
+mod permissions;
 mod policies;
+mod query;
 mod references;
 mod replay;
+pub mod resources;
 pub mod series;
 mod staging;
 mod store;
 pub mod submission;
-mod trees;
 mod validation;
 mod writer;
 
+pub use commit::{Committed, Committer, EntityChange, EntityChanges};
 pub use datamodel::operations::{Entity, EntityRecord, EntityType, Mutation};
 pub use delta::View;
+pub use deployments::node as placement_node;
+pub use deployments::pins as deployment_pins;
 pub use deployments::{DeploymentNames, Deployments};
+pub use entity_index::EntityIndex;
 pub use error::{Error, Result};
+pub use history::{
+    DeletedDeployment, DeletedFilter, DeletedPage, DeploymentChange, DeploymentChanges,
+};
 pub use laws::{Access, AssetEntry, Files, LawIndexes, Names, Reports, VaultEntry};
-pub use references::References;
+pub use operators::certificates::routes::addresses_match;
+pub use permissions::{Caller, Identity, Permissions, account, root};
+pub use policies::run_decision;
+pub use query::{Query, QueryReply};
+pub use references::{References, settings as settings_pins};
 pub use series::series;
 pub use store::{Engine, Version};
-pub use trees::TreeIndex;
-pub use writer::{BlockLog, OpenBlock, Operation, Proposal};
+pub use writer::{BlockLog, Operation, Proposal, WriteContext};
 
-use datamodel::{Record as _, storage::Element};
+use datamodel::{
+    Record as _, entities::core::Deployment, materialised::WriteMetadata, storage::Element,
+};
 use matstate::{
     Error as StorageError, Index, Indexes, KeyIndex, KeyIndexes, MatState, Record, ResolvedChanges,
     SeriesSpec,
 };
+use std::cmp::Reverse;
 
 pub fn key(id: u64, version: u32) -> [u8; 12] {
     let mut bytes = [0; 12];
@@ -50,8 +73,8 @@ fn id(key: &[u8]) -> u64 {
 pub struct TenantIndexes {
     pub keys: KeyIndexes,
     pub laws: LawIndexes,
-    pub trees: TreeIndex,
-    pub(crate) drains: std::collections::BTreeMap<u64, datamodel::materialised::Acceptance>,
+    pub entities: EntityIndex,
+    pub drains: std::collections::BTreeMap<u64, datamodel::materialised::Acceptance>,
     read_error: Option<StorageError>,
 }
 
@@ -60,7 +83,7 @@ impl Default for TenantIndexes {
         Self {
             keys: matstate::key_indexes(&series()),
             laws: LawIndexes::default(),
-            trees: TreeIndex::default(),
+            entities: EntityIndex::default(),
             drains: Default::default(),
             read_error: None,
         }
@@ -81,27 +104,45 @@ impl TenantIndexes {
             .map(|r| Element::decode(&r.bytes).expect("stored element")))
     }
 
-    fn insert(&mut self, series: u32, record: &Record) {
+    fn insert(
+        &mut self,
+        state: &MatState,
+        series: u32,
+        record: &Record,
+    ) -> std::result::Result<(), StorageError> {
         let element = Element::decode(&record.bytes).expect("stored element");
         let entity = id(&record.key);
         let version = u32::from_be_bytes(record.key[8..].try_into().unwrap());
-        self.trees.versions.insert((series, entity), version);
+        self.entities.versions.insert((series, entity), version);
         if let Some(value) = element.value {
             let v = Entity::decode(series, &value.0).expect("stored entity");
             if let Entity::Instance(i) = &v {
                 if i.state == datamodel::entities::core::InstanceTarget::RunDraining {
-                    let meta = datamodel::materialised::WriteMetadata::decode(&element.metadata.0)
+                    let meta = WriteMetadata::decode(&element.metadata.0)
                         .expect("stored instance metadata");
                     self.drains.insert(entity, meta.acceptance);
                 }
-                self.trees
+                self.entities
                     .instances
                     .insert((i.deployment.deployment_id, entity));
             }
             self.laws.stage_mutation(&v, true);
         } else {
-            self.trees.deleted.insert((series, entity));
+            self.entities.deleted.insert((series, entity));
+            if series == series::DEPLOYMENT {
+                // The deletion has no space. Read its predecessor once, including
+                // when creation and deletion were published in the same block.
+                let last = self.version(state, series, entity, version - 1)?.unwrap();
+                let deployment =
+                    Deployment::decode(&last.value.unwrap().0).expect("stored deployment");
+                let deleted = WriteMetadata::decode(&element.metadata.0).expect("stored deletion");
+                self.entities.deleted_deployments.insert(
+                    (Reverse(deleted.acceptance.write_seq), entity),
+                    deployment.space_id.0,
+                );
+            }
         }
+        Ok(())
     }
 }
 
@@ -119,13 +160,14 @@ impl Indexes for TenantIndexes {
 impl Index for TenantIndexes {
     fn open(&mut self, state: &MatState) -> std::result::Result<(), StorageError> {
         self.laws = LawIndexes::default();
-        self.trees = TreeIndex::default();
+        self.entities = EntityIndex::default();
         self.drains.clear();
         for SeriesSpec { id: series, .. } in series() {
             let keys = self.keys.get_mut(&series).unwrap();
             keys.open(state)?;
             // Walk the keys in descending version order, then read just the
             // newest records in physical order, one chunk at a time.
+            // Deleted deployments also need their last live space.
             let mut numbers = Vec::new();
             let mut last = None;
             for (key, number) in keys.find(&[]).rev() {
@@ -140,7 +182,7 @@ impl Index for TenantIndexes {
                 let selected = matstate::numbers_of(&numbers, &chunk);
                 if !selected.is_empty() {
                     for record in chunk.read_numbers(selected)? {
-                        self.insert(series, &record);
+                        self.insert(state, series, &record)?;
                     }
                     self.laws.apply_committed();
                 }
@@ -168,7 +210,7 @@ impl TenantIndexes {
         let old = Entity::decode(s, &value.0).expect("stored entity");
         if let Entity::Instance(i) = &old {
             self.drains.remove(&i.id);
-            self.trees
+            self.entities
                 .instances
                 .remove(&(i.deployment.deployment_id, i.id));
         }
@@ -189,10 +231,17 @@ impl TenantIndexes {
             for record in change.prunes {
                 let subject = (s, id(&record.key));
                 let version = u32::from_be_bytes(record.key[8..].try_into().unwrap());
-                if self.trees.versions.get(&subject) == Some(&version) {
-                    self.trees.versions.remove(&subject);
-                    if !self.trees.deleted.remove(&subject) {
+                if self.entities.versions.get(&subject) == Some(&version) {
+                    self.entities.versions.remove(&subject);
+                    if !self.entities.deleted.remove(&subject) {
                         self.release(s, record);
+                    } else if s == series::DEPLOYMENT {
+                        let row = Element::decode(&record.bytes).expect("stored deletion");
+                        let deleted =
+                            WriteMetadata::decode(&row.metadata.0).expect("stored deletion");
+                        self.entities
+                            .deleted_deployments
+                            .remove(&(Reverse(deleted.acceptance.write_seq), subject.1));
                     }
                 }
             }
@@ -202,8 +251,8 @@ impl TenantIndexes {
                 if record.number != last {
                     continue;
                 }
-                // The tree still points at the version preceding this batch.
-                if let Some(&version) = self.trees.versions.get(&(s, entity)) {
+                // The entity index still points at the version preceding this batch.
+                if let Some(&version) = self.entities.versions.get(&(s, entity)) {
                     let previous = self.keys[&s]
                         .get(state, &key(entity, version))?
                         .expect("retained predecessor");
@@ -214,7 +263,7 @@ impl TenantIndexes {
         }
         // This order permits swaps, including transfers across series.
         for (s, r) in newest {
-            self.insert(s, r);
+            self.insert(state, s, r)?;
         }
         self.laws.apply_committed();
         Ok(())

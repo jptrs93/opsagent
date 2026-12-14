@@ -277,7 +277,7 @@ impl Sim<'_> {
         if let Some(session) = session {
             let write = Write::by(AuthorKind::ServiceAccount, account)
                 .session(EventHeaderSession::InstanceSessionId(session))
-                .group(1);
+                .operation(datamodel::operation_id::client::ENTITY_WRITES);
             let value = names::hex(&mut self.rngs.bodies, 12);
             let env = &mut self
                 .world
@@ -679,7 +679,8 @@ impl Sim<'_> {
         let status = instance.status.as_mut().expect("a status");
         status.updated_at = now;
         status.runner = Some(runner);
-        let mut write = Write::by(AuthorKind::Node, instance.body.node_id).group(5);
+        let mut write = Write::by(AuthorKind::Node, instance.body.node_id)
+            .operation(datamodel::operation_id::cluster::INSTANCE_STATUSES);
         write.update(status);
         self.submit(write);
     }
@@ -714,7 +715,8 @@ impl Sim<'_> {
                     },
                 };
                 let runner = last.then(|| Self::runner(instance, bodies::RUNNER_STARTING));
-                let mut write = Write::by(AuthorKind::Node, instance.body.node_id).group(5);
+                let mut write = Write::by(AuthorKind::Node, instance.body.node_id)
+                    .operation(datamodel::operation_id::cluster::INSTANCE_STATUSES);
                 match &mut instance.status {
                     Some(status) => {
                         status.updated_at = self.now;
@@ -843,7 +845,7 @@ impl Sim<'_> {
         if let Some(session) = session {
             let write = Write::by(AuthorKind::ServiceAccount, account)
                 .session(EventHeaderSession::InstanceSessionId(session))
-                .group(1);
+                .operation(datamodel::operation_id::client::ENTITY_WRITES);
             let assets = self.world.spaces[&space].assets.clone();
             self.upload_asset_in(&assets, space, write);
         }

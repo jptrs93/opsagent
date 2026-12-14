@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"strings"
 
 	"github.com/jptrs93/goutil/envu"
 )
@@ -14,6 +16,8 @@ const (
 	CommandPrimary        Command = "primary"
 	CommandSecondary      Command = "secondary"
 	CommandInstall        Command = "install"
+	CommandProvision      Command = "provision"
+	CommandVersion        Command = "--version"
 	CommandUpgrade        Command = "upgrade"
 	CommandUninstall      Command = "uninstall"
 	CommandRawLogConsumer Command = "raw-binary-log-consumer"
@@ -46,7 +50,18 @@ func initArgs() {
 		os.Exit(2)
 	}
 
-	switch Command(os.Args[1]) {
+	// Provisioning the container service and reporting the paired release
+	// are commands of the standalone reconciler only.
+	cmd := Command(os.Args[1])
+	if cmd == CommandProvision || cmd == CommandVersion {
+		name := filepath.Base(Args.Program)
+		if name == "reconciler" || strings.HasPrefix(name, "opendeploy-reconciler") {
+			Args.Command = cmd
+			Args.Installer = cmd == CommandProvision
+			return
+		}
+	}
+	switch cmd {
 	case CommandPrimary:
 		Args.Command = CommandPrimary
 		if len(os.Args) > 2 {

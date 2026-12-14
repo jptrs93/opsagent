@@ -5,4 +5,7 @@ pub use records::Record;
 mod generated;
 
 pub use generated::*;
+mod authored;
+pub mod operation_id;
 pub mod operations;
+pub mod protocols;

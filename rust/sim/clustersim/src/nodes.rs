@@ -32,7 +32,8 @@ impl Sim<'_> {
     pub(crate) fn enrol(&mut self, invite: u64) {
         let id = self.world.id(EntityType::Node);
         let node = self.new_node_body(id, invite, bodies::NODE_REQUESTED);
-        let mut write = Write::by(AuthorKind::NodeInvite, invite).group(9);
+        let mut write = Write::by(AuthorKind::NodeInvite, invite)
+            .operation(datamodel::operation_id::client::ENROLLMENT_REQUEST);
         write.create(&node);
         self.submit(write);
         self.add_node(node);
@@ -102,7 +103,8 @@ impl Sim<'_> {
         reported.memory_available = reported.memory_total / 100 * rng.between(5, 95);
         reported.load = [rng.below(3200), rng.below(3200), rng.below(3200)];
         reported.store_bytes = rng.between(10 << 30, 200 << 30);
-        let mut write = Write::by(AuthorKind::Node, id).group(16);
+        let mut write = Write::by(AuthorKind::Node, id)
+            .operation(datamodel::operation_id::cluster::NODE_STATUS);
         write.update(&node.reported);
         self.submit(write);
     }
@@ -199,7 +201,8 @@ impl Sim<'_> {
         let node = &mut self.world.nodes.get_mut(&id).expect("a node").body;
         node.software_version = version;
         node.software_path = path;
-        let mut write = Write::by(AuthorKind::Node, id).group(15);
+        let mut write = Write::by(AuthorKind::Node, id)
+            .operation(datamodel::operation_id::cluster::NODE_REPORT);
         write.update(node);
         self.submit(write);
         self.reported(id, false);

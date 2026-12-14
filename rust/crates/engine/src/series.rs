@@ -7,6 +7,7 @@ pub const INSTANCE: u32 = EntityType::Instance as u32;
 pub const NODE: u32 = EntityType::Node as u32;
 pub const SECRET: u32 = EntityType::Secret as u32;
 pub const PLAIN_VALUE: u32 = EntityType::PlainValue as u32;
+pub const ASSET_CONTENT: u32 = EntityType::AssetContent as u32;
 pub const ASSET: u32 = EntityType::Asset as u32;
 pub const NETWORK_POLICY: u32 = EntityType::NetworkPolicy as u32;
 pub const SPACE: u32 = EntityType::Space as u32;

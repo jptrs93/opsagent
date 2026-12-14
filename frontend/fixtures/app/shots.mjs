@@ -72,7 +72,7 @@ const openValueMove = async (page, name, spaceId) => {
     await dialog.getByRole("button", {name: "/", exact: true}).click();
 };
 
-// Each shot: view (app|login|rootKey|invite|recover|locked), steps(page), optional clip.
+// Each shot: view (app|login|rootKey|invite|recover), steps(page), optional clip.
 const SHOTS = {
     "status": {steps: async (p) => { await statusRow(p, "billing-cron").waitFor(); }},
     "status-inspector": {steps: async (p) => {
@@ -437,7 +437,6 @@ const SHOTS = {
     "root-key-choose": {view: "rootKey", steps: async (p) => { await p.getByTestId("root-key-input").fill("fixture"); await p.getByTestId("root-key-continue").click(); await p.getByTestId("root-key-choose-create").waitFor(); }},
     "invite-landing": {view: "invite", steps: async (p) => { await p.getByTestId("landing-name-input").waitFor(); }},
     "recover-landing": {view: "recover", steps: async (p) => { await p.getByTestId("landing-recovery-intro").waitFor(); }},
-    "locked": {view: "locked", steps: async (p) => { await p.getByTestId("locked-page").waitFor(); }},
 };
 
 const portOpenOn = (port, host) => new Promise((resolve) => {

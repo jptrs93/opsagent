@@ -5,7 +5,6 @@ import {explainable, explainerWidth, renderExplainer} from "./ruleExplainer.js";
 import {describeGrant, grantsHeldBy} from "../lib/authz.js";
 import {grantSubject} from "../lib/authzExplain.js";
 import {formatDate} from "../lib/date.js";
-import {userLocked} from "../lib/userLinks.js";
 import {browserSupportsPasskeys} from "../util/webauthn.js";
 import {closeIcon, eyeOffIcon, eyeOpenIcon, fingerprintIcon, keyRoundIcon, plusIcon} from "../lib/icons.js";
 
@@ -28,7 +27,6 @@ const row = (label, ...children) => div({class: "grid gap-2 px-3 py-2.5 sm:grid-
     div({class: "flex min-w-0 flex-col gap-1.5"}, ...children));
 const value = (text) => span({class: "text-sm text-gray-200"}, text);
 const hint = (...children) => p({class: "text-[11px] text-gray-500"}, ...children);
-const tag = (text, cls) => span({class: `shrink-0 rounded px-1.5 py-0.5 text-[10px] uppercase tracking-wide ${cls}`}, text);
 
 const buttonBase = "inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium";
 const primaryClass = "bg-brand/15 text-gray-300 outline outline-gray-600 -outline-offset-1 hover:bg-brand/30 hover:text-gray-100";
@@ -256,8 +254,7 @@ export function accountPanel({self, users, grants, templates, spaces, spaceNames
                 span({class: "flex h-9 w-9 items-center justify-center rounded-full border border-gray-700 bg-gray-900 text-gray-300 slate:border-line slate:bg-white/[0.04] graphite:border-line graphite:bg-frame"}, keyRoundIcon({class: "h-4 w-4"})),
                 div({class: "min-w-0"},
                     div({class: "flex items-center gap-2"},
-                        h2({class: "truncate text-base font-semibold text-white"}, () => displayName(me())),
-                        () => userLocked(me()) ? tag("locked", "bg-amber-500/15 text-amber-300") : ""),
+                        h2({class: "truncate text-base font-semibold text-white"}, () => displayName(me()))),
                     p({class: "text-xs text-gray-500"}, "Your account. What you see here is yours to change; your access is not."))),
             () => error.val ? p({class: "rounded-md border border-red-500/30 bg-red-500/10 px-3 py-1.5 text-xs text-red-300"}, error.val) : "",
             () => done.val ? p({class: "rounded-md border border-emerald-900/60 bg-emerald-950/30 px-3 py-1.5 text-xs text-emerald-200/90"}, done.val) : "",

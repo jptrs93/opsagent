@@ -1,5 +1,5 @@
 //! A terminating instance holds its reservation until it is finalised.
-use crate::{OpenBlock, Result, deployments::runtime};
+use crate::{Result, WriteContext, deployments::runtime};
 use datamodel::entities::core::*;
 
 #[derive(Default)]
@@ -36,7 +36,7 @@ impl Amount {
 }
 
 pub(super) fn shortage(
-    block: &OpenBlock<'_>,
+    block: &WriteContext<'_>,
     host: &Node,
     deployment: &Deployment,
 ) -> Result<Option<PendingResource>> {

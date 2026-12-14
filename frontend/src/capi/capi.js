@@ -33,6 +33,7 @@ import {
   decodeNodeExposure,
   decodeNodeMetricsLatestResponse,
   decodeNodeMetricsQueryResponse,
+  decodePendingApproval,
   decodePrepareOutputChunk,
   decodeRecentlyDeletedDeployments,
   decodeReleases,
@@ -65,6 +66,7 @@ import {
   encodeEventStreamRequest,
   encodeInviteAcceptRequest,
   encodeLinkInfoRequest,
+  encodeLinkPasskeyStartRequest,
   encodeLogQueryRequest,
   encodeMetricsLatestRequest,
   encodeMetricsQueryRequest,
@@ -354,29 +356,42 @@ export class Capi {
   }
 
   /**
+   * @param {LinkPasskeyStartRequest} payload
+   * @param {{ signal?: AbortSignal }} [options={}]
+   * @returns {Promise<WebAuthNOptionsResponse>}
+   */
+  async postV1AuthLinkPasskeyStart(payload, options = {}) {
+    const response = await this.#request("/v1/auth/link/passkey/start", { method: 'POST', body: encodeLinkPasskeyStartRequest(payload), signal: options.signal });
+    if (!response.ok) {
+      return this.errorHandler(response);
+    }
+    return decodeWebAuthNOptionsResponse(await response.arrayBuffer());
+  }
+
+  /**
    * @param {InviteAcceptRequest} payload
    * @param {{ signal?: AbortSignal }} [options={}]
-   * @returns {Promise<LoginResponse>}
+   * @returns {Promise<PendingApproval>}
    */
   async postV1AuthInviteAccept(payload, options = {}) {
     const response = await this.#request("/v1/auth/invite/accept", { method: 'POST', body: encodeInviteAcceptRequest(payload), signal: options.signal });
     if (!response.ok) {
       return this.errorHandler(response);
     }
-    return decodeLoginResponse(await response.arrayBuffer());
+    return decodePendingApproval(await response.arrayBuffer());
   }
 
   /**
    * @param {RecoveryRedeemRequest} payload
    * @param {{ signal?: AbortSignal }} [options={}]
-   * @returns {Promise<LoginResponse>}
+   * @returns {Promise<PendingApproval>}
    */
   async postV1AuthRecoveryRedeem(payload, options = {}) {
     const response = await this.#request("/v1/auth/recovery/redeem", { method: 'POST', body: encodeRecoveryRedeemRequest(payload), signal: options.signal });
     if (!response.ok) {
       return this.errorHandler(response);
     }
-    return decodeLoginResponse(await response.arrayBuffer());
+    return decodePendingApproval(await response.arrayBuffer());
   }
 
   /**

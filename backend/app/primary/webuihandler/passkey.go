@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/users"
 	"net"
 	"net/http"
 	"slices"
@@ -16,6 +15,7 @@ import (
 	"github.com/jptrs93/goutil/authu"
 	"github.com/jptrs93/opsagent/backend/ainit"
 	"github.com/jptrs93/opsagent/backend/apigen"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/users"
 	"github.com/jptrs93/opsagent/backend/util/stringu"
 )
 
@@ -23,6 +23,9 @@ const defaultSessionTokenTTL = 2 * 24 * time.Hour
 
 func credentialIDMatcher(credentialID []byte) func(user *apigen.User) bool {
 	return func(u *apigen.User) bool {
+		if u.Status != apigen.UserStatus_USER_STATUS_ACTIVE {
+			return false
+		}
 		for _, j := range u.Authentication.Credentials {
 			if bytes.Equal(j.ID, credentialID) {
 				return true
@@ -32,7 +35,9 @@ func credentialIDMatcher(credentialID []byte) func(user *apigen.User) bool {
 	}
 }
 func userIDMatcher(userWebAuthnID []byte) func(user *apigen.User) bool {
-	return func(user *apigen.User) bool { return bytes.Equal(user.Authentication.WebAuthnID, userWebAuthnID) }
+	return func(user *apigen.User) bool {
+		return user.Status == apigen.UserStatus_USER_STATUS_ACTIVE && bytes.Equal(user.Authentication.WebAuthnID, userWebAuthnID)
+	}
 }
 
 func (h *Handler) initPasskeyService() error {
@@ -45,7 +50,7 @@ func (h *Handler) initPasskeyService() error {
 	if err != nil {
 		return err
 	}
-	service, err := authu.NewPasskeyService[*apigen.User](&webauthn.Config{
+	config := &webauthn.Config{
 		RPDisplayName: "Opsagent",
 		RPID:          rpID,
 		RPOrigins:     origins,
@@ -57,17 +62,15 @@ func (h *Handler) initPasskeyService() error {
 			Login:        webauthn.TimeoutConfig{Enforce: true, Timeout: 5 * time.Minute},
 			Registration: webauthn.TimeoutConfig{Enforce: true, Timeout: 5 * time.Minute},
 		},
-	}, func(userID []byte, credential *webauthn.Credential) error {
+	}
+	service, err := authu.NewPasskeyService[*apigen.User](config, func(userID []byte, credential *webauthn.Credential) error {
 		b, marshalErr := json.Marshal(credential)
 		if marshalErr != nil {
 			return marshalErr
 		}
-		// The userID was just produced by an in-flight registration session, so
-		// the user must exist. Storage failure → crash; supervisor restarts.
-		users.UpdateMatching(h.Store, userIDMatcher(userID), func(d *apigen.User) {
+		return users.UpdateMatching(h.Store, userIDMatcher(userID), func(d *apigen.User) {
 			users.SetCredential(d, credential.ID, b, time.Now())
 		})
-		return nil
 	}, func(userID []byte) (*apigen.User, error) {
 		return users.Matching(h.Store.Queries(), userIDMatcher(userID))
 	}, func(credentialID []byte) (*apigen.User, error) {
@@ -76,6 +79,11 @@ func (h *Handler) initPasskeyService() error {
 	if err != nil {
 		return err
 	}
+	h.linkPasskeys.verifier, err = webauthn.New(config)
+	if err != nil {
+		return err
+	}
+	h.linkPasskeys.pending = make(map[string]linkRegistration)
 	h.PasskeyService = service
 	return nil
 }

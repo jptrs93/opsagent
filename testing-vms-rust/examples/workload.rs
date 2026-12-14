@@ -1,0 +1,564 @@
+//! Check a real deployment through the public tunnel of the systemd VM.
+use client::{Client, msg, payload as p, viewer::Following};
+use datamodel::{
+    entities::{core::*, reported::RunningStatus},
+    operations::{EntityType, Mutation},
+    wire::{CoreStateLeafValue as Leaf, ReportedStateLeafValue as Report},
+};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result {
+    tokio::time::timeout(Duration::from_secs(95), deploy()).await?
+}
+
+async fn deploy() -> Result {
+    let port = std::env::var("OPD_TUNNEL_PORT")?;
+    let client = connect(&port).await?;
+    let name = "Systemd operator".to_string();
+    let password = "local-e2e-password".to_string();
+    let mut secret = String::new();
+    std::io::stdin().read_line(&mut secret)?;
+    let mode = std::env::args().nth(1).unwrap_or_default();
+    let setup = mode == "setup";
+    let login = if setup {
+        client
+            .create_root_admin(p::NewAdmin {
+                proof: p::RootProof {
+                    root_key: secret.trim().to_string(),
+                },
+                name,
+                password: Some(password),
+            })
+            .await?
+    } else {
+        client
+            .password_login(p::PasswordCredentials {
+                username: name,
+                password,
+            })
+            .await?
+    };
+    if setup {
+        let account = ServiceAccount {
+            id: 0,
+            name: Label("session-test".into()),
+        };
+        let receipt = client
+            .entity_writes(
+                login
+                    .session
+                    .write(now(), [Mutation::Create(account.into())]),
+            )
+            .await?;
+        let id = receipt
+            .core
+            .unwrap()
+            .changes
+            .into_iter()
+            .find_map(|c| match c.leaf?.value {
+                Leaf::ServiceAccountWrapper(w) => Some(w.value.id),
+                _ => None,
+            })
+            .ok_or("service account missing")?;
+        let mut deployment = workload();
+        deployment.spec.service_account = Some(id);
+        client
+            .entity_writes(
+                login
+                    .session
+                    .write(now(), [Mutation::Create(deployment.into())]),
+            )
+            .await?;
+    }
+    let mut stream = client.follow_state().await?;
+    let mut deployment = stream
+        .viewer
+        .deployments_in_space(1)
+        .find(|x| x.name.0 == "loadgen")
+        .ok_or("missing loadgen")?
+        .clone();
+    let id = deployment.id;
+    let initial = running(&mut stream, id).await?;
+    query(&client, id).await?;
+    match mode.as_str() {
+        "setup" => return Ok(()),
+        "upgrade" => {
+            let target = std::env::args().nth(2).ok_or("missing release")?;
+            return upgrade(&client, &login.session, &mut stream, target).await;
+        }
+        "recreate" | "post-upgrade" => (),
+        _ => return Err("expected setup, recreate, upgrade or post-upgrade".into()),
+    }
+    let token = p::Credential {
+        secret: secret.trim().as_bytes().to_vec(),
+    };
+    let account = deployment
+        .spec
+        .service_account
+        .ok_or("unassigned service account")?;
+    if mode == "post-upgrade" {
+        let instance = connect(&port).await?;
+        let session = instance.resume_session(token).await?;
+        assert_eq!(session.kind, p::SessionKind::Instance);
+        assert_eq!(session.principal_id, account);
+        let space = Space {
+            id: SpaceNumber(0),
+            name: Label("after-upgrade".into()),
+        };
+        instance
+            .entity_writes(session.write(now(), [Mutation::Create(space.into())]))
+            .await?;
+        println!("The upgraded worker issued a fresh session to the running container");
+        return Ok(());
+    }
+    service_access(&client, &login.session, account, &port, token.clone()).await?;
+    let (version, _) = stream.viewer.edit_base(EntityType::Deployment, id).unwrap();
+    deployment.scheduling.running = false;
+    println!("Stopping the deployment");
+    client
+        .entity_writes(login.session.write(
+            now(),
+            [Mutation::Update {
+                entity: deployment.clone().into(),
+                version: version + 1,
+            }],
+        ))
+        .await?;
+    while stream
+        .viewer
+        .instances_for_deployment(id)
+        .any(|i| i.state != InstanceTarget::Finalized)
+    {
+        assert!(stream.advance().await?);
+    }
+    let instance = connect(&port).await?;
+    assert!(matches!(
+        instance.resume_session(token).await,
+        Err(client::Error::Refused(_))
+    ));
+    println!("Finalization invalidated the session");
+    println!("Recreating with pinned secret, plain value and asset");
+    deployment.scheduling.running = true;
+    let DeploymentSpecWorkload::ContainerSpec(spec) = &mut deployment.spec.workload;
+    spec.runtime
+        .env_vars
+        .extend(inputs(&client, &login.session, &port).await?);
+    client
+        .entity_writes(login.session.write(
+            now(),
+            [Mutation::Update {
+                entity: deployment.into(),
+                version: version + 2,
+            }],
+        ))
+        .await?;
+    let next = running(&mut stream, id).await?;
+    assert_ne!(initial, next);
+    Ok(())
+}
+
+async fn connect(port: &str) -> Result<Client> {
+    let (client, driver) = client::websocket::connect(&format!("ws://127.0.0.1:{port}/tunnel"))
+        .await
+        .map_err(|e| format!("opening web tunnel: {e:?}"))?;
+    tokio::spawn(driver);
+    Ok(client)
+}
+
+async fn service_access(
+    admin: &Client,
+    session: &p::SessionInfo,
+    account: u64,
+    port: &str,
+    token: p::Credential,
+) -> Result {
+    let instance = connect(port).await?;
+    let service = instance.resume_session(token).await?;
+    assert_eq!(service.kind, p::SessionKind::Instance);
+    assert_eq!(service.principal_id, account);
+    let _view = instance.state_snapshot().await?;
+    let write = || {
+        service.write(
+            now(),
+            [Mutation::Create(
+                Space {
+                    id: SpaceNumber(0),
+                    name: Label("from-service".into()),
+                }
+                .into(),
+            )],
+        )
+    };
+    let denied = instance.entity_writes(write()).await;
+    assert!(
+        matches!(
+            denied,
+            Err(client::Error::Rejected(datamodel::wire::OperationError {
+                rejection: datamodel::wire::OperationErrorRejection::AccessRejection(_)
+            }))
+        ),
+        "expected access refusal, got {denied:?}"
+    );
+    let grant = AuthzGrant {
+        id: 0,
+        name: None,
+        disabled: false,
+        builtin: AuthzGrantBuiltin::None,
+        users: AuthzUserSelector {
+            exact_users: None,
+            all_users_excluding: None,
+            exact_service_accounts: Some(vec![account]),
+        },
+        grant: AuthzGrantGrant::AuthzRule(AuthzRule {
+            effect: AuthzRuleEffect::AuthzAllow(AuthzAllow {
+                delegation_allowed: false,
+            }),
+            selector: AuthzSelector {
+                permissions: AuthzPermissionSelector {
+                    exact_verbs: Some(vec![AuthzVerb::Create]),
+                    all_verbs_excluding: None,
+                },
+                spaces: AuthzSpaceSelector {
+                    exact_spaces: None,
+                    all_spaces_excluding: Some(vec![]),
+                },
+                entity_types: AuthzEntityTypeSelector {
+                    exact_entity_types: Some(vec![AuthzEntityKind::Space]),
+                    all_entity_types_excluding: None,
+                },
+                entity_refs: AuthzEntityRefSelector {
+                    exact_entity_refs: None,
+                    all_entity_refs_excluding: Some(vec![]),
+                },
+            },
+        }),
+    };
+    admin
+        .entity_writes(session.write(now(), [Mutation::Create(grant.into())]))
+        .await?;
+    instance.entity_writes(write()).await?;
+    println!("The instance created a space only after the grant");
+    Ok(())
+}
+
+async fn upgrade(
+    client: &Client,
+    session: &p::SessionInfo,
+    stream: &mut Following,
+    target: String,
+) -> Result {
+    let release = client
+        .releases(target.clone())
+        .await?
+        .into_iter()
+        .find(|item| item.version.id == target)
+        .ok_or("release not listed")?;
+    let Some((version, Leaf::NodeWrapper(node))) = stream.viewer.edit_base(EntityType::Node, 1)
+    else {
+        return Err("primary node missing".into());
+    };
+    let mut node = node.value.clone();
+    let pair = release
+        .binaries
+        .iter()
+        .find(|b| Some(b.architecture) == node.reported.architecture)
+        .ok_or("missing release pair for node")?;
+    let software = |digest| SoftwareRelease {
+        version: NonEmptyString(target.clone()),
+        sha256: Some(digest),
+    };
+    node.software = Some(NodeSoftware {
+        agent: software(pair.sha256),
+        reconciler: software(pair.reconciler_sha256),
+    });
+    println!("Asking the node to upgrade to {target}");
+    client
+        .entity_writes(session.write(
+            now(),
+            [Mutation::Update {
+                entity: node.into(),
+                version: version + 1,
+            }],
+        ))
+        .await?;
+    while stream.advance().await? {
+        let Some(Leaf::NodeWrapper(node)) = stream.viewer.latest(EntityType::Node, 1) else {
+            continue;
+        };
+        if let Some(actual) = &node.value.reported.agent
+            && actual.version.0 == target
+        {
+            assert_eq!(actual.sha256, pair.sha256);
+            return Ok(());
+        }
+    }
+    Err("worker did not report the desired version".into())
+}
+
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+}
+
+async fn inputs(
+    client: &Client,
+    session: &p::SessionInfo,
+    port: &str,
+) -> Result<[(EnvKey, ContainerRuntimeEnvVars); 3]> {
+    let secret = Secret {
+        id: 0,
+        space_id: SpaceNumber(1),
+        fs: SecretFs {
+            key: FileName("memory".into()),
+            directory_id: None,
+        },
+        sealed: None,
+        value: Some(NonEmptyBytes(b"8".to_vec())),
+    };
+    let receipt = client
+        .secret_value(session.write(now(), [Mutation::Create(secret.into())]))
+        .await?;
+    let secret_id = receipt
+        .core
+        .unwrap()
+        .changes
+        .into_iter()
+        .find_map(|c| match c.leaf?.value {
+            Leaf::SecretWrapper(w) => Some(w.value.id),
+            _ => None,
+        })
+        .unwrap();
+    let bytes = b"this file came via the worker";
+    let mut upload = client.upload_asset(bytes.len() as u64)?;
+    let msg::UploadAsset::Ready(ticket) = upload.next().await? else {
+        return Err("no upload ticket".into());
+    };
+    reqwest::Client::builder()
+        .no_proxy()
+        .build()?
+        .put(format!("http://127.0.0.1:{port}/transfer"))
+        .bearer_auth(ticket.token)
+        .body(bytes.as_slice())
+        .send()
+        .await?
+        .error_for_status()?;
+    let msg::UploadAsset::Stored(saved) = upload.next().await? else {
+        return Err("no asset content".into());
+    };
+    let asset = Asset {
+        id: 0,
+        space_id: SpaceNumber(1),
+        fs: AssetFs {
+            key: FileName("config.txt".into()),
+            directory_id: None,
+        },
+        content_id: saved.content_id,
+    };
+    let plain = PlainValue {
+        id: 0,
+        space_id: SpaceNumber(1),
+        fs: PlainValueFs {
+            key: FileName("cpu".into()),
+            directory_id: None,
+        },
+        value: "7".into(),
+    };
+    let receipt = client
+        .entity_writes(session.write(
+            now(),
+            [
+                Mutation::Create(asset.into()),
+                Mutation::Create(plain.into()),
+            ],
+        ))
+        .await?;
+    let mut asset_id = None;
+    let mut plain_value_id = None;
+    for leaf in receipt
+        .core
+        .unwrap()
+        .changes
+        .into_iter()
+        .filter_map(|c| c.leaf)
+    {
+        match leaf.value {
+            Leaf::AssetViewWrapper(w) => asset_id = Some(w.value.asset.id),
+            Leaf::PlainValueWrapper(w) => plain_value_id = Some(w.value.id),
+            _ => (),
+        }
+    }
+    let version = PositiveU32(1);
+    Ok([
+        (
+            EnvKey("LOADGEN_MEM_MIB".into()),
+            ContainerRuntimeEnvVars::SecretEnv(SecretEnv {
+                secret: SecretRef { secret_id, version },
+            }),
+        ),
+        (
+            EnvKey("LOADGEN_CPU_PERCENT".into()),
+            ContainerRuntimeEnvVars::PlainValueEnv(PlainValueEnv {
+                plain_value: PlainValueRef {
+                    plain_value_id: plain_value_id.unwrap(),
+                    version,
+                },
+            }),
+        ),
+        (
+            EnvKey("CONFIG_PATH".into()),
+            ContainerRuntimeEnvVars::AssetEnv(AssetEnv {
+                asset: AssetRef {
+                    asset_id: asset_id.unwrap(),
+                    version,
+                },
+            }),
+        ),
+    ])
+}
+
+async fn running(stream: &mut Following, deployment: u64) -> Result<u64> {
+    let mut previous = None;
+    loop {
+        for (_, leaf) in stream.viewer.reported_leaves(&[]) {
+            if let Report::InstanceStatus(status) = leaf {
+                if !stream
+                    .viewer
+                    .instances_for_deployment(deployment)
+                    .any(|i| i.id == status.instance_id && i.state == InstanceTarget::RunServing)
+                    || previous.as_ref() == Some(status)
+                {
+                    continue;
+                }
+                println!("Loadgen {status:?}");
+                if let Some(runner) = &status.runner {
+                    assert_ne!(runner.status, RunningStatus::Crashed);
+                    if runner.status == RunningStatus::Running {
+                        assert!(runner.running_pid.is_some());
+                        return Ok(status.instance_id);
+                    }
+                }
+                previous = Some(status.clone());
+            }
+        }
+        assert!(stream.advance().await?);
+    }
+}
+
+async fn query(client: &client::Client, deployment: u64) -> Result {
+    let scope = p::WorkloadFilter {
+        deployment_id: Some(deployment),
+        node_id: None,
+        version: None,
+        instance_id: None,
+        run: None,
+        component: None,
+    };
+    loop {
+        let logs = client
+            .deployment_logs(p::LogQuery {
+                scope: scope.clone(),
+                time: p::TimeRange {
+                    start: None,
+                    end: None,
+                },
+                filters: vec![],
+                limit: 100,
+                histogram_buckets: 10,
+                include_raw: true,
+                newest_first: true,
+            })
+            .await?;
+        let metrics = client
+            .metrics(p::MetricsQuery {
+                scope: p::MetricsQueryScope::WorkloadFilter(scope.clone()),
+                mode: p::MetricsQueryMode::Latest(p::MetricsQueryLatest {}),
+                fields: vec![],
+            })
+            .await?;
+        let p::MetricResultsData::Latest(latest) = metrics.data else {
+            panic!("not latest metrics")
+        };
+        println!(
+            "{} log lines, {} samples. Warnings {:?} {:?}",
+            logs.records.len(),
+            latest.samples.len(),
+            logs.warnings,
+            metrics.warnings
+        );
+        if logs.records.iter().any(|x| x.message.contains("loadgen"))
+            && latest.samples.iter().any(|x| {
+                x.source
+                    .instance
+                    .as_ref()
+                    .is_some_and(|i| i.deployment.deployment_id == deployment)
+            })
+        {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
+}
+
+fn workload() -> Deployment {
+    Deployment {
+        id: 0,
+        name: NonEmptyString("loadgen".into()),
+        space_id: SpaceNumber(1),
+        volume_id: None,
+        scheduling: Scheduling {
+            running: true,
+            placement: SchedulingPlacement::DedicatedNodesScheduling(DedicatedNodesScheduling {
+                nodes: vec![1],
+            }),
+            restart_generation: 0,
+        },
+        spec: DeploymentSpec {
+            service_account: None,
+            networking: NetworkingConfig {
+                mode: NetworkingMode::Host,
+                port_forwarding: vec![],
+                ingress: vec![],
+            },
+            workload: DeploymentSpecWorkload::ContainerSpec(ContainerSpec {
+                source: ContainerSpecSource::RemoteImage(RemoteImage {
+                    image: "127.0.0.1:5000/loadgen".into(),
+                }),
+                version: "1".into(),
+                upgrade_strategy: ContainerUpgradeStrategy::Recreate,
+                readiness_signal: None,
+                runtime: ContainerRuntime {
+                    user: String::new(),
+                    env_vars: [("LOADGEN_PORT", "18080"), ("LOADGEN_CPU_PERCENT", "5")]
+                        .into_iter()
+                        .map(|(key, value)| {
+                            (
+                                EnvKey(key.into()),
+                                ContainerRuntimeEnvVars::LiteralEnv(LiteralEnv {
+                                    value: value.into(),
+                                }),
+                            )
+                        })
+                        .collect(),
+                    override_command: vec![],
+                    override_working_dir: String::new(),
+                    default_volume: DefaultVolumeMount {
+                        container_path: "/data".into(),
+                        disabled: false,
+                    },
+                    cross_deployment_mounts: vec![],
+                    mounts: vec![],
+                    asset_mounts: vec![],
+                    dev_shm_size_kb: None,
+                    file_descriptor_limit: None,
+                    issued_tls_mount: None,
+                    resources: None,
+                },
+            }),
+        },
+    }
+}

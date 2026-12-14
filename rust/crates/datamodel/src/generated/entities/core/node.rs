@@ -96,7 +96,7 @@ pub struct RunningRelease {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct NodeSoftware {
     pub agent: SoftwareRelease,
-    pub net: SoftwareRelease,
+    pub reconciler: SoftwareRelease,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

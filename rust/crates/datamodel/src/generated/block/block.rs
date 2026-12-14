@@ -34,7 +34,7 @@ pub struct EventHeader {
     pub author: u64,
     pub session: Option<EventHeaderSession>,
     pub author_time: i64,
-    pub operation_group_id: u32,
+    pub operation_id: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

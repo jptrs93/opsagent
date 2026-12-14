@@ -1,7 +1,7 @@
 import "entities/core"
 import "materialised"
 
-// Proposed, and not built. See The layers of the storage in
+// Physical encoding used by Rust. See The layers of the storage in
 // docs/future-work/refining-the-engine.md.
 //
 // What the engine of a tenant keeps in its state file. The storage holds
@@ -28,7 +28,7 @@ import "materialised"
 // core stream and the head of the reported stream.
 type StateFacts@M {
     // the last block applied to the state, with its seal
-    block@1: materialised.State.BlockMeta
+    block@1: materialised.BlockMeta
     // the data model version of the writes of each range of blocks, in the
     // order of first_block. A range ends where the next begins. An element is
     // stored as it was encoded at its write, and this table states how to
@@ -42,10 +42,9 @@ type StateFacts@M {
 // What the engine states of the series of an entity type (SeriesHead.facts).
 // A write that adds or removes an element of the series states it again.
 type EntitySeriesFacts@M {
-    // the set hash of the elements of the series, which is the hash of the
-    // group of the type under the state root of the stream. Absent while the
-    // series holds no element. The set hash is not chosen, so its length is
-    // not stated
+    // Cached set hash of retained elements, absent for an empty set.
+    // The series digest combines this sum with the three counters below.
+    // Rust currently uses a 32-byte sum. The production set hash is open.
     group_hash@1: ?core.NonEmptyBytes
     // the id that the next entity of the type takes, for a type whose ids
     // the engine gives. The entities do not give it: the entity with the

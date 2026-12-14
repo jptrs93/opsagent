@@ -10,9 +10,10 @@ pub enum Error {
     Chain(&'static str),
     RecoveryRequired,
     Operator(Box<Error>),
-    BlockAborted,
     Invalid(&'static str),
     Denied,
+    Busy,
+    Unavailable,
     Version {
         series: u32,
         id: u64,
@@ -53,9 +54,10 @@ impl fmt::Display for Error {
             Self::Malformed => f.write_str("malformed record or block"),
             Self::Chain(reason) | Self::Invalid(reason) => f.write_str(reason),
             Self::Operator(cause) => write!(f, "operator aborted the block because {cause}"),
-            Self::BlockAborted => f.write_str("an internal operation failed, discard the block"),
             Self::RecoveryRequired => f.write_str("reopen and recover from the tenant log"),
             Self::Denied => f.write_str("access denied"),
+            Self::Busy => f.write_str("service busy"),
+            Self::Unavailable => f.write_str("service unavailable"),
             Self::Version {
                 series,
                 id,

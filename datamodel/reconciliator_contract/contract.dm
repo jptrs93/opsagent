@@ -1,6 +1,6 @@
 import "entities/core"
 import "entities/reported"
-import "materialised"
+import "projections"
 
 // The contract of a node: what its core and its reconciler exchange.
 //
@@ -33,10 +33,10 @@ type DesiredState@M1 {
         status@3: ?reported.InstanceStatus
     }
     // set when the frame changed them
-    live@7: ?[]materialised.NodeProjectionTree.NodeExclusive.LiveDeployment
+    live@7: ?[]projections.NodeProjectionTree.NodeExclusive.LiveDeployment
     net@8: ?NodeNet
     acme@9: ?type DesiredAcme {
-        attempts@1: []materialised.NodeProjectionTree.AcmeHostname.NodeAcmeAttempt
+        attempts@1: []projections.NodeProjectionTree.AcmeHostname.NodeAcmeAttempt
         // the attempts came over an open session, so the node runs their orders
         live@2: bool
     }
@@ -80,7 +80,7 @@ type NodeNet {
         prefix@1: core.IPv4Prefix@1 | core.IPv6Prefix@2
         node_id@2: core.Node.id
     }
-    rules@6: []materialised.Rule
+    rules@6: []projections.Rule
     // in ascending order of port and then address; an absent address is
     // every address of the host
     publish@7: []type NodeNetPublish {

@@ -1,6 +1,7 @@
 package webuihandler
 
 import (
+	"errors"
 	"reflect"
 	"testing"
 
@@ -108,4 +109,52 @@ func TestPasskeyRPAndOriginsFollowListenPortsAndSchemes(t *testing.T) {
 
 func settingsFunc(cfg apigen.ClusterSettings) func() *apigen.ClusterSettings {
 	return func() *apigen.ClusterSettings { return &cfg }
+}
+
+func TestIncompletePasskeyRegistrationLeavesLinksOpen(t *testing.T) {
+	h, _, admin, _ := newEnrolHandler(t)
+	setRequirePasskey(t, h, true)
+	h.Config = settingsFunc(apigen.ClusterSettings{
+		HttpWeb:  apigen.HttpWebSettings{Enabled: systemconfig.BoolLiteral(true), Listen: systemconfig.StringLiteral(":8080")},
+		HttpsWeb: apigen.HttpsWebSettings{Enabled: systemconfig.BoolLiteral(false)},
+	})
+	if err := h.initPasskeyService(); err != nil {
+		t.Fatal(err)
+	}
+
+	invite := h.mustInvite(t, admin, apigen.UserInviteCreateRequest{MaxUses: 1})
+	recovery, err := h.PostV1UserRecoveriesCreate(admin, &apigen.UserRecoveryCreateRequest{UserID: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, link := range []apigen.LinkPasskeyStartRequest{
+		{Token: invite.Token, Name: "new-user"},
+		{Token: recovery.Token},
+	} {
+		submit := func(passkey apigen.Maybe[apigen.WebAuthNFinishRequest]) error {
+			if link.Token == invite.Token {
+				_, err := h.PostV1AuthInviteAccept(bg(), &apigen.InviteAcceptRequest{Token: link.Token, Name: link.Name, Passkey: passkey})
+				return err
+			}
+			_, err := h.PostV1AuthRecoveryRedeem(bg(), &apigen.RecoveryRedeemRequest{Token: link.Token, Passkey: passkey})
+			return err
+		}
+		if err := submit(apigen.Maybe[apigen.WebAuthNFinishRequest]{}); !errors.Is(err, registrationRequired) {
+			t.Fatalf("missing registration: %v", err)
+		}
+		// The browser can cancel the first prompt and start again.
+		if _, err := h.PostV1AuthLinkPasskeyStart(bg(), &link); err != nil {
+			t.Fatal(err)
+		}
+		start, err := h.PostV1AuthLinkPasskeyStart(bg(), &link)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := submit(apigen.Some(apigen.WebAuthNFinishRequest{SessionID: start.SessionID, CredentialJson: []byte("{}")})); !errors.Is(err, invalidRegistration) {
+			t.Fatalf("malformed registration: %v", err)
+		}
+		if _, err := h.PostV1AuthLinkInfo(bg(), &apigen.LinkInfoRequest{Token: link.Token}); err != nil {
+			t.Fatalf("link no longer available: %v", err)
+		}
+	}
 }

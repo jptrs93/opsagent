@@ -8,9 +8,8 @@ import {keyRoundIcon} from "../lib/icons.js";
 
 const {a, div, p} = van.tags;
 
-// The steps the pages that set credentials share: the root key page and the
-// landing pages of an invite and of a recovery link. Each of them ends with a
-// session of the user, so the passkey step registers one for that session.
+// Root setup opens an active session. Link holders register any passkey
+// before submitting their credentials for approval.
 
 export const passwordRequired = () => !authMethodsS.val.requirePasskey;
 

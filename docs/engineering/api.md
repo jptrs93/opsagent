@@ -2,13 +2,19 @@
 
 ## Overview
 
-The API is HTTP + binary protobuf v3. Each service has its own file — `api-contract/api_service.proto` and `cluster_service.proto` — holding its RPC definitions and per-route access policies; model messages are split per entity into `api-contract/model/<entity>.proto` (data model shapes) and `api-contract/model_<entity>_operations.proto` (endpoint request/response shapes). The generator concatenates every file into one schema before running, so a message defined in any of them is visible to all. The contract was written from the DSL under `datamodel/`: an entity shape is the DSL's and field numbers equal the DSL tags. The DSL states the target design, so it differs from the contract where the target is not built (a root key held as an entity, a signature on each mutation and a state root in each seal, a `WriteMetadata` with no `created_time`, no `NodeProjection` around a `ProjectionFrame`, a `ProjectionFrame` with no hashes and no status watermarks, which the primary sends at the start of a node's write connection). The files are one for each entity: `datamodel/entities/core/` for the core entities, the sessions among them, `datamodel/entities/reported/` for the statuses and chunk records, `datamodel/materialised/` for the two state trees, the write metadata and the node projection tree, `datamodel/block/block.dm` for the block, `datamodel/wire/node_projection.dm` for what the primary sends a node, and `datamodel/materialised/worker_local_net_state.dm` for the rendered `WorkerLocalNetState`. Go and JS code is generated from the proto schema using [cleanproto](https://github.com/jptrs93/cleanproto/blob/main/README.md), the branch `feat/go-presence-and-oneofs` pinned by commit in `api-contract/proto_generate.sh` (a sibling `../cleanproto` checkout is used when present), whose Go output carries presence and unions: an `optional` field is a `Maybe[T]` (`Present`, `Value`), a `oneof` is a `<Msg>ValueOneof` struct of pointers of which exactly one is set, every message has `Validate()` from its `buf.validate` rules, `Encode()` panics on a message that fails validation, and `EncodeChecked()` returns the error instead. Ids are `uint64` on the wire and in Go. In JS a 64-bit integer field is a `bigint` unless it carries `(cp.js_type) = "number"`, which decodes to a number and throws beyond the safe integer range; every id, block number, write number, counter and epoch-millisecond field carries the option except the sample times `MetricsSample.time` and `NodeMetricsSample.time` (epoch milliseconds). Those two, the nanosecond fields `RawLogLine.time`, `LogRecord.time`, `LogChunk.min_time` and `LogChunk.max_time`, and the random file number `LogChunk.seq` stay `bigint`. `lib/network` keeps `int32` addressing ids internally and callers narrow at that boundary.
+This page describes the deployed Go API. The [E2E data model](../../datamodel/README.md)
+specifies the intended types, encoding and behaviour for implementation
+and audit. Handwritten and generated code are held to the same contract.
+The [Rust primary protocol](../future-work/primary-protocol.md) records
+the operation IDs and proposed changes to the client interface.
+
+The API is HTTP + binary protobuf v3. Each service has its own file — `api-contract/api_service.proto` and `cluster_service.proto` — holding its RPC definitions and per-route access policies; model messages are split per entity into `api-contract/model/<entity>.proto` (data model shapes) and `api-contract/model_<entity>_operations.proto` (endpoint request/response shapes). The generator concatenates every file into one schema before running, so a message defined in any of them is visible to all. The contract was written from the DSL under `datamodel/`: an entity shape is the DSL's and field numbers equal the DSL tags. The DSL states the target design, so it differs from the contract where the target is not built (a root key held as an entity, a signature on each mutation and a state root in each seal, a `WriteMetadata` with no `created_time`, no `NodeProjection` around a `ProjectionFrame`, a `ProjectionFrame` with no hashes and no status watermarks, which the primary sends at the start of a node's write connection). The files are one for each entity: `datamodel/entities/core/` for the core entities, the sessions among them, `datamodel/entities/reported/` for the statuses and chunk records, `datamodel/materialised/` for the retention contract and write metadata, `datamodel/projections/` for viewer and node paths, `datamodel/block/block.dm` for the block, `datamodel/wire/node_projection.dm` for what the primary sends a node, and `datamodel/materialised/worker_local_net_state.dm` for the rendered `WorkerLocalNetState`. Go and JS code is generated from the proto schema using [cleanproto](https://github.com/jptrs93/cleanproto/blob/main/README.md), the branch `feat/go-presence-and-oneofs` pinned by commit in `api-contract/proto_generate.sh` (a sibling `../cleanproto` checkout is used when present), whose Go output carries presence and unions: an `optional` field is a `Maybe[T]` (`Present`, `Value`), a `oneof` is a `<Msg>ValueOneof` struct of pointers of which exactly one is set, every message has `Validate()` from its `buf.validate` rules, `Encode()` panics on a message that fails validation, and `EncodeChecked()` returns the error instead. Ids are `uint64` on the wire and in Go. In JS a 64-bit integer field is a `bigint` unless it carries `(cp.js_type) = "number"`, which decodes to a number and throws beyond the safe integer range; every id, block number, write number, counter and epoch-millisecond field carries the option except the sample times `MetricsSample.time` and `NodeMetricsSample.time` (epoch milliseconds). Those two, the nanosecond fields `RawLogLine.time`, `LogRecord.time`, `LogChunk.min_time` and `LogChunk.max_time`, and the random file number `LogChunk.seq` stay `bigint`. `lib/network` keeps `int32` addressing ids internally and callers narrow at that boundary.
 
 The split follows the security boundary, not just size: each service is served on a different listener with a different notion of caller identity, so which file an RPC lives in decides what can reach it.
 
 | File | Service | Listener | Caller identity |
 |---|---|---|---|
-| `api_service.proto` | `ApiServer` | public front-end | per-route policy: `full` (an active user) or `locked` (a user awaiting approval) |
+| `api_service.proto` | `ApiServer` | public front-end | per-route policy: `full` (an active user) or `account` (an instance session) |
 | `cluster_service.proto` | `OpsagentClusterV1` | cluster mTLS | client cert CN |
 
 There is no enrollment service and no enrollment listener. A machine that is not a node yet asks for enrolment on the public front-end, through two routes of `ApiServer` that take no session (see [Node enrolment](#node-enrolment)). `enrollment_service.proto` and `EnrollmentV1` were removed with the listener.
@@ -95,21 +101,22 @@ The cluster settings are the `SystemConfig` entity, written through
 | GET | `/v1/tls/ca.crt` | — | the local CA certificate as PEM | NO_AUTH |
 | POST | `/v1/auth/password/login` | `PasswordLoginRequest` | `LoginResponse` | NO_AUTH |
 | POST | `/v1/auth/link/info` | `LinkInfoRequest` | `LinkInfo` | NO_AUTH |
-| POST | `/v1/auth/invite/accept` | `InviteAcceptRequest` | `LoginResponse` | NO_AUTH |
-| POST | `/v1/auth/recovery/redeem` | `RecoveryRedeemRequest` | `LoginResponse` | NO_AUTH |
+| POST | `/v1/auth/link/passkey/start` | `LinkPasskeyStartRequest` | `WebAuthNOptionsResponse` | NO_AUTH |
+| POST | `/v1/auth/invite/accept` | `InviteAcceptRequest` | `PendingApproval` | NO_AUTH |
+| POST | `/v1/auth/recovery/redeem` | `RecoveryRedeemRequest` | `PendingApproval` | NO_AUTH |
 | POST | `/v1/root/admins/list` | `RootAdminListRequest` | `RootAdminList` | NO_AUTH, the root key in the body |
 | POST | `/v1/root/admins/create` | `RootAdminCreateRequest` | `LoginResponse` | NO_AUTH, the root key in the body |
 | POST | `/v1/root/admins/recover` | `RootAdminRecoverRequest` | `LoginResponse` | NO_AUTH, the root key in the body |
 | POST | `/v1/root-key/rotate` | — | `RootKeyResponse` | ANY_OF full |
 | POST | `/v1/user-invites/create` | `UserInviteCreateRequest` | `UserLinkCreated` | ANY_OF full |
 | POST | `/v1/user-recoveries/create` | `UserRecoveryCreateRequest` | `UserLinkCreated` | ANY_OF full |
-| GET | `/v1/auth/current/session` | — | `LoginResponse` | ANY_OF full, locked |
-| GET | `/v1/account` | — | `AccountView` | ANY_OF full, locked |
-| POST | `/v1/account/rename` | `AccountRenameRequest` | `BlockFrame` | ANY_OF full, locked |
-| POST | `/v1/account/password` | `AccountPasswordRequest` | — | ANY_OF full, locked |
-| POST | `/v1/account/passkeys/delete` | `AccountPasskeyDeleteRequest` | — | ANY_OF full, locked |
-| POST | `/v1/auth/passkey/register/start` | — | `WebAuthNOptionsResponse` | ANY_OF full, locked |
-| POST | `/v1/auth/passkey/register/finish` | `WebAuthNFinishRequest` | `LoginResponse` | ANY_OF full, locked |
+| GET | `/v1/auth/current/session` | — | `LoginResponse` | ANY_OF full |
+| GET | `/v1/account` | — | `AccountView` | ANY_OF full |
+| POST | `/v1/account/rename` | `AccountRenameRequest` | `BlockFrame` | ANY_OF full |
+| POST | `/v1/account/password` | `AccountPasswordRequest` | — | ANY_OF full |
+| POST | `/v1/account/passkeys/delete` | `AccountPasskeyDeleteRequest` | — | ANY_OF full |
+| POST | `/v1/auth/passkey/register/start` | — | `WebAuthNOptionsResponse` | ANY_OF full |
+| POST | `/v1/auth/passkey/register/finish` | `WebAuthNFinishRequest` | `LoginResponse` | ANY_OF full |
 | POST | `/v1/auth/passkey/login/start` | — | `WebAuthNOptionsResponse` | NO_AUTH |
 | POST | `/v1/auth/passkey/login/finish` | `WebAuthNFinishRequest` | `LoginResponse` | NO_AUTH |
 
@@ -129,7 +136,7 @@ A user creates and revokes an invite through `POST /v1/write`.
 ### User sessions
 | Method | Path | Request | Response | Policy |
 |--------|------|---------|----------|--------|
-| POST | `/v1/user-sessions/revoke` | `UserSessionRevokeRequest` | — | ANY_OF full, locked |
+| POST | `/v1/user-sessions/revoke` | `UserSessionRevokeRequest` | — | ANY_OF full |
 
 ### Access control
 
@@ -183,9 +190,11 @@ frame together.
 
 #### State trees
 
-The state of a cluster is two trees, one for each stream of the log: `core`
-and `reported`. Their shapes are in `datamodel/materialised`, and the frame a viewer is
-sent is typed in `datamodel/wire/block_frame.dm`. The sessions
+The Go API uses two logical trees for the `core` and `reported` streams.
+The target viewer paths are in `datamodel/projections` and the frame a
+viewer receives is typed in `datamodel/wire/block_frame.dm`. The
+[retention contract](../../datamodel/materialised/min_materialised_state.dm)
+leaves the layout of the underlying information open. The sessions
 are entities of core and are a branch of the core tree. These terms have
 one meaning each:
 
@@ -413,7 +422,7 @@ elements of a list checks the same rule as the path of the list.
 | `space_domain_policies` | `domain_policy:view` |
 | `grant_templates` | Always |
 | `grants`, `node_access_policies` | `access:view`. Without it, the path of each grant that selects the viewer |
-| `users` | `user:view`. Without it, the viewer's own user. A viewer who is not a cluster admin does not take a locked user other than itself |
+| `users` | `user:view`. Without it, the viewer's own user. Only cluster admins see locked users |
 | `user_invites`, `user_recoveries` | The viewer is a cluster admin |
 | `node_invites` | `node:view` and `node:create`, the permissions that revoke an invite. A node invite holds the key of its link, so a viewer who may not make an invite is not sent one |
 | `service_accounts / <id>` | `view` on that service account. An account holds it on itself ([auth.md](auth.md#service-accounts)). The list is taken whole by a viewer who may view every account |
@@ -662,8 +671,7 @@ revoke, user approve and the account rename.
 - A receipt is cut to the scope of the caller, as the stream is. A caller
   who may not view what it wrote receives a frame with no change. After a
   move to a space the caller cannot view, the receipt is the removal alone.
-- `Handler.writtenToWriter` skips the scope. The account rename uses it: a
-  locked user reads its own leaf, and it has no stream to read it from.
+- `Handler.writtenToWriter` skips the scope. The account rename returns the user’s own leaf.
 - A write of an endpoint with a request of its own that changes nothing
   returns the entity as it is, at the last block, and writes no block. The
   one write refuses it.
@@ -1891,9 +1899,8 @@ states the two transitions and that no user is deleted as instance laws of
 Three requests build a write of the group of viewed updates on the primary
 (`Handler.viewedUpdate`) and submit it as the caller: `POST
 /v1/account/rename`, `POST /v1/user-sessions/revoke` and `POST
-/v1/agent-sessions/revoke`. A locked user reaches the first two and has no
-stream to read its user and its sessions from, and an agent reaches the
-third with the id of its session alone. A browser of an active user states
+/v1/agent-sessions/revoke`. An agent reaches the third with the ID of its
+session alone. A browser of an active user states
 every other write of these groups through `POST /v1/write`.
 
 The rest of this section is the group of entity writes.
@@ -2472,7 +2479,7 @@ BlockMeta    {block_seq, epoch, time, seal BlockSeal}
   back, and the log of a cluster that ran the conversions holds blocks
   whose time is before that of the block before them.
 - A `BlockMeta` is a block without its events (`Block.Meta()`): the block a
-  state is at. It is the `BlockMeta` of the minimum materialised state in
+  state is at. It identifies the checkpoint described in
   `datamodel/materialised/min_materialised_state.dm`.
 - An event is the mutations of one author to one stream in a block. An
   author that writes both streams leaves an event in each. A stream the

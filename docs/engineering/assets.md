@@ -2,7 +2,11 @@
 
 Assets are versioned user-managed file blobs intended for config files that can later be mounted read-only into container deployments.
 
-## Current implementation
+For the Rust primary, see [logged asset content](../future-work/primary-asset-content.md).
+Each new upload has a distinct content ID and storage key. The SQLite
+tables and hash deduplication below describe the Go primary.
+
+## Go implementation
 
 - Storage tables: `assets` holds one row per live asset (`key`, `directory_id`, `space_id`, the newest `value_version`, and the `metadata` of the last write, a `WriteMetadata` that also holds the creation time) and `asset_versions` one row per immutable content version keyed by `(asset_id, value_version)` with `size_bytes`, `sha256`, `storage_key` (the name of the content's physical copies) and the `metadata` of the write that created it. `asset_keys` (primary key `(space_id, parent_id, key)`, unique `(kind, id)`) makes key uniqueness across assets and directories a constraint. All three are materialised from the write log by the reducer of `pq` (see `api.md`, The write log); a delete removes the identity, its versions, and its key, the log keeps the history, and the content stays until the reconciler finds its store row unreferenced. `asset_store` is this primary's placement record per content blob: keyed by the storage key (a uuidv7) with a unique `sha256`, `size_bytes`, and `local_status`/`remote_status` flags saying which storage side holds a durable copy; only those flags are node-local knowledge. `asset_directories` holds the per-space folder tree, one row for each live directory (`parent_id`, `0` = the implicit root). The author of the last write of a row is in its `metadata`.
 - **Content is deduplicated by hash and named by key.** A version row names its bytes by `storage_key`; an upload whose `sha256` already exists links the existing key, so identical content — across versions, assets, and spaces — shares one store row and one copy in storage. Deleting an asset removes its version rows, so content no other live version shares becomes unreferenced and the reconciler's sweep reclaims the store row and its local file after the 24h grace period; the write log keeps the sha and storage key of every version ever written. S3 objects are never eagerly deleted (see retention). The storage key names the physical copies: `LargeAssetsDir/<key>` locally, `<s3-path>/<key>` in S3; the key is stored bare and the S3 path prefix stays a setting.

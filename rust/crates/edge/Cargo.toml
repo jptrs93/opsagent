@@ -1,0 +1,22 @@
+[package]
+name = "edge"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+runtime = { path = "../runtime" }
+engine = { path = "../engine" }
+protocol = { path = "../protocol" }
+bytes = "1"
+tokio-util = { version = "0.7", features = ["io"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "net", "time", "io-util"] }
+tokio-tungstenite = "0.28"
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+futures-util = { version = "0.3", features = ["sink"] }
+hyper = { version = "1", features = ["http1", "http2", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+
+[lints]
+workspace = true

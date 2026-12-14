@@ -2,18 +2,15 @@ import van from "vanjs-core";
 import {navigate} from "../lib/router.js";
 import {spinnerButton} from "../components/spinnerbutton.js";
 import {authButtonBase, authButtonClass, authCard, authLinkClass, fieldGroup, fieldInput, fieldRow, footerBand, footerText, notice, revealToggle} from "../components/authCard.js";
-import {newPasswordInput, offersPasskey, passkeyStep, passwordRequired} from "../components/credentialSteps.js";
+import {newPasswordInput, offersPasskey, passwordRequired} from "../components/credentialSteps.js";
 import {capi} from "../capi/index.js";
-import {setLoginFromResponse} from "../state/login.js";
+import {createPasskey} from "../state/account.js";
+import {passkeyNotAllowedMessage} from "../util/webauthn.js";
 import {authMethodsS, loadAuthMethods} from "../state/authMethods.js";
 
-const {a, div, form, p, span} = van.tags;
+const {a, form, input, label, p, span} = van.tags;
 
-// Where the link of an invite or of a recovery lands. An invite asks for a
-// username and credentials and makes a user; a recovery sets new credentials
-// for the user it names. Both end with a session of a locked user, who waits
-// for a cluster admin to approve. A link that can no longer be followed says
-// so and points at the login page.
+// A link sets credentials in one request. Sign-in follows approval.
 export function linkLandingPage(kind, token) {
     const recovery = kind === "recovery";
     const status = van.state("");
@@ -35,7 +32,11 @@ export function linkLandingPage(kind, token) {
     const credentialsForm = () => {
         const nameInput = recovery ? null : fieldInput({type: "text", "data-testid": "landing-name-input", required: true, placeholder: "Choose a username", autocomplete: "username"});
         const passwordInput = passwordRequired() ? newPasswordInput("landing-password-input") : null;
-        const submit = spinnerButton(recovery ? "Set credentials" : "Create account", null, authButtonClass, "submit", null, {base: authButtonBase});
+        if (!passwordInput && !offersPasskey()) {
+            return notice("error", "landing-error", "This cluster requires a passkey. Open this link in a browser that supports passkeys.");
+        }
+        const addPasskey = passwordInput && offersPasskey() ? input({type: "checkbox", "data-testid": "landing-add-passkey"}) : null;
+        const submit = spinnerButton(passwordInput ? (recovery ? "Set credentials" : "Create account") : "Register passkey", null, authButtonClass, "submit", null, {base: authButtonBase});
         submit.dataset.testid = "landing-submit";
         return form({
             class: "flex flex-col gap-4",
@@ -44,15 +45,18 @@ export function linkLandingPage(kind, token) {
                 submit.isSubmitting.val = true;
                 status.val = "";
                 try {
+                    const name = nameInput?.value.trim();
                     const password = passwordInput?.value;
-                    const response = recovery
-                        ? await capi.postV1AuthRecoveryRedeem({token, password})
-                        : await capi.postV1AuthInviteAccept({token, name: nameInput.value.trim(), password});
-                    setLoginFromResponse(response);
-                    if (offersPasskey()) phase.val = "passkey";
-                    else navigate("/");
+                    const passkey = !passwordInput || addPasskey?.checked
+                        ? await createPasskey(await capi.postV1AuthLinkPasskeyStart({token, name}))
+                        : undefined;
+                    if (recovery) await capi.postV1AuthRecoveryRedeem({token, password, passkey});
+                    else await capi.postV1AuthInviteAccept({token, name, password, passkey});
+                    phase.val = "pending";
                 } catch (err) {
-                    status.val = notice("error", "landing-error", err?.message || "The request failed.");
+                    status.val = notice("error", "landing-error", err?.name === "NotAllowedError"
+                        ? passkeyNotAllowedMessage("Passkey registration", err)
+                        : err?.message || "The request failed.");
                 } finally {
                     submit.isSubmitting.val = false;
                 }
@@ -67,6 +71,7 @@ export function linkLandingPage(kind, token) {
         nameInput || passwordInput ? fieldGroup(
             nameInput ? fieldRow("Username", nameInput) : "",
             passwordInput ? fieldRow("Password", passwordInput, revealToggle(passwordInput)) : "") : "",
+        addPasskey ? label({class: "flex items-center gap-2 text-sm text-gray-300"}, addPasskey, "Also register a passkey") : "",
         submit);
     };
 
@@ -78,11 +83,8 @@ export function linkLandingPage(kind, token) {
         switch (phase.val) {
             case "checking": return checking();
             case "form": return authMethodsS.val.status === "loading" ? checking() : credentialsForm();
-            case "passkey": return passkeyStep({
-                status,
-                onDone: () => navigate("/"),
-                text: "Your credentials are set. A passkey lets you sign in with Touch ID, Windows Hello, or a security key instead of a password.",
-            });
+            case "pending": return notice("success", "landing-pending",
+                "Your credentials are set. A cluster admin must approve your account before you can sign in.");
             default: return p({class: "text-sm text-gray-400"}, "Ask a cluster admin for a new link.");
         }
     };
@@ -91,7 +93,7 @@ export function linkLandingPage(kind, token) {
         title: recovery ? "Recover" : "Welcome",
         body: [() => status.val || "", body],
         footer: () => footerBand(
-            footerText("Already have access? ", a({class: authLinkClass, "data-testid": "landing-back-to-login", onclick: () => navigate("/login")}, "Go to login")),
+            footerText(phase.val === "pending" ? "" : "Already have access? ", a({class: authLinkClass, "data-testid": "landing-back-to-login", onclick: () => navigate("/login")}, "Go to login")),
         ),
     });
 }

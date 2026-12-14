@@ -340,7 +340,29 @@ func (c *ApiServerCapi) PostV1AuthLinkInfo(ctx context.Context, req *LinkInfoReq
 	return DecodeLinkInfo(body)
 }
 
-func (c *ApiServerCapi) PostV1AuthInviteAccept(ctx context.Context, req *InviteAcceptRequest) (*LoginResponse, error) {
+func (c *ApiServerCapi) PostV1AuthLinkPasskeyStart(ctx context.Context, req *LinkPasskeyStartRequest) (*WebAuthNOptionsResponse, error) {
+	if req == nil {
+		return nil, fmt.Errorf("PostV1AuthLinkPasskeyStart request is nil")
+	}
+	if err := req.Validate(); err != nil {
+		return nil, err
+	}
+	resp, err := c.do(ctx, "POST", "/v1/auth/link/passkey/start", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, c.ErrorHandler(ctx, resp)
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	return DecodeWebAuthNOptionsResponse(body)
+}
+
+func (c *ApiServerCapi) PostV1AuthInviteAccept(ctx context.Context, req *InviteAcceptRequest) (*PendingApproval, error) {
 	if req == nil {
 		return nil, fmt.Errorf("PostV1AuthInviteAccept request is nil")
 	}
@@ -359,10 +381,10 @@ func (c *ApiServerCapi) PostV1AuthInviteAccept(ctx context.Context, req *InviteA
 	if err != nil {
 		return nil, err
 	}
-	return DecodeLoginResponse(body)
+	return DecodePendingApproval(body)
 }
 
-func (c *ApiServerCapi) PostV1AuthRecoveryRedeem(ctx context.Context, req *RecoveryRedeemRequest) (*LoginResponse, error) {
+func (c *ApiServerCapi) PostV1AuthRecoveryRedeem(ctx context.Context, req *RecoveryRedeemRequest) (*PendingApproval, error) {
 	if req == nil {
 		return nil, fmt.Errorf("PostV1AuthRecoveryRedeem request is nil")
 	}
@@ -381,7 +403,7 @@ func (c *ApiServerCapi) PostV1AuthRecoveryRedeem(ctx context.Context, req *Recov
 	if err != nil {
 		return nil, err
 	}
-	return DecodeLoginResponse(body)
+	return DecodePendingApproval(body)
 }
 
 func (c *ApiServerCapi) PostV1UserInvitesCreate(ctx context.Context, req *UserInviteCreateRequest) (*UserLinkCreated, error) {

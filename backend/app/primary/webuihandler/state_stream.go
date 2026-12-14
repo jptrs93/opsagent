@@ -2,6 +2,7 @@ package webuihandler
 
 import (
 	"bytes"
+	"context"
 	"iter"
 	"time"
 
@@ -35,9 +36,22 @@ func (f *treeFollower) attachNodeAccess(trees *state.Trees, viewer viewscope.Vie
 	}
 }
 
+// The account can enter recovery after the bearer check, including while
+// a stream is open. Check under the same lock as the snapshot or commit.
+func (f *treeFollower) locked() bool {
+	if f.ctx.User == nil {
+		return false
+	}
+	_, locked := f.h.Store.Trees().LockedUsers[f.ctx.User.ID]
+	return locked
+}
+
 // open is the first block frame of a connection: a frame for each tree, with
 // every leaf of the scope, at the last block.
 func (f *treeFollower) open() *apigen.EventStreamMsg {
+	if f.locked() {
+		return nil
+	}
 	trees := f.h.Store.Trees()
 	viewer := f.h.viewerLocked(f.ctx, trees)
 	f.scope, f.admin = viewscope.Compute(trees, viewer), viewer.Admin()
@@ -105,6 +119,9 @@ func (h *Handler) PostV1GlobalEvents(ctx apigen.Context, req *apigen.EventStream
 	follower := &treeFollower{h: h, ctx: ctx}
 	var msg *apigen.EventStreamMsg
 	h.Store.View(func() { msg = follower.open() })
+	if msg == nil {
+		return nil, InvalidAuthTokenErr
+	}
 	status, ok := h.secretsUpdates.ValueOK()
 	if !ok {
 		status = h.secretsStatus()
@@ -152,12 +169,27 @@ func (h *Handler) PostV1GlobalEventStream(ctx apigen.Context, req *apigen.EventS
 			defer unsubscribe()
 		}
 		follower := &treeFollower{h: h, ctx: ctx}
-		opening, updates, unsubscribe := state.Subscribe(h.Store, follower.open, follower.step)
+		stream, cancel := context.WithCancel(ctx)
+		defer cancel()
+		opening, updates, unsubscribe := state.Subscribe(h.Store, follower.open, func(c *state.Commit) (*apigen.EventStreamMsg, bool) {
+			if follower.scope == nil || follower.locked() {
+				cancel()
+				return nil, false
+			}
+			return follower.step(c)
+		})
 		defer unsubscribe()
-		if !yield(h.sidecarMsg(ctx, secretsStatus, backupStatus, diagnostics), nil) {
+		if opening == nil {
+			yield(nil, InvalidAuthTokenErr)
 			return
 		}
-		if !yield(opening, nil) {
+		send := func(msg *apigen.EventStreamMsg) bool {
+			return stream.Err() == nil && yield(msg, nil)
+		}
+		if !send(h.sidecarMsg(ctx, secretsStatus, backupStatus, diagnostics)) {
+			return
+		}
+		if !send(opening) {
 			return
 		}
 		blockSeq := opening.BlockSeq
@@ -165,39 +197,39 @@ func (h *Handler) PostV1GlobalEventStream(ctx apigen.Context, req *apigen.EventS
 		defer heartbeat.Stop()
 		for {
 			select {
-			case <-ctx.Done():
+			case <-stream.Done():
 				return
 			case msg, ok := <-updates:
 				if !ok {
 					return
 				}
 				blockSeq = msg.BlockSeq
-				if !yield(msg, nil) {
+				if !send(msg) {
 					return
 				}
 			case status, ok := <-backupCh:
 				if !ok {
 					return
 				}
-				if h.canAccess(ctx, vView, eCluster, 0, 0) && !yield(&apigen.EventStreamMsg{BackupStatus: apigen.Some(status)}, nil) {
+				if h.canAccess(ctx, vView, eCluster, 0, 0) && !send(&apigen.EventStreamMsg{BackupStatus: apigen.Some(status)}) {
 					return
 				}
 			case status, ok := <-secretSub.Ch:
 				if !ok {
 					return
 				}
-				if !yield(&apigen.EventStreamMsg{SecretsStatus: apigen.Some(status)}, nil) {
+				if !send(&apigen.EventStreamMsg{SecretsStatus: apigen.Some(status)}) {
 					return
 				}
 			case next, ok := <-diagnosticsCh:
 				if !ok {
 					return
 				}
-				if !yield(&apigen.EventStreamMsg{IngressDiagnostics: h.filterIngressDiagnostics(ctx, next)}, nil) {
+				if !send(&apigen.EventStreamMsg{IngressDiagnostics: h.filterIngressDiagnostics(ctx, next)}) {
 					return
 				}
 			case <-heartbeat.C:
-				if !yield(&apigen.EventStreamMsg{BlockSeq: blockSeq, Heartbeat: true}, nil) {
+				if !send(&apigen.EventStreamMsg{BlockSeq: blockSeq, Heartbeat: true}) {
 					return
 				}
 			}

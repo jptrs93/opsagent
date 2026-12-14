@@ -1,0 +1,636 @@
+use super::*;
+use submission::*;
+
+fn authored(operation_id: u32, kind: AuthorKind, id: u64, value: impl Into<Entity>) -> Operation {
+    let mut request = op(vec![Mutation::Create(value.into())]);
+    request.header.author_kind = kind;
+    request.header.author = id;
+    request.header.session = None;
+    request.header.operation_id = operation_id;
+    request
+}
+
+fn update(value: impl Into<Entity>, version: u32) -> Mutation {
+    Mutation::Update {
+        entity: value.into(),
+        version,
+    }
+}
+
+pub(super) fn user_link() -> UserInvite {
+    UserInvite {
+        id: 0,
+        label: "join".into(),
+        max_uses: Some(PositiveU32(2)),
+        uses: 0,
+        expires_at: 1000,
+        revoked_at: None,
+        grants: vec![],
+        link_key: "k".repeat(32),
+    }
+}
+
+pub(super) fn invited(name: &str) -> User {
+    User {
+        id: 0,
+        name: Some(NonEmptyString(name.into())),
+        email: None,
+        password_hash: Some(NonEmptyString("hash".into())),
+        authentication: UserAuthentication {
+            web_authn_id: vec![1],
+            credentials: vec![],
+        },
+        status: UserStatus::UnapprovedLocked,
+        invite: Some(1),
+    }
+}
+
+pub(super) fn accept(name: &str) -> Operation {
+    authored(ACCEPT_INVITE, AuthorKind::UserInvite, 1, invited(name))
+}
+
+fn user_decision(name: &str, status: UserStatus, version: u32) -> Operation {
+    let mut user = invited(name);
+    user.id = 1;
+    user.status = status;
+    user.password_hash = None;
+    user.authentication.web_authn_id.clear();
+    let mut request = op(vec![update(user, version)]);
+    request.header.operation_id = USER_APPROVAL;
+    request
+}
+
+fn grant(id: u64) -> Mutation {
+    Mutation::Create(
+        AuthzGrant {
+            id: 0,
+            name: None,
+            disabled: false,
+            builtin: AuthzGrantBuiltin::None,
+            users: AuthzUserSelector {
+                exact_users: Some(vec![id]),
+                all_users_excluding: None,
+                exact_service_accounts: None,
+            },
+            grant: AuthzGrantGrant::AuthzTemplateGrant(AuthzTemplateGrant {
+                template_id: 1,
+                args: vec![],
+            }),
+        }
+        .into(),
+    )
+}
+
+#[test]
+fn shares_the_last_invite_use_across_calls_and_replays_once() -> Result<()> {
+    let (file, mut e) = File::create("invite-budget");
+    e.submit_fixture(
+        100,
+        op(vec![Mutation::Create(user_link().into())]),
+        |_, _| Ok(()),
+    )?;
+    let mut wrong = accept("wrong");
+    wrong.header.author = 2;
+    assert!(matches!(
+        e.submit_fixture(101, wrong, |_, _| Ok(())),
+        Err(Error::Denied)
+    ));
+    assert!(
+        e.submit_fixture(102, accept("Lee"), |_, _| Err(Error::Denied))
+            .is_err()
+    );
+    let accepted = e.submit_fixture(103, accept("Lee"), |_, _| Ok(()))?;
+    assert_eq!(accepted.len(), 1);
+    assert_eq!(accepted[0].entity_id, 1);
+    assert!(e.submit_fixture(104, accept("Lee"), |_, _| Ok(())).is_err());
+    e.submit_fixture(
+        105,
+        user_decision("Lee", UserStatus::Rejected, 2),
+        |_, _| Ok(()),
+    )?;
+    let second = e.submit_fixture(106, accept("Lee"), |w, _| {
+        assert_eq!(w.view().require::<UserInvite>(1)?.uses, 1);
+        Ok(())
+    })?;
+    assert_eq!(second[0].entity_id, 2);
+    assert!(matches!(
+        e.submit_fixture(106, accept("Sam"), |_, _| Ok(())),
+        Err(Error::Invalid("invite closed"))
+    ));
+    let block = e.commit(&mut Log::default())?.unwrap();
+    let events = &block.core.as_ref().unwrap().events;
+    assert_eq!(events.len(), 6);
+    for i in [1, 4] {
+        assert_eq!(events[i].header.operation_id, 0x0001_0016); // Client.AcceptInvite@22
+        assert_eq!(
+            events[i + 1].header.operation_id,
+            crate::operations::system::CONSUME_USER_INVITE
+        );
+        assert_eq!(events[i].header.author_kind, AuthorKind::UserInvite);
+        assert_eq!(events[i].mutations.len(), 1);
+        assert_eq!(events[i].signature, Some(NonEmptyBytes(vec![4])));
+        assert_eq!(events[i + 1].header.author_kind, AuthorKind::Node);
+        assert_eq!(events[i + 1].mutations[0].header.entity_type, USER_INVITE);
+        assert!(events[i + 1].signature.is_none());
+    }
+    let history = e.history::<UserInvite>(1)?;
+    assert_eq!(history.len(), 3);
+    assert_eq!(history.last().unwrap().value.as_ref().unwrap().uses, 2);
+    drop(e);
+    let mut recovered = file.reopen();
+    recovered.replay(&block)?;
+    assert_eq!(recovered.history::<UserInvite>(1)?, history);
+    assert_eq!(
+        recovered.indexes().laws.access.users[&NonEmptyString("Lee".into())],
+        2
+    );
+    Ok(())
+}
+
+#[test]
+fn approval_grants_belong_to_the_approver_and_preserve_hidden_credentials() -> Result<()> {
+    let (_file, mut e) = File::create("approve-grants");
+    let template = AuthzGrantTemplate {
+        id: 0,
+        name: Identifier("access".into()),
+        builtin: false,
+        spec: AuthzGrantTemplateSpec {
+            arguments: vec![],
+            rules: vec![permissions::template_rule()],
+        },
+    };
+    e.submit_fixture(
+        1,
+        op(vec![
+            Mutation::Create(user_link().into()),
+            Mutation::Create(template.into()),
+        ]),
+        |_, _| Ok(()),
+    )?;
+    e.submit_fixture(1, accept("Lee"), |_, _| Ok(()))?;
+    // The same grant can only be issued once its target is approved.
+    assert!(matches!(
+        e.submit_fixture(2, op(vec![grant(1)]), |_, _| Ok(())),
+        Err(Error::Invalid("grant requires approved users"))
+    ));
+    let approve = || user_decision("Lee", UserStatus::Active, 2);
+    let mut wrong = approve();
+    wrong.header.session = Some(EventHeaderSession::AgentSessionId(7));
+    assert!(matches!(
+        e.submit_fixture(2, wrong, |_, _| Ok(())),
+        Err(Error::Denied)
+    ));
+    let mut hidden = approve();
+    let Mutation::Update {
+        entity: Entity::User(u),
+        ..
+    } = &mut hidden.changes[0]
+    else {
+        unreachable!()
+    };
+    u.password_hash = Some(NonEmptyString("injected".into()));
+    assert!(e.submit_fixture(2, hidden, |_, _| Ok(())).is_err());
+    assert!(
+        e.submit_fixture(2, user_decision("other", UserStatus::Active, 2), |_, _| Ok(
+            ()
+        ))
+        .is_err()
+    );
+    let mut wrong_target = approve();
+    wrong_target.changes.push(grant(9));
+    assert!(e.submit_fixture(2, wrong_target, |_, _| Ok(())).is_err());
+    let mut reject = user_decision("Lee", UserStatus::Rejected, 2);
+    reject.changes.push(grant(1));
+    assert!(e.submit_fixture(2, reject, |_, _| Ok(())).is_err());
+    let mut request = approve();
+    request.changes.push(grant(1));
+    let accepted = e.submit_fixture(2, request, |_, original| {
+        assert_eq!(original.changes[1], grant(1));
+        Ok(())
+    })?;
+    assert_eq!(accepted[1].entity_id, 1);
+    let events = e.commit(&mut Log::default())?.unwrap().core.unwrap().events;
+    assert_eq!(events.len(), 4);
+    let last = events.last().unwrap();
+    assert_eq!(last.header, approve().header);
+    assert_eq!(last.signature, approve().signature);
+    assert_eq!(last.mutations.len(), 2);
+    assert_eq!(last.mutations[1].header.entity_type, GRANT);
+    let mut expected = invited("Lee");
+    expected.id = 1;
+    expected.status = UserStatus::Active;
+    assert_eq!(e.latest::<User>(1)?.unwrap().value, Some(expected));
+    Ok(())
+}
+
+fn enrollment(name: &str) -> Node {
+    let mut n = node();
+    n.id = 0;
+    n.status = NodeLifecycleStatus::EnrollmentRequested;
+    n.invite = Some(1);
+    n.operator.name = Label(name.into());
+    n.operator.roles = vec![NodeRole::Secondary];
+    n.operator.enrolled_time = None;
+    n.reported.identifier = name.into();
+    n.reported.wg_public_key = "A".repeat(43) + "=";
+    n.reported.capacity = Some(NodeCapacity {
+        cpu_count: PositiveU32(1),
+        memory_bytes: PositiveU64(1024),
+        disk_bytes: PositiveU64(1024),
+        devices: vec![],
+    });
+    n.reported.architecture = Some(CpuArchitecture::Arm64);
+    n.reported.agent = Some(RunningRelease {
+        version: NonEmptyString("1".into()),
+        sha256: [1; 32],
+    });
+    n
+}
+
+#[test]
+fn enrollment_counts_only_accepted_requests_including_before_approval() -> Result<()> {
+    let (_file, mut e) = File::create("invite-node");
+    e.write(1, |w| fixture(w, vec![Mutation::Create(node().into())]))?;
+    let link = NodeInvite {
+        id: 0,
+        label: "workers".into(),
+        link_key: "a".repeat(32),
+        max_uses: Some(PositiveU32(2)),
+        uses: 0,
+        revoked_at: None,
+        expires_at: None,
+    };
+    e.submit_fixture(1, op(vec![Mutation::Create(link.into())]), |_, _| Ok(()))?;
+    let request = |n| authored(ENROLLMENT_REQUEST, AuthorKind::NodeInvite, 1, n);
+    let mut wrong = enrollment("other");
+    wrong.reported.underlay_address =
+        NodeReportedUnderlayAddress::IPv6Address(IPv6Address { octets: [1; 16] });
+    assert!(e.submit_fixture(1, request(wrong), |_, _| Ok(())).is_err());
+    let mut first = enrollment("worker");
+    e.submit_fixture(1, request(first.clone()), |_, _| Ok(()))?;
+    assert!(
+        e.submit_fixture(1, request(first.clone()), |_, _| Ok(()))
+            .is_err()
+    );
+    first.id = 2;
+    first.status = NodeLifecycleStatus::MemberNormal;
+    first.operator.enrolled_time = Some(2);
+    e.submit_fixture(2, op(vec![update(first, 2)]), |_, _| Ok(()))?;
+    e.submit_fixture(2, request(enrollment("other")), |_, _| Ok(()))?;
+    assert!(
+        e.submit_fixture(3, request(enrollment("third")), |_, _| Ok(()))
+            .is_err()
+    );
+    let events = e.commit(&mut Log::default())?.unwrap().core.unwrap().events;
+    assert_eq!(events[2].header.author_kind, AuthorKind::NodeInvite);
+    assert_eq!(events[3].mutations[0].header.entity_type, NODE_INVITE);
+    assert_eq!(events[3].header.author_kind, AuthorKind::Node);
+    assert_eq!(e.latest::<NodeInvite>(1)?.unwrap().value.unwrap().uses, 2);
+    Ok(())
+}
+
+fn agent_link() -> AgentSessionInvite {
+    AgentSessionInvite {
+        id: 0,
+        user_id: 1,
+        label: "tools".into(),
+        link_key: "a".repeat(32),
+        max_uses: Some(PositiveU32(5)),
+        uses: 0,
+        revoked_at: None,
+        expires_at: 2_000_000,
+    }
+}
+
+fn request_agent(session: &str) -> AgentSession {
+    AgentSession {
+        id: 0,
+        user_id: 1,
+        session_id: NonEmptyString(session.into()),
+        status: AgentSessionStatus::Pending,
+        approved_at: None,
+        requesting_address: "local".into(),
+        approval_code: Some(NonEmptyString("confirm".into())),
+        token: None,
+        invite: Some(1),
+    }
+}
+
+fn owner(changes: Vec<Mutation>, operation_id: u32) -> Operation {
+    let mut request = op(changes);
+    request.header.author = 1;
+    request.header.operation_id = operation_id;
+    request
+}
+
+fn with_agent_link(e: &mut Engine) -> Result<()> {
+    e.submit_fixture(1, op(vec![Mutation::Create(user_link().into())]), |_, _| {
+        Ok(())
+    })?;
+    e.submit_fixture(1, accept("Lee"), |_, _| Ok(()))?;
+    e.submit_fixture(
+        1,
+        user_decision("Lee", UserStatus::Active, 2),
+        |_, _| Ok(()),
+    )?;
+    let create = Mutation::Create(agent_link().into());
+    assert!(matches!(
+        e.submit_fixture(1, op(vec![create.clone()]), |_, _| Ok(())),
+        Err(Error::Denied)
+    ));
+    e.submit_fixture(1, owner(vec![create], ENTITY_WRITES), |_, _| Ok(()))?;
+    e.commit(&mut Log::default())?;
+    Ok(())
+}
+
+fn agent_request(session: &str) -> Operation {
+    authored(
+        REQUEST_AGENT_SESSION,
+        AuthorKind::AgentSessionInvite,
+        1,
+        request_agent(session),
+    )
+}
+
+#[test]
+fn agent_requests_expire_without_a_timer_and_only_the_owner_can_decide() -> Result<()> {
+    let (_file, mut e) = File::create("invite-agent");
+    with_agent_link(&mut e)?;
+    e.submit_fixture(10, agent_request("one"), |_, _| Ok(()))?;
+    assert!(
+        e.submit_fixture(11, agent_request("two"), |_, _| Ok(()))
+            .is_err()
+    );
+    let events = e.commit(&mut Log::default())?.unwrap().core.unwrap().events;
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].header.author_kind, AuthorKind::AgentSessionInvite);
+    assert_eq!(events[1].header.author_kind, AuthorKind::Node);
+    assert_eq!(events[1].mutations[0].header.entity_type, AGENT_INVITE);
+    let approve = |name, id| {
+        let mut s = request_agent(name);
+        s.id = id;
+        s.status = AgentSessionStatus::Approved;
+        s.approved_at = Some(600_010);
+        update(s, 2)
+    };
+    assert!(
+        e.submit_fixture(
+            600_010,
+            owner(vec![approve("one", 1)], VIEWED_UPDATES),
+            |_, _| Ok(())
+        )
+        .is_err()
+    );
+    assert!(!e.has_pending_writes());
+    e.submit_fixture(600_010, agent_request("two"), |_, _| Ok(()))?;
+    let mut wrong = owner(vec![approve("two", 2)], VIEWED_UPDATES);
+    wrong.header.author = 9;
+    assert!(matches!(
+        e.submit_fixture(600_010, wrong, |_, _| Ok(())),
+        Err(Error::Denied)
+    ));
+    e.submit_fixture(
+        600_010,
+        owner(vec![approve("two", 2)], VIEWED_UPDATES),
+        |_, _| Ok(()),
+    )?;
+    let mut link = agent_link();
+    link.id = 1;
+    link.uses = 2;
+    link.revoked_at = Some(600_010);
+    link.link_key.clear();
+    let mut forged = link.clone();
+    forged.uses = 0;
+    assert!(
+        e.submit_fixture(
+            600_010,
+            owner(vec![update(forged, 4)], VIEWED_UPDATES),
+            |_, _| Ok(())
+        )
+        .is_err()
+    );
+    e.submit_fixture(
+        600_010,
+        owner(vec![update(link, 4)], VIEWED_UPDATES),
+        |_, _| Ok(()),
+    )?;
+    assert!(
+        e.submit_fixture(600_010, agent_request("three"), |_, _| Ok(()))
+            .is_err()
+    );
+    e.commit(&mut Log::default())?;
+    assert_eq!(
+        e.latest::<AgentSessionInvite>(1)?
+            .unwrap()
+            .value
+            .unwrap()
+            .uses,
+        2
+    );
+    assert_eq!(
+        e.latest::<AgentSession>(1)?.unwrap().value.unwrap().status,
+        AgentSessionStatus::Pending
+    );
+    Ok(())
+}
+
+#[test]
+fn recovery_closes_sessions_and_open_invites_before_another_request() -> Result<()> {
+    let (_file, mut e) = File::create("invite-recover");
+    with_agent_link(&mut e)?;
+    let link = UserRecovery {
+        id: 0,
+        user_id: 1,
+        link_key: "r".repeat(32),
+        expires_at: 300,
+        redeemed_at: None,
+        revoked_at: None,
+    };
+    e.submit_fixture(10, op(vec![Mutation::Create(link.into())]), |_, _| Ok(()))?;
+    let session = UserSession {
+        id: 1,
+        user_id: 1,
+        session_id: NonEmptyString("login".into()),
+        token_hash: Some(NonEmptyBytes(vec![7])),
+        requesting_address: "local".into(),
+        user_agent: "client".into(),
+        expires_at: 2000,
+        revoked_at: None,
+    };
+    e.write(10, |w| fixture(w, vec![Mutation::Create(session.into())]))?;
+    e.submit_fixture(10, agent_request("one"), |_, _| Ok(()))?;
+    let password = Some(NonEmptyString("new-hash".into()));
+    assert!(matches!(
+        e.redeem_recovery(10, 1, password.clone(), |_| Err(Error::Denied)),
+        Err(Error::Denied)
+    ));
+    e.redeem_recovery(10, 1, password.clone(), |_| Ok(()))?;
+    assert!(
+        e.redeem_recovery(10, 1, password.clone(), |_| Ok(()))
+            .is_err()
+    );
+    assert!(
+        e.submit_fixture(10, agent_request("two"), |_, _| Ok(()))
+            .is_err()
+    );
+    let events = e.commit(&mut Log::default())?.unwrap().core.unwrap().events;
+    let [.., redeemed, closed] = events.as_slice() else {
+        unreachable!()
+    };
+    assert_eq!(redeemed.header.author_kind, AuthorKind::UserRecovery);
+    assert_eq!(redeemed.mutations.len(), 2);
+    assert_eq!(closed.header.author_kind, AuthorKind::Node);
+    assert_eq!(closed.mutations.len(), 3);
+    assert_eq!(
+        e.latest::<AgentSession>(1)?.unwrap().value.unwrap().status,
+        AgentSessionStatus::Rejected
+    );
+    assert_eq!(
+        e.latest::<UserSession>(1)?
+            .unwrap()
+            .value
+            .unwrap()
+            .revoked_at,
+        Some(10)
+    );
+    assert_eq!(
+        e.latest::<AgentSessionInvite>(1)?
+            .unwrap()
+            .value
+            .unwrap()
+            .revoked_at,
+        Some(10)
+    );
+    let user = e.latest::<User>(1)?.unwrap().value.unwrap();
+    assert_eq!(user.status, UserStatus::RecoveringLocked);
+    assert_eq!(user.password_hash, password);
+    let mut extra = user_decision("Lee", UserStatus::Active, 4);
+    extra.changes.push(grant(1));
+    assert!(matches!(
+        e.submit_fixture(11, extra, |_, _| Ok(())),
+        Err(Error::Invalid("invalid user decision"))
+    ));
+    e.submit_fixture(11, user_decision("Lee", UserStatus::Active, 4), |_, _| {
+        Ok(())
+    })?;
+    e.commit(&mut Log::default())?;
+    assert_eq!(
+        e.latest::<User>(1)?.unwrap().value.unwrap().password_hash,
+        password
+    );
+    Ok(())
+}
+
+#[test]
+fn root_recovery_leaves_the_admin_active_and_discard_restores_open_invites() -> Result<()> {
+    let (_file, mut e) = File::create("invite-root");
+    with_agent_link(&mut e)?;
+    let root = RootKey {
+        id: 1,
+        smk_version: PositiveU32(1),
+        wrapped_smk: NonEmptyBytes(vec![1]),
+        nonce: NonEmptyBytes(vec![2]),
+        kdf_salt: NonEmptyBytes(vec![3]),
+        revoked_at: None,
+    };
+    e.write(10, |w| fixture(w, vec![Mutation::Create(root.into())]))?;
+    e.commit(&mut Log::default())?;
+    assert!(matches!(
+        e.recover_with_root_key(11, 1, 1, None, |_| Ok(())),
+        Err(Error::Denied)
+    ));
+    e.write(11, |w| {
+        fixture(
+            w,
+            vec![Mutation::Create(permissions::admin_grant(1, 1).into())],
+        )
+    })?;
+    e.commit(&mut Log::default())?;
+    e.recover_with_root_key(12, 1, 1, None, |_| Ok(()))?;
+    assert!(
+        e.submit_fixture(12, agent_request("one"), |_, _| Ok(()))
+            .is_err()
+    );
+    e.discard();
+    e.submit_fixture(13, agent_request("one"), |_, _| Ok(()))?;
+    e.recover_with_root_key(13, 1, 1, None, |_| Ok(()))?;
+    e.commit(&mut Log::default())?;
+    let user = e.latest::<User>(1)?.unwrap();
+    assert_eq!(user.metadata.authorship.author_kind, AuthorKind::RootKey);
+    assert_eq!(user.value.unwrap().status, UserStatus::Active);
+    assert_eq!(
+        e.latest::<AgentSessionInvite>(1)?
+            .unwrap()
+            .value
+            .unwrap()
+            .revoked_at,
+        Some(13)
+    );
+    Ok(())
+}
+
+#[test]
+fn expired_or_revoked_invites_and_caller_supplied_counts_never_create_users() -> Result<()> {
+    let (_file, mut e) = File::create("invite-boundaries");
+    let mut link = user_link();
+    link.uses = 1;
+    assert!(
+        e.submit_fixture(
+            1,
+            op(vec![Mutation::Create(link.clone().into())]),
+            |_, _| Ok(())
+        )
+        .is_err()
+    );
+    link.uses = 0;
+    e.submit_fixture(
+        1,
+        op(vec![Mutation::Create(link.clone().into())]),
+        |_, _| Ok(()),
+    )?;
+    e.commit(&mut Log::default())?;
+    let mut request = accept("Lee");
+    link.id = 1;
+    link.uses = 1;
+    request.changes.push(update(link.clone(), 2));
+    assert!(e.submit_fixture(2, request, |_, _| Ok(())).is_err());
+    assert!(
+        e.submit_fixture(1000, accept("Lee"), |_, _| Ok(()))
+            .is_err()
+    );
+    assert!(!e.has_pending_writes());
+    link.uses = 0;
+    link.revoked_at = Some(1001);
+    link.link_key.clear();
+    let mut revoke = op(vec![update(link, 2)]);
+    revoke.header.operation_id = VIEWED_UPDATES;
+    e.submit_fixture(1001, revoke, |_, _| Ok(()))?;
+    e.commit(&mut Log::default())?;
+    assert!(e.latest::<User>(1)?.is_none());
+    let stored = e.latest::<UserInvite>(1)?.unwrap().value.unwrap();
+    assert_eq!(stored.uses, 0);
+    assert_eq!(stored.link_key, user_link().link_key);
+    Ok(())
+}
+
+#[test]
+fn authenticated_link_cannot_cross_invites_or_outlive_its_deadline_in_a_block() -> Result<()> {
+    let (_file, mut e) = File::create("invite-caller");
+    e.submit_fixture(1, op(vec![Mutation::Create(user_link().into())]), |_, _| {
+        Ok(())
+    })?;
+    assert!(matches!(
+        e.submit(2, Caller::UserInvite(2), accept("Lee")),
+        Err(Error::Denied)
+    ));
+    assert!(matches!(
+        e.submit(2, Caller::NodeInvite(1), accept("Lee")),
+        Err(Error::Denied)
+    ));
+    e.submit(2, Caller::UserInvite(1), accept("Lee"))?;
+    assert!(matches!(
+        e.submit(1000, Caller::UserInvite(1), accept("Pat")),
+        Err(Error::Invalid("invite closed"))
+    ));
+    Ok(())
+}

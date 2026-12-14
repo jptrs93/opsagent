@@ -1,0 +1,24 @@
+[package]
+name = "opendeploy-browser"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+client = { path = "../../rust/crates/client", features = ["websocket"] }
+datamodel = { path = "../../rust/crates/datamodel" }
+js-sys = "0.3"
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "0.4"
+web-sys = {version = "0.3", features = ["Window", "Request", "RequestInit", "Response", "Headers", "Blob", "File", "Storage"] }
+base64 = "0.22"
+
+[build-dependencies]
+syn = { version = "2", features = ["full"] }
+quote = "1"
+
+[profile.release]
+opt-level = "s"

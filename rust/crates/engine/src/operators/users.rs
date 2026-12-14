@@ -1,0 +1,120 @@
+//! User lifecycle. Recovery is authenticated by the caller, with the target
+//! and credential changes resolved inside one writer call.
+use crate::operations::system;
+use crate::{Engine, Error, Result, WriteContext};
+use datamodel::{
+    block::{AuthorKind, EventHeader},
+    entities::core::*,
+};
+
+impl Engine {
+    /// The caller verifies possession of the recovery link. Password hashing
+    /// happens before entering the writer.
+    pub fn redeem_recovery(
+        &mut self,
+        now: i64,
+        id: u64,
+        password_hash: Option<NonEmptyString>,
+        verify: impl FnOnce(&UserRecovery) -> Result<()>,
+    ) -> Result<u64> {
+        self.replace_link_credentials(now, id, password_hash, None, verify)
+    }
+
+    pub fn replace_link_credentials(
+        &mut self,
+        now: i64,
+        id: u64,
+        password_hash: Option<NonEmptyString>,
+        credential: Option<WebAuthnCredential>,
+        verify: impl FnOnce(&UserRecovery) -> Result<()>,
+    ) -> Result<u64> {
+        self.write(now, |w| {
+            let mut link = w.view().require::<UserRecovery>(id)?;
+            verify(&link)?;
+            if link.revoked_at.is_some() || link.redeemed_at.is_some() || link.expires_at <= now {
+                return Err(Error::Invalid("recovery closed"));
+            }
+            let mut user = w.require_approved_user(link.user_id)?;
+            let user_id = user.id;
+            link.redeemed_at = Some(w.time());
+            let header = EventHeader {
+                author_kind: AuthorKind::UserRecovery,
+                author: id,
+                session: None,
+                author_time: now,
+                operation_id: datamodel::operation_id::client::REDEEM_RECOVERY,
+            };
+            w.check_new_credentials(password_hash.is_some(), credential.is_some())?;
+            replace_credentials(&mut user, password_hash, UserStatus::RecoveringLocked);
+            user.authentication.credentials.extend(credential);
+            let delta = w.prepare_changes([w.put(user)?, w.put(link)?])?;
+            w.apply(header, None, delta)?;
+            w.end_sessions(user_id)?;
+            Ok(user_id)
+        })
+    }
+
+    /// Credential verification supplies the key. The engine checks its target.
+    pub fn recover_with_root_key(
+        &mut self,
+        now: i64,
+        key: u64,
+        user: u64,
+        password_hash: Option<NonEmptyString>,
+        verify: impl FnOnce(&RootKey) -> Result<()>,
+    ) -> Result<()> {
+        self.write(now, |w| {
+            let root = w.view().require::<RootKey>(key)?;
+            if root.revoked_at.is_some() {
+                return Err(Error::Denied);
+            }
+            let mut user = w.require_approved_user(user)?;
+            verify(&root)?;
+            if !w.administrator(user.id)? {
+                return Err(Error::Denied);
+            }
+            let header = EventHeader {
+                author_kind: AuthorKind::RootKey,
+                author: key,
+                session: None,
+                author_time: now,
+                operation_id: datamodel::operation_id::client::RECOVER_ROOT_ADMIN,
+            };
+            let id = user.id;
+            replace_credentials(&mut user, password_hash, UserStatus::Active);
+            let delta = w.prepare_changes([w.put(user)?])?;
+            w.apply(header, None, delta)?;
+            w.end_sessions(id)
+        })
+    }
+}
+
+impl WriteContext<'_> {
+    pub(crate) fn user_invite_used(&mut self, mut invite: UserInvite) -> Result<()> {
+        invite.uses += 1;
+        let delta = self.prepare_changes([self.put(invite)?])?;
+        self.apply(
+            self.primary_header(system::CONSUME_USER_INVITE),
+            None,
+            delta,
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn require_approved_user(&self, id: u64) -> Result<User> {
+        let user = self.view().require::<User>(id)?;
+        if !matches!(
+            user.status,
+            UserStatus::Active | UserStatus::RecoveringLocked
+        ) {
+            return Err(Error::Invalid("recovery requires an approved user"));
+        }
+        Ok(user)
+    }
+}
+
+fn replace_credentials(user: &mut User, password_hash: Option<NonEmptyString>, status: UserStatus) {
+    user.authentication.credentials.clear();
+    user.password_hash = password_hash;
+    user.status = status;
+}

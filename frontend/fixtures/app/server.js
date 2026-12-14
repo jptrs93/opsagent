@@ -1168,10 +1168,11 @@ export function installServer(capi, {log = console} = {}) {
         async getV1AuthCurrentSession() { return loginResponse(); },
         async postV1AuthPasswordLogin({username}) {
             await sleep(300);
-            const user = store.all(T.USER).find((u) => u.entity.name === username);
+            const user = store.all(T.USER).find((u) => u.entity.name === username && u.entity.status === 1);
             if (!user) throw refuse(401, "Invalid username or password");
             return loginResponse(user.id);
         },
+        async postV1AuthLinkPasskeyStart() { throw refuse(400, "Passkeys are not available in the fixture"); },
         async postV1AuthPasskeyLoginStart() { throw refuse(400, "Passkeys are not available in the fixture"); },
         async postV1AuthPasskeyRegisterStart() { throw refuse(400, "Passkeys are not available in the fixture"); },
         async postV1RootAdminsList({rootKey}) {
@@ -1193,12 +1194,12 @@ export function installServer(capi, {log = console} = {}) {
             await sleep(200);
             const id = store.nextId(T.USER);
             store.commit(0, [{op: "create", type: T.USER, id, entity: {id, name, status: 2, invite: 1}}]);
-            return loginResponse(id, "us_landing_fixture");
+            return rt("PendingApproval", {userId: id});
         },
         async postV1AuthRecoveryRedeem() {
             await sleep(200);
             store.commit(0, [{op: "update", type: T.USER, id: 3, entity: {...store.get(T.USER, 3), status: 3}}]);
-            return loginResponse(3, "us_landing_fixture");
+            return rt("PendingApproval", {userId: 3});
         },
 
         async getV1Account() { return rt("AccountView", account); },

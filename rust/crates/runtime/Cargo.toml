@@ -1,0 +1,42 @@
+[package]
+name = "runtime"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+matstate = { path = "../matstate" }
+tokio = { version = "1", features = ["sync", "time", "macros", "fs", "io-util"] }
+bytes = "1"
+sha2 = "0.10"
+protocol = { path = "../protocol" }
+webauthn-rs-proto = "0.5"
+hex = "0.4"
+projection = { path = "../projection" }
+auth = { path = "../auth" }
+base64ct = { version = "1", features = ["alloc"] }
+application = { path = "../application" }
+blocklog = { path = "../blocklog" }
+datamodel = { path = "../datamodel" }
+engine = { path = "../engine" }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["test-util"] }
+http-body = "1"
+http-body-util = "0.1"
+client = { path = "../client", features = ["websocket", "http2"] }
+edge = { path = "../edge" }
+tokio-tungstenite = "0.28"
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+rcgen = "0.14"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+futures-executor = "0.3"
+futures-util = "0.3"
+futures-channel = "0.3"
+hyper = "1"
+serde_json = "1"
+openssl = "0.10"
+
+[lints]
+workspace = true
