@@ -56,7 +56,6 @@ type Config struct {
 	Assets            runtimeinputs.AssetProvider
 	Secrets           runtimeinputs.SecretProvider
 	PlainValues       runtimeinputs.PlainValueProvider
-	IssuedTLS         runtimeinputs.IssuedTLSProvider
 	InputPersistence  runtimeinputs.Persistence
 	GithubCredentials githubcredentials.Provider
 	AcmeWrites        acmenode.Primary
@@ -137,7 +136,6 @@ func Start(ctx context.Context, cfg Config) *Reconciler {
 	if err != nil {
 		slog.WarnContext(ctx, "loading persisted runtime inputs failed; they will be refetched from the primary", "err", err)
 	}
-	inputs.SetIssuedTLSProvider(cfg.IssuedTLS)
 	r.inputs = inputs
 	r.nix = nixdocker.New(git.NewManager(cfg.GitCacheDir, cfg.GithubCredentials))
 	r.volumes = runner.NewVolumeSweeper(r.instances)

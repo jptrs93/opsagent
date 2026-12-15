@@ -34,21 +34,18 @@ func runningAs(name string, nodeID, account uint64) *apigen.Deployment {
 	return d
 }
 
-func ruleOn(verbs apigen.AuthzPermissionSelector, kinds apigen.AuthzEntityTypeSelector, refs apigen.AuthzEntityRefSelector) apigen.AuthzGrantSource {
-	return apigen.AuthzGrantSource{Value: apigen.AuthzGrantSourceValueOneof{Rule: &apigen.AuthzRule{Effect: allowAll(), Selector: apigen.AuthzSelector{
-		Permissions: verbs, Spaces: authz.AllSpacesExcluding(), EntityTypes: kinds, EntityRefs: refs,
-	}}}}
-}
-
-// deploymentsOnly is every verb on deployments, which gives no verb on a
-// service account.
 func deploymentsOnly() apigen.AuthzGrantSource {
-	return ruleOn(authz.AllVerbsExcluding(), authz.ExactEntityTypes(apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_DEPLOYMENT), authz.AllEntityRefs())
+	rule := apigen.AuthzRule{Effect: allowAll()}
+	d := &apigen.AuthzDeploymentRule{Permissions: authz.BuiltinTemplates()[0].Spec.Rules[0].Kind.Value.Deployment.Permissions}
+	d.Scope.Value.Spaces = &apigen.AuthzSpaceScope{AllSpaces: true}
+	rule.Kind.Value.Deployment = d
+	return authz.Direct(rule)
 }
 
 func runAsAccount(id uint64) apigen.AuthzGrantSource {
-	return ruleOn(authz.ExactVerbs(runAs), authz.ExactEntityTypes(kServiceAccount),
-		apigen.AuthzEntityRefSelector{ExactEntityRefs: apigen.Some(apigen.AuthzEntityRefList{Values: []apigen.AuthzEntityRef{authz.ServiceAccountRef(id)}})})
+	rule := apigen.AuthzRule{Effect: allowAll()}
+	rule.Kind.Value.ServiceAccount = &apigen.AuthzServiceAccountRule{Permissions: []apigen.AuthzServiceAccountPermission{apigen.AuthzServiceAccountPermission_AUTHZ_SERVICE_ACCOUNT_PERMISSION_RUN_AS}, ServiceAccounts: apigen.Some(apigen.AuthzServiceAccountValues{Values: []uint64{id}})}
+	return authz.Direct(rule)
 }
 
 func userForTest(t *testing.T, store *state.Engine, name string) uint64 {

@@ -8,51 +8,6 @@ import (
 	"time"
 )
 
-func TestSignWorkloadCertificate(t *testing.T) {
-	caCert, caKey, err := GenerateWorkloadCA("opendeploy-workload-ca")
-	if err != nil {
-		t.Fatal(err)
-	}
-	certPEM, keyPEM, err := SignWorkloadCertificate(caCert, caKey, "s3-1.space-1.internal", []string{"s3-1.space-1.internal", "10.7.20.100"}, 90*24*time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(keyPEM) == 0 {
-		t.Fatal("no key returned")
-	}
-	block, _ := pem.Decode(certPEM)
-	leaf, err := x509.ParseCertificate(block.Bytes)
-	if err != nil {
-		t.Fatal(err)
-	}
-	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM(caCert) {
-		t.Fatal("cannot load CA cert")
-	}
-	if _, err := leaf.Verify(x509.VerifyOptions{
-		Roots:     roots,
-		DNSName:   "s3-1.space-1.internal",
-		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-	}); err != nil {
-		t.Fatalf("verify against workload CA: %v", err)
-	}
-	if _, err := leaf.Verify(x509.VerifyOptions{
-		Roots:     roots,
-		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
-	}); err == nil {
-		t.Fatal("workload leaf must not verify for client auth")
-	}
-	foundIP := false
-	for _, ip := range leaf.IPAddresses {
-		if ip.String() == "10.7.20.100" {
-			foundIP = true
-		}
-	}
-	if !foundIP {
-		t.Fatalf("missing IP SAN, got %v", leaf.IPAddresses)
-	}
-}
-
 func TestSignSecondaryCertificateFromPublicKey(t *testing.T) {
 	caCert, caKey, err := GenerateClusterCA("opendeploy-cluster")
 	if err != nil {

@@ -53,7 +53,6 @@ export const deploymentHclCompletionOptions = [
     {label: "default_volume", type: "function", info: "The deployment default volume"},
     {label: "deployment", type: "function", info: "Resolve a default volume by space and deployment name"},
     {label: "host_path", type: "function", info: "A host bind-mount path"},
-    {label: "issued_tls", type: "function", info: "Platform-issued TLS cert/key files for this deployment; ca_only = true mounts only the workload CA certificate"},
     {label: "acme", type: "function", info: 'Obtain the route certificate via ACME: acme() answers HTTP-01, acme("tls-alpn-01") answers TLS-ALPN-01'},
     {label: "scheduled_node", type: "function", info: "listen node selector: the node the deployment is scheduled on (the default)"},
     {label: "any_node", type: "function", info: "listen node selector: every node that can reach the backend"},
@@ -558,16 +557,6 @@ export function deploymentDocumentToHcl(document, catalogs = {}, options = {}) {
         const mountSource = versionedReferenceForRef(refs, "asset", mount?.asset, pinVersions);
         mounts.push(`mount(${mountSource}, ${quote(mount?.containerPath)}${mountOption("executable", mount?.permission === PERMISSION_READ_EXECUTE)})`);
     }
-    if (runtime.issuedTlsMount) {
-        const extraNames = runtime.issuedTlsMount.extraNames || [];
-        const issuedOptions = [];
-        if (extraNames.length) issuedOptions.push(`extra_names = [${extraNames.map(quote).join(", ")}]`);
-        if (runtime.issuedTlsMount.caOnly) issuedOptions.push("ca_only = true");
-        const mountSource = issuedOptions.length
-            ? `issued_tls({ ${issuedOptions.join(", ")} })`
-            : "issued_tls()";
-        mounts.push(`mount(${mountSource}, ${quote(runtime.issuedTlsMount.containerPath)})`);
-    }
     if (mounts.length) {
         add(0);
         add(2, "mounts = [");
@@ -954,37 +943,6 @@ function parseMounts(text, diagnostics, attr, catalogs, spaceId, nodeId, runtime
             });
             continue;
         }
-        if (source.name === "issued_tls" && source.args.length <= 1) {
-            if (runtime.issuedTlsMount) {
-                diagnostics.push(diagnostic(text, source, "Only one issued_tls mount is allowed."));
-                continue;
-            }
-            if (optionsExpression) diagnostics.push(diagnostic(text, optionsExpression, "issued_tls mounts do not accept mount options."));
-            let extraNames = [];
-            let caOnly = false;
-            if (source.args.length === 1) {
-                const issuedOptions = validateObject(text, diagnostics, source.args[0], new Set(["extra_names", "ca_only"]));
-                const namesAttr = issuedOptions.get("extra_names");
-                if (namesAttr) {
-                    const namesExpression = namesAttr.value;
-                    if (namesExpression.kind !== "list" || namesExpression.items.some(item => item.kind !== "string")) {
-                        diagnostics.push(diagnostic(text, namesExpression, "extra_names must be a list of quoted strings."));
-                    } else {
-                        extraNames = namesExpression.items.map(item => item.value);
-                    }
-                }
-                caOnly = optionBoolean(text, diagnostics, issuedOptions, "ca_only");
-                if (caOnly && extraNames.length) {
-                    diagnostics.push(diagnostic(text, source.args[0], "extra_names are not allowed with ca_only."));
-                }
-            }
-            runtime.issuedTlsMount = {
-                containerPath: pathExpression.value,
-                ...(extraNames.length ? {extraNames} : {}),
-                ...(caOnly ? {caOnly} : {}),
-            };
-            continue;
-        }
         if (source.name === "host_path" && source.args.length === 1 && source.args[0].kind === "string") {
             const options = optionsExpression ? validateObject(text, diagnostics, optionsExpression, new Set(["read_only"])) : new Map();
             mounts.push({
@@ -996,7 +954,7 @@ function parseMounts(text, diagnostics, attr, catalogs, spaceId, nodeId, runtime
             });
             continue;
         }
-        diagnostics.push(diagnostic(text, source, 'Mount source must be default_volume(), asset("space", "folder/key"[, version]), deployment("space", "deployment"), host_path("/host"), or issued_tls([{ extra_names = [...] }]).'));
+        diagnostics.push(diagnostic(text, source, 'Mount source must be default_volume(), asset("space", "folder/key"[, version]), deployment("space", "deployment"), or host_path("/host").'));
     }
     const crossDeploymentMounts = mounts.filter(mount => mount.deploymentId);
     const customMounts = mounts.filter(mount => mount.hostPath);

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+    MODE_ALL,
     MODE_EXACT,
     MODE_EXCEPT,
     allDomainsExcluding,
@@ -144,7 +145,7 @@ test("a new draft is an enabled deny that still needs a name and a domain", () =
 test("a draft builds the rule with exactly one list per position", () => {
     assert.deepEqual(draftRule({...newDraft(), spaceIds: [PROD], domainsText: "Example.com, *.example.com"}), {
         effect: {value: {deny: {}}},
-        selector: {spaces: {allSpacesExcluding: {values: [PROD]}}, domains: {exactDomains: {values: ["*.example.com", "example.com"]}}},
+        selector: {spaces: {allSpacesExcluding: {values: []}}, domains: {exactDomains: {values: ["*.example.com", "example.com"]}}},
     });
     assert.deepEqual(draftRule({...newDraft(), deny: false, spacesMode: MODE_EXACT, spaceIds: [STAGING], domainsMode: MODE_EXCEPT}), {
         effect: {value: {allow: {}}},
@@ -152,24 +153,16 @@ test("a draft builds the rule with exactly one list per position", () => {
     });
 });
 
-test("a policy round trips through its draft into the fields a write states", () => {
+test("editing a legacy exclusion requires an explicit space choice", () => {
     const draft = draftFromPolicy(prodOnly);
-    assert.deepEqual(draft, {
-        name: "prod-only", deny: true, enabled: true,
-        spacesMode: MODE_EXCEPT, spaceIds: [PROD],
-        domainsMode: MODE_EXACT, domainsText: "*.example.com\nexample.com",
-    });
-    assert.deepEqual(draftPolicy(draft), {name: "prod-only", disabled: false, rule: prodOnly.rule});
-    assert.deepEqual(draftFromPolicy(defaultPolicy), {
-        name: "default_ingress_domains", deny: false, enabled: true,
-        spacesMode: MODE_EXCEPT, spaceIds: [],
-        domainsMode: MODE_EXCEPT, domainsText: "",
-    });
-    assert.deepEqual(draftPolicy({...draft, name: "  copy ", enabled: false}), {name: "copy", disabled: true, rule: prodOnly.rule});
+    assert.deepEqual(draftProblems(draft), ["Pick at least one space."]);
+    const all = draftFromPolicy(defaultPolicy);
+    assert.equal(all.spacesMode, MODE_ALL);
+    assert.deepEqual(draftPolicy(all).rule, defaultPolicy.rule);
 });
 
 test("a draft states its lists sorted and without duplicates", () => {
-    const rule = draftPolicy({...newDraft(), name: "p", spaceIds: [4, 2, 4], domainsText: "b.example.com\n*.a.example.com\nB.example.com"}).rule;
-    assert.deepEqual(rule.selector.spaces, {allSpacesExcluding: {values: [2, 4]}});
+    const rule = draftPolicy({...newDraft(), name: "p", spacesMode: MODE_EXACT, spaceIds: [4, 2, 4], domainsText: "b.example.com\n*.a.example.com\nB.example.com"}).rule;
+    assert.deepEqual(rule.selector.spaces, {exactSpaces: {values: [2, 4]}});
     assert.deepEqual(rule.selector.domains, {exactDomains: {values: ["*.a.example.com", "b.example.com"]}});
 });

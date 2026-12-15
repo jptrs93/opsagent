@@ -7,6 +7,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes/nodestest"
+	"github.com/jptrs93/opsagent/backend/lib/authz"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
@@ -42,30 +43,18 @@ func everyUser() apigen.AuthzUserSelector {
 	return apigen.AuthzUserSelector{AllUsersExcluding: apigen.Some(apigen.UserIdList{})}
 }
 
-func adminRule() apigen.AuthzGrantSource {
-	return apigen.AuthzGrantSource{Value: apigen.AuthzGrantSourceValueOneof{Rule: &apigen.AuthzRule{Effect: allowAll(), Selector: apigen.AuthzSelector{
-		Permissions: apigen.AuthzPermissionSelector{AllVerbsExcluding: apigen.Some(apigen.AuthzVerbList{})},
-		Spaces:      apigen.AuthzSpaceSelector{AllSpacesExcluding: apigen.Some(apigen.SpaceIdList{})},
-		EntityTypes: apigen.AuthzEntityTypeSelector{AllEntityTypesExcluding: apigen.Some(apigen.AuthzEntityKindList{})},
-		EntityRefs:  apigen.AuthzEntityRefSelector{AllEntityRefsExcluding: apigen.Some(apigen.AuthzEntityRefList{})},
-	}}}}
-}
+func adminRule() apigen.AuthzGrantSource { return boundTo(authz.ClusterAdminTemplateID) }
 
 func grant(kind apigen.MutationKind, id uint64, version uint32, name string, users apigen.AuthzUserSelector, source apigen.AuthzGrantSource) apigen.Mutation {
 	return mutation(kind, grantT, id, version, apigen.CoreEntityValueOneof{AuthzGrant: &apigen.AuthzGrant{ID: id, Name: apigen.Some(name), Users: users, Grant: source}})
 }
 
-// spaceTemplate is a template with a rule for each argument, which gives
-// every permission in the spaces bound to it.
 func spaceTemplate(kind apigen.MutationKind, id uint64, version uint32, arguments ...apigen.AuthzTemplateArgument) apigen.Mutation {
 	spec := apigen.AuthzGrantTemplateSpec{Arguments: arguments}
 	for _, a := range arguments {
-		spec.Rules = append(spec.Rules, apigen.AuthzTemplateRule{Effect: allowAll(), Selector: apigen.AuthzTemplateSelector{
-			Permissions: apigen.AuthzTemplatePermissionSelector{Value: apigen.AuthzTemplatePermissionSelectorValueOneof{Selector: &apigen.AuthzPermissionSelector{AllVerbsExcluding: apigen.Some(apigen.AuthzVerbList{})}}},
-			Spaces:      apigen.AuthzTemplateSpaceSelector{Value: apigen.AuthzTemplateSpaceSelectorValueOneof{Argument: &apigen.AuthzArgument{ArgumentID: a.ID}}},
-			EntityTypes: apigen.AuthzTemplateEntityTypeSelector{Value: apigen.AuthzTemplateEntityTypeSelectorValueOneof{Selector: &apigen.AuthzEntityTypeSelector{AllEntityTypesExcluding: apigen.Some(apigen.AuthzEntityKindList{})}}},
-			EntityRefs:  apigen.AuthzTemplateEntityRefSelector{Value: apigen.AuthzTemplateEntityRefSelectorValueOneof{Selector: &apigen.AuthzEntityRefSelector{AllEntityRefsExcluding: apigen.Some(apigen.AuthzEntityRefList{})}}},
-		}})
+		r := authz.BuiltinTemplates()[1].Spec.Rules[0]
+		r.Kind.Value.Deployment.Scope.Value.Argument = &apigen.AuthzArgument{ArgumentID: a.ID}
+		spec.Rules = append(spec.Rules, r)
 	}
 	return mutation(kind, grantTemplateT, id, version, apigen.CoreEntityValueOneof{AuthzGrantTemplate: &apigen.AuthzGrantTemplate{ID: id, Name: "space_team", Spec: spec}})
 }
@@ -102,12 +91,10 @@ func TestARefusedWriteOfAGrantOrATemplateStatesItsClass(t *testing.T) {
 	wantClass(t, "a grant of a template that does not exist",
 		rejected(t, w, grant(pq.Create, 0, 1, "team", everyUser(), boundTo(99, spacesBound(1, nodes.DefaultSpaceID)))), noAccess(vView, kOfAccess, ".6|2.1"))
 
-	names := adminRule()
-	names.Value.Rule.Selector.EntityRefs = apigen.AuthzEntityRefSelector{ExactEntityRefs: apigen.Some(apigen.AuthzEntityRefList{Values: []apigen.AuthzEntityRef{
-		{Target: apigen.AuthzEntityRefTarget{Value: apigen.Some(apigen.AuthzEntityRefTargetValueOneof{Deployment: new(uint64)})}},
-	}})}
+	names := deploymentsOnly()
+	names.Value.Rules.Rules[0].Kind.Value.Deployment.Scope.Value = apigen.AuthzDeploymentScopeValueOneof{Deployments: &apigen.AuthzDeploymentValues{Values: []uint64{99}}}
 	wantClass(t, "a grant with an entity ref to no deployment",
-		rejected(t, w, grant(pq.Create, 0, 1, "team", everyUser(), names)), noAccess(vView, kOfDeployment, ".6|1.2.4.1[0].1|2"))
+		rejected(t, w, grant(pq.Create, 0, 1, "team", everyUser(), names)), noAccess(vView, kOfDeployment, ".6|1.1[0].2|1.2|2.1[0]"))
 	wantClass(t, "a grant to the user 0",
 		rejected(t, w, grant(pq.Create, 0, 1, "team", apigen.AuthzUserSelector{AllUsersExcluding: apigen.Some(apigen.UserIdList{Values: []uint64{0}})}, adminRule())),
 		noAccess(vView, kOfUser, ".5.2[0]"))
@@ -190,17 +177,17 @@ func TestARefusedWriteOfAPolicyStatesItsClass(t *testing.T) {
 		rejected(t, w, networkPolicy(pq.Create, 0, 1, spacePeer(70000), spacePeer(team))), noAccess(vView, kOfSpace, ".3.1|1.1"))
 	wantClass(t, "a network policy to the deployment 0",
 		rejected(t, w, networkPolicy(pq.Create, 0, 1, spacePeer(team), deploymentPeer(0))), noAccess(vView, kOfDeployment, ".4.1|2.1"))
-	wantClass(t, "a network policy to a space the author does not see",
+	wantClass(t, "a network policy without network_policy.manage",
 		rejectedOf(t, w, stranger, networkPolicy(pq.Create, 0, 1, spacePeer(nodes.DefaultSpaceID), spacePeer(team))),
-		noAccess(vView, kOfSpace, ".4.1|1.1"))
+		noAccess(vCreate, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_NETWORK_POLICY))
 	wantClass(t, "an update of a network policy that does not exist",
 		rejected(t, w, networkPolicy(pq.Update, 99, 2, spacePeer(nodes.DefaultSpaceID), spacePeer(team))),
-		noAccess(vView, kOfSpace))
+		noAccess(vView, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_NETWORK_POLICY))
 
-	wantClass(t, "a node access policy by a user that holds no create on the access kind",
-		rejectedOf(t, w, stranger, denyRun(pq.Create, 0, 1, node.ID, team)), noAccess(vCreate, kOfAccess))
+	wantClass(t, "a node access policy without node_access_policy.manage",
+		rejectedOf(t, w, stranger, denyRun(pq.Create, 0, 1, node.ID, team)), noAccess(vCreate, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_NODE_ACCESS_POLICY))
 	wantClass(t, "an update of a node access policy that does not exist",
-		rejected(t, w, denyRun(pq.Update, 99, 2, node.ID, team)), noAccess(vView, kOfAccess))
+		rejected(t, w, denyRun(pq.Update, 99, 2, node.ID, team)), noAccess(vView, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_NODE_ACCESS_POLICY))
 	wantClass(t, "a node access policy that leaves a deployment on a node that may not run it",
 		rejected(t, w, denyRun(pq.Create, 0, 1, node.ID, nodes.DefaultSpaceID)),
 		breaks(apigen.LawDeploymentAndSchedulingPlacementsAllowed))
@@ -215,6 +202,6 @@ func TestADeploymentThatANetworkPolicyNamesIsNotDeleted(t *testing.T) {
 	policy := created(mustRun(t, w, networkPolicy(pq.Create, 0, 1, spacePeer(team), deploymentPeer(web))), 0)
 
 	wantClass(t, "the delete of a deployment that a network policy names",
-		rejected(t, w, deleteDeployment(w, web)), breaks(apigen.LawDeploymentPeerDeploymentIdExists))
+		rejected(t, w, deleteDeployment(w, web)), breaks(apigen.LawDeploymentDeleteNeedsUnnamed))
 	mustRun(t, w, mutation(pq.Delete, networkPolicyT, policy, 2, apigen.CoreEntityValueOneof{}), deleteDeployment(w, web))
 }

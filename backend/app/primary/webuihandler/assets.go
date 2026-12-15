@@ -124,7 +124,7 @@ func (h *Handler) canWriteAssetSomewhere(ctx apigen.Context) bool {
 		if space == nil {
 			continue
 		}
-		if h.canAccess(ctx, vCreate, eAsset, space.ID, 0) || h.canAccess(ctx, vUpdate, eAsset, space.ID, 0) {
+		if h.canAccess(ctx, apigen.AuthzVerb_AUTHZ_VERB_WRITE, eAsset, space.ID, 0) {
 			return true
 		}
 	}

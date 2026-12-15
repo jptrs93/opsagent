@@ -21,7 +21,7 @@ func TestChunkEndpointsActForTheNodeTheCertificateNames(t *testing.T) {
 	t.Cleanup(func() { _ = store.Close() })
 	nodestest.EnsureNode(store, "primary", "primary", netip.MustParseAddr("10.0.0.1"), "")
 	node := acceptTestSecondary(t, store, "secondary-id")
-	handler := New(store, nil, nil, nil, network.Prefix{}, nil, nil, nil)
+	handler := New(store, nil, nil, nil, network.Prefix{}, nil, nil)
 	handler.Chunks = &chunks.Service{DB: store}
 	peer := apigen.Context{Ctx: context.WithValue(context.Background(), machineCtxKey{}, node.Identifier)}
 	listing := &apigen.ClusterChunksSyncRequest{ToDay: math.MaxUint32, NodeMetrics: apigen.Some(apigen.NodeMetricsChunkSet{Chunks: []apigen.NodeMetricsChunk{

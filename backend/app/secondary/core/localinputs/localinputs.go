@@ -30,7 +30,6 @@ package localinputs
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -38,7 +37,6 @@ import (
 
 	"github.com/jptrs93/goutil/logu"
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/lib/issuedtls"
 	"github.com/jptrs93/opsagent/backend/lib/machinekey"
 	"github.com/jptrs93/opsagent/backend/storage/secondarydb/state"
 )
@@ -92,9 +90,6 @@ func (s *Store) LoadRuntimeInputs() (secrets, plainValues map[apigen.ValueRef]st
 	plainValues = map[apigen.ValueRef]string{}
 	dropped := 0
 	for _, row := range s.db.ListLocalRuntimeInputs() {
-		if row.Kind == state.LocalRuntimeInputKindIssuedTLS {
-			continue
-		}
 		plaintext, openErr := machinekey.Open(s.key, row.Ciphertext, row.Nonce, aad(row.Kind, row.RefID, row.RefVersion))
 		if openErr != nil {
 			s.db.DeleteLocalRuntimeInput(row.Kind, row.RefID, row.RefVersion)
@@ -155,74 +150,8 @@ func (s *Store) RetainRuntimeInputs(secrets, plainValues map[apigen.ValueRef]str
 			_, keep = secrets[rowRef(row)]
 		case state.LocalRuntimeInputKindPlainValue:
 			_, keep = plainValues[rowRef(row)]
-		case state.LocalRuntimeInputKindIssuedTLS:
-			continue
 		}
 		if keep {
-			continue
-		}
-		s.db.DeleteLocalRuntimeInput(row.Kind, row.RefID, row.RefVersion)
-		removed++
-	}
-	return removed, nil
-}
-
-func (s *Store) LoadIssuedTLS() (map[int32]*issuedtls.Value, error) {
-	out := map[int32]*issuedtls.Value{}
-	dropped := 0
-	for _, row := range s.db.ListLocalRuntimeInputs() {
-		if row.Kind != state.LocalRuntimeInputKindIssuedTLS {
-			continue
-		}
-		plaintext, openErr := machinekey.Open(s.key, row.Ciphertext, row.Nonce, aad(row.Kind, row.RefID, row.RefVersion))
-		if openErr != nil {
-			s.db.DeleteLocalRuntimeInput(row.Kind, row.RefID, row.RefVersion)
-			dropped++
-			continue
-		}
-		var value issuedtls.Value
-		if err := json.Unmarshal(plaintext, &value); err != nil {
-			s.db.DeleteLocalRuntimeInput(row.Kind, row.RefID, row.RefVersion)
-			dropped++
-			continue
-		}
-		out[int32(row.RefID)] = &value
-	}
-	if dropped > 0 {
-		slog.WarnContext(s.ctx, fmt.Sprintf("localinputs: dropped %d unreadable local issued TLS entries; they will be refetched from the primary", dropped))
-	}
-	return out, nil
-}
-
-func (s *Store) StoreIssuedTLS(values map[int32]*issuedtls.Value) error {
-	now := time.Now().UnixMilli()
-	for id, value := range values {
-		plaintext, err := json.Marshal(value)
-		if err != nil {
-			return fmt.Errorf("encoding issued TLS for deployment %d: %w", id, err)
-		}
-		ciphertext, nonce, err := machinekey.Seal(s.key, plaintext, aad(state.LocalRuntimeInputKindIssuedTLS, int64(id), 0))
-		if err != nil {
-			return fmt.Errorf("sealing issued TLS for deployment %d: %w", id, err)
-		}
-		s.db.UpsertLocalRuntimeInput(state.LocalRuntimeInput{
-			Kind:       state.LocalRuntimeInputKindIssuedTLS,
-			RefID:      int64(id),
-			Ciphertext: ciphertext,
-			Nonce:      nonce,
-			FetchedAt:  now,
-		})
-	}
-	return nil
-}
-
-func (s *Store) RetainIssuedTLS(keep map[uint64]struct{}) (int, error) {
-	removed := 0
-	for _, row := range s.db.ListLocalRuntimeInputs() {
-		if row.Kind != state.LocalRuntimeInputKindIssuedTLS {
-			continue
-		}
-		if _, ok := keep[uint64(row.RefID)]; ok {
 			continue
 		}
 		s.db.DeleteLocalRuntimeInput(row.Kind, row.RefID, row.RefVersion)

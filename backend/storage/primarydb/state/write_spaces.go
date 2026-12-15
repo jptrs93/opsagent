@@ -62,13 +62,13 @@ func spaceType() *Type {
 		// A create is checked in the system space: the new space has no id
 		// to check against.
 		Authorize: func(_ *View, a Access, c *Change) error {
-			if c.Kind == pq.Create {
-				if !a.Can(create, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_SPACE, 0, 0) {
-					return apigen.NoAccess(create, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_SPACE, ErrDenied)
-				}
-				return nil
+			if !a.Can(apigen.AuthzVerb_AUTHZ_VERB_MANAGE, kSpace, 0, 0) {
+				return apigen.NoAccess(apigen.AuthzVerb_AUTHZ_VERB_MANAGE, kSpace, ErrDenied)
 			}
-			return require(a, c, laws.ErrSpaceNotFound, c.ID, c.ID, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_SPACE)
+			if c.Kind != pq.Create && c.Before == nil {
+				return apigen.NoAccess(view, kSpace, laws.ErrSpaceNotFound)
+			}
+			return nil
 		},
 	}
 }

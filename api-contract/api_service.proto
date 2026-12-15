@@ -21,12 +21,12 @@ service ApiServer {
 
   rpc PostV1ArchiveStatus(ArchiveStatusRequest) returns (ArchiveStatusResponse) {
     option (cp.url) = "/v1/archive/status";
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
+    option (cp.policy) = { policy_type: ANY_OF scopes: "full" scopes: "account" };
   }
 
   rpc PostV1NixStoreReset(NixStoreResetRequest) returns (cp.Empty) {
     option (cp.url) = "/v1/nix-store/reset";
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
+    option (cp.policy) = { policy_type: ANY_OF scopes: "full" scopes: "account" };
   }
 
   rpc PostV1RootAdminsList(RootAdminListRequest) returns (RootAdminList) {
@@ -245,7 +245,7 @@ service ApiServer {
   // and the link, and creates the invite through the write.
   rpc GetV1NodeInvitesClusterCa(cp.Empty) returns (ClusterCaFingerprint) {
     option (cp.url) = "/v1/node-invites/cluster-ca";
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
+    option (cp.policy) = { policy_type: ANY_OF scopes: "full" scopes: "account" };
   }
 
   // PostV1NodesEnrollmentsRequest is the request of a machine for
@@ -276,7 +276,7 @@ service ApiServer {
   }
 
   rpc PostV1SecretsReveal(SecretRevealRequest) returns (SecretRevealResponse) {
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
+    option (cp.policy) = { policy_type: ANY_OF scopes: "full" scopes: "account" };
   }
 
   // PostV1SecretsCheckCertificate reads a version of a secret as the

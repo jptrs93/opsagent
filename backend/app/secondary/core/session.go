@@ -244,24 +244,9 @@ func (c *Core) runSession(ctx context.Context, capi *apigen.OpsagentClusterV1Cap
 	out := &outbox{ch: make(chan *apigen.MsgToPrimary, 64), ctx: sessCtx}
 	sess := c.openSession(out)
 
-	// The hello leads the request stream, so the primary can publish an
-	// updated network map as soon as the node reconnects.
-	c.sessMu.Lock()
+	// Until the primary confirms the protocol, only the hello may leave
+	// this node. An upgraded secondary can reconnect to the old primary.
 	out.ch <- hello()
-	c.sess = sess
-	last := c.netStatus
-	c.sessMu.Unlock()
-	defer func() {
-		c.sessMu.Lock()
-		c.sess = nil
-		c.sessMu.Unlock()
-	}()
-	if last != nil {
-		out.Send(&apigen.MsgToPrimary{NetMapStatus: apigen.Some(*last)})
-	}
-	c.writes.set(out)
-	defer c.writes.set(nil)
-	go c.statusPushLoop(sessCtx, sess.statuses)
 
 	// reqs drains the outbox into the request stream until teardown. The
 	// closure is assignable to iter.Seq2[*MsgToPrimary, error].
@@ -291,6 +276,20 @@ func (c *Core) runSession(ctx context.Context, capi *apigen.OpsagentClusterV1Cap
 				return fmt.Errorf("cluster protocol mismatch: primary sent %d, secondary requires %d", msg.ClusterProtocolVersion, apigen.ClusterProtocolVersion)
 			}
 			protocolConfirmed = true
+			c.sessMu.Lock()
+			if c.netStatus != nil {
+				out.ch <- &apigen.MsgToPrimary{NetMapStatus: apigen.Some(*c.netStatus)}
+			}
+			c.sess = sess
+			c.sessMu.Unlock()
+			defer func() {
+				c.sessMu.Lock()
+				c.sess = nil
+				c.sessMu.Unlock()
+			}()
+			c.writes.set(out)
+			defer c.writes.set(nil)
+			go c.statusPushLoop(sessCtx, sess.statuses)
 			continue
 		}
 		if !connected {

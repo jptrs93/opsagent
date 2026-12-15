@@ -27,7 +27,7 @@ const (
 
 	kSpace   = apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_SPACE
 	kCluster = apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_CLUSTER
-	kDomain  = apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_DOMAIN_POLICY
+	kDomain  = apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_SPACE_DOMAIN_POLICY
 	kAccess  = apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_ACCESS
 )
 
@@ -94,28 +94,6 @@ func networkPolicyContent(v *View, policy *apigen.NetworkPolicy) (source, destin
 	return source, destination, nil
 }
 
-// networkPolicyHeld is the permission to change or delete a network policy
-// the state holds.
-func networkPolicyHeld(v *View, a Access, current *apigen.NetworkPolicy) error {
-	source, sourceOK := peerSpace(v, &current.Source)
-	destination, destinationOK := peerSpace(v, &current.Destination)
-	visible := !sourceOK && !destinationOK || sourceOK && a.SpaceVisible(source) || destinationOK && a.SpaceVisible(destination)
-	if !visible {
-		return apigen.NoAccess(view, kSpace, netpolicy.NotFoundErr)
-	}
-	if !destinationOK {
-		if !a.Can(update, kCluster, 0, 0) {
-			return apigen.NoAccess(update, kCluster, ErrDenied)
-		}
-		return nil
-	}
-	return entityAccess(a, update, kSpace, destination, destination, netpolicy.NotFoundErr)
-}
-
-// A network policy opens the destination to the source, so its writer holds
-// update on the space of the destination and sees the space of the source.
-// A policy whose destination no longer resolves is written by a cluster
-// admin.
 func networkPolicyType() *Type {
 	return &Type{
 		Kinds: allKinds,
@@ -132,36 +110,7 @@ func networkPolicyType() *Type {
 			}
 			return &apigen.CoreEntity{Value: apigen.CoreEntityValueOneof{NetworkPolicy: &row.Value}}, nil
 		},
-		Authorize: func(v *View, a Access, c *Change) error {
-			if c.Kind != pq.Create {
-				if c.Before == nil {
-					return apigen.NoAccess(view, kSpace, netpolicy.NotFoundErr)
-				}
-				if err := networkPolicyHeld(v, a, c.Before.Value.NetworkPolicy); err != nil {
-					return err
-				}
-			}
-			if c.After == nil {
-				return nil
-			}
-			policy := c.After.Value.NetworkPolicy
-			source, destination, err := networkPolicyContent(v, policy)
-			if err != nil {
-				return err
-			}
-			_, sourceRef := peerRef(&policy.Source, sourceAt)
-			_, destinationRef := peerRef(&policy.Destination, destinationAt)
-			if !a.Can(view, kSpace, destination, destination) {
-				return apigen.NoAccess(view, kSpace, netpolicy.PeerNotFoundErr, destinationRef)
-			}
-			if !a.Can(update, kSpace, destination, destination) {
-				return apigen.NoAccess(update, kSpace, ErrDenied, destinationRef)
-			}
-			if !a.SpaceVisible(source) {
-				return apigen.NoAccess(view, kSpace, netpolicy.PeerNotFoundErr, sourceRef)
-			}
-			return nil
-		},
+		Authorize: clusterPolicy(apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_NETWORK_POLICY, netpolicy.NotFoundErr),
 		Context: func(v *View, c *Change) error {
 			if c.After == nil {
 				return nil
@@ -246,7 +195,7 @@ func nodeAccessPolicyType() *Type {
 			}
 			return &apigen.CoreEntity{Value: apigen.CoreEntityValueOneof{NodeAccessPolicy: &row.Value}}, nil
 		},
-		Authorize: clusterPolicy(kAccess, laws.NodeAccessPolicyNotFoundErr),
+		Authorize: clusterPolicy(apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_NODE_ACCESS_POLICY, laws.NodeAccessPolicyNotFoundErr),
 	}
 }
 

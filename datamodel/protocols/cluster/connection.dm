@@ -47,6 +47,12 @@ protocol Cluster@2 {
             Connected on server.Evicted -> end
             Connected on server.Closed -> end
         }
+
+        laws access {
+            member@1 {
+                prose "The author is a member node. An evicted node is told that it is evicted."
+            }
+        }
     }
 
     /// Follow the node projection from its distributor. Snapshot sets the
@@ -73,6 +79,12 @@ protocol Cluster@2 {
             Stopping on server.Update -> Stopping
             Stopping on server.Stopped -> end
         }
+
+        laws access {
+            member@1 {
+                prose "The author is a member node."
+            }
+        }
     }
 
     /// Report reconciliation progress to the primary.
@@ -87,6 +99,12 @@ protocol Cluster@2 {
             start on client.Request -> Processing
             Processing on server.Result -> end
             Processing on server.Refused -> end
+        }
+
+        laws access {
+            member@1 {
+                prose "The author is a member node."
+            }
         }
     }
 

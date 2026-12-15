@@ -125,7 +125,6 @@ func run(ctx context.Context, cc core.Config, underlayAddress, underlayTarget st
 		Assets:            p.Assets,
 		Secrets:           p.Secrets,
 		PlainValues:       p.PlainValues,
-		IssuedTLS:         p.IssuedTLS,
 		GithubCredentials: p.GithubCredentials,
 		AcmeWrites:        p.AcmeWrites,
 		Metrics:           p.Metrics,

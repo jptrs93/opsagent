@@ -53,7 +53,7 @@ scalar Name@S6 = string {
             assert self.len() <= 64
         }
         trimmed@3 {
-            prose "no leading or trailing white space"
+            prose "The value has no leading or trailing white space."
         }
     }
 }
@@ -75,7 +75,7 @@ scalar FileName@S7 = string {
             forbid self.contains("/") || self.contains("\\") || self.contains("\u0000")
         }
         trimmed@5 {
-            prose "no leading or trailing white space"
+            prose "The value has no leading or trailing white space."
         }
     }
 }
@@ -90,7 +90,7 @@ scalar Hostname@S8 = string {
             assert self.len() <= 253
         }
         canonical@3 {
-            prose "lower case labels of 1 to 63 letters, digits and inner hyphens, with no trailing dot"
+            prose "The value is lower case labels of 1 to 63 letters, digits and inner hyphens, with no trailing dot."
         }
     }
 }
@@ -118,7 +118,7 @@ scalar Label@S11 = string {
             assert self.len() >= 1
         }
         trimmed@2 {
-            prose "no leading or trailing white space"
+            prose "The value has no leading or trailing white space."
         }
     }
 }
@@ -142,7 +142,7 @@ scalar EnvKey@S13 = string {
             assert self.len() >= 1
         }
         trimmed@2 {
-            prose "no leading or trailing white space"
+            prose "The value has no leading or trailing white space."
         }
     }
 }
@@ -151,7 +151,7 @@ scalar EnvKey@S13 = string {
 scalar ContainerPath@S14 = string {
     laws value {
         clean_absolute@1 {
-            prose "a clean absolute path other than /, with no surrounding white space"
+            prose "The value is a clean absolute path other than /, with no surrounding white space."
         }
     }
 }
@@ -160,23 +160,7 @@ scalar ContainerPath@S14 = string {
 scalar HostPath@S15 = string {
     laws value {
         clean_absolute@1 {
-            prose "a clean absolute path other than /, with no surrounding white space"
-        }
-    }
-}
-
-// A name or an address that an issued certificate holds beside the names of
-// its deployment.
-scalar IssuedName@S16 = string {
-    laws value {
-        not_empty@1 {
-            assert self.len() >= 1
-        }
-        max_length@2 {
-            assert self.len() <= 253
-        }
-        plain@3 {
-            prose "no white space, no comma and no *"
+            prose "The value is a clean absolute path other than /, with no surrounding white space."
         }
     }
 }
@@ -185,7 +169,7 @@ scalar IssuedName@S16 = string {
 scalar DomainPattern@S17 = string {
     laws value {
         hostname_or_wildcard@1 {
-            prose "a hostname as Hostname states it, or *. followed by one"
+            prose "The value is a hostname as Hostname states it, or *. followed by one."
         }
     }
 }

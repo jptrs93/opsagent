@@ -66,4 +66,9 @@ type AgentSessionInvite@R36 {
             forbid true
         }
     }
+    laws access {
+        owner@1 {
+            prose "An AgentSessionInvite is owned by the user who creates it. Only that user (themselves and not their agent) views, creates or revokes it."
+        }
+    }
 }

@@ -241,28 +241,42 @@ var held = map[apigen.CoreEntityType]error{
 	serviceAccountT: laws.ServiceAccountInUseErr,
 }
 
-// referenceExists is the law that an entity others refer to exists. A delete
-// of an entity with referrers is refused against the delete, as the law of
-// each kind of reference that would name nothing. A reference to an entity
-// that does not exist is refused against the referrer as an entity its
-// author cannot see, with the place of the reference.
+// Deletion is governed by the target. Several fields naming the same
+// target still break just one delete law.
+var deletionLaw = map[apigen.CoreEntityType]apigen.Law{
+	apigen.CoreEntityType_CORE_ENTITY_SPACE: apigen.LawSpaceDeleteNeedsUnused,
+	deploymentT:                             apigen.LawDeploymentDeleteNeedsUnnamed,
+	secretT:                                 apigen.LawSecretDeleteNeedsUnused,
+	plainValueT:                             apigen.LawPlainValueDeleteNeedsUnused,
+	assetT:                                  apigen.LawAssetDeleteNeedsUnused,
+	vaultDirectoryT:                         apigen.LawVaultDirectoryDeleteNeedsEmpty,
+	assetDirectoryT:                         apigen.LawAssetDirectoryDeleteNeedsEmpty,
+	grantTemplateT:                          apigen.LawAuthzGrantTemplateDeleteNeedsUnused,
+	nodeProfileT:                            apigen.LawNodeProfileDeleteNeedsUnused,
+	serviceAccountT:                         apigen.LawServiceAccountDeleteNeedsUnused,
+}
+
+// A reference to a missing entity is refused at the field naming it.
 func referenceExists(v *View, k laws.Key) error {
 	referrers := v.Holders(k)
 	if len(referrers) == 0 || v.Exists(k.Type, k.A) {
 		return nil
 	}
 	if c := v.Change(laws.Holder{Type: k.Type, ID: k.A}); c != nil {
+		refuse := func(cause error) error {
+			return c.refuse(apigen.Breaks(deletionLaw[k.Type], cause))
+		}
 		if err, ok := held[k.Type]; ok {
-			return v.stillNamed(c, k, referrers, err)
+			return refuse(err)
 		}
 		if subject, ok := pinned[k.Type]; ok {
-			return v.stillNamed(c, k, referrers, deployrules.ReferenceInUseDetailErr(subject, v.pinDetails(k, referrers)))
+			return refuse(deployrules.ReferenceInUseDetailErr(subject, v.pinDetails(k, referrers)))
 		}
 		uses := map[apigen.CoreEntityType]int{}
 		for _, h := range referrers {
 			uses[h.Type]++
 		}
-		return v.stillNamed(c, k, referrers, &InUseError{Uses: uses})
+		return refuse(&InUseError{Uses: uses})
 	}
 	c := v.written(referrers)
 	if c == nil {
@@ -281,29 +295,6 @@ func referenceExists(v *View, k laws.Key) error {
 		}
 	}
 	return c.refuse(apigen.NoAccess(view, kindOf[k.Type], cause, at...))
-}
-
-// stillNamed refuses the delete c of the entity of k, which referrers name:
-// one refusal for each law of a reference that the delete would break.
-func (v *View) stillNamed(c *Change, k laws.Key, referrers []laws.Holder, cause error) *OperationError {
-	refusal := &OperationError{}
-	seen := map[apigen.Law]bool{}
-	for _, h := range referrers {
-		e := v.Entity(h.Type, h.ID)
-		if e == nil {
-			continue
-		}
-		for _, r := range e.References() {
-			if r.Type == k.Type && r.ID == k.A && !seen[r.Law] {
-				seen[r.Law] = true
-				refusal.Refusals = append(refusal.Refusals, Refusal{Err: apigen.Breaks(r.Law, cause), Index: c.Index, Type: c.Type})
-			}
-		}
-	}
-	if len(refusal.Refusals) == 0 {
-		return c.refuse(cause)
-	}
-	return refusal
 }
 
 // kindOf is the kind of entity a permission names for an entity type.

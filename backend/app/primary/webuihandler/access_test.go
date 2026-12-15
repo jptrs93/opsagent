@@ -31,25 +31,16 @@ func newAccessTestHandler(t *testing.T) (*Handler, apigen.Context) {
 	return h, ctx
 }
 
-func anyTemplateSelector() apigen.AuthzTemplateSelector {
-	return templateSelectorOf(anySelector())
-}
-
-func templateSelectorOf(sel apigen.AuthzSelector) apigen.AuthzTemplateSelector {
-	return apigen.AuthzTemplateSelector{
-		Permissions: apigen.AuthzTemplatePermissionSelector{Value: apigen.AuthzTemplatePermissionSelectorValueOneof{Selector: &sel.Permissions}},
-		Spaces:      apigen.AuthzTemplateSpaceSelector{Value: apigen.AuthzTemplateSpaceSelectorValueOneof{Selector: &sel.Spaces}},
-		EntityTypes: apigen.AuthzTemplateEntityTypeSelector{Value: apigen.AuthzTemplateEntityTypeSelectorValueOneof{Selector: &sel.EntityTypes}},
-		EntityRefs:  apigen.AuthzTemplateEntityRefSelector{Value: apigen.AuthzTemplateEntityRefSelectorValueOneof{Selector: &sel.EntityRefs}},
-	}
-}
-
 func templateRules(rules ...apigen.AuthzTemplateRule) apigen.AuthzGrantTemplateSpec {
 	return apigen.AuthzGrantTemplateSpec{Rules: rules}
 }
 
-func allowTemplateRule(sel apigen.AuthzSelector) apigen.AuthzTemplateRule {
-	return apigen.AuthzTemplateRule{Effect: allowEffect(true), Selector: templateSelectorOf(sel)}
+func allowTemplateRule(permissions ...apigen.AuthzDeploymentPermission) apigen.AuthzTemplateRule {
+	r := authz.BuiltinTemplates()[0].Spec.Rules[0]
+	if len(permissions) > 0 {
+		r.Kind.Value.Deployment.Permissions = permissions
+	}
+	return r
 }
 
 func TestAccessGrantTemplateCRUD(t *testing.T) {
@@ -59,11 +50,9 @@ func TestAccessGrantTemplateCRUD(t *testing.T) {
 		t.Fatalf("expected the 2 builtins, got %d", len(listed))
 	}
 
-	viewer := anySelector()
-	viewer.Permissions = exactVerbs(apigen.AuthzVerb_AUTHZ_VERB_VIEW)
 	created, err := h.accessGrantTemplatesCreate(ctx, &apigen.AuthzGrantTemplate{
 		Name: "viewer",
-		Spec: templateRules(allowTemplateRule(viewer)),
+		Spec: templateRules(allowTemplateRule(apigen.AuthzDeploymentPermission_AUTHZ_DEPLOYMENT_PERMISSION_VIEW)),
 	})
 	if err != nil {
 		t.Fatalf("create: %v", err)
@@ -74,7 +63,7 @@ func TestAccessGrantTemplateCRUD(t *testing.T) {
 
 	if _, err := h.accessGrantTemplatesCreate(ctx, &apigen.AuthzGrantTemplate{
 		Name: "viewer",
-		Spec: templateRules(allowTemplateRule(anySelector())),
+		Spec: templateRules(allowTemplateRule()),
 	}); !errors.Is(err, AccessNameTakenErr) {
 		t.Fatalf("duplicate name should map to AccessNameTakenErr, got %v", err)
 	}
@@ -88,12 +77,10 @@ func TestAccessGrantTemplateCRUD(t *testing.T) {
 		t.Fatalf("the write should be refused for its value, got %v", err)
 	}
 
-	viewerPlus := anySelector()
-	viewerPlus.Permissions = exactVerbs(apigen.AuthzVerb_AUTHZ_VERB_VIEW, apigen.AuthzVerb_AUTHZ_VERB_VIEW_LOGS)
 	updated, err := h.accessGrantTemplatesUpdate(ctx, &apigen.AuthzGrantTemplate{
 		ID:   created.ID,
 		Name: "viewer_plus",
-		Spec: templateRules(allowTemplateRule(viewerPlus)),
+		Spec: templateRules(allowTemplateRule(apigen.AuthzDeploymentPermission_AUTHZ_DEPLOYMENT_PERMISSION_VIEW, apigen.AuthzDeploymentPermission_AUTHZ_DEPLOYMENT_PERMISSION_VIEW_LOGS)),
 	})
 	if err != nil {
 		t.Fatalf("update: %v", err)
@@ -106,7 +93,7 @@ func TestAccessGrantTemplateCRUD(t *testing.T) {
 		ID:      authz.ClusterAdminTemplateID,
 		Name:    "cluster_admin",
 		Builtin: true,
-		Spec:    templateRules(allowTemplateRule(anySelector())),
+		Spec:    templateRules(allowTemplateRule()),
 	}); !errors.Is(err, AccessBuiltinErr) {
 		t.Fatalf("builtin update should map to AccessBuiltinErr, got %v", err)
 	}
@@ -153,17 +140,15 @@ func TestAccessGrantCRUD(t *testing.T) {
 		t.Fatalf("an unknown user should be refused as an entity the author cannot see, got %v", err)
 	}
 
-	directSel := anySelector()
-	directSel.Permissions = exactVerbs(apigen.AuthzVerb_AUTHZ_VERB_VIEW)
 	three, err := seedSpace(h.Store, "three")
 	if err != nil {
 		t.Fatal(err)
 	}
-	directSel.Spaces = exactSpaces(three.ID)
+	directSel := deploymentAccess(three.ID, 0, allowEffect(true), vView)
 	direct, err := h.accessGrantsCreate(ctx, &apigen.AuthzGrant{
 		Name:  apigen.Some("view_three"),
 		Users: authz.ExactUsers(7),
-		Grant: ruleSource(allowRule(directSel)),
+		Grant: ruleSource(directSel),
 	})
 	if err != nil {
 		t.Fatalf("create direct grant: %v", err)
@@ -171,7 +156,7 @@ func TestAccessGrantCRUD(t *testing.T) {
 	if _, err := h.accessGrantsCreate(ctx, &apigen.AuthzGrant{
 		Name:  apigen.Some("view_three"),
 		Users: authz.ExactUsers(8),
-		Grant: ruleSource(allowRule(directSel)),
+		Grant: ruleSource(directSel),
 	}); !errors.Is(err, AccessGrantNameTakenErr) {
 		t.Fatalf("a second grant by the same name: got %v, want AccessGrantNameTakenErr", err)
 	}
@@ -186,7 +171,7 @@ func TestAccessGrantCRUD(t *testing.T) {
 	}
 	update := &apigen.AuthzGrant{
 		ID: direct.ID, Name: apigen.Some("view_three"), Disabled: true,
-		Users: authz.ExactUsers(7, 8), Grant: ruleSource(allowRule(directSel)),
+		Users: authz.ExactUsers(7, 8), Grant: ruleSource(directSel),
 	}
 	if _, err := updateEntityAt(h, ctx, row.Meta.Authorship.Version, update); !errors.Is(err, WriteVersionConflictErr) {
 		t.Fatalf("update that states a stale version: got %v, want WriteVersionConflictErr", err)
@@ -213,13 +198,12 @@ func TestAccessGrantCRUD(t *testing.T) {
 func TestAccessGrantForAllUsersAndBuiltin(t *testing.T) {
 	h, ctx := newAccessTestHandler(t)
 
-	noReveal := anySelector()
-	noReveal.Permissions = exactVerbs(apigen.AuthzVerb_AUTHZ_VERB_REVEAL)
-	noReveal.EntityTypes = exactEntityTypes(apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_SECRET)
+	noReveal := &apigen.AuthzRule{Effect: denyEffect(false)}
+	noReveal.Kind.Value.Secret = &apigen.AuthzSecretRule{Permissions: []apigen.AuthzSecretPermission{apigen.AuthzSecretPermission_AUTHZ_SECRET_PERMISSION_REVEAL}, Spaces: scoped(0)}
 	rule, err := h.accessGrantsCreate(ctx, &apigen.AuthzGrant{
 		Name:  apigen.Some("no_reveal"),
 		Users: authz.AllUsersExcluding(8),
-		Grant: ruleSource(denyRule(noReveal)),
+		Grant: ruleSource(noReveal),
 	})
 	if err != nil {
 		t.Fatalf("create: %v", err)
@@ -228,12 +212,12 @@ func TestAccessGrantForAllUsersAndBuiltin(t *testing.T) {
 		t.Fatalf("grant for all users but 8 = %+v", rule)
 	}
 
-	targetsAccess := anySelector()
-	targetsAccess.EntityTypes = exactEntityTypes(apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_ACCESS)
+	targetsAccess := &apigen.AuthzRule{Effect: denyEffect(false)}
+	targetsAccess.Kind.Value.Access = &apigen.AuthzAccessRule{Permissions: []apigen.AuthzAccessPermission{apigen.AuthzAccessPermission_AUTHZ_ACCESS_PERMISSION_VIEW}}
 	if _, err := h.accessGrantsCreate(ctx, &apigen.AuthzGrant{
 		Name:  apigen.Some("targets_access"),
 		Users: authz.AllUsersExcluding(),
-		Grant: ruleSource(denyRule(targetsAccess)),
+		Grant: ruleSource(targetsAccess),
 	}); err == nil {
 		t.Fatal("a deny rule on the access entity should be rejected")
 	} else if !valueRefused(err) {

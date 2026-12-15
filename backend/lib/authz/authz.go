@@ -26,7 +26,7 @@ var (
 
 // AdminAccess is what makes a user a cluster admin: it may give grants.
 var AdminAccess = RequestedAccess{
-	Verb:       apigen.AuthzVerb_AUTHZ_VERB_CREATE,
+	Verb:       apigen.AuthzVerb_AUTHZ_VERB_WRITE,
 	SpaceID:    0,
 	EntityType: apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_ACCESS,
 }

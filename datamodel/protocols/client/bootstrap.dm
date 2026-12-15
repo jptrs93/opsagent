@@ -36,6 +36,12 @@ protocol Client@1 {
             Processing on server.Result -> end
             Processing on server.Refused -> end
         }
+
+        laws access {
+            root_key@1 {
+                prose "The author is a root key that is not revoked."
+            }
+        }
     }
 
     /// Create the user and grant and authenticate this connection.
@@ -50,6 +56,12 @@ protocol Client@1 {
             start on client.Request -> Processing
             Processing on server.Authenticated -> end
             Processing on server.Refused -> end
+        }
+
+        laws access {
+            root_key@1 {
+                prose "The author is a root key that is not revoked."
+            }
         }
     }
 
@@ -67,6 +79,12 @@ protocol Client@1 {
             Processing on server.Authenticated -> end
             Processing on server.Refused -> end
         }
+
+        laws access {
+            root_key@1 {
+                prose "The author is a root key that is not revoked. The user to recover is an approved user who is a cluster admin."
+            }
+        }
     }
 
     /// Return the replacement key only to the authorized caller.
@@ -81,6 +99,12 @@ protocol Client@1 {
             start on client.Request -> Processing
             Processing on server.Result -> end
             Processing on server.Refused -> end
+        }
+
+        laws access {
+            cluster_admin@1 {
+                prose "The author is a cluster admin acting in person. An agent session cannot rotate the root key."
+            }
         }
     }
 }

@@ -5,8 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"net/netip"
-	"strings"
 
 	"github.com/jptrs93/opsagent/backend/storage"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
@@ -15,7 +13,6 @@ import (
 	"github.com/jptrs93/opsagent/backend/lib/deployrules"
 	"github.com/jptrs93/opsagent/backend/lib/ingressplan"
 	"github.com/jptrs93/opsagent/backend/lib/laws"
-	"github.com/jptrs93/opsagent/backend/lib/network"
 	"github.com/jptrs93/opsagent/backend/lib/nodeaccess"
 	"github.com/jptrs93/opsagent/backend/lib/noderesources"
 )
@@ -168,8 +165,7 @@ func validateCrossDeploymentMountSources(live LiveState, spec *apigen.Deployment
 
 // NormalDeployment is the deployment d in the form a write states it, with existing
 // the version before it and nil in a create: the spec as ValidateSpec
-// returns it, and no workload version on a stopped deployment whose version
-// source changed. A spec that differs from the one before it in its
+// returns it. A spec that differs from the one before it in its
 // workload version alone is taken as it is, so a certificate that expired
 // since does not refuse a stop. A pin on a plain value version or a secret
 // version of staged resolves.
@@ -188,11 +184,6 @@ func NormalDeployment(q *pq.Queries, existing *apigen.DeploymentRecord, d *apige
 			return nil, unresolved(q, d, staged, deployrules.RefersToNothing(d, err))
 		}
 		updated.Deployment.Spec = *spec
-	}
-	if existing != nil && !updated.WorkloadRunning() && !deployrules.SameDesiredVersionSource(&existing.Deployment.Spec, &updated.Deployment.Spec) {
-		if err := updated.SetWorkloadState("", false); err != nil {
-			return nil, deployrules.InvalidConfigErrf("spec: %v", err)
-		}
 	}
 	return &updated.Deployment, nil
 }
@@ -267,10 +258,10 @@ func CheckDeploymentDelete(ctx context.Context, q *pq.Queries, primaryNodeID uin
 	}
 	ids := deployrules.IDSet([]uint64{existing.Deployment.ID})
 	if details := RefDetails(ctx, q, live, ids, deployrules.AddressRefIDs); len(details) > 0 {
-		return apigen.Breaks(apigen.LawAddressEnvDeploymentIdExists, deployrules.ReferenceInUseDetailErr("Deployment address", details))
+		return apigen.Breaks(apigen.LawDeploymentDeleteNeedsUnnamed, deployrules.ReferenceInUseDetailErr("Deployment address", details))
 	}
 	if details := RefDetails(ctx, q, live, ids, deployrules.CrossDeploymentMountSourceIDs); len(details) > 0 {
-		return apigen.Breaks(apigen.LawCrossDeploymentMountDeploymentIdExists, deployrules.ReferenceInUseDetailErr("Deployment volume", details))
+		return apigen.Breaks(apigen.LawDeploymentDeleteNeedsUnnamed, deployrules.ReferenceInUseDetailErr("Deployment volume", details))
 	}
 	return nil
 }
@@ -392,7 +383,6 @@ func deploymentCreateChecks(ctx context.Context, q *pq.Queries, live LiveState, 
 		func() error {
 			return validateCrossDeploymentMountSources(live, &dep.Spec, dep.PlacementNodeID(), dep.ID, dep.SpaceID)
 		},
-		func() error { return issuedNamesAreOwn(dep) },
 		func() error { return validateIngressDomains(ctx, q, dep) },
 		func() error { return validateAcmeMethods(live, dep) },
 		func() error { return validateRefSpaces(ctx, q, &dep.Spec, dep.SpaceID, nil) },
@@ -448,33 +438,8 @@ func specRules(ctx context.Context, q *pq.Queries, live LiveState, reservations 
 	if err := validateCrossDeploymentMountSources(live, &dep.Spec, node, dep.ID, dep.SpaceID); err != nil {
 		return err
 	}
-	if err := issuedNamesAreOwn(dep); err != nil {
-		return err
-	}
 	if err := validateAcmeMethods(live, dep); err != nil {
 		return err
 	}
 	return validateRefSpaces(ctx, q, &dep.Spec, dep.SpaceID, staged)
-}
-
-// issuedNamesAreOwn is the two laws on the extra names of the issued TLS
-// mount: a name of the internal zone is of the space of the deployment, and
-// an address of the cluster network is an address of the deployment.
-func issuedNamesAreOwn(dep *apigen.Deployment) error {
-	err := deployrules.ValidateIssuedTLSNames(&dep.Spec, dep.ID, dep.SpaceID)
-	if err == nil {
-		return nil
-	}
-	prefix, hasPrefix := network.Default.PrefixValue()
-	for i, name := range dep.Spec.Container().Runtime.IssuedTlsMount.Value.ExtraNames {
-		if network.ValidateIssuedName(name, int32(dep.SpaceID), int32(dep.ID), prefix, hasPrefix) == nil {
-			continue
-		}
-		law := apigen.LawDeploymentIssuedNamesInOwnZone
-		if _, notAnAddress := netip.ParseAddr(strings.TrimSuffix(strings.ToLower(strings.TrimSpace(name)), ".")); notAnAddress == nil {
-			law = apigen.LawDeploymentIssuedAddressesAreOwn
-		}
-		return apigen.Breaks(law, err, atRuntime.F(11).F(2).I(i))
-	}
-	return err
 }

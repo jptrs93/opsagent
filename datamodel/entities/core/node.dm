@@ -96,7 +96,7 @@ type Node@R3 {
             }
             laws value {
                 devices_sorted_unique@1 {
-                    prose "devices are in ascending order of kind and then id, and no kind and id are there twice"
+                    prose "devices are in ascending order of kind and then id, and no kind and id are there twice."
                 }
             }
         }
@@ -133,6 +133,14 @@ type Node@R3 {
         }
         node_identifier@3 {
             unique (reported.identifier)
+        }
+    }
+    laws access {
+        permissions@1 {
+            prose "Viewing or updating a Node requires the node to be visible: the author holds node.view, or the node access policies let a space that is visible to the author run on the node."
+        }
+        changes@2 on update {
+            prose "Accepting or rejecting the enrolment request of a Node requires node.enrol. Evicting one requires node.evict. Any other update requires node.update. Changing its software also requires node.upgrade. Changing its profile also requires cluster.configure."
         }
     }
 }

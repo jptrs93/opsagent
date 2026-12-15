@@ -134,7 +134,7 @@ export const approveAgentSession = id => writeGroup(VIEWED_UPDATES, update(AGENT
 // source, in one write.
 export const approveUser = (id, sources) => writeGroup(USER_APPROVAL,
     update(USER, id, entity => { entity.status = USER_ACTIVE; }),
-    ...sources.map(source => create(AUTHZ_GRANT, {id: 0, name: '', disabled: false, builtin: 0, users: {exactUsers: {values: [Number(id)]}}, grant: source})));
+    ...sources.map(source => create(AUTHZ_GRANT, {id: 0, disabled: false, builtin: 0, users: {exactUsers: {values: [Number(id)]}}, grant: source})));
 
 // rejectUser makes a user who followed an invite and was not approved
 // rejected. The user stays in the state, signs in no more, and its name is

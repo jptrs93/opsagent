@@ -49,9 +49,6 @@ func (h *Handler) PostV1NodesExposure(ctx apigen.Context, req *apigen.NodeExposu
 	for _, cfg := range exposure.Deployments {
 		out.Deployments = append(out.Deployments, apigen.NodeExposureItem{ID: cfg.Deployment.ID, Name: cfg.Deployment.Name, SpaceID: cfg.Deployment.SpaceID, Version: cfg.Version()})
 	}
-	for _, cfg := range exposure.IssuedTLSDeployments {
-		out.IssuedTlsDeployments = append(out.IssuedTlsDeployments, apigen.NodeExposureItem{ID: cfg.Deployment.ID, Name: cfg.Deployment.Name, SpaceID: cfg.Deployment.SpaceID, Version: cfg.Version()})
-	}
 	for _, ref := range exposure.Secrets {
 		item := apigen.NodeExposureItem{ID: ref.ID, Version: ref.Version}
 		if h.Secrets != nil {

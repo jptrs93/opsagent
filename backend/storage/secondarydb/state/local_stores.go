@@ -13,7 +13,6 @@ import (
 const (
 	LocalRuntimeInputKindSecret     int64 = 1
 	LocalRuntimeInputKindPlainValue int64 = 2
-	LocalRuntimeInputKindIssuedTLS  int64 = 3
 )
 
 // LocalRuntimeInput is the sealed runtime-input row; see the passthrough note

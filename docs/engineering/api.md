@@ -899,7 +899,7 @@ of a law says what the law reads, and so what must be at hand to check it:
   (`datamodel/entities/core/scalars.dm`: `Port`, `PositiveU32`, `PositiveU64`,
   `SpaceNumber`, `SingletonId`, `Name`, `FileName`, `Hostname`,
   `NonEmptyString`, `NonEmptyBytes`, `Label`, `Identifier`, `EnvKey`,
-  `ContainerPath`, `HostPath`, `IssuedName`, `DomainPattern`).
+  `ContainerPath`, `HostPath`, `DomainPattern`).
 - **A prose law** states in words a rule that the language cannot state:
   a clean path, a list in order, a walk of parents, a rule that names
   space 0. It has a level and an identity as any other law, and the tool
@@ -2151,15 +2151,13 @@ type is. The caller states the spec in normal form, and
 | Field of a spec | Normal form |
 |---|---|
 | The name of an env var | No space around it |
-| `override_command` | Each argument without space around it, and no empty argument |
+| `override_command` | A nonempty executable without surrounding space. Preserve subsequent arguments verbatim |
 | The container path of the default volume, of a host mount, of a cross-deployment mount and of an asset mount; the host path of a host mount | No space around it |
-| The extra names of an issued TLS mount | No space around a name |
 | The hostname of an ingress route | Lower case, with no trailing dot |
 | The path prefix of an HTTPS route | `/`, or a path that starts with `/` and does not end with one |
 | An address of an ingress `listen` entry | A prefix with no bit set past its length |
 | The flake of a Nix build | The clean path inside the repository |
 | `readiness_signal` | Absent unless the upgrade strategy is rollover |
-| The workload version | Empty in a stopped deployment whose version source changed: the repository and the flake of a Nix build, or the repository of an image |
 
 The generated secret, the upload of the
 content of an asset, which writes no entity, the eviction of a node, the
@@ -3369,7 +3367,7 @@ the view state, and the state trees are seeded from it (`Trees.seed`).
 
 Grants are `AUTHZ_GRANT` entities whose payload (`AuthzGrant`) holds the id,
 the name, the `disabled` and `builtin` facts, the user selector, and the
-template with its bindings or the direct rule, with the writing operator as
+template with its bindings or the list of direct rules, with the writing operator as
 the author of the event; the snapshot holds the latest live grants, an edit
 or a disable is an update mutation and a revocation is a delete mutation.
 A write of a grant is refused when `exact_users` names a user who followed
@@ -3418,21 +3416,25 @@ instances: the instances a node runs are held in memory by its reconciler
 and come from the first snapshot
 ([The node of the primary](#the-node-of-the-primary)).
 
-The cluster protocol is 21 (`apigen.ClusterProtocolVersion`): a node
+The cluster protocol is 22 (`apigen.ClusterProtocolVersion`): a node
 states its statuses as writes of versions, and a snapshot states the
 version of the latest status the primary holds
 (see [Cluster transport](#cluster-transport-mtls-listener)).
 
-#### Storage format 7
+#### Storage format 8
 
-Format 7 holds no system deployment. The agent and the proxy are the
+Format 8 stores grant rules with typed permissions and scopes. On first
+startup from format 7 the primary [rewrites the access history](../future-work/go-access-upgrade.md)
+and rebuilds materialized state. A fresh database uses the same built-ins.
+
+Format 8 holds no system deployment. The agent and the proxy are the
 software a node states (`Node.software`, [Nodes](#nodes)), no deployment is
-in space 0 (the value law `Deployment.not_in_space_zero`), and deployment 1
+in space 0, and deployment 1
 and instance 1 are the proxy of every node, which is no entity: the ids of
 deployments and of instances start at 2 (`firstEntityID` in
 `pq/materialise.go`).
 
-Format 7 states the time of the primary once for a block. `Block.time` and
+Format 8 states the time of the primary once for a block. `Block.time` and
 the column `blocks.time` hold it, the header of an event holds none, and
 the time of a block is an input of the hash of each stream it writes
 ([A block](#a-block), [The write log](#the-write-log)).
@@ -3461,8 +3463,6 @@ a replay read all of it. A log may hold:
 - **Settings without a setting.** A payload of the settings may lack a
   setting, and its readers fill the default
   (`FillClusterSettingDefaults`).
-- **A rule with no target.** A rule logged with a removed target of
-  `AuthzEntityRefTarget` decodes with no target.
 - **A final instance with no ending.** The reducer writes `CONFIRMED` for it
   (`reduceInstance`).
 - **The keyslot of a former root key** (`KeyslotWrapping.former_root_key`,
@@ -3610,7 +3610,7 @@ The name, the draining and the software of a node are updates of the `Node` thro
 
 The eviction of a secondary is an update of the `Node` through [the one write](#the-one-write) that moves it from a member status to `MEMBER_EVICTED`, and needs `node:delete`. The block of the eviction holds two events: the update of the node by its author, and what the node held taken away by the primary's node ([The scheduler in a block](#the-scheduler-in-a-block), `nodeEvicted`): every non-final instance on it is finalized with the ending `NODE_EVICTED` (`NEVER_PLACED` for a pending one) and a closing status, its observed status is closed, its secret keyslots are deleted and its chunk records released. A deployment placed on the node refuses the eviction by rule 10 of the group (`NODE_HAS_DEPLOYMENTS`), whose rejection names those deployments. There is no force: a user deletes them or places them on another node first, and a deployment whose node has no connection is deleted without being stopped (rule 8). A write that changed the node since the browser read it is refused as `Stale`. The primary cannot be drained or evicted (the value law `Node.primary_not_drained`, and rule 7). The scheduler never places on an evicted node, the netmap omits it, and every cluster endpoint authorizes only member statuses, so an evicted node's still-valid client certificate buys it nothing. A cluster can hold a deployment of a user placed on an evicted node, which stays stopped until a user places it elsewhere. Eviction is irreversible: the node keeps its identifier, so a request for enrolment with that identifier is refused from then on, and the certificate read answers it `REJECTED`. The only way back is a reinstall, which generates a new key and therefore a new identifier.
 
-`/v1/nodes/exposure` (`node:delete`) reports what an evicted or member node has ever been given, computed from every instance the node was given (`pq.ListInstancesForNode`; no rule prunes an instance, so the list is whole): the deployments that ran on it, the secret and plain value versions their env referenced, the deployments whose issued TLS material it held, the hostnames it published that have an issued ACME certificate (read from the issued attempts), and whether it was handed the GitHub token. It is the rotation checklist for a machine that is no longer trusted.
+`/v1/nodes/exposure` (`node:delete`) reports what an evicted or member node has ever been given, computed from every instance the node was given (`pq.ListInstancesForNode`; no rule prunes an instance, so the list is whole): the deployments that ran on it, the secret and plain value versions their env referenced, the hostnames it published that have an issued ACME certificate (read from the issued attempts), and whether it was handed the GitHub token. It is the rotation checklist for a machine that is no longer trusted.
 
 The `Node` payload splits lifecycle (`status`), operator fields (`operator`),
 reported facts (`reported`: `identifier`, `underlay_address` as an
@@ -3990,17 +3990,10 @@ receives no leaf of the clone.
 
 #### Permissions
 
-| Check | On |
-|---|---|
-| `view` | The object. Without it the answer is the kind's not-found error |
-| `delete` | The object, in its space (`403 move_delete_denied`) |
-| `create` | The kind, in the destination space (`403 move_create_denied`) |
-| Host permissions | A deployment: the host permissions its spec needs, in the destination space and with no deployment id, as a create asks for them (`403 move_host_access_denied`, the message names the permission). A grant scoped to the old deployment id does not reach the clone |
-| `update` | Each rewritten deployment, with the host permissions of its saved spec, and each rewritten network policy as a policy update checks it, read with the moved peer in the destination space (`403 move_referrer_update_denied`, naming each referrer the caller may not update) |
-
-The permissions are checked in the operation, from the author and the
-state the move reads (`moveAccessRefusals`). No write falls between the
-check and the move.
+A cross-space move and its preview require a cluster admin. The engine
+checks `access.write` for a user, with delegation required for an agent
+session. It checks the operation before reading the source and referrers.
+The receipt still follows the caller's read permissions.
 
 #### Refusals
 
@@ -4036,7 +4029,6 @@ mutation 0.
 
 | Code | Status | Refused when | Entities named |
 |---|---|---|---|
-| `move_delete_denied`, `move_create_denied`, `move_host_access_denied`, `move_referrer_update_denied` | 403 | See [Permissions](#permissions) | The referrers, for the last |
 | `move_malformed` | 400 | The mutations of a move group are not a clone, updates of referrers and the delete of the source | |
 | `move_mutations_differ` | 400 | A stated mutation differs from the one the move derives: another entity, kind or source, or another body | |
 | `version_conflict` | 409 | A stated version is not the one after the current version of its entity | |
@@ -4078,13 +4070,13 @@ directory of a value or an asset.
   ordered by id. A
   referrer the caller may not view is listed by id.
 - `refusals`: every `MoveRefusal{code, message, entities}` that would stop the
-  move, permission refusals first. `entities` is a list of
+  move. `entities` is a list of
   `EntityRef{entity_type, entity_id}`. A list mismatch is never among them,
   because the preview takes no list. An empty list means the move would be
   accepted now.
 - `grant_ids`: the grants that name the old object, by an entity reference in
   a rule or in a template argument, and that the caller may view. A caller
-  with `access:view` may view all of them, and any caller may view a grant
+  with `access.view` may view all of them, and any caller may view a grant
   that selects it.
 - `hidden_grants`: the number of such grants the caller may not view.
 
@@ -4134,7 +4126,6 @@ The per-space asset folder tree; see [Assets](assets.md). An `AssetDirectory` is
 | GET | `/v1/cluster/asset?asset_id=<id>&version=<n>` | query params | raw asset bytes | NO_AUTH |
 | GET | `/v1/cluster/secrets` | `ClusterSecretsRequest` | `ClusterSecretsResponse` | NO_AUTH |
 | GET | `/v1/cluster/configs` | `ClusterPlainValuesRequest` | `ClusterPlainValuesResponse` | NO_AUTH |
-| GET | `/v1/cluster/issued-tls` | `ClusterIssuedTLSRequest` | `ClusterIssuedTLSResponse` | NO_AUTH |
 | GET | `/v1/cluster/renew-certificate` | — | `ClusterRenewCertificateResponse` | NO_AUTH |
 | POST | `/v1/cluster/chunks/sync` | `ClusterChunksSyncRequest` | `ClusterChunksSyncResponse` | NO_AUTH |
 | POST | `/v1/cluster/chunks/upload-work` | `ClusterChunksUploadWorkRequest` | `ClusterChunksUploadWorkResponse` | NO_AUTH |
@@ -4311,7 +4302,7 @@ What a session gives a worker, it gives the primary's node:
 | The network the node applied | `NetMapStatus`, which moves the barrier |
 | What the node runs, its network, its live deployments, its ACME attempts | The projection frames of the session |
 | A Nix store reset | `nix_store_resets` at the head of the session and on change |
-| Secrets, plain values, asset content, issued TLS, GitHub credentials | The cluster calls (`/v1/cluster/...`), each checked against what the node's projection names |
+| Secrets, plain values, asset content, GitHub credentials | The cluster calls (`/v1/cluster/...`), each checked against what the node's projection names |
 | The reports on an ACME attempt | A write of the group of reports, over the session |
 | The certificate of an ACME attempt | A write of the group of the certificate, over the session |
 | Chunk records | The cluster calls |
@@ -4339,7 +4330,7 @@ meaning (`ApiErr.internal_err` never crosses the wire), so the worker treats an
 writes an `evicted` marker in its data directory and hands the reconciler an
 evicted desired state. The reconciler finalizes every instance it holds so
 the operator tears the workloads down, removes every container after a grace
-of 60 seconds, and deletes the issued TLS material, the WireGuard key, the
+of 60 seconds, and deletes the WireGuard key, the
 ACME account key, the rendered net state and the ingress certificate bundle.
 The core then deletes its database, the machine key and the cluster TLS
 material, and the process exits. Volumes and logs stay on disk. With the marker present the
@@ -4357,7 +4348,7 @@ primary follows. A worker left on the older version after the primary has
 moved cannot receive its own upgrade and is upgraded on the node with
 `opendeploy upgrade`.
 
-Protocol 21 holds these shapes:
+Protocol 22 holds these shapes:
 
 - **The hello** of a node is its release and the protocol version alone,
   sent once.

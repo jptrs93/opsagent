@@ -55,4 +55,9 @@ type InstanceStatus@R16 {
         // of the node states them.
         devices@10: []string
     }
+    laws access {
+        permissions@1 {
+            prose "Viewing an InstanceStatus requires deployment.view on the Deployment of its instance."
+        }
+    }
 }

@@ -1,8 +1,6 @@
 package webuihandler
 
 import (
-	"slices"
-
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/viewscope"
 	"github.com/jptrs93/opsagent/backend/lib/authz"
@@ -23,16 +21,7 @@ func (c *treeRules) of(trees *state.Trees) *authz.Rules {
 	if c.rules != nil && c.gen == trees.AccessGen {
 		return c.rules
 	}
-	ids := make([]uint64, 0, len(trees.Grants))
-	for id := range trees.Grants {
-		ids = append(ids, id)
-	}
-	slices.Sort(ids)
-	grants := make([]*apigen.AuthzGrant, 0, len(ids))
-	for _, id := range ids {
-		grants = append(grants, trees.Grants[id])
-	}
-	c.gen, c.rules = trees.AccessGen, authz.NewRules(trees.Templates, grants, trees.Approved)
+	c.gen, c.rules = trees.AccessGen, state.RulesFor(trees, state.HeldBy(trees))
 	return c.rules
 }
 

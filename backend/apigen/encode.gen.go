@@ -1458,7 +1458,6 @@ func (m ContainerRuntime) IsZero() bool {
 		len(m.AssetMounts) == 0 &&
 		m.DevShmSizeKb.IsZero() &&
 		m.FileDescriptorLimit.IsZero() &&
-		m.IssuedTlsMount.IsZero() &&
 		m.Resources.IsZero() &&
 		len(m.unknownFields) == 0
 }
@@ -1516,16 +1515,6 @@ func (m *ContainerRuntime) encodeUnchecked() []byte {
 			v := m.FileDescriptorLimit.Value
 			value := &v
 			b = AppendUint32FieldOpt(b, value, 10)
-		}
-	}
-	{
-		if m.IssuedTlsMount.Present {
-			v := m.IssuedTlsMount.Value
-			value := &v
-			if value != nil {
-				b = AppendTag(b, 11, BytesType)
-				b = AppendBytes(b, value.encodeUnchecked())
-			}
 		}
 	}
 	{
@@ -1647,23 +1636,6 @@ func mergeContainerRuntime(b []byte, m *ContainerRuntime) (*ContainerRuntime, er
 			b, value, err = ConsumeVarUint32Opt(b, typ)
 			if err == nil {
 				m.FileDescriptorLimit = Maybe[uint32]{Value: *value, Present: true}
-			}
-		case 11:
-			var value *IssuedTLSMount
-			if m.IssuedTlsMount.Present {
-				v := m.IssuedTlsMount.Value
-				value = &v
-			}
-			b, msgBytes, err = ConsumeMessage(b, typ)
-			if err == nil {
-				var item *IssuedTLSMount
-				item, err = mergeIssuedTLSMount(msgBytes, value)
-				if err == nil {
-					value = item
-				}
-			}
-			if err == nil {
-				m.IssuedTlsMount = Maybe[IssuedTLSMount]{Value: *value, Present: true}
 			}
 		case 12:
 			var value *ContainerResources
@@ -2656,73 +2628,6 @@ func mergeAssetMount(b []byte, m *AssetMount) (*AssetMount, error) {
 			if err == nil {
 				m.Permission = FilePermission(raw)
 			}
-		default:
-			b, err = SkipFieldValue(b, num, typ)
-			if err == nil {
-				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
-			}
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	return m, nil
-}
-
-// Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *IssuedTLSMount) Encode() []byte {
-	b, err := m.EncodeChecked()
-	if err != nil {
-		panic(err)
-	}
-	return b
-}
-
-func (m *IssuedTLSMount) EncodeChecked() ([]byte, error) {
-	if err := m.Validate(); err != nil {
-		return nil, err
-	}
-	return m.encodeUnchecked(), nil
-}
-
-func (m *IssuedTLSMount) encodeUnchecked() []byte {
-	var b []byte
-	b = AppendStringField(b, m.ContainerPath, 1)
-	b = AppendRepeated(b, m.ExtraNames, AppendFieldDecorator(AppendStringElem, 2))
-	b = AppendBoolField(b, m.CaOnly, 3)
-	return append(b, m.unknownFields...)
-}
-
-func (m *IssuedTLSMount) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
-
-func DecodeIssuedTLSMount(b []byte) (*IssuedTLSMount, error) {
-	return mergeIssuedTLSMount(b, nil)
-}
-
-func mergeIssuedTLSMount(b []byte, m *IssuedTLSMount) (*IssuedTLSMount, error) {
-	if m == nil {
-		m = new(IssuedTLSMount)
-	}
-	var num Number
-	var typ Type
-	var err error
-	for len(b) > 0 {
-		original := b
-		b, num, typ, err = ConsumeTag(b)
-		if err != nil {
-			return nil, err
-		}
-		switch num {
-		case 1:
-			b, m.ContainerPath, err = ConsumeString(b, typ)
-		case 2:
-			var item string
-			b, item, err = ConsumeRepeatedElement(b, typ, ConsumeString)
-			if err == nil {
-				m.ExtraNames = append(m.ExtraNames, item)
-			}
-		case 3:
-			b, m.CaOnly, err = ConsumeBool(b, typ)
 		default:
 			b, err = SkipFieldValue(b, num, typ)
 			if err == nil {
@@ -18082,1679 +17987,6 @@ func mergeAgentSessionPickup(b []byte, m *AgentSessionPickup) (*AgentSessionPick
 }
 
 // Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *AuthzEntityRef) Encode() []byte {
-	b, err := m.EncodeChecked()
-	if err != nil {
-		panic(err)
-	}
-	return b
-}
-
-func (m *AuthzEntityRef) EncodeChecked() ([]byte, error) {
-	if err := m.Validate(); err != nil {
-		return nil, err
-	}
-	return m.encodeUnchecked(), nil
-}
-
-func (m *AuthzEntityRef) encodeUnchecked() []byte {
-	var b []byte
-	{
-		value := &m.Target
-		if value != nil {
-			b = AppendTag(b, 1, BytesType)
-			b = AppendBytes(b, value.encodeUnchecked())
-		}
-	}
-	return append(b, m.unknownFields...)
-}
-
-func (m *AuthzEntityRef) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
-
-func DecodeAuthzEntityRef(b []byte) (*AuthzEntityRef, error) {
-	return mergeAuthzEntityRef(b, nil)
-}
-
-func mergeAuthzEntityRef(b []byte, m *AuthzEntityRef) (*AuthzEntityRef, error) {
-	if m == nil {
-		m = new(AuthzEntityRef)
-	}
-	var num Number
-	var typ Type
-	var err error
-	var msgBytes []byte
-	for len(b) > 0 {
-		original := b
-		b, num, typ, err = ConsumeTag(b)
-		if err != nil {
-			return nil, err
-		}
-		switch num {
-		case 1:
-			var value *AuthzEntityRefTarget
-			value = &m.Target
-			b, msgBytes, err = ConsumeMessage(b, typ)
-			if err == nil {
-				var item *AuthzEntityRefTarget
-				item, err = mergeAuthzEntityRefTarget(msgBytes, value)
-				if err == nil {
-					value = item
-				}
-			}
-			if err == nil {
-				m.Target = *value
-			}
-		default:
-			b, err = SkipFieldValue(b, num, typ)
-			if err == nil {
-				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
-			}
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	return m, nil
-}
-
-func (m AuthzEntityRefTarget) IsZero() bool {
-	return m.Value.IsZero() &&
-		len(m.unknownFields) == 0
-}
-
-// Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *AuthzEntityRefTarget) Encode() []byte {
-	b, err := m.EncodeChecked()
-	if err != nil {
-		panic(err)
-	}
-	return b
-}
-
-func (m *AuthzEntityRefTarget) EncodeChecked() ([]byte, error) {
-	if err := m.Validate(); err != nil {
-		return nil, err
-	}
-	return m.encodeUnchecked(), nil
-}
-
-func (m *AuthzEntityRefTarget) encodeUnchecked() []byte {
-	var b []byte
-	{
-		var choice AuthzEntityRefTargetValueOneof
-		if m.Value.Present {
-			choice = m.Value.Value
-		}
-		value := choice.Deployment
-		b = AppendUint64FieldOpt(b, value, 2)
-	}
-	{
-		var choice AuthzEntityRefTargetValueOneof
-		if m.Value.Present {
-			choice = m.Value.Value
-		}
-		value := choice.ServiceAccount
-		b = AppendUint64FieldOpt(b, value, 14)
-	}
-	return append(b, m.unknownFields...)
-}
-
-func (m *AuthzEntityRefTarget) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
-
-func DecodeAuthzEntityRefTarget(b []byte) (*AuthzEntityRefTarget, error) {
-	return mergeAuthzEntityRefTarget(b, nil)
-}
-
-func mergeAuthzEntityRefTarget(b []byte, m *AuthzEntityRefTarget) (*AuthzEntityRefTarget, error) {
-	if m == nil {
-		m = new(AuthzEntityRefTarget)
-	}
-	var num Number
-	var typ Type
-	var err error
-	for len(b) > 0 {
-		original := b
-		b, num, typ, err = ConsumeTag(b)
-		if err != nil {
-			return nil, err
-		}
-		switch num {
-		case 2:
-			var value *uint64
-			if m.Value.Present {
-				value = m.Value.Value.Deployment
-			}
-			b, value, err = ConsumeVarUint64Opt(b, typ)
-			if err == nil {
-				m.Value = Maybe[AuthzEntityRefTargetValueOneof]{Value: AuthzEntityRefTargetValueOneof{Deployment: value}, Present: true}
-			}
-		case 14:
-			var value *uint64
-			if m.Value.Present {
-				value = m.Value.Value.ServiceAccount
-			}
-			b, value, err = ConsumeVarUint64Opt(b, typ)
-			if err == nil {
-				m.Value = Maybe[AuthzEntityRefTargetValueOneof]{Value: AuthzEntityRefTargetValueOneof{ServiceAccount: value}, Present: true}
-			}
-		default:
-			b, err = SkipFieldValue(b, num, typ)
-			if err == nil {
-				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
-			}
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	return m, nil
-}
-
-func (m AuthzPermissionSelector) IsZero() bool {
-	return m.ExactVerbs.IsZero() &&
-		m.AllVerbsExcluding.IsZero() &&
-		len(m.unknownFields) == 0
-}
-
-// Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *AuthzPermissionSelector) Encode() []byte {
-	b, err := m.EncodeChecked()
-	if err != nil {
-		panic(err)
-	}
-	return b
-}
-
-func (m *AuthzPermissionSelector) EncodeChecked() ([]byte, error) {
-	if err := m.Validate(); err != nil {
-		return nil, err
-	}
-	return m.encodeUnchecked(), nil
-}
-
-func (m *AuthzPermissionSelector) encodeUnchecked() []byte {
-	var b []byte
-	{
-		if m.ExactVerbs.Present {
-			v := m.ExactVerbs.Value
-			value := &v
-			if value != nil {
-				b = AppendTag(b, 1, BytesType)
-				b = AppendBytes(b, value.encodeUnchecked())
-			}
-		}
-	}
-	{
-		if m.AllVerbsExcluding.Present {
-			v := m.AllVerbsExcluding.Value
-			value := &v
-			if value != nil {
-				b = AppendTag(b, 2, BytesType)
-				b = AppendBytes(b, value.encodeUnchecked())
-			}
-		}
-	}
-	return append(b, m.unknownFields...)
-}
-
-func (m *AuthzPermissionSelector) UnknownFields() []byte {
-	return append([]byte(nil), m.unknownFields...)
-}
-
-func DecodeAuthzPermissionSelector(b []byte) (*AuthzPermissionSelector, error) {
-	return mergeAuthzPermissionSelector(b, nil)
-}
-
-func mergeAuthzPermissionSelector(b []byte, m *AuthzPermissionSelector) (*AuthzPermissionSelector, error) {
-	if m == nil {
-		m = new(AuthzPermissionSelector)
-	}
-	var num Number
-	var typ Type
-	var err error
-	var msgBytes []byte
-	for len(b) > 0 {
-		original := b
-		b, num, typ, err = ConsumeTag(b)
-		if err != nil {
-			return nil, err
-		}
-		switch num {
-		case 1:
-			var value *AuthzVerbList
-			if m.ExactVerbs.Present {
-				v := m.ExactVerbs.Value
-				value = &v
-			}
-			b, msgBytes, err = ConsumeMessage(b, typ)
-			if err == nil {
-				var item *AuthzVerbList
-				item, err = mergeAuthzVerbList(msgBytes, value)
-				if err == nil {
-					value = item
-				}
-			}
-			if err == nil {
-				m.ExactVerbs = Maybe[AuthzVerbList]{Value: *value, Present: true}
-			}
-		case 2:
-			var value *AuthzVerbList
-			if m.AllVerbsExcluding.Present {
-				v := m.AllVerbsExcluding.Value
-				value = &v
-			}
-			b, msgBytes, err = ConsumeMessage(b, typ)
-			if err == nil {
-				var item *AuthzVerbList
-				item, err = mergeAuthzVerbList(msgBytes, value)
-				if err == nil {
-					value = item
-				}
-			}
-			if err == nil {
-				m.AllVerbsExcluding = Maybe[AuthzVerbList]{Value: *value, Present: true}
-			}
-		default:
-			b, err = SkipFieldValue(b, num, typ)
-			if err == nil {
-				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
-			}
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	return m, nil
-}
-
-func (m AuthzSpaceSelector) IsZero() bool {
-	return m.ExactSpaces.IsZero() &&
-		m.AllSpacesExcluding.IsZero() &&
-		len(m.unknownFields) == 0
-}
-
-// Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *AuthzSpaceSelector) Encode() []byte {
-	b, err := m.EncodeChecked()
-	if err != nil {
-		panic(err)
-	}
-	return b
-}
-
-func (m *AuthzSpaceSelector) EncodeChecked() ([]byte, error) {
-	if err := m.Validate(); err != nil {
-		return nil, err
-	}
-	return m.encodeUnchecked(), nil
-}
-
-func (m *AuthzSpaceSelector) encodeUnchecked() []byte {
-	var b []byte
-	{
-		if m.ExactSpaces.Present {
-			v := m.ExactSpaces.Value
-			value := &v
-			if value != nil {
-				b = AppendTag(b, 1, BytesType)
-				b = AppendBytes(b, value.encodeUnchecked())
-			}
-		}
-	}
-	{
-		if m.AllSpacesExcluding.Present {
-			v := m.AllSpacesExcluding.Value
-			value := &v
-			if value != nil {
-				b = AppendTag(b, 2, BytesType)
-				b = AppendBytes(b, value.encodeUnchecked())
-			}
-		}
-	}
-	return append(b, m.unknownFields...)
-}
-
-func (m *AuthzSpaceSelector) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
-
-func DecodeAuthzSpaceSelector(b []byte) (*AuthzSpaceSelector, error) {
-	return mergeAuthzSpaceSelector(b, nil)
-}
-
-func mergeAuthzSpaceSelector(b []byte, m *AuthzSpaceSelector) (*AuthzSpaceSelector, error) {
-	if m == nil {
-		m = new(AuthzSpaceSelector)
-	}
-	var num Number
-	var typ Type
-	var err error
-	var msgBytes []byte
-	for len(b) > 0 {
-		original := b
-		b, num, typ, err = ConsumeTag(b)
-		if err != nil {
-			return nil, err
-		}
-		switch num {
-		case 1:
-			var value *SpaceIdList
-			if m.ExactSpaces.Present {
-				v := m.ExactSpaces.Value
-				value = &v
-			}
-			b, msgBytes, err = ConsumeMessage(b, typ)
-			if err == nil {
-				var item *SpaceIdList
-				item, err = mergeSpaceIdList(msgBytes, value)
-				if err == nil {
-					value = item
-				}
-			}
-			if err == nil {
-				m.ExactSpaces = Maybe[SpaceIdList]{Value: *value, Present: true}
-			}
-		case 2:
-			var value *SpaceIdList
-			if m.AllSpacesExcluding.Present {
-				v := m.AllSpacesExcluding.Value
-				value = &v
-			}
-			b, msgBytes, err = ConsumeMessage(b, typ)
-			if err == nil {
-				var item *SpaceIdList
-				item, err = mergeSpaceIdList(msgBytes, value)
-				if err == nil {
-					value = item
-				}
-			}
-			if err == nil {
-				m.AllSpacesExcluding = Maybe[SpaceIdList]{Value: *value, Present: true}
-			}
-		default:
-			b, err = SkipFieldValue(b, num, typ)
-			if err == nil {
-				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
-			}
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	return m, nil
-}
-
-func (m AuthzEntityTypeSelector) IsZero() bool {
-	return m.ExactEntityTypes.IsZero() &&
-		m.AllEntityTypesExcluding.IsZero() &&
-		len(m.unknownFields) == 0
-}
-
-// Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *AuthzEntityTypeSelector) Encode() []byte {
-	b, err := m.EncodeChecked()
-	if err != nil {
-		panic(err)
-	}
-	return b
-}
-
-func (m *AuthzEntityTypeSelector) EncodeChecked() ([]byte, error) {
-	if err := m.Validate(); err != nil {
-		return nil, err
-	}
-	return m.encodeUnchecked(), nil
-}
-
-func (m *AuthzEntityTypeSelector) encodeUnchecked() []byte {
-	var b []byte
-	{
-		if m.ExactEntityTypes.Present {
-			v := m.ExactEntityTypes.Value
-			value := &v
-			if value != nil {
-				b = AppendTag(b, 1, BytesType)
-				b = AppendBytes(b, value.encodeUnchecked())
-			}
-		}
-	}
-	{
-		if m.AllEntityTypesExcluding.Present {
-			v := m.AllEntityTypesExcluding.Value
-			value := &v
-			if value != nil {
-				b = AppendTag(b, 2, BytesType)
-				b = AppendBytes(b, value.encodeUnchecked())
-			}
-		}
-	}
-	return append(b, m.unknownFields...)
-}
-
-func (m *AuthzEntityTypeSelector) UnknownFields() []byte {
-	return append([]byte(nil), m.unknownFields...)
-}
-
-func DecodeAuthzEntityTypeSelector(b []byte) (*AuthzEntityTypeSelector, error) {
-	return mergeAuthzEntityTypeSelector(b, nil)
-}
-
-func mergeAuthzEntityTypeSelector(b []byte, m *AuthzEntityTypeSelector) (*AuthzEntityTypeSelector, error) {
-	if m == nil {
-		m = new(AuthzEntityTypeSelector)
-	}
-	var num Number
-	var typ Type
-	var err error
-	var msgBytes []byte
-	for len(b) > 0 {
-		original := b
-		b, num, typ, err = ConsumeTag(b)
-		if err != nil {
-			return nil, err
-		}
-		switch num {
-		case 1:
-			var value *AuthzEntityKindList
-			if m.ExactEntityTypes.Present {
-				v := m.ExactEntityTypes.Value
-				value = &v
-			}
-			b, msgBytes, err = ConsumeMessage(b, typ)
-			if err == nil {
-				var item *AuthzEntityKindList
-				item, err = mergeAuthzEntityKindList(msgBytes, value)
-				if err == nil {
-					value = item
-				}
-			}
-			if err == nil {
-				m.ExactEntityTypes = Maybe[AuthzEntityKindList]{Value: *value, Present: true}
-			}
-		case 2:
-			var value *AuthzEntityKindList
-			if m.AllEntityTypesExcluding.Present {
-				v := m.AllEntityTypesExcluding.Value
-				value = &v
-			}
-			b, msgBytes, err = ConsumeMessage(b, typ)
-			if err == nil {
-				var item *AuthzEntityKindList
-				item, err = mergeAuthzEntityKindList(msgBytes, value)
-				if err == nil {
-					value = item
-				}
-			}
-			if err == nil {
-				m.AllEntityTypesExcluding = Maybe[AuthzEntityKindList]{Value: *value, Present: true}
-			}
-		default:
-			b, err = SkipFieldValue(b, num, typ)
-			if err == nil {
-				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
-			}
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	return m, nil
-}
-
-func (m AuthzEntityRefSelector) IsZero() bool {
-	return m.ExactEntityRefs.IsZero() &&
-		m.AllEntityRefsExcluding.IsZero() &&
-		len(m.unknownFields) == 0
-}
-
-// Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *AuthzEntityRefSelector) Encode() []byte {
-	b, err := m.EncodeChecked()
-	if err != nil {
-		panic(err)
-	}
-	return b
-}
-
-func (m *AuthzEntityRefSelector) EncodeChecked() ([]byte, error) {
-	if err := m.Validate(); err != nil {
-		return nil, err
-	}
-	return m.encodeUnchecked(), nil
-}
-
-func (m *AuthzEntityRefSelector) encodeUnchecked() []byte {
-	var b []byte
-	{
-		if m.ExactEntityRefs.Present {
-			v := m.ExactEntityRefs.Value
-			value := &v
-			if value != nil {
-				b = AppendTag(b, 1, BytesType)
-				b = AppendBytes(b, value.encodeUnchecked())
-			}
-		}
-	}
-	{
-		if m.AllEntityRefsExcluding.Present {
-			v := m.AllEntityRefsExcluding.Value
-			value := &v
-			if value != nil {
-				b = AppendTag(b, 2, BytesType)
-				b = AppendBytes(b, value.encodeUnchecked())
-			}
-		}
-	}
-	return append(b, m.unknownFields...)
-}
-
-func (m *AuthzEntityRefSelector) UnknownFields() []byte {
-	return append([]byte(nil), m.unknownFields...)
-}
-
-func DecodeAuthzEntityRefSelector(b []byte) (*AuthzEntityRefSelector, error) {
-	return mergeAuthzEntityRefSelector(b, nil)
-}
-
-func mergeAuthzEntityRefSelector(b []byte, m *AuthzEntityRefSelector) (*AuthzEntityRefSelector, error) {
-	if m == nil {
-		m = new(AuthzEntityRefSelector)
-	}
-	var num Number
-	var typ Type
-	var err error
-	var msgBytes []byte
-	for len(b) > 0 {
-		original := b
-		b, num, typ, err = ConsumeTag(b)
-		if err != nil {
-			return nil, err
-		}
-		switch num {
-		case 1:
-			var value *AuthzEntityRefList
-			if m.ExactEntityRefs.Present {
-				v := m.ExactEntityRefs.Value
-				value = &v
-			}
-			b, msgBytes, err = ConsumeMessage(b, typ)
-			if err == nil {
-				var item *AuthzEntityRefList
-				item, err = mergeAuthzEntityRefList(msgBytes, value)
-				if err == nil {
-					value = item
-				}
-			}
-			if err == nil {
-				m.ExactEntityRefs = Maybe[AuthzEntityRefList]{Value: *value, Present: true}
-			}
-		case 2:
-			var value *AuthzEntityRefList
-			if m.AllEntityRefsExcluding.Present {
-				v := m.AllEntityRefsExcluding.Value
-				value = &v
-			}
-			b, msgBytes, err = ConsumeMessage(b, typ)
-			if err == nil {
-				var item *AuthzEntityRefList
-				item, err = mergeAuthzEntityRefList(msgBytes, value)
-				if err == nil {
-					value = item
-				}
-			}
-			if err == nil {
-				m.AllEntityRefsExcluding = Maybe[AuthzEntityRefList]{Value: *value, Present: true}
-			}
-		default:
-			b, err = SkipFieldValue(b, num, typ)
-			if err == nil {
-				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
-			}
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	return m, nil
-}
-
-// Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *AuthzVerbList) Encode() []byte {
-	b, err := m.EncodeChecked()
-	if err != nil {
-		panic(err)
-	}
-	return b
-}
-
-func (m *AuthzVerbList) EncodeChecked() ([]byte, error) {
-	if err := m.Validate(); err != nil {
-		return nil, err
-	}
-	return m.encodeUnchecked(), nil
-}
-
-func (m *AuthzVerbList) encodeUnchecked() []byte {
-	var b []byte
-	var packed []byte
-	for _, item := range m.Values {
-		packed = AppendInt32Compact(packed, int32(item))
-	}
-	if len(packed) > 0 {
-		b = AppendTag(b, 1, BytesType)
-		b = AppendBytes(b, packed)
-	}
-	return append(b, m.unknownFields...)
-}
-
-func (m *AuthzVerbList) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
-
-func DecodeAuthzVerbList(b []byte) (*AuthzVerbList, error) {
-	return mergeAuthzVerbList(b, nil)
-}
-
-func mergeAuthzVerbList(b []byte, m *AuthzVerbList) (*AuthzVerbList, error) {
-	if m == nil {
-		m = new(AuthzVerbList)
-	}
-	var num Number
-	var typ Type
-	var err error
-	for len(b) > 0 {
-		original := b
-		b, num, typ, err = ConsumeTag(b)
-		if err != nil {
-			return nil, err
-		}
-		switch num {
-		case 1:
-			var values []int32
-			b, values, err = ConsumeRepeatedCompact(b, typ, VarintType, ConsumeVarInt32)
-			if err == nil {
-				for _, raw := range values {
-					m.Values = append(m.Values, AuthzVerb(raw))
-				}
-			}
-		default:
-			b, err = SkipFieldValue(b, num, typ)
-			if err == nil {
-				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
-			}
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	return m, nil
-}
-
-// Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *SpaceIdList) Encode() []byte {
-	b, err := m.EncodeChecked()
-	if err != nil {
-		panic(err)
-	}
-	return b
-}
-
-func (m *SpaceIdList) EncodeChecked() ([]byte, error) {
-	if err := m.Validate(); err != nil {
-		return nil, err
-	}
-	return m.encodeUnchecked(), nil
-}
-
-func (m *SpaceIdList) encodeUnchecked() []byte {
-	var b []byte
-	b = AppendRepeatedCompact(b, m.Values, 1, AppendCompactDecorator(AppendUint64Compact))
-	return append(b, m.unknownFields...)
-}
-
-func (m *SpaceIdList) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
-
-func DecodeSpaceIdList(b []byte) (*SpaceIdList, error) {
-	return mergeSpaceIdList(b, nil)
-}
-
-func mergeSpaceIdList(b []byte, m *SpaceIdList) (*SpaceIdList, error) {
-	if m == nil {
-		m = new(SpaceIdList)
-	}
-	var num Number
-	var typ Type
-	var err error
-	for len(b) > 0 {
-		original := b
-		b, num, typ, err = ConsumeTag(b)
-		if err != nil {
-			return nil, err
-		}
-		switch num {
-		case 1:
-			var items []uint64
-			b, items, err = ConsumeRepeatedCompact(b, typ, VarintType, ConsumeVarUint64)
-			if err == nil {
-				m.Values = append(m.Values, items...)
-			}
-		default:
-			b, err = SkipFieldValue(b, num, typ)
-			if err == nil {
-				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
-			}
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	return m, nil
-}
-
-// Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *AuthzEntityKindList) Encode() []byte {
-	b, err := m.EncodeChecked()
-	if err != nil {
-		panic(err)
-	}
-	return b
-}
-
-func (m *AuthzEntityKindList) EncodeChecked() ([]byte, error) {
-	if err := m.Validate(); err != nil {
-		return nil, err
-	}
-	return m.encodeUnchecked(), nil
-}
-
-func (m *AuthzEntityKindList) encodeUnchecked() []byte {
-	var b []byte
-	var packed []byte
-	for _, item := range m.Values {
-		packed = AppendInt32Compact(packed, int32(item))
-	}
-	if len(packed) > 0 {
-		b = AppendTag(b, 1, BytesType)
-		b = AppendBytes(b, packed)
-	}
-	return append(b, m.unknownFields...)
-}
-
-func (m *AuthzEntityKindList) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
-
-func DecodeAuthzEntityKindList(b []byte) (*AuthzEntityKindList, error) {
-	return mergeAuthzEntityKindList(b, nil)
-}
-
-func mergeAuthzEntityKindList(b []byte, m *AuthzEntityKindList) (*AuthzEntityKindList, error) {
-	if m == nil {
-		m = new(AuthzEntityKindList)
-	}
-	var num Number
-	var typ Type
-	var err error
-	for len(b) > 0 {
-		original := b
-		b, num, typ, err = ConsumeTag(b)
-		if err != nil {
-			return nil, err
-		}
-		switch num {
-		case 1:
-			var values []int32
-			b, values, err = ConsumeRepeatedCompact(b, typ, VarintType, ConsumeVarInt32)
-			if err == nil {
-				for _, raw := range values {
-					m.Values = append(m.Values, AuthzEntityKind(raw))
-				}
-			}
-		default:
-			b, err = SkipFieldValue(b, num, typ)
-			if err == nil {
-				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
-			}
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	return m, nil
-}
-
-// Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *AuthzEntityRefList) Encode() []byte {
-	b, err := m.EncodeChecked()
-	if err != nil {
-		panic(err)
-	}
-	return b
-}
-
-func (m *AuthzEntityRefList) EncodeChecked() ([]byte, error) {
-	if err := m.Validate(); err != nil {
-		return nil, err
-	}
-	return m.encodeUnchecked(), nil
-}
-
-func (m *AuthzEntityRefList) encodeUnchecked() []byte {
-	var b []byte
-	for _, item := range m.Values {
-		b = AppendTag(b, 1, BytesType)
-		b = AppendBytes(b, item.encodeUnchecked())
-	}
-	return append(b, m.unknownFields...)
-}
-
-func (m *AuthzEntityRefList) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
-
-func DecodeAuthzEntityRefList(b []byte) (*AuthzEntityRefList, error) {
-	return mergeAuthzEntityRefList(b, nil)
-}
-
-func mergeAuthzEntityRefList(b []byte, m *AuthzEntityRefList) (*AuthzEntityRefList, error) {
-	if m == nil {
-		m = new(AuthzEntityRefList)
-	}
-	var num Number
-	var typ Type
-	var err error
-	var msgBytes []byte
-	for len(b) > 0 {
-		original := b
-		b, num, typ, err = ConsumeTag(b)
-		if err != nil {
-			return nil, err
-		}
-		switch num {
-		case 1:
-			b, msgBytes, err = ConsumeMessage(b, typ)
-			if err == nil {
-				var item *AuthzEntityRef
-				item, err = DecodeAuthzEntityRef(msgBytes)
-				if err == nil {
-					m.Values = append(m.Values, *item)
-				}
-			}
-		default:
-			b, err = SkipFieldValue(b, num, typ)
-			if err == nil {
-				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
-			}
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	return m, nil
-}
-
-func (m AuthzSelector) IsZero() bool {
-	return m.Permissions.IsZero() &&
-		m.Spaces.IsZero() &&
-		m.EntityTypes.IsZero() &&
-		m.EntityRefs.IsZero() &&
-		len(m.unknownFields) == 0
-}
-
-// Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *AuthzSelector) Encode() []byte {
-	b, err := m.EncodeChecked()
-	if err != nil {
-		panic(err)
-	}
-	return b
-}
-
-func (m *AuthzSelector) EncodeChecked() ([]byte, error) {
-	if err := m.Validate(); err != nil {
-		return nil, err
-	}
-	return m.encodeUnchecked(), nil
-}
-
-func (m *AuthzSelector) encodeUnchecked() []byte {
-	var b []byte
-	{
-		value := &m.Permissions
-		if value != nil {
-			b = AppendTag(b, 1, BytesType)
-			b = AppendBytes(b, value.encodeUnchecked())
-		}
-	}
-	{
-		value := &m.Spaces
-		if value != nil {
-			b = AppendTag(b, 2, BytesType)
-			b = AppendBytes(b, value.encodeUnchecked())
-		}
-	}
-	{
-		value := &m.EntityTypes
-		if value != nil {
-			b = AppendTag(b, 3, BytesType)
-			b = AppendBytes(b, value.encodeUnchecked())
-		}
-	}
-	{
-		value := &m.EntityRefs
-		if value != nil {
-			b = AppendTag(b, 4, BytesType)
-			b = AppendBytes(b, value.encodeUnchecked())
-		}
-	}
-	return append(b, m.unknownFields...)
-}
-
-func (m *AuthzSelector) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
-
-func DecodeAuthzSelector(b []byte) (*AuthzSelector, error) {
-	return mergeAuthzSelector(b, nil)
-}
-
-func mergeAuthzSelector(b []byte, m *AuthzSelector) (*AuthzSelector, error) {
-	if m == nil {
-		m = new(AuthzSelector)
-	}
-	var num Number
-	var typ Type
-	var err error
-	var msgBytes []byte
-	for len(b) > 0 {
-		original := b
-		b, num, typ, err = ConsumeTag(b)
-		if err != nil {
-			return nil, err
-		}
-		switch num {
-		case 1:
-			var value *AuthzPermissionSelector
-			value = &m.Permissions
-			b, msgBytes, err = ConsumeMessage(b, typ)
-			if err == nil {
-				var item *AuthzPermissionSelector
-				item, err = mergeAuthzPermissionSelector(msgBytes, value)
-				if err == nil {
-					value = item
-				}
-			}
-			if err == nil {
-				m.Permissions = *value
-			}
-		case 2:
-			var value *AuthzSpaceSelector
-			value = &m.Spaces
-			b, msgBytes, err = ConsumeMessage(b, typ)
-			if err == nil {
-				var item *AuthzSpaceSelector
-				item, err = mergeAuthzSpaceSelector(msgBytes, value)
-				if err == nil {
-					value = item
-				}
-			}
-			if err == nil {
-				m.Spaces = *value
-			}
-		case 3:
-			var value *AuthzEntityTypeSelector
-			value = &m.EntityTypes
-			b, msgBytes, err = ConsumeMessage(b, typ)
-			if err == nil {
-				var item *AuthzEntityTypeSelector
-				item, err = mergeAuthzEntityTypeSelector(msgBytes, value)
-				if err == nil {
-					value = item
-				}
-			}
-			if err == nil {
-				m.EntityTypes = *value
-			}
-		case 4:
-			var value *AuthzEntityRefSelector
-			value = &m.EntityRefs
-			b, msgBytes, err = ConsumeMessage(b, typ)
-			if err == nil {
-				var item *AuthzEntityRefSelector
-				item, err = mergeAuthzEntityRefSelector(msgBytes, value)
-				if err == nil {
-					value = item
-				}
-			}
-			if err == nil {
-				m.EntityRefs = *value
-			}
-		default:
-			b, err = SkipFieldValue(b, num, typ)
-			if err == nil {
-				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
-			}
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	return m, nil
-}
-
-// Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *AuthzArgument) Encode() []byte {
-	b, err := m.EncodeChecked()
-	if err != nil {
-		panic(err)
-	}
-	return b
-}
-
-func (m *AuthzArgument) EncodeChecked() ([]byte, error) {
-	if err := m.Validate(); err != nil {
-		return nil, err
-	}
-	return m.encodeUnchecked(), nil
-}
-
-func (m *AuthzArgument) encodeUnchecked() []byte {
-	var b []byte
-	b = AppendUint32Field(b, m.ArgumentID, 1)
-	return append(b, m.unknownFields...)
-}
-
-func (m *AuthzArgument) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
-
-func DecodeAuthzArgument(b []byte) (*AuthzArgument, error) {
-	return mergeAuthzArgument(b, nil)
-}
-
-func mergeAuthzArgument(b []byte, m *AuthzArgument) (*AuthzArgument, error) {
-	if m == nil {
-		m = new(AuthzArgument)
-	}
-	var num Number
-	var typ Type
-	var err error
-	for len(b) > 0 {
-		original := b
-		b, num, typ, err = ConsumeTag(b)
-		if err != nil {
-			return nil, err
-		}
-		switch num {
-		case 1:
-			b, m.ArgumentID, err = ConsumeVarUint32(b, typ)
-		default:
-			b, err = SkipFieldValue(b, num, typ)
-			if err == nil {
-				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
-			}
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	return m, nil
-}
-
-func (m AuthzTemplatePermissionSelector) IsZero() bool {
-	return (m.Value.Argument == nil && m.Value.Selector == nil) &&
-		len(m.unknownFields) == 0
-}
-
-// Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *AuthzTemplatePermissionSelector) Encode() []byte {
-	b, err := m.EncodeChecked()
-	if err != nil {
-		panic(err)
-	}
-	return b
-}
-
-func (m *AuthzTemplatePermissionSelector) EncodeChecked() ([]byte, error) {
-	if err := m.Validate(); err != nil {
-		return nil, err
-	}
-	return m.encodeUnchecked(), nil
-}
-
-func (m *AuthzTemplatePermissionSelector) encodeUnchecked() []byte {
-	var b []byte
-	{
-		value := m.Value.Argument
-		if value != nil {
-			b = AppendTag(b, 1, BytesType)
-			b = AppendBytes(b, value.encodeUnchecked())
-		}
-	}
-	{
-		value := m.Value.Selector
-		if value != nil {
-			b = AppendTag(b, 2, BytesType)
-			b = AppendBytes(b, value.encodeUnchecked())
-		}
-	}
-	return append(b, m.unknownFields...)
-}
-
-func (m *AuthzTemplatePermissionSelector) UnknownFields() []byte {
-	return append([]byte(nil), m.unknownFields...)
-}
-
-func DecodeAuthzTemplatePermissionSelector(b []byte) (*AuthzTemplatePermissionSelector, error) {
-	return mergeAuthzTemplatePermissionSelector(b, nil)
-}
-
-func mergeAuthzTemplatePermissionSelector(b []byte, m *AuthzTemplatePermissionSelector) (*AuthzTemplatePermissionSelector, error) {
-	if m == nil {
-		m = new(AuthzTemplatePermissionSelector)
-	}
-	var num Number
-	var typ Type
-	var err error
-	var msgBytes []byte
-	for len(b) > 0 {
-		original := b
-		b, num, typ, err = ConsumeTag(b)
-		if err != nil {
-			return nil, err
-		}
-		switch num {
-		case 1:
-			var value *AuthzArgument
-			value = m.Value.Argument
-			b, msgBytes, err = ConsumeMessage(b, typ)
-			if err == nil {
-				var item *AuthzArgument
-				item, err = mergeAuthzArgument(msgBytes, value)
-				if err == nil {
-					value = item
-				}
-			}
-			if err == nil {
-				m.Value = AuthzTemplatePermissionSelectorValueOneof{Argument: value}
-			}
-		case 2:
-			var value *AuthzPermissionSelector
-			value = m.Value.Selector
-			b, msgBytes, err = ConsumeMessage(b, typ)
-			if err == nil {
-				var item *AuthzPermissionSelector
-				item, err = mergeAuthzPermissionSelector(msgBytes, value)
-				if err == nil {
-					value = item
-				}
-			}
-			if err == nil {
-				m.Value = AuthzTemplatePermissionSelectorValueOneof{Selector: value}
-			}
-		default:
-			b, err = SkipFieldValue(b, num, typ)
-			if err == nil {
-				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
-			}
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	return m, nil
-}
-
-func (m AuthzTemplateSpaceSelector) IsZero() bool {
-	return (m.Value.Argument == nil && m.Value.Selector == nil) &&
-		len(m.unknownFields) == 0
-}
-
-// Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *AuthzTemplateSpaceSelector) Encode() []byte {
-	b, err := m.EncodeChecked()
-	if err != nil {
-		panic(err)
-	}
-	return b
-}
-
-func (m *AuthzTemplateSpaceSelector) EncodeChecked() ([]byte, error) {
-	if err := m.Validate(); err != nil {
-		return nil, err
-	}
-	return m.encodeUnchecked(), nil
-}
-
-func (m *AuthzTemplateSpaceSelector) encodeUnchecked() []byte {
-	var b []byte
-	{
-		value := m.Value.Argument
-		if value != nil {
-			b = AppendTag(b, 1, BytesType)
-			b = AppendBytes(b, value.encodeUnchecked())
-		}
-	}
-	{
-		value := m.Value.Selector
-		if value != nil {
-			b = AppendTag(b, 2, BytesType)
-			b = AppendBytes(b, value.encodeUnchecked())
-		}
-	}
-	return append(b, m.unknownFields...)
-}
-
-func (m *AuthzTemplateSpaceSelector) UnknownFields() []byte {
-	return append([]byte(nil), m.unknownFields...)
-}
-
-func DecodeAuthzTemplateSpaceSelector(b []byte) (*AuthzTemplateSpaceSelector, error) {
-	return mergeAuthzTemplateSpaceSelector(b, nil)
-}
-
-func mergeAuthzTemplateSpaceSelector(b []byte, m *AuthzTemplateSpaceSelector) (*AuthzTemplateSpaceSelector, error) {
-	if m == nil {
-		m = new(AuthzTemplateSpaceSelector)
-	}
-	var num Number
-	var typ Type
-	var err error
-	var msgBytes []byte
-	for len(b) > 0 {
-		original := b
-		b, num, typ, err = ConsumeTag(b)
-		if err != nil {
-			return nil, err
-		}
-		switch num {
-		case 1:
-			var value *AuthzArgument
-			value = m.Value.Argument
-			b, msgBytes, err = ConsumeMessage(b, typ)
-			if err == nil {
-				var item *AuthzArgument
-				item, err = mergeAuthzArgument(msgBytes, value)
-				if err == nil {
-					value = item
-				}
-			}
-			if err == nil {
-				m.Value = AuthzTemplateSpaceSelectorValueOneof{Argument: value}
-			}
-		case 2:
-			var value *AuthzSpaceSelector
-			value = m.Value.Selector
-			b, msgBytes, err = ConsumeMessage(b, typ)
-			if err == nil {
-				var item *AuthzSpaceSelector
-				item, err = mergeAuthzSpaceSelector(msgBytes, value)
-				if err == nil {
-					value = item
-				}
-			}
-			if err == nil {
-				m.Value = AuthzTemplateSpaceSelectorValueOneof{Selector: value}
-			}
-		default:
-			b, err = SkipFieldValue(b, num, typ)
-			if err == nil {
-				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
-			}
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	return m, nil
-}
-
-func (m AuthzTemplateEntityTypeSelector) IsZero() bool {
-	return (m.Value.Argument == nil && m.Value.Selector == nil) &&
-		len(m.unknownFields) == 0
-}
-
-// Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *AuthzTemplateEntityTypeSelector) Encode() []byte {
-	b, err := m.EncodeChecked()
-	if err != nil {
-		panic(err)
-	}
-	return b
-}
-
-func (m *AuthzTemplateEntityTypeSelector) EncodeChecked() ([]byte, error) {
-	if err := m.Validate(); err != nil {
-		return nil, err
-	}
-	return m.encodeUnchecked(), nil
-}
-
-func (m *AuthzTemplateEntityTypeSelector) encodeUnchecked() []byte {
-	var b []byte
-	{
-		value := m.Value.Argument
-		if value != nil {
-			b = AppendTag(b, 1, BytesType)
-			b = AppendBytes(b, value.encodeUnchecked())
-		}
-	}
-	{
-		value := m.Value.Selector
-		if value != nil {
-			b = AppendTag(b, 2, BytesType)
-			b = AppendBytes(b, value.encodeUnchecked())
-		}
-	}
-	return append(b, m.unknownFields...)
-}
-
-func (m *AuthzTemplateEntityTypeSelector) UnknownFields() []byte {
-	return append([]byte(nil), m.unknownFields...)
-}
-
-func DecodeAuthzTemplateEntityTypeSelector(b []byte) (*AuthzTemplateEntityTypeSelector, error) {
-	return mergeAuthzTemplateEntityTypeSelector(b, nil)
-}
-
-func mergeAuthzTemplateEntityTypeSelector(b []byte, m *AuthzTemplateEntityTypeSelector) (*AuthzTemplateEntityTypeSelector, error) {
-	if m == nil {
-		m = new(AuthzTemplateEntityTypeSelector)
-	}
-	var num Number
-	var typ Type
-	var err error
-	var msgBytes []byte
-	for len(b) > 0 {
-		original := b
-		b, num, typ, err = ConsumeTag(b)
-		if err != nil {
-			return nil, err
-		}
-		switch num {
-		case 1:
-			var value *AuthzArgument
-			value = m.Value.Argument
-			b, msgBytes, err = ConsumeMessage(b, typ)
-			if err == nil {
-				var item *AuthzArgument
-				item, err = mergeAuthzArgument(msgBytes, value)
-				if err == nil {
-					value = item
-				}
-			}
-			if err == nil {
-				m.Value = AuthzTemplateEntityTypeSelectorValueOneof{Argument: value}
-			}
-		case 2:
-			var value *AuthzEntityTypeSelector
-			value = m.Value.Selector
-			b, msgBytes, err = ConsumeMessage(b, typ)
-			if err == nil {
-				var item *AuthzEntityTypeSelector
-				item, err = mergeAuthzEntityTypeSelector(msgBytes, value)
-				if err == nil {
-					value = item
-				}
-			}
-			if err == nil {
-				m.Value = AuthzTemplateEntityTypeSelectorValueOneof{Selector: value}
-			}
-		default:
-			b, err = SkipFieldValue(b, num, typ)
-			if err == nil {
-				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
-			}
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	return m, nil
-}
-
-func (m AuthzTemplateEntityRefSelector) IsZero() bool {
-	return (m.Value.Argument == nil && m.Value.Selector == nil) &&
-		len(m.unknownFields) == 0
-}
-
-// Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *AuthzTemplateEntityRefSelector) Encode() []byte {
-	b, err := m.EncodeChecked()
-	if err != nil {
-		panic(err)
-	}
-	return b
-}
-
-func (m *AuthzTemplateEntityRefSelector) EncodeChecked() ([]byte, error) {
-	if err := m.Validate(); err != nil {
-		return nil, err
-	}
-	return m.encodeUnchecked(), nil
-}
-
-func (m *AuthzTemplateEntityRefSelector) encodeUnchecked() []byte {
-	var b []byte
-	{
-		value := m.Value.Argument
-		if value != nil {
-			b = AppendTag(b, 1, BytesType)
-			b = AppendBytes(b, value.encodeUnchecked())
-		}
-	}
-	{
-		value := m.Value.Selector
-		if value != nil {
-			b = AppendTag(b, 2, BytesType)
-			b = AppendBytes(b, value.encodeUnchecked())
-		}
-	}
-	return append(b, m.unknownFields...)
-}
-
-func (m *AuthzTemplateEntityRefSelector) UnknownFields() []byte {
-	return append([]byte(nil), m.unknownFields...)
-}
-
-func DecodeAuthzTemplateEntityRefSelector(b []byte) (*AuthzTemplateEntityRefSelector, error) {
-	return mergeAuthzTemplateEntityRefSelector(b, nil)
-}
-
-func mergeAuthzTemplateEntityRefSelector(b []byte, m *AuthzTemplateEntityRefSelector) (*AuthzTemplateEntityRefSelector, error) {
-	if m == nil {
-		m = new(AuthzTemplateEntityRefSelector)
-	}
-	var num Number
-	var typ Type
-	var err error
-	var msgBytes []byte
-	for len(b) > 0 {
-		original := b
-		b, num, typ, err = ConsumeTag(b)
-		if err != nil {
-			return nil, err
-		}
-		switch num {
-		case 1:
-			var value *AuthzArgument
-			value = m.Value.Argument
-			b, msgBytes, err = ConsumeMessage(b, typ)
-			if err == nil {
-				var item *AuthzArgument
-				item, err = mergeAuthzArgument(msgBytes, value)
-				if err == nil {
-					value = item
-				}
-			}
-			if err == nil {
-				m.Value = AuthzTemplateEntityRefSelectorValueOneof{Argument: value}
-			}
-		case 2:
-			var value *AuthzEntityRefSelector
-			value = m.Value.Selector
-			b, msgBytes, err = ConsumeMessage(b, typ)
-			if err == nil {
-				var item *AuthzEntityRefSelector
-				item, err = mergeAuthzEntityRefSelector(msgBytes, value)
-				if err == nil {
-					value = item
-				}
-			}
-			if err == nil {
-				m.Value = AuthzTemplateEntityRefSelectorValueOneof{Selector: value}
-			}
-		default:
-			b, err = SkipFieldValue(b, num, typ)
-			if err == nil {
-				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
-			}
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	return m, nil
-}
-
-func (m AuthzTemplateSelector) IsZero() bool {
-	return m.Permissions.IsZero() &&
-		m.Spaces.IsZero() &&
-		m.EntityTypes.IsZero() &&
-		m.EntityRefs.IsZero() &&
-		len(m.unknownFields) == 0
-}
-
-// Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *AuthzTemplateSelector) Encode() []byte {
-	b, err := m.EncodeChecked()
-	if err != nil {
-		panic(err)
-	}
-	return b
-}
-
-func (m *AuthzTemplateSelector) EncodeChecked() ([]byte, error) {
-	if err := m.Validate(); err != nil {
-		return nil, err
-	}
-	return m.encodeUnchecked(), nil
-}
-
-func (m *AuthzTemplateSelector) encodeUnchecked() []byte {
-	var b []byte
-	{
-		value := &m.Permissions
-		if value != nil {
-			b = AppendTag(b, 1, BytesType)
-			b = AppendBytes(b, value.encodeUnchecked())
-		}
-	}
-	{
-		value := &m.Spaces
-		if value != nil {
-			b = AppendTag(b, 2, BytesType)
-			b = AppendBytes(b, value.encodeUnchecked())
-		}
-	}
-	{
-		value := &m.EntityTypes
-		if value != nil {
-			b = AppendTag(b, 3, BytesType)
-			b = AppendBytes(b, value.encodeUnchecked())
-		}
-	}
-	{
-		value := &m.EntityRefs
-		if value != nil {
-			b = AppendTag(b, 4, BytesType)
-			b = AppendBytes(b, value.encodeUnchecked())
-		}
-	}
-	return append(b, m.unknownFields...)
-}
-
-func (m *AuthzTemplateSelector) UnknownFields() []byte {
-	return append([]byte(nil), m.unknownFields...)
-}
-
-func DecodeAuthzTemplateSelector(b []byte) (*AuthzTemplateSelector, error) {
-	return mergeAuthzTemplateSelector(b, nil)
-}
-
-func mergeAuthzTemplateSelector(b []byte, m *AuthzTemplateSelector) (*AuthzTemplateSelector, error) {
-	if m == nil {
-		m = new(AuthzTemplateSelector)
-	}
-	var num Number
-	var typ Type
-	var err error
-	var msgBytes []byte
-	for len(b) > 0 {
-		original := b
-		b, num, typ, err = ConsumeTag(b)
-		if err != nil {
-			return nil, err
-		}
-		switch num {
-		case 1:
-			var value *AuthzTemplatePermissionSelector
-			value = &m.Permissions
-			b, msgBytes, err = ConsumeMessage(b, typ)
-			if err == nil {
-				var item *AuthzTemplatePermissionSelector
-				item, err = mergeAuthzTemplatePermissionSelector(msgBytes, value)
-				if err == nil {
-					value = item
-				}
-			}
-			if err == nil {
-				m.Permissions = *value
-			}
-		case 2:
-			var value *AuthzTemplateSpaceSelector
-			value = &m.Spaces
-			b, msgBytes, err = ConsumeMessage(b, typ)
-			if err == nil {
-				var item *AuthzTemplateSpaceSelector
-				item, err = mergeAuthzTemplateSpaceSelector(msgBytes, value)
-				if err == nil {
-					value = item
-				}
-			}
-			if err == nil {
-				m.Spaces = *value
-			}
-		case 3:
-			var value *AuthzTemplateEntityTypeSelector
-			value = &m.EntityTypes
-			b, msgBytes, err = ConsumeMessage(b, typ)
-			if err == nil {
-				var item *AuthzTemplateEntityTypeSelector
-				item, err = mergeAuthzTemplateEntityTypeSelector(msgBytes, value)
-				if err == nil {
-					value = item
-				}
-			}
-			if err == nil {
-				m.EntityTypes = *value
-			}
-		case 4:
-			var value *AuthzTemplateEntityRefSelector
-			value = &m.EntityRefs
-			b, msgBytes, err = ConsumeMessage(b, typ)
-			if err == nil {
-				var item *AuthzTemplateEntityRefSelector
-				item, err = mergeAuthzTemplateEntityRefSelector(msgBytes, value)
-				if err == nil {
-					value = item
-				}
-			}
-			if err == nil {
-				m.EntityRefs = *value
-			}
-		default:
-			b, err = SkipFieldValue(b, num, typ)
-			if err == nil {
-				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
-			}
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	return m, nil
-}
-
-// Encode panics if validation fails. Use EncodeChecked for untrusted values.
 func (m *AuthzAllow) Encode() []byte {
 	b, err := m.EncodeChecked()
 	if err != nil {
@@ -19970,6 +18202,2314 @@ func mergeAuthzEffect(b []byte, m *AuthzEffect) (*AuthzEffect, error) {
 	return m, nil
 }
 
+func (m AuthzSpaceSelector) IsZero() bool {
+	return m.ExactSpaces.IsZero() &&
+		m.AllSpacesExcluding.IsZero() &&
+		len(m.unknownFields) == 0
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *AuthzSpaceSelector) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *AuthzSpaceSelector) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *AuthzSpaceSelector) encodeUnchecked() []byte {
+	var b []byte
+	{
+		if m.ExactSpaces.Present {
+			v := m.ExactSpaces.Value
+			value := &v
+			if value != nil {
+				b = AppendTag(b, 1, BytesType)
+				b = AppendBytes(b, value.encodeUnchecked())
+			}
+		}
+	}
+	{
+		if m.AllSpacesExcluding.Present {
+			v := m.AllSpacesExcluding.Value
+			value := &v
+			if value != nil {
+				b = AppendTag(b, 2, BytesType)
+				b = AppendBytes(b, value.encodeUnchecked())
+			}
+		}
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *AuthzSpaceSelector) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeAuthzSpaceSelector(b []byte) (*AuthzSpaceSelector, error) {
+	return mergeAuthzSpaceSelector(b, nil)
+}
+
+func mergeAuthzSpaceSelector(b []byte, m *AuthzSpaceSelector) (*AuthzSpaceSelector, error) {
+	if m == nil {
+		m = new(AuthzSpaceSelector)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var value *SpaceIdList
+			if m.ExactSpaces.Present {
+				v := m.ExactSpaces.Value
+				value = &v
+			}
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *SpaceIdList
+				item, err = mergeSpaceIdList(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.ExactSpaces = Maybe[SpaceIdList]{Value: *value, Present: true}
+			}
+		case 2:
+			var value *SpaceIdList
+			if m.AllSpacesExcluding.Present {
+				v := m.AllSpacesExcluding.Value
+				value = &v
+			}
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *SpaceIdList
+				item, err = mergeSpaceIdList(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.AllSpacesExcluding = Maybe[SpaceIdList]{Value: *value, Present: true}
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *SpaceIdList) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *SpaceIdList) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *SpaceIdList) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendRepeatedCompact(b, m.Values, 1, AppendCompactDecorator(AppendUint64Compact))
+	return append(b, m.unknownFields...)
+}
+
+func (m *SpaceIdList) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeSpaceIdList(b []byte) (*SpaceIdList, error) {
+	return mergeSpaceIdList(b, nil)
+}
+
+func mergeSpaceIdList(b []byte, m *SpaceIdList) (*SpaceIdList, error) {
+	if m == nil {
+		m = new(SpaceIdList)
+	}
+	var num Number
+	var typ Type
+	var err error
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var items []uint64
+			b, items, err = ConsumeRepeatedCompact(b, typ, VarintType, ConsumeVarUint64)
+			if err == nil {
+				m.Values = append(m.Values, items...)
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+func (m AuthzSpaceScope) IsZero() bool {
+	return m.ExactSpaces.IsZero() &&
+		m.AllSpaces == false &&
+		len(m.unknownFields) == 0
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *AuthzSpaceScope) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *AuthzSpaceScope) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *AuthzSpaceScope) encodeUnchecked() []byte {
+	var b []byte
+	{
+		if m.ExactSpaces.Present {
+			v := m.ExactSpaces.Value
+			value := &v
+			if value != nil {
+				b = AppendTag(b, 1, BytesType)
+				b = AppendBytes(b, value.encodeUnchecked())
+			}
+		}
+	}
+	b = AppendBoolField(b, m.AllSpaces, 3)
+	return append(b, m.unknownFields...)
+}
+
+func (m *AuthzSpaceScope) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeAuthzSpaceScope(b []byte) (*AuthzSpaceScope, error) {
+	return mergeAuthzSpaceScope(b, nil)
+}
+
+func mergeAuthzSpaceScope(b []byte, m *AuthzSpaceScope) (*AuthzSpaceScope, error) {
+	if m == nil {
+		m = new(AuthzSpaceScope)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var value *SpaceIdList
+			if m.ExactSpaces.Present {
+				v := m.ExactSpaces.Value
+				value = &v
+			}
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *SpaceIdList
+				item, err = mergeSpaceIdList(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.ExactSpaces = Maybe[SpaceIdList]{Value: *value, Present: true}
+			}
+		case 3:
+			b, m.AllSpaces, err = ConsumeBool(b, typ)
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *AuthzArgument) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *AuthzArgument) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *AuthzArgument) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendUint32Field(b, m.ArgumentID, 1)
+	return append(b, m.unknownFields...)
+}
+
+func (m *AuthzArgument) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeAuthzArgument(b []byte) (*AuthzArgument, error) {
+	return mergeAuthzArgument(b, nil)
+}
+
+func mergeAuthzArgument(b []byte, m *AuthzArgument) (*AuthzArgument, error) {
+	if m == nil {
+		m = new(AuthzArgument)
+	}
+	var num Number
+	var typ Type
+	var err error
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			b, m.ArgumentID, err = ConsumeVarUint32(b, typ)
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *AuthzSpaceValues) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *AuthzSpaceValues) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *AuthzSpaceValues) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendRepeatedCompact(b, m.Values, 1, AppendCompactDecorator(AppendUint64Compact))
+	return append(b, m.unknownFields...)
+}
+
+func (m *AuthzSpaceValues) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeAuthzSpaceValues(b []byte) (*AuthzSpaceValues, error) {
+	return mergeAuthzSpaceValues(b, nil)
+}
+
+func mergeAuthzSpaceValues(b []byte, m *AuthzSpaceValues) (*AuthzSpaceValues, error) {
+	if m == nil {
+		m = new(AuthzSpaceValues)
+	}
+	var num Number
+	var typ Type
+	var err error
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var items []uint64
+			b, items, err = ConsumeRepeatedCompact(b, typ, VarintType, ConsumeVarUint64)
+			if err == nil {
+				m.Values = append(m.Values, items...)
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *AuthzDeploymentValues) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *AuthzDeploymentValues) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *AuthzDeploymentValues) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendRepeatedCompact(b, m.Values, 1, AppendCompactDecorator(AppendUint64Compact))
+	return append(b, m.unknownFields...)
+}
+
+func (m *AuthzDeploymentValues) UnknownFields() []byte {
+	return append([]byte(nil), m.unknownFields...)
+}
+
+func DecodeAuthzDeploymentValues(b []byte) (*AuthzDeploymentValues, error) {
+	return mergeAuthzDeploymentValues(b, nil)
+}
+
+func mergeAuthzDeploymentValues(b []byte, m *AuthzDeploymentValues) (*AuthzDeploymentValues, error) {
+	if m == nil {
+		m = new(AuthzDeploymentValues)
+	}
+	var num Number
+	var typ Type
+	var err error
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var items []uint64
+			b, items, err = ConsumeRepeatedCompact(b, typ, VarintType, ConsumeVarUint64)
+			if err == nil {
+				m.Values = append(m.Values, items...)
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *AuthzServiceAccountValues) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *AuthzServiceAccountValues) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *AuthzServiceAccountValues) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendRepeatedCompact(b, m.Values, 1, AppendCompactDecorator(AppendUint64Compact))
+	return append(b, m.unknownFields...)
+}
+
+func (m *AuthzServiceAccountValues) UnknownFields() []byte {
+	return append([]byte(nil), m.unknownFields...)
+}
+
+func DecodeAuthzServiceAccountValues(b []byte) (*AuthzServiceAccountValues, error) {
+	return mergeAuthzServiceAccountValues(b, nil)
+}
+
+func mergeAuthzServiceAccountValues(b []byte, m *AuthzServiceAccountValues) (*AuthzServiceAccountValues, error) {
+	if m == nil {
+		m = new(AuthzServiceAccountValues)
+	}
+	var num Number
+	var typ Type
+	var err error
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var items []uint64
+			b, items, err = ConsumeRepeatedCompact(b, typ, VarintType, ConsumeVarUint64)
+			if err == nil {
+				m.Values = append(m.Values, items...)
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+func (m AuthzDeploymentScope) IsZero() bool {
+	return (m.Value.Spaces == nil && m.Value.Deployments == nil) &&
+		len(m.unknownFields) == 0
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *AuthzDeploymentScope) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *AuthzDeploymentScope) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *AuthzDeploymentScope) encodeUnchecked() []byte {
+	var b []byte
+	{
+		value := m.Value.Spaces
+		if value != nil {
+			b = AppendTag(b, 1, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := m.Value.Deployments
+		if value != nil {
+			b = AppendTag(b, 2, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *AuthzDeploymentScope) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeAuthzDeploymentScope(b []byte) (*AuthzDeploymentScope, error) {
+	return mergeAuthzDeploymentScope(b, nil)
+}
+
+func mergeAuthzDeploymentScope(b []byte, m *AuthzDeploymentScope) (*AuthzDeploymentScope, error) {
+	if m == nil {
+		m = new(AuthzDeploymentScope)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var value *AuthzSpaceScope
+			value = m.Value.Spaces
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *AuthzSpaceScope
+				item, err = mergeAuthzSpaceScope(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = AuthzDeploymentScopeValueOneof{Spaces: value}
+			}
+		case 2:
+			var value *AuthzDeploymentValues
+			value = m.Value.Deployments
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *AuthzDeploymentValues
+				item, err = mergeAuthzDeploymentValues(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = AuthzDeploymentScopeValueOneof{Deployments: value}
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+func (m AuthzTemplateDeploymentScope) IsZero() bool {
+	return (m.Value.Argument == nil && m.Value.Spaces == nil && m.Value.Deployments == nil) &&
+		len(m.unknownFields) == 0
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *AuthzTemplateDeploymentScope) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *AuthzTemplateDeploymentScope) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *AuthzTemplateDeploymentScope) encodeUnchecked() []byte {
+	var b []byte
+	{
+		value := m.Value.Argument
+		if value != nil {
+			b = AppendTag(b, 1, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := m.Value.Spaces
+		if value != nil {
+			b = AppendTag(b, 2, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := m.Value.Deployments
+		if value != nil {
+			b = AppendTag(b, 3, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *AuthzTemplateDeploymentScope) UnknownFields() []byte {
+	return append([]byte(nil), m.unknownFields...)
+}
+
+func DecodeAuthzTemplateDeploymentScope(b []byte) (*AuthzTemplateDeploymentScope, error) {
+	return mergeAuthzTemplateDeploymentScope(b, nil)
+}
+
+func mergeAuthzTemplateDeploymentScope(b []byte, m *AuthzTemplateDeploymentScope) (*AuthzTemplateDeploymentScope, error) {
+	if m == nil {
+		m = new(AuthzTemplateDeploymentScope)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var value *AuthzArgument
+			value = m.Value.Argument
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *AuthzArgument
+				item, err = mergeAuthzArgument(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = AuthzTemplateDeploymentScopeValueOneof{Argument: value}
+			}
+		case 2:
+			var value *AuthzSpaceScope
+			value = m.Value.Spaces
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *AuthzSpaceScope
+				item, err = mergeAuthzSpaceScope(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = AuthzTemplateDeploymentScopeValueOneof{Spaces: value}
+			}
+		case 3:
+			var value *AuthzDeploymentValues
+			value = m.Value.Deployments
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *AuthzDeploymentValues
+				item, err = mergeAuthzDeploymentValues(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = AuthzTemplateDeploymentScopeValueOneof{Deployments: value}
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+func (m AuthzTemplateSpaceScope) IsZero() bool {
+	return (m.Value.Argument == nil && m.Value.Spaces == nil) &&
+		len(m.unknownFields) == 0
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *AuthzTemplateSpaceScope) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *AuthzTemplateSpaceScope) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *AuthzTemplateSpaceScope) encodeUnchecked() []byte {
+	var b []byte
+	{
+		value := m.Value.Argument
+		if value != nil {
+			b = AppendTag(b, 1, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := m.Value.Spaces
+		if value != nil {
+			b = AppendTag(b, 2, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *AuthzTemplateSpaceScope) UnknownFields() []byte {
+	return append([]byte(nil), m.unknownFields...)
+}
+
+func DecodeAuthzTemplateSpaceScope(b []byte) (*AuthzTemplateSpaceScope, error) {
+	return mergeAuthzTemplateSpaceScope(b, nil)
+}
+
+func mergeAuthzTemplateSpaceScope(b []byte, m *AuthzTemplateSpaceScope) (*AuthzTemplateSpaceScope, error) {
+	if m == nil {
+		m = new(AuthzTemplateSpaceScope)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var value *AuthzArgument
+			value = m.Value.Argument
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *AuthzArgument
+				item, err = mergeAuthzArgument(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = AuthzTemplateSpaceScopeValueOneof{Argument: value}
+			}
+		case 2:
+			var value *AuthzSpaceScope
+			value = m.Value.Spaces
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *AuthzSpaceScope
+				item, err = mergeAuthzSpaceScope(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = AuthzTemplateSpaceScopeValueOneof{Spaces: value}
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *AuthzTemplateAccountScope) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *AuthzTemplateAccountScope) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *AuthzTemplateAccountScope) encodeUnchecked() []byte {
+	var b []byte
+	{
+		value := m.Value.Argument
+		if value != nil {
+			b = AppendTag(b, 1, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := m.Value.ServiceAccounts
+		if value != nil {
+			b = AppendTag(b, 2, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *AuthzTemplateAccountScope) UnknownFields() []byte {
+	return append([]byte(nil), m.unknownFields...)
+}
+
+func DecodeAuthzTemplateAccountScope(b []byte) (*AuthzTemplateAccountScope, error) {
+	return mergeAuthzTemplateAccountScope(b, nil)
+}
+
+func mergeAuthzTemplateAccountScope(b []byte, m *AuthzTemplateAccountScope) (*AuthzTemplateAccountScope, error) {
+	if m == nil {
+		m = new(AuthzTemplateAccountScope)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var value *AuthzArgument
+			value = m.Value.Argument
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *AuthzArgument
+				item, err = mergeAuthzArgument(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = AuthzTemplateAccountScopeValueOneof{Argument: value}
+			}
+		case 2:
+			var value *AuthzServiceAccountValues
+			value = m.Value.ServiceAccounts
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *AuthzServiceAccountValues
+				item, err = mergeAuthzServiceAccountValues(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = AuthzTemplateAccountScopeValueOneof{ServiceAccounts: value}
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *AuthzDeploymentRule) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *AuthzDeploymentRule) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *AuthzDeploymentRule) encodeUnchecked() []byte {
+	var b []byte
+	var packed []byte
+	for _, item := range m.Permissions {
+		packed = AppendInt32Compact(packed, int32(item))
+	}
+	if len(packed) > 0 {
+		b = AppendTag(b, 1, BytesType)
+		b = AppendBytes(b, packed)
+	}
+	{
+		value := &m.Scope
+		if value != nil {
+			b = AppendTag(b, 2, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *AuthzDeploymentRule) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeAuthzDeploymentRule(b []byte) (*AuthzDeploymentRule, error) {
+	return mergeAuthzDeploymentRule(b, nil)
+}
+
+func mergeAuthzDeploymentRule(b []byte, m *AuthzDeploymentRule) (*AuthzDeploymentRule, error) {
+	if m == nil {
+		m = new(AuthzDeploymentRule)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var values []int32
+			b, values, err = ConsumeRepeatedCompact(b, typ, VarintType, ConsumeVarInt32)
+			if err == nil {
+				for _, raw := range values {
+					m.Permissions = append(m.Permissions, AuthzDeploymentPermission(raw))
+				}
+			}
+		case 2:
+			var value *AuthzDeploymentScope
+			value = &m.Scope
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *AuthzDeploymentScope
+				item, err = mergeAuthzDeploymentScope(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Scope = *value
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *AuthzSecretRule) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *AuthzSecretRule) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *AuthzSecretRule) encodeUnchecked() []byte {
+	var b []byte
+	var packed []byte
+	for _, item := range m.Permissions {
+		packed = AppendInt32Compact(packed, int32(item))
+	}
+	if len(packed) > 0 {
+		b = AppendTag(b, 1, BytesType)
+		b = AppendBytes(b, packed)
+	}
+	{
+		value := &m.Spaces
+		if value != nil {
+			b = AppendTag(b, 2, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *AuthzSecretRule) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeAuthzSecretRule(b []byte) (*AuthzSecretRule, error) {
+	return mergeAuthzSecretRule(b, nil)
+}
+
+func mergeAuthzSecretRule(b []byte, m *AuthzSecretRule) (*AuthzSecretRule, error) {
+	if m == nil {
+		m = new(AuthzSecretRule)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var values []int32
+			b, values, err = ConsumeRepeatedCompact(b, typ, VarintType, ConsumeVarInt32)
+			if err == nil {
+				for _, raw := range values {
+					m.Permissions = append(m.Permissions, AuthzSecretPermission(raw))
+				}
+			}
+		case 2:
+			var value *AuthzSpaceScope
+			value = &m.Spaces
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *AuthzSpaceScope
+				item, err = mergeAuthzSpaceScope(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Spaces = *value
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *AuthzPlainValueRule) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *AuthzPlainValueRule) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *AuthzPlainValueRule) encodeUnchecked() []byte {
+	var b []byte
+	var packed []byte
+	for _, item := range m.Permissions {
+		packed = AppendInt32Compact(packed, int32(item))
+	}
+	if len(packed) > 0 {
+		b = AppendTag(b, 1, BytesType)
+		b = AppendBytes(b, packed)
+	}
+	{
+		value := &m.Spaces
+		if value != nil {
+			b = AppendTag(b, 2, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *AuthzPlainValueRule) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeAuthzPlainValueRule(b []byte) (*AuthzPlainValueRule, error) {
+	return mergeAuthzPlainValueRule(b, nil)
+}
+
+func mergeAuthzPlainValueRule(b []byte, m *AuthzPlainValueRule) (*AuthzPlainValueRule, error) {
+	if m == nil {
+		m = new(AuthzPlainValueRule)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var values []int32
+			b, values, err = ConsumeRepeatedCompact(b, typ, VarintType, ConsumeVarInt32)
+			if err == nil {
+				for _, raw := range values {
+					m.Permissions = append(m.Permissions, AuthzPlainValuePermission(raw))
+				}
+			}
+		case 2:
+			var value *AuthzSpaceScope
+			value = &m.Spaces
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *AuthzSpaceScope
+				item, err = mergeAuthzSpaceScope(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Spaces = *value
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *AuthzAssetRule) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *AuthzAssetRule) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *AuthzAssetRule) encodeUnchecked() []byte {
+	var b []byte
+	var packed []byte
+	for _, item := range m.Permissions {
+		packed = AppendInt32Compact(packed, int32(item))
+	}
+	if len(packed) > 0 {
+		b = AppendTag(b, 1, BytesType)
+		b = AppendBytes(b, packed)
+	}
+	{
+		value := &m.Spaces
+		if value != nil {
+			b = AppendTag(b, 2, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *AuthzAssetRule) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeAuthzAssetRule(b []byte) (*AuthzAssetRule, error) {
+	return mergeAuthzAssetRule(b, nil)
+}
+
+func mergeAuthzAssetRule(b []byte, m *AuthzAssetRule) (*AuthzAssetRule, error) {
+	if m == nil {
+		m = new(AuthzAssetRule)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var values []int32
+			b, values, err = ConsumeRepeatedCompact(b, typ, VarintType, ConsumeVarInt32)
+			if err == nil {
+				for _, raw := range values {
+					m.Permissions = append(m.Permissions, AuthzAssetPermission(raw))
+				}
+			}
+		case 2:
+			var value *AuthzSpaceScope
+			value = &m.Spaces
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *AuthzSpaceScope
+				item, err = mergeAuthzSpaceScope(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Spaces = *value
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *AuthzNetworkPolicyRule) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *AuthzNetworkPolicyRule) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *AuthzNetworkPolicyRule) encodeUnchecked() []byte {
+	var b []byte
+	var packed []byte
+	for _, item := range m.Permissions {
+		packed = AppendInt32Compact(packed, int32(item))
+	}
+	if len(packed) > 0 {
+		b = AppendTag(b, 1, BytesType)
+		b = AppendBytes(b, packed)
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *AuthzNetworkPolicyRule) UnknownFields() []byte {
+	return append([]byte(nil), m.unknownFields...)
+}
+
+func DecodeAuthzNetworkPolicyRule(b []byte) (*AuthzNetworkPolicyRule, error) {
+	return mergeAuthzNetworkPolicyRule(b, nil)
+}
+
+func mergeAuthzNetworkPolicyRule(b []byte, m *AuthzNetworkPolicyRule) (*AuthzNetworkPolicyRule, error) {
+	if m == nil {
+		m = new(AuthzNetworkPolicyRule)
+	}
+	var num Number
+	var typ Type
+	var err error
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var values []int32
+			b, values, err = ConsumeRepeatedCompact(b, typ, VarintType, ConsumeVarInt32)
+			if err == nil {
+				for _, raw := range values {
+					m.Permissions = append(m.Permissions, AuthzNetworkPolicyPermission(raw))
+				}
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *AuthzServiceAccountRule) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *AuthzServiceAccountRule) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *AuthzServiceAccountRule) encodeUnchecked() []byte {
+	var b []byte
+	var packed []byte
+	for _, item := range m.Permissions {
+		packed = AppendInt32Compact(packed, int32(item))
+	}
+	if len(packed) > 0 {
+		b = AppendTag(b, 1, BytesType)
+		b = AppendBytes(b, packed)
+	}
+	{
+		if m.ServiceAccounts.Present {
+			v := m.ServiceAccounts.Value
+			value := &v
+			if value != nil {
+				b = AppendTag(b, 2, BytesType)
+				b = AppendBytes(b, value.encodeUnchecked())
+			}
+		}
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *AuthzServiceAccountRule) UnknownFields() []byte {
+	return append([]byte(nil), m.unknownFields...)
+}
+
+func DecodeAuthzServiceAccountRule(b []byte) (*AuthzServiceAccountRule, error) {
+	return mergeAuthzServiceAccountRule(b, nil)
+}
+
+func mergeAuthzServiceAccountRule(b []byte, m *AuthzServiceAccountRule) (*AuthzServiceAccountRule, error) {
+	if m == nil {
+		m = new(AuthzServiceAccountRule)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var values []int32
+			b, values, err = ConsumeRepeatedCompact(b, typ, VarintType, ConsumeVarInt32)
+			if err == nil {
+				for _, raw := range values {
+					m.Permissions = append(m.Permissions, AuthzServiceAccountPermission(raw))
+				}
+			}
+		case 2:
+			var value *AuthzServiceAccountValues
+			if m.ServiceAccounts.Present {
+				v := m.ServiceAccounts.Value
+				value = &v
+			}
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *AuthzServiceAccountValues
+				item, err = mergeAuthzServiceAccountValues(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.ServiceAccounts = Maybe[AuthzServiceAccountValues]{Value: *value, Present: true}
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *AuthzNodeRule) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *AuthzNodeRule) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *AuthzNodeRule) encodeUnchecked() []byte {
+	var b []byte
+	var packed []byte
+	for _, item := range m.Permissions {
+		packed = AppendInt32Compact(packed, int32(item))
+	}
+	if len(packed) > 0 {
+		b = AppendTag(b, 1, BytesType)
+		b = AppendBytes(b, packed)
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *AuthzNodeRule) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeAuthzNodeRule(b []byte) (*AuthzNodeRule, error) {
+	return mergeAuthzNodeRule(b, nil)
+}
+
+func mergeAuthzNodeRule(b []byte, m *AuthzNodeRule) (*AuthzNodeRule, error) {
+	if m == nil {
+		m = new(AuthzNodeRule)
+	}
+	var num Number
+	var typ Type
+	var err error
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var values []int32
+			b, values, err = ConsumeRepeatedCompact(b, typ, VarintType, ConsumeVarInt32)
+			if err == nil {
+				for _, raw := range values {
+					m.Permissions = append(m.Permissions, AuthzNodePermission(raw))
+				}
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *AuthzSpaceRule) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *AuthzSpaceRule) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *AuthzSpaceRule) encodeUnchecked() []byte {
+	var b []byte
+	var packed []byte
+	for _, item := range m.Permissions {
+		packed = AppendInt32Compact(packed, int32(item))
+	}
+	if len(packed) > 0 {
+		b = AppendTag(b, 1, BytesType)
+		b = AppendBytes(b, packed)
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *AuthzSpaceRule) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeAuthzSpaceRule(b []byte) (*AuthzSpaceRule, error) {
+	return mergeAuthzSpaceRule(b, nil)
+}
+
+func mergeAuthzSpaceRule(b []byte, m *AuthzSpaceRule) (*AuthzSpaceRule, error) {
+	if m == nil {
+		m = new(AuthzSpaceRule)
+	}
+	var num Number
+	var typ Type
+	var err error
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var values []int32
+			b, values, err = ConsumeRepeatedCompact(b, typ, VarintType, ConsumeVarInt32)
+			if err == nil {
+				for _, raw := range values {
+					m.Permissions = append(m.Permissions, AuthzSpacePermission(raw))
+				}
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *AuthzNodeAccessPolicyRule) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *AuthzNodeAccessPolicyRule) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *AuthzNodeAccessPolicyRule) encodeUnchecked() []byte {
+	var b []byte
+	var packed []byte
+	for _, item := range m.Permissions {
+		packed = AppendInt32Compact(packed, int32(item))
+	}
+	if len(packed) > 0 {
+		b = AppendTag(b, 1, BytesType)
+		b = AppendBytes(b, packed)
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *AuthzNodeAccessPolicyRule) UnknownFields() []byte {
+	return append([]byte(nil), m.unknownFields...)
+}
+
+func DecodeAuthzNodeAccessPolicyRule(b []byte) (*AuthzNodeAccessPolicyRule, error) {
+	return mergeAuthzNodeAccessPolicyRule(b, nil)
+}
+
+func mergeAuthzNodeAccessPolicyRule(b []byte, m *AuthzNodeAccessPolicyRule) (*AuthzNodeAccessPolicyRule, error) {
+	if m == nil {
+		m = new(AuthzNodeAccessPolicyRule)
+	}
+	var num Number
+	var typ Type
+	var err error
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var values []int32
+			b, values, err = ConsumeRepeatedCompact(b, typ, VarintType, ConsumeVarInt32)
+			if err == nil {
+				for _, raw := range values {
+					m.Permissions = append(m.Permissions, AuthzNodeAccessPolicyPermission(raw))
+				}
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *AuthzSpaceDomainPolicyRule) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *AuthzSpaceDomainPolicyRule) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *AuthzSpaceDomainPolicyRule) encodeUnchecked() []byte {
+	var b []byte
+	var packed []byte
+	for _, item := range m.Permissions {
+		packed = AppendInt32Compact(packed, int32(item))
+	}
+	if len(packed) > 0 {
+		b = AppendTag(b, 1, BytesType)
+		b = AppendBytes(b, packed)
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *AuthzSpaceDomainPolicyRule) UnknownFields() []byte {
+	return append([]byte(nil), m.unknownFields...)
+}
+
+func DecodeAuthzSpaceDomainPolicyRule(b []byte) (*AuthzSpaceDomainPolicyRule, error) {
+	return mergeAuthzSpaceDomainPolicyRule(b, nil)
+}
+
+func mergeAuthzSpaceDomainPolicyRule(b []byte, m *AuthzSpaceDomainPolicyRule) (*AuthzSpaceDomainPolicyRule, error) {
+	if m == nil {
+		m = new(AuthzSpaceDomainPolicyRule)
+	}
+	var num Number
+	var typ Type
+	var err error
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var values []int32
+			b, values, err = ConsumeRepeatedCompact(b, typ, VarintType, ConsumeVarInt32)
+			if err == nil {
+				for _, raw := range values {
+					m.Permissions = append(m.Permissions, AuthzSpaceDomainPolicyPermission(raw))
+				}
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *AuthzClusterRule) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *AuthzClusterRule) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *AuthzClusterRule) encodeUnchecked() []byte {
+	var b []byte
+	var packed []byte
+	for _, item := range m.Permissions {
+		packed = AppendInt32Compact(packed, int32(item))
+	}
+	if len(packed) > 0 {
+		b = AppendTag(b, 1, BytesType)
+		b = AppendBytes(b, packed)
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *AuthzClusterRule) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeAuthzClusterRule(b []byte) (*AuthzClusterRule, error) {
+	return mergeAuthzClusterRule(b, nil)
+}
+
+func mergeAuthzClusterRule(b []byte, m *AuthzClusterRule) (*AuthzClusterRule, error) {
+	if m == nil {
+		m = new(AuthzClusterRule)
+	}
+	var num Number
+	var typ Type
+	var err error
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var values []int32
+			b, values, err = ConsumeRepeatedCompact(b, typ, VarintType, ConsumeVarInt32)
+			if err == nil {
+				for _, raw := range values {
+					m.Permissions = append(m.Permissions, AuthzClusterPermission(raw))
+				}
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *AuthzUserRule) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *AuthzUserRule) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *AuthzUserRule) encodeUnchecked() []byte {
+	var b []byte
+	var packed []byte
+	for _, item := range m.Permissions {
+		packed = AppendInt32Compact(packed, int32(item))
+	}
+	if len(packed) > 0 {
+		b = AppendTag(b, 1, BytesType)
+		b = AppendBytes(b, packed)
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *AuthzUserRule) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeAuthzUserRule(b []byte) (*AuthzUserRule, error) {
+	return mergeAuthzUserRule(b, nil)
+}
+
+func mergeAuthzUserRule(b []byte, m *AuthzUserRule) (*AuthzUserRule, error) {
+	if m == nil {
+		m = new(AuthzUserRule)
+	}
+	var num Number
+	var typ Type
+	var err error
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var values []int32
+			b, values, err = ConsumeRepeatedCompact(b, typ, VarintType, ConsumeVarInt32)
+			if err == nil {
+				for _, raw := range values {
+					m.Permissions = append(m.Permissions, AuthzUserPermission(raw))
+				}
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *AuthzAccessRule) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *AuthzAccessRule) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *AuthzAccessRule) encodeUnchecked() []byte {
+	var b []byte
+	var packed []byte
+	for _, item := range m.Permissions {
+		packed = AppendInt32Compact(packed, int32(item))
+	}
+	if len(packed) > 0 {
+		b = AppendTag(b, 1, BytesType)
+		b = AppendBytes(b, packed)
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *AuthzAccessRule) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeAuthzAccessRule(b []byte) (*AuthzAccessRule, error) {
+	return mergeAuthzAccessRule(b, nil)
+}
+
+func mergeAuthzAccessRule(b []byte, m *AuthzAccessRule) (*AuthzAccessRule, error) {
+	if m == nil {
+		m = new(AuthzAccessRule)
+	}
+	var num Number
+	var typ Type
+	var err error
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var values []int32
+			b, values, err = ConsumeRepeatedCompact(b, typ, VarintType, ConsumeVarInt32)
+			if err == nil {
+				for _, raw := range values {
+					m.Permissions = append(m.Permissions, AuthzAccessPermission(raw))
+				}
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+func (m AuthzRuleKind) IsZero() bool {
+	return (m.Value.Deployment == nil && m.Value.Secret == nil && m.Value.PlainValue == nil && m.Value.Asset == nil && m.Value.NetworkPolicy == nil && m.Value.ServiceAccount == nil && m.Value.Node == nil && m.Value.Space == nil && m.Value.NodeAccessPolicy == nil && m.Value.SpaceDomainPolicy == nil && m.Value.Cluster == nil && m.Value.User == nil && m.Value.Access == nil) &&
+		len(m.unknownFields) == 0
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *AuthzRuleKind) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *AuthzRuleKind) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *AuthzRuleKind) encodeUnchecked() []byte {
+	var b []byte
+	{
+		value := m.Value.Deployment
+		if value != nil {
+			b = AppendTag(b, 1, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := m.Value.Secret
+		if value != nil {
+			b = AppendTag(b, 2, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := m.Value.PlainValue
+		if value != nil {
+			b = AppendTag(b, 3, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := m.Value.Asset
+		if value != nil {
+			b = AppendTag(b, 4, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := m.Value.NetworkPolicy
+		if value != nil {
+			b = AppendTag(b, 5, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := m.Value.ServiceAccount
+		if value != nil {
+			b = AppendTag(b, 6, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := m.Value.Node
+		if value != nil {
+			b = AppendTag(b, 7, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := m.Value.Space
+		if value != nil {
+			b = AppendTag(b, 8, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := m.Value.NodeAccessPolicy
+		if value != nil {
+			b = AppendTag(b, 9, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := m.Value.SpaceDomainPolicy
+		if value != nil {
+			b = AppendTag(b, 10, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := m.Value.Cluster
+		if value != nil {
+			b = AppendTag(b, 11, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := m.Value.User
+		if value != nil {
+			b = AppendTag(b, 12, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := m.Value.Access
+		if value != nil {
+			b = AppendTag(b, 13, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *AuthzRuleKind) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeAuthzRuleKind(b []byte) (*AuthzRuleKind, error) {
+	return mergeAuthzRuleKind(b, nil)
+}
+
+func mergeAuthzRuleKind(b []byte, m *AuthzRuleKind) (*AuthzRuleKind, error) {
+	if m == nil {
+		m = new(AuthzRuleKind)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var value *AuthzDeploymentRule
+			value = m.Value.Deployment
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *AuthzDeploymentRule
+				item, err = mergeAuthzDeploymentRule(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = AuthzRuleKindValueOneof{Deployment: value}
+			}
+		case 2:
+			var value *AuthzSecretRule
+			value = m.Value.Secret
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *AuthzSecretRule
+				item, err = mergeAuthzSecretRule(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = AuthzRuleKindValueOneof{Secret: value}
+			}
+		case 3:
+			var value *AuthzPlainValueRule
+			value = m.Value.PlainValue
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *AuthzPlainValueRule
+				item, err = mergeAuthzPlainValueRule(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = AuthzRuleKindValueOneof{PlainValue: value}
+			}
+		case 4:
+			var value *AuthzAssetRule
+			value = m.Value.Asset
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *AuthzAssetRule
+				item, err = mergeAuthzAssetRule(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = AuthzRuleKindValueOneof{Asset: value}
+			}
+		case 5:
+			var value *AuthzNetworkPolicyRule
+			value = m.Value.NetworkPolicy
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *AuthzNetworkPolicyRule
+				item, err = mergeAuthzNetworkPolicyRule(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = AuthzRuleKindValueOneof{NetworkPolicy: value}
+			}
+		case 6:
+			var value *AuthzServiceAccountRule
+			value = m.Value.ServiceAccount
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *AuthzServiceAccountRule
+				item, err = mergeAuthzServiceAccountRule(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = AuthzRuleKindValueOneof{ServiceAccount: value}
+			}
+		case 7:
+			var value *AuthzNodeRule
+			value = m.Value.Node
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *AuthzNodeRule
+				item, err = mergeAuthzNodeRule(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = AuthzRuleKindValueOneof{Node: value}
+			}
+		case 8:
+			var value *AuthzSpaceRule
+			value = m.Value.Space
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *AuthzSpaceRule
+				item, err = mergeAuthzSpaceRule(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = AuthzRuleKindValueOneof{Space: value}
+			}
+		case 9:
+			var value *AuthzNodeAccessPolicyRule
+			value = m.Value.NodeAccessPolicy
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *AuthzNodeAccessPolicyRule
+				item, err = mergeAuthzNodeAccessPolicyRule(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = AuthzRuleKindValueOneof{NodeAccessPolicy: value}
+			}
+		case 10:
+			var value *AuthzSpaceDomainPolicyRule
+			value = m.Value.SpaceDomainPolicy
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *AuthzSpaceDomainPolicyRule
+				item, err = mergeAuthzSpaceDomainPolicyRule(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = AuthzRuleKindValueOneof{SpaceDomainPolicy: value}
+			}
+		case 11:
+			var value *AuthzClusterRule
+			value = m.Value.Cluster
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *AuthzClusterRule
+				item, err = mergeAuthzClusterRule(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = AuthzRuleKindValueOneof{Cluster: value}
+			}
+		case 12:
+			var value *AuthzUserRule
+			value = m.Value.User
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *AuthzUserRule
+				item, err = mergeAuthzUserRule(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = AuthzRuleKindValueOneof{User: value}
+			}
+		case 13:
+			var value *AuthzAccessRule
+			value = m.Value.Access
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *AuthzAccessRule
+				item, err = mergeAuthzAccessRule(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = AuthzRuleKindValueOneof{Access: value}
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
 // Encode panics if validation fails. Use EncodeChecked for untrusted values.
 func (m *AuthzRule) Encode() []byte {
 	b, err := m.EncodeChecked()
@@ -19996,7 +20536,7 @@ func (m *AuthzRule) encodeUnchecked() []byte {
 		}
 	}
 	{
-		value := &m.Selector
+		value := &m.Kind
 		if value != nil {
 			b = AppendTag(b, 2, BytesType)
 			b = AppendBytes(b, value.encodeUnchecked())
@@ -20041,18 +20581,829 @@ func mergeAuthzRule(b []byte, m *AuthzRule) (*AuthzRule, error) {
 				m.Effect = *value
 			}
 		case 2:
-			var value *AuthzSelector
-			value = &m.Selector
+			var value *AuthzRuleKind
+			value = &m.Kind
 			b, msgBytes, err = ConsumeMessage(b, typ)
 			if err == nil {
-				var item *AuthzSelector
-				item, err = mergeAuthzSelector(msgBytes, value)
+				var item *AuthzRuleKind
+				item, err = mergeAuthzRuleKind(msgBytes, value)
 				if err == nil {
 					value = item
 				}
 			}
 			if err == nil {
-				m.Selector = *value
+				m.Kind = *value
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *AuthzDeploymentTemplateRule) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *AuthzDeploymentTemplateRule) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *AuthzDeploymentTemplateRule) encodeUnchecked() []byte {
+	var b []byte
+	var packed []byte
+	for _, item := range m.Permissions {
+		packed = AppendInt32Compact(packed, int32(item))
+	}
+	if len(packed) > 0 {
+		b = AppendTag(b, 1, BytesType)
+		b = AppendBytes(b, packed)
+	}
+	{
+		value := &m.Scope
+		if value != nil {
+			b = AppendTag(b, 2, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *AuthzDeploymentTemplateRule) UnknownFields() []byte {
+	return append([]byte(nil), m.unknownFields...)
+}
+
+func DecodeAuthzDeploymentTemplateRule(b []byte) (*AuthzDeploymentTemplateRule, error) {
+	return mergeAuthzDeploymentTemplateRule(b, nil)
+}
+
+func mergeAuthzDeploymentTemplateRule(b []byte, m *AuthzDeploymentTemplateRule) (*AuthzDeploymentTemplateRule, error) {
+	if m == nil {
+		m = new(AuthzDeploymentTemplateRule)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var values []int32
+			b, values, err = ConsumeRepeatedCompact(b, typ, VarintType, ConsumeVarInt32)
+			if err == nil {
+				for _, raw := range values {
+					m.Permissions = append(m.Permissions, AuthzDeploymentPermission(raw))
+				}
+			}
+		case 2:
+			var value *AuthzTemplateDeploymentScope
+			value = &m.Scope
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *AuthzTemplateDeploymentScope
+				item, err = mergeAuthzTemplateDeploymentScope(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Scope = *value
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *AuthzSecretTemplateRule) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *AuthzSecretTemplateRule) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *AuthzSecretTemplateRule) encodeUnchecked() []byte {
+	var b []byte
+	var packed []byte
+	for _, item := range m.Permissions {
+		packed = AppendInt32Compact(packed, int32(item))
+	}
+	if len(packed) > 0 {
+		b = AppendTag(b, 1, BytesType)
+		b = AppendBytes(b, packed)
+	}
+	{
+		value := &m.Spaces
+		if value != nil {
+			b = AppendTag(b, 2, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *AuthzSecretTemplateRule) UnknownFields() []byte {
+	return append([]byte(nil), m.unknownFields...)
+}
+
+func DecodeAuthzSecretTemplateRule(b []byte) (*AuthzSecretTemplateRule, error) {
+	return mergeAuthzSecretTemplateRule(b, nil)
+}
+
+func mergeAuthzSecretTemplateRule(b []byte, m *AuthzSecretTemplateRule) (*AuthzSecretTemplateRule, error) {
+	if m == nil {
+		m = new(AuthzSecretTemplateRule)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var values []int32
+			b, values, err = ConsumeRepeatedCompact(b, typ, VarintType, ConsumeVarInt32)
+			if err == nil {
+				for _, raw := range values {
+					m.Permissions = append(m.Permissions, AuthzSecretPermission(raw))
+				}
+			}
+		case 2:
+			var value *AuthzTemplateSpaceScope
+			value = &m.Spaces
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *AuthzTemplateSpaceScope
+				item, err = mergeAuthzTemplateSpaceScope(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Spaces = *value
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *AuthzPlainValueTemplateRule) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *AuthzPlainValueTemplateRule) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *AuthzPlainValueTemplateRule) encodeUnchecked() []byte {
+	var b []byte
+	var packed []byte
+	for _, item := range m.Permissions {
+		packed = AppendInt32Compact(packed, int32(item))
+	}
+	if len(packed) > 0 {
+		b = AppendTag(b, 1, BytesType)
+		b = AppendBytes(b, packed)
+	}
+	{
+		value := &m.Spaces
+		if value != nil {
+			b = AppendTag(b, 2, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *AuthzPlainValueTemplateRule) UnknownFields() []byte {
+	return append([]byte(nil), m.unknownFields...)
+}
+
+func DecodeAuthzPlainValueTemplateRule(b []byte) (*AuthzPlainValueTemplateRule, error) {
+	return mergeAuthzPlainValueTemplateRule(b, nil)
+}
+
+func mergeAuthzPlainValueTemplateRule(b []byte, m *AuthzPlainValueTemplateRule) (*AuthzPlainValueTemplateRule, error) {
+	if m == nil {
+		m = new(AuthzPlainValueTemplateRule)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var values []int32
+			b, values, err = ConsumeRepeatedCompact(b, typ, VarintType, ConsumeVarInt32)
+			if err == nil {
+				for _, raw := range values {
+					m.Permissions = append(m.Permissions, AuthzPlainValuePermission(raw))
+				}
+			}
+		case 2:
+			var value *AuthzTemplateSpaceScope
+			value = &m.Spaces
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *AuthzTemplateSpaceScope
+				item, err = mergeAuthzTemplateSpaceScope(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Spaces = *value
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *AuthzAssetTemplateRule) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *AuthzAssetTemplateRule) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *AuthzAssetTemplateRule) encodeUnchecked() []byte {
+	var b []byte
+	var packed []byte
+	for _, item := range m.Permissions {
+		packed = AppendInt32Compact(packed, int32(item))
+	}
+	if len(packed) > 0 {
+		b = AppendTag(b, 1, BytesType)
+		b = AppendBytes(b, packed)
+	}
+	{
+		value := &m.Spaces
+		if value != nil {
+			b = AppendTag(b, 2, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *AuthzAssetTemplateRule) UnknownFields() []byte {
+	return append([]byte(nil), m.unknownFields...)
+}
+
+func DecodeAuthzAssetTemplateRule(b []byte) (*AuthzAssetTemplateRule, error) {
+	return mergeAuthzAssetTemplateRule(b, nil)
+}
+
+func mergeAuthzAssetTemplateRule(b []byte, m *AuthzAssetTemplateRule) (*AuthzAssetTemplateRule, error) {
+	if m == nil {
+		m = new(AuthzAssetTemplateRule)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var values []int32
+			b, values, err = ConsumeRepeatedCompact(b, typ, VarintType, ConsumeVarInt32)
+			if err == nil {
+				for _, raw := range values {
+					m.Permissions = append(m.Permissions, AuthzAssetPermission(raw))
+				}
+			}
+		case 2:
+			var value *AuthzTemplateSpaceScope
+			value = &m.Spaces
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *AuthzTemplateSpaceScope
+				item, err = mergeAuthzTemplateSpaceScope(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Spaces = *value
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *AuthzServiceAccountTemplateRule) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *AuthzServiceAccountTemplateRule) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *AuthzServiceAccountTemplateRule) encodeUnchecked() []byte {
+	var b []byte
+	var packed []byte
+	for _, item := range m.Permissions {
+		packed = AppendInt32Compact(packed, int32(item))
+	}
+	if len(packed) > 0 {
+		b = AppendTag(b, 1, BytesType)
+		b = AppendBytes(b, packed)
+	}
+	{
+		if m.ServiceAccounts.Present {
+			v := m.ServiceAccounts.Value
+			value := &v
+			if value != nil {
+				b = AppendTag(b, 2, BytesType)
+				b = AppendBytes(b, value.encodeUnchecked())
+			}
+		}
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *AuthzServiceAccountTemplateRule) UnknownFields() []byte {
+	return append([]byte(nil), m.unknownFields...)
+}
+
+func DecodeAuthzServiceAccountTemplateRule(b []byte) (*AuthzServiceAccountTemplateRule, error) {
+	return mergeAuthzServiceAccountTemplateRule(b, nil)
+}
+
+func mergeAuthzServiceAccountTemplateRule(b []byte, m *AuthzServiceAccountTemplateRule) (*AuthzServiceAccountTemplateRule, error) {
+	if m == nil {
+		m = new(AuthzServiceAccountTemplateRule)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var values []int32
+			b, values, err = ConsumeRepeatedCompact(b, typ, VarintType, ConsumeVarInt32)
+			if err == nil {
+				for _, raw := range values {
+					m.Permissions = append(m.Permissions, AuthzServiceAccountPermission(raw))
+				}
+			}
+		case 2:
+			var value *AuthzTemplateAccountScope
+			if m.ServiceAccounts.Present {
+				v := m.ServiceAccounts.Value
+				value = &v
+			}
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *AuthzTemplateAccountScope
+				item, err = mergeAuthzTemplateAccountScope(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.ServiceAccounts = Maybe[AuthzTemplateAccountScope]{Value: *value, Present: true}
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+func (m AuthzTemplateRuleKind) IsZero() bool {
+	return (m.Value.Deployment == nil && m.Value.Secret == nil && m.Value.PlainValue == nil && m.Value.Asset == nil && m.Value.NetworkPolicy == nil && m.Value.ServiceAccount == nil && m.Value.Node == nil && m.Value.Space == nil && m.Value.NodeAccessPolicy == nil && m.Value.SpaceDomainPolicy == nil && m.Value.Cluster == nil && m.Value.User == nil && m.Value.Access == nil) &&
+		len(m.unknownFields) == 0
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *AuthzTemplateRuleKind) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *AuthzTemplateRuleKind) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *AuthzTemplateRuleKind) encodeUnchecked() []byte {
+	var b []byte
+	{
+		value := m.Value.Deployment
+		if value != nil {
+			b = AppendTag(b, 1, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := m.Value.Secret
+		if value != nil {
+			b = AppendTag(b, 2, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := m.Value.PlainValue
+		if value != nil {
+			b = AppendTag(b, 3, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := m.Value.Asset
+		if value != nil {
+			b = AppendTag(b, 4, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := m.Value.NetworkPolicy
+		if value != nil {
+			b = AppendTag(b, 5, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := m.Value.ServiceAccount
+		if value != nil {
+			b = AppendTag(b, 6, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := m.Value.Node
+		if value != nil {
+			b = AppendTag(b, 7, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := m.Value.Space
+		if value != nil {
+			b = AppendTag(b, 8, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := m.Value.NodeAccessPolicy
+		if value != nil {
+			b = AppendTag(b, 9, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := m.Value.SpaceDomainPolicy
+		if value != nil {
+			b = AppendTag(b, 10, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := m.Value.Cluster
+		if value != nil {
+			b = AppendTag(b, 11, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := m.Value.User
+		if value != nil {
+			b = AppendTag(b, 12, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := m.Value.Access
+		if value != nil {
+			b = AppendTag(b, 13, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *AuthzTemplateRuleKind) UnknownFields() []byte {
+	return append([]byte(nil), m.unknownFields...)
+}
+
+func DecodeAuthzTemplateRuleKind(b []byte) (*AuthzTemplateRuleKind, error) {
+	return mergeAuthzTemplateRuleKind(b, nil)
+}
+
+func mergeAuthzTemplateRuleKind(b []byte, m *AuthzTemplateRuleKind) (*AuthzTemplateRuleKind, error) {
+	if m == nil {
+		m = new(AuthzTemplateRuleKind)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var value *AuthzDeploymentTemplateRule
+			value = m.Value.Deployment
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *AuthzDeploymentTemplateRule
+				item, err = mergeAuthzDeploymentTemplateRule(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = AuthzTemplateRuleKindValueOneof{Deployment: value}
+			}
+		case 2:
+			var value *AuthzSecretTemplateRule
+			value = m.Value.Secret
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *AuthzSecretTemplateRule
+				item, err = mergeAuthzSecretTemplateRule(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = AuthzTemplateRuleKindValueOneof{Secret: value}
+			}
+		case 3:
+			var value *AuthzPlainValueTemplateRule
+			value = m.Value.PlainValue
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *AuthzPlainValueTemplateRule
+				item, err = mergeAuthzPlainValueTemplateRule(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = AuthzTemplateRuleKindValueOneof{PlainValue: value}
+			}
+		case 4:
+			var value *AuthzAssetTemplateRule
+			value = m.Value.Asset
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *AuthzAssetTemplateRule
+				item, err = mergeAuthzAssetTemplateRule(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = AuthzTemplateRuleKindValueOneof{Asset: value}
+			}
+		case 5:
+			var value *AuthzNetworkPolicyRule
+			value = m.Value.NetworkPolicy
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *AuthzNetworkPolicyRule
+				item, err = mergeAuthzNetworkPolicyRule(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = AuthzTemplateRuleKindValueOneof{NetworkPolicy: value}
+			}
+		case 6:
+			var value *AuthzServiceAccountTemplateRule
+			value = m.Value.ServiceAccount
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *AuthzServiceAccountTemplateRule
+				item, err = mergeAuthzServiceAccountTemplateRule(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = AuthzTemplateRuleKindValueOneof{ServiceAccount: value}
+			}
+		case 7:
+			var value *AuthzNodeRule
+			value = m.Value.Node
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *AuthzNodeRule
+				item, err = mergeAuthzNodeRule(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = AuthzTemplateRuleKindValueOneof{Node: value}
+			}
+		case 8:
+			var value *AuthzSpaceRule
+			value = m.Value.Space
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *AuthzSpaceRule
+				item, err = mergeAuthzSpaceRule(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = AuthzTemplateRuleKindValueOneof{Space: value}
+			}
+		case 9:
+			var value *AuthzNodeAccessPolicyRule
+			value = m.Value.NodeAccessPolicy
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *AuthzNodeAccessPolicyRule
+				item, err = mergeAuthzNodeAccessPolicyRule(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = AuthzTemplateRuleKindValueOneof{NodeAccessPolicy: value}
+			}
+		case 10:
+			var value *AuthzSpaceDomainPolicyRule
+			value = m.Value.SpaceDomainPolicy
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *AuthzSpaceDomainPolicyRule
+				item, err = mergeAuthzSpaceDomainPolicyRule(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = AuthzTemplateRuleKindValueOneof{SpaceDomainPolicy: value}
+			}
+		case 11:
+			var value *AuthzClusterRule
+			value = m.Value.Cluster
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *AuthzClusterRule
+				item, err = mergeAuthzClusterRule(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = AuthzTemplateRuleKindValueOneof{Cluster: value}
+			}
+		case 12:
+			var value *AuthzUserRule
+			value = m.Value.User
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *AuthzUserRule
+				item, err = mergeAuthzUserRule(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = AuthzTemplateRuleKindValueOneof{User: value}
+			}
+		case 13:
+			var value *AuthzAccessRule
+			value = m.Value.Access
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *AuthzAccessRule
+				item, err = mergeAuthzAccessRule(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = AuthzTemplateRuleKindValueOneof{Access: value}
 			}
 		default:
 			b, err = SkipFieldValue(b, num, typ)
@@ -20093,7 +21444,7 @@ func (m *AuthzTemplateRule) encodeUnchecked() []byte {
 		}
 	}
 	{
-		value := &m.Selector
+		value := &m.Kind
 		if value != nil {
 			b = AppendTag(b, 2, BytesType)
 			b = AppendBytes(b, value.encodeUnchecked())
@@ -20138,18 +21489,86 @@ func mergeAuthzTemplateRule(b []byte, m *AuthzTemplateRule) (*AuthzTemplateRule,
 				m.Effect = *value
 			}
 		case 2:
-			var value *AuthzTemplateSelector
-			value = &m.Selector
+			var value *AuthzTemplateRuleKind
+			value = &m.Kind
 			b, msgBytes, err = ConsumeMessage(b, typ)
 			if err == nil {
-				var item *AuthzTemplateSelector
-				item, err = mergeAuthzTemplateSelector(msgBytes, value)
+				var item *AuthzTemplateRuleKind
+				item, err = mergeAuthzTemplateRuleKind(msgBytes, value)
 				if err == nil {
 					value = item
 				}
 			}
 			if err == nil {
-				m.Selector = *value
+				m.Kind = *value
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *AuthzRules) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *AuthzRules) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *AuthzRules) encodeUnchecked() []byte {
+	var b []byte
+	for _, item := range m.Rules {
+		b = AppendTag(b, 1, BytesType)
+		b = AppendBytes(b, item.encodeUnchecked())
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *AuthzRules) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeAuthzRules(b []byte) (*AuthzRules, error) {
+	return mergeAuthzRules(b, nil)
+}
+
+func mergeAuthzRules(b []byte, m *AuthzRules) (*AuthzRules, error) {
+	if m == nil {
+		m = new(AuthzRules)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *AuthzRule
+				item, err = DecodeAuthzRule(msgBytes)
+				if err == nil {
+					m.Rules = append(m.Rules, *item)
+				}
 			}
 		default:
 			b, err = SkipFieldValue(b, num, typ)
@@ -20415,279 +21834,8 @@ func mergeAuthzGrantTemplate(b []byte, m *AuthzGrantTemplate) (*AuthzGrantTempla
 	return m, nil
 }
 
-// Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *AuthzPermissionValues) Encode() []byte {
-	b, err := m.EncodeChecked()
-	if err != nil {
-		panic(err)
-	}
-	return b
-}
-
-func (m *AuthzPermissionValues) EncodeChecked() ([]byte, error) {
-	if err := m.Validate(); err != nil {
-		return nil, err
-	}
-	return m.encodeUnchecked(), nil
-}
-
-func (m *AuthzPermissionValues) encodeUnchecked() []byte {
-	var b []byte
-	var packed []byte
-	for _, item := range m.Values {
-		packed = AppendInt32Compact(packed, int32(item))
-	}
-	if len(packed) > 0 {
-		b = AppendTag(b, 1, BytesType)
-		b = AppendBytes(b, packed)
-	}
-	return append(b, m.unknownFields...)
-}
-
-func (m *AuthzPermissionValues) UnknownFields() []byte {
-	return append([]byte(nil), m.unknownFields...)
-}
-
-func DecodeAuthzPermissionValues(b []byte) (*AuthzPermissionValues, error) {
-	return mergeAuthzPermissionValues(b, nil)
-}
-
-func mergeAuthzPermissionValues(b []byte, m *AuthzPermissionValues) (*AuthzPermissionValues, error) {
-	if m == nil {
-		m = new(AuthzPermissionValues)
-	}
-	var num Number
-	var typ Type
-	var err error
-	for len(b) > 0 {
-		original := b
-		b, num, typ, err = ConsumeTag(b)
-		if err != nil {
-			return nil, err
-		}
-		switch num {
-		case 1:
-			var values []int32
-			b, values, err = ConsumeRepeatedCompact(b, typ, VarintType, ConsumeVarInt32)
-			if err == nil {
-				for _, raw := range values {
-					m.Values = append(m.Values, AuthzVerb(raw))
-				}
-			}
-		default:
-			b, err = SkipFieldValue(b, num, typ)
-			if err == nil {
-				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
-			}
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	return m, nil
-}
-
-// Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *AuthzSpaceValues) Encode() []byte {
-	b, err := m.EncodeChecked()
-	if err != nil {
-		panic(err)
-	}
-	return b
-}
-
-func (m *AuthzSpaceValues) EncodeChecked() ([]byte, error) {
-	if err := m.Validate(); err != nil {
-		return nil, err
-	}
-	return m.encodeUnchecked(), nil
-}
-
-func (m *AuthzSpaceValues) encodeUnchecked() []byte {
-	var b []byte
-	b = AppendRepeatedCompact(b, m.Values, 1, AppendCompactDecorator(AppendUint64Compact))
-	return append(b, m.unknownFields...)
-}
-
-func (m *AuthzSpaceValues) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
-
-func DecodeAuthzSpaceValues(b []byte) (*AuthzSpaceValues, error) {
-	return mergeAuthzSpaceValues(b, nil)
-}
-
-func mergeAuthzSpaceValues(b []byte, m *AuthzSpaceValues) (*AuthzSpaceValues, error) {
-	if m == nil {
-		m = new(AuthzSpaceValues)
-	}
-	var num Number
-	var typ Type
-	var err error
-	for len(b) > 0 {
-		original := b
-		b, num, typ, err = ConsumeTag(b)
-		if err != nil {
-			return nil, err
-		}
-		switch num {
-		case 1:
-			var items []uint64
-			b, items, err = ConsumeRepeatedCompact(b, typ, VarintType, ConsumeVarUint64)
-			if err == nil {
-				m.Values = append(m.Values, items...)
-			}
-		default:
-			b, err = SkipFieldValue(b, num, typ)
-			if err == nil {
-				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
-			}
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	return m, nil
-}
-
-// Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *AuthzEntityValues) Encode() []byte {
-	b, err := m.EncodeChecked()
-	if err != nil {
-		panic(err)
-	}
-	return b
-}
-
-func (m *AuthzEntityValues) EncodeChecked() ([]byte, error) {
-	if err := m.Validate(); err != nil {
-		return nil, err
-	}
-	return m.encodeUnchecked(), nil
-}
-
-func (m *AuthzEntityValues) encodeUnchecked() []byte {
-	var b []byte
-	var packed []byte
-	for _, item := range m.Values {
-		packed = AppendInt32Compact(packed, int32(item))
-	}
-	if len(packed) > 0 {
-		b = AppendTag(b, 1, BytesType)
-		b = AppendBytes(b, packed)
-	}
-	return append(b, m.unknownFields...)
-}
-
-func (m *AuthzEntityValues) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
-
-func DecodeAuthzEntityValues(b []byte) (*AuthzEntityValues, error) {
-	return mergeAuthzEntityValues(b, nil)
-}
-
-func mergeAuthzEntityValues(b []byte, m *AuthzEntityValues) (*AuthzEntityValues, error) {
-	if m == nil {
-		m = new(AuthzEntityValues)
-	}
-	var num Number
-	var typ Type
-	var err error
-	for len(b) > 0 {
-		original := b
-		b, num, typ, err = ConsumeTag(b)
-		if err != nil {
-			return nil, err
-		}
-		switch num {
-		case 1:
-			var values []int32
-			b, values, err = ConsumeRepeatedCompact(b, typ, VarintType, ConsumeVarInt32)
-			if err == nil {
-				for _, raw := range values {
-					m.Values = append(m.Values, AuthzEntityKind(raw))
-				}
-			}
-		default:
-			b, err = SkipFieldValue(b, num, typ)
-			if err == nil {
-				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
-			}
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	return m, nil
-}
-
-// Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *AuthzReferenceValues) Encode() []byte {
-	b, err := m.EncodeChecked()
-	if err != nil {
-		panic(err)
-	}
-	return b
-}
-
-func (m *AuthzReferenceValues) EncodeChecked() ([]byte, error) {
-	if err := m.Validate(); err != nil {
-		return nil, err
-	}
-	return m.encodeUnchecked(), nil
-}
-
-func (m *AuthzReferenceValues) encodeUnchecked() []byte {
-	var b []byte
-	for _, item := range m.Values {
-		b = AppendTag(b, 1, BytesType)
-		b = AppendBytes(b, item.encodeUnchecked())
-	}
-	return append(b, m.unknownFields...)
-}
-
-func (m *AuthzReferenceValues) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
-
-func DecodeAuthzReferenceValues(b []byte) (*AuthzReferenceValues, error) {
-	return mergeAuthzReferenceValues(b, nil)
-}
-
-func mergeAuthzReferenceValues(b []byte, m *AuthzReferenceValues) (*AuthzReferenceValues, error) {
-	if m == nil {
-		m = new(AuthzReferenceValues)
-	}
-	var num Number
-	var typ Type
-	var err error
-	var msgBytes []byte
-	for len(b) > 0 {
-		original := b
-		b, num, typ, err = ConsumeTag(b)
-		if err != nil {
-			return nil, err
-		}
-		switch num {
-		case 1:
-			b, msgBytes, err = ConsumeMessage(b, typ)
-			if err == nil {
-				var item *AuthzEntityRef
-				item, err = DecodeAuthzEntityRef(msgBytes)
-				if err == nil {
-					m.Values = append(m.Values, *item)
-				}
-			}
-		default:
-			b, err = SkipFieldValue(b, num, typ)
-			if err == nil {
-				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
-			}
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	return m, nil
-}
-
 func (m AuthzArgumentValues) IsZero() bool {
-	return (m.Value.Permissions == nil && m.Value.Spaces == nil && m.Value.EntityTypes == nil && m.Value.EntityRefs == nil) &&
+	return (m.Value.Spaces == nil && m.Value.Deployments == nil && m.Value.ServiceAccounts == nil) &&
 		len(m.unknownFields) == 0
 }
 
@@ -20710,30 +21858,23 @@ func (m *AuthzArgumentValues) EncodeChecked() ([]byte, error) {
 func (m *AuthzArgumentValues) encodeUnchecked() []byte {
 	var b []byte
 	{
-		value := m.Value.Permissions
+		value := m.Value.Spaces
 		if value != nil {
 			b = AppendTag(b, 1, BytesType)
 			b = AppendBytes(b, value.encodeUnchecked())
 		}
 	}
 	{
-		value := m.Value.Spaces
+		value := m.Value.Deployments
 		if value != nil {
 			b = AppendTag(b, 2, BytesType)
 			b = AppendBytes(b, value.encodeUnchecked())
 		}
 	}
 	{
-		value := m.Value.EntityTypes
+		value := m.Value.ServiceAccounts
 		if value != nil {
 			b = AppendTag(b, 3, BytesType)
-			b = AppendBytes(b, value.encodeUnchecked())
-		}
-	}
-	{
-		value := m.Value.EntityRefs
-		if value != nil {
-			b = AppendTag(b, 4, BytesType)
 			b = AppendBytes(b, value.encodeUnchecked())
 		}
 	}
@@ -20762,20 +21903,6 @@ func mergeAuthzArgumentValues(b []byte, m *AuthzArgumentValues) (*AuthzArgumentV
 		}
 		switch num {
 		case 1:
-			var value *AuthzPermissionValues
-			value = m.Value.Permissions
-			b, msgBytes, err = ConsumeMessage(b, typ)
-			if err == nil {
-				var item *AuthzPermissionValues
-				item, err = mergeAuthzPermissionValues(msgBytes, value)
-				if err == nil {
-					value = item
-				}
-			}
-			if err == nil {
-				m.Value = AuthzArgumentValuesValueOneof{Permissions: value}
-			}
-		case 2:
 			var value *AuthzSpaceValues
 			value = m.Value.Spaces
 			b, msgBytes, err = ConsumeMessage(b, typ)
@@ -20789,33 +21916,33 @@ func mergeAuthzArgumentValues(b []byte, m *AuthzArgumentValues) (*AuthzArgumentV
 			if err == nil {
 				m.Value = AuthzArgumentValuesValueOneof{Spaces: value}
 			}
+		case 2:
+			var value *AuthzDeploymentValues
+			value = m.Value.Deployments
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *AuthzDeploymentValues
+				item, err = mergeAuthzDeploymentValues(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = AuthzArgumentValuesValueOneof{Deployments: value}
+			}
 		case 3:
-			var value *AuthzEntityValues
-			value = m.Value.EntityTypes
+			var value *AuthzServiceAccountValues
+			value = m.Value.ServiceAccounts
 			b, msgBytes, err = ConsumeMessage(b, typ)
 			if err == nil {
-				var item *AuthzEntityValues
-				item, err = mergeAuthzEntityValues(msgBytes, value)
+				var item *AuthzServiceAccountValues
+				item, err = mergeAuthzServiceAccountValues(msgBytes, value)
 				if err == nil {
 					value = item
 				}
 			}
 			if err == nil {
-				m.Value = AuthzArgumentValuesValueOneof{EntityTypes: value}
-			}
-		case 4:
-			var value *AuthzReferenceValues
-			value = m.Value.EntityRefs
-			b, msgBytes, err = ConsumeMessage(b, typ)
-			if err == nil {
-				var item *AuthzReferenceValues
-				item, err = mergeAuthzReferenceValues(msgBytes, value)
-				if err == nil {
-					value = item
-				}
-			}
-			if err == nil {
-				m.Value = AuthzArgumentValuesValueOneof{EntityRefs: value}
+				m.Value = AuthzArgumentValuesValueOneof{ServiceAccounts: value}
 			}
 		default:
 			b, err = SkipFieldValue(b, num, typ)
@@ -20981,7 +22108,7 @@ func mergeAuthzTemplateGrant(b []byte, m *AuthzTemplateGrant) (*AuthzTemplateGra
 }
 
 func (m AuthzGrantSource) IsZero() bool {
-	return (m.Value.Rule == nil && m.Value.Template == nil) &&
+	return (m.Value.Rules == nil && m.Value.Template == nil) &&
 		len(m.unknownFields) == 0
 }
 
@@ -21004,7 +22131,7 @@ func (m *AuthzGrantSource) EncodeChecked() ([]byte, error) {
 func (m *AuthzGrantSource) encodeUnchecked() []byte {
 	var b []byte
 	{
-		value := m.Value.Rule
+		value := m.Value.Rules
 		if value != nil {
 			b = AppendTag(b, 1, BytesType)
 			b = AppendBytes(b, value.encodeUnchecked())
@@ -21042,18 +22169,18 @@ func mergeAuthzGrantSource(b []byte, m *AuthzGrantSource) (*AuthzGrantSource, er
 		}
 		switch num {
 		case 1:
-			var value *AuthzRule
-			value = m.Value.Rule
+			var value *AuthzRules
+			value = m.Value.Rules
 			b, msgBytes, err = ConsumeMessage(b, typ)
 			if err == nil {
-				var item *AuthzRule
-				item, err = mergeAuthzRule(msgBytes, value)
+				var item *AuthzRules
+				item, err = mergeAuthzRules(msgBytes, value)
 				if err == nil {
 					value = item
 				}
 			}
 			if err == nil {
-				m.Value = AuthzGrantSourceValueOneof{Rule: value}
+				m.Value = AuthzGrantSourceValueOneof{Rules: value}
 			}
 		case 2:
 			var value *AuthzTemplateGrant
@@ -23272,10 +24399,6 @@ func (m *NodeExposure) encodeUnchecked() []byte {
 		b = AppendTag(b, 4, BytesType)
 		b = AppendBytes(b, item.encodeUnchecked())
 	}
-	for _, item := range m.IssuedTlsDeployments {
-		b = AppendTag(b, 5, BytesType)
-		b = AppendBytes(b, item.encodeUnchecked())
-	}
 	b = AppendRepeated(b, m.AcmeHostnames, AppendFieldDecorator(AppendStringElem, 6))
 	b = AppendBoolField(b, m.GithubToken, 7)
 	return append(b, m.unknownFields...)
@@ -23329,15 +24452,6 @@ func mergeNodeExposure(b []byte, m *NodeExposure) (*NodeExposure, error) {
 				item, err = DecodeNodeExposureItem(msgBytes)
 				if err == nil {
 					m.PlainValues = append(m.PlainValues, *item)
-				}
-			}
-		case 5:
-			b, msgBytes, err = ConsumeMessage(b, typ)
-			if err == nil {
-				var item *NodeExposureItem
-				item, err = DecodeNodeExposureItem(msgBytes)
-				if err == nil {
-					m.IssuedTlsDeployments = append(m.IssuedTlsDeployments, *item)
 				}
 			}
 		case 6:
@@ -33575,139 +34689,6 @@ func mergeClusterPlainValuesResponse(b []byte, m *ClusterPlainValuesResponse) (*
 					m.Items = append(m.Items, *item)
 				}
 			}
-		default:
-			b, err = SkipFieldValue(b, num, typ)
-			if err == nil {
-				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
-			}
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	return m, nil
-}
-
-// Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *ClusterIssuedTLSRequest) Encode() []byte {
-	b, err := m.EncodeChecked()
-	if err != nil {
-		panic(err)
-	}
-	return b
-}
-
-func (m *ClusterIssuedTLSRequest) EncodeChecked() ([]byte, error) {
-	if err := m.Validate(); err != nil {
-		return nil, err
-	}
-	return m.encodeUnchecked(), nil
-}
-
-func (m *ClusterIssuedTLSRequest) encodeUnchecked() []byte {
-	var b []byte
-	b = AppendUint64Field(b, m.DeploymentID, 1)
-	b = AppendUint32Field(b, m.DeploymentVersion, 3)
-	return append(b, m.unknownFields...)
-}
-
-func (m *ClusterIssuedTLSRequest) UnknownFields() []byte {
-	return append([]byte(nil), m.unknownFields...)
-}
-
-func DecodeClusterIssuedTLSRequest(b []byte) (*ClusterIssuedTLSRequest, error) {
-	return mergeClusterIssuedTLSRequest(b, nil)
-}
-
-func mergeClusterIssuedTLSRequest(b []byte, m *ClusterIssuedTLSRequest) (*ClusterIssuedTLSRequest, error) {
-	if m == nil {
-		m = new(ClusterIssuedTLSRequest)
-	}
-	var num Number
-	var typ Type
-	var err error
-	for len(b) > 0 {
-		original := b
-		b, num, typ, err = ConsumeTag(b)
-		if err != nil {
-			return nil, err
-		}
-		switch num {
-		case 1:
-			b, m.DeploymentID, err = ConsumeVarUint64(b, typ)
-		case 3:
-			b, m.DeploymentVersion, err = ConsumeVarUint32(b, typ)
-		default:
-			b, err = SkipFieldValue(b, num, typ)
-			if err == nil {
-				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
-			}
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	return m, nil
-}
-
-// Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *ClusterIssuedTLSResponse) Encode() []byte {
-	b, err := m.EncodeChecked()
-	if err != nil {
-		panic(err)
-	}
-	return b
-}
-
-func (m *ClusterIssuedTLSResponse) EncodeChecked() ([]byte, error) {
-	if err := m.Validate(); err != nil {
-		return nil, err
-	}
-	return m.encodeUnchecked(), nil
-}
-
-func (m *ClusterIssuedTLSResponse) encodeUnchecked() []byte {
-	var b []byte
-	b = AppendBytesField(b, m.CertPem, 1)
-	b = AppendBytesField(b, m.KeyPem, 2)
-	b = AppendBytesField(b, m.CaCertPem, 3)
-	b = AppendInt64Field(b, m.IssuedAt, 4)
-	b = AppendInt64Field(b, m.NotAfter, 5)
-	return append(b, m.unknownFields...)
-}
-
-func (m *ClusterIssuedTLSResponse) UnknownFields() []byte {
-	return append([]byte(nil), m.unknownFields...)
-}
-
-func DecodeClusterIssuedTLSResponse(b []byte) (*ClusterIssuedTLSResponse, error) {
-	return mergeClusterIssuedTLSResponse(b, nil)
-}
-
-func mergeClusterIssuedTLSResponse(b []byte, m *ClusterIssuedTLSResponse) (*ClusterIssuedTLSResponse, error) {
-	if m == nil {
-		m = new(ClusterIssuedTLSResponse)
-	}
-	var num Number
-	var typ Type
-	var err error
-	for len(b) > 0 {
-		original := b
-		b, num, typ, err = ConsumeTag(b)
-		if err != nil {
-			return nil, err
-		}
-		switch num {
-		case 1:
-			b, m.CertPem, err = ConsumeBytesCopy(b, typ)
-		case 2:
-			b, m.KeyPem, err = ConsumeBytesCopy(b, typ)
-		case 3:
-			b, m.CaCertPem, err = ConsumeBytesCopy(b, typ)
-		case 4:
-			b, m.IssuedAt, err = ConsumeVarInt64(b, typ)
-		case 5:
-			b, m.NotAfter, err = ConsumeVarInt64(b, typ)
 		default:
 			b, err = SkipFieldValue(b, num, typ)
 			if err == nil {

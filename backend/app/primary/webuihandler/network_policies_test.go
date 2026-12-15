@@ -69,43 +69,43 @@ func TestNetworkPolicyCreateValidation(t *testing.T) {
 	}
 }
 
-func TestNetworkPolicyDestinationConsentAuthz(t *testing.T) {
+func TestNetworkPolicyPermissions(t *testing.T) {
 	h, staging := newEnforcementTestHandler(t)
-	spaceAdmin := enforceCtx(2, false)
-	viewer := enforceCtx(3, false)
-
-	if _, err := h.networkPoliciesCreate(spaceAdmin, allowPolicy(spacePeer(staging.ID), spacePeer(nodes.DefaultSpaceID))); !errors.Is(err, netpolicy.PeerNotFoundErr) {
-		t.Fatalf("space admin naming invisible source error = %v, want netpolicy.PeerNotFoundErr", err)
+	operator := enforceCtx(2, false)
+	policy := allowPolicy(spacePeer(staging.ID), spacePeer(nodes.DefaultSpaceID))
+	if _, err := h.networkPoliciesCreate(operator, policy); !errors.Is(err, AccessDeniedErr) {
+		t.Fatalf("space admin without network_policy.manage: %v", err)
 	}
-	if _, err := h.networkPoliciesCreate(spaceAdmin, allowPolicy(spacePeer(nodes.DefaultSpaceID), spacePeer(staging.ID))); !errors.Is(err, netpolicy.PeerNotFoundErr) {
-		t.Fatalf("space admin writing to invisible destination error = %v, want netpolicy.PeerNotFoundErr", err)
+	grant := func(p apigen.AuthzNetworkPolicyPermission) {
+		r := &apigen.AuthzRule{Effect: allowEffect(false)}
+		r.Kind.Value.NetworkPolicy = &apigen.AuthzNetworkPolicyRule{Permissions: []apigen.AuthzNetworkPolicyPermission{p}}
+		if _, err := seedGrant(h.Store, ruleGrant(2, r)); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if _, err := h.networkPoliciesCreate(viewer, allowPolicy(spacePeer(staging.ID), spacePeer(nodes.DefaultSpaceID))); err == nil {
-		t.Fatal("viewer created a policy without update access on the destination space")
-	}
-
-	admin := enforceCtx(1, false)
-	created, err := h.networkPoliciesCreate(admin, allowPolicy(spacePeer(staging.ID), spacePeer(nodes.DefaultSpaceID)))
+	grant(apigen.AuthzNetworkPolicyPermission_AUTHZ_NETWORK_POLICY_PERMISSION_MANAGE)
+	created, err := h.networkPoliciesCreate(operator, policy)
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	list := visibleOpening(t, h, spaceAdmin)[apigen.CoreEntityType_CORE_ENTITY_NETWORK_POLICY]
-	if len(list) != 1 || list[created.NetworkPolicyID] == nil {
-		t.Fatalf("space admin list = %+v, want the rule targeting their space", list)
+	if created != nil {
+		t.Fatal("a manage-only receipt disclosed the new policy")
 	}
-
-	if err := deleteEntity(h, viewer, networkPolicyEntity, created.NetworkPolicyID); err == nil {
-		t.Fatal("viewer deleted a policy without update access on the destination space")
+	list := visibleOpening(t, h, enforceCtx(1, false))[apigen.CoreEntityType_CORE_ENTITY_NETWORK_POLICY]
+	if len(list) != 1 {
+		t.Fatalf("created policies %v", list)
 	}
-	if err := deleteEntity(h, spaceAdmin, networkPolicyEntity, created.NetworkPolicyID); err != nil {
-		t.Fatalf("destination space admin delete failed: %v", err)
+	var id uint64
+	for id = range list {
 	}
-	if list := visibleOpening(t, h, enforceCtx(1, false))[apigen.CoreEntityType_CORE_ENTITY_NETWORK_POLICY]; len(list) != 0 {
-		t.Fatalf("list after delete = %+v, want empty", list)
+	if err := deleteEntity(h, operator, networkPolicyEntity, id); err == nil {
+		t.Fatal("deleted without network_policy.view")
+	}
+	grant(apigen.AuthzNetworkPolicyPermission_AUTHZ_NETWORK_POLICY_PERMISSION_VIEW)
+	if err := deleteEntity(h, operator, networkPolicyEntity, id); err != nil {
+		t.Fatal(err)
 	}
 }
-
 func TestNetworkPolicyUpdateVersionConflict(t *testing.T) {
 	h, staging := newEnforcementTestHandler(t)
 	admin := enforceCtx(1, false)

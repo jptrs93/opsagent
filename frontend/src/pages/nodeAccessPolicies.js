@@ -5,6 +5,7 @@ import {spinnerButton} from "../components/spinnerbutton.js";
 import {closeIcon, trashIcon} from "../lib/icons.js";
 import {machinesS, nodeAccessPoliciesS, spacesS} from "../state/deployments.js";
 import {
+    MODE_ALL,
     MODE_EXACT,
     MODE_EXCEPT,
     draftPolicy,
@@ -284,8 +285,8 @@ export function nodeAccessPoliciesPage() {
                     field("Spaces they run",
                         choices(
                             choiceButton(fields.spacesMode, MODE_EXACT, "These spaces", "node-access-policy-spaces-mode-exact"),
-                            choiceButton(fields.spacesMode, MODE_EXCEPT, "All spaces except", "node-access-policy-spaces-mode-except")),
-                        spaceChips),
+                            choiceButton(fields.spacesMode, MODE_ALL, "All spaces", "node-access-policy-spaces-mode-all")),
+                        () => fields.spacesMode.val === MODE_EXACT ? spaceChips() : null),
                     label({class: "flex cursor-pointer select-none items-center gap-2 self-start text-xs text-gray-300"},
                         input({
                             type: "checkbox",

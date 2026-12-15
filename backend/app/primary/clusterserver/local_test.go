@@ -37,7 +37,7 @@ func TestANodeInsideTheProcessIsASessionOfTheClusterHandler(t *testing.T) {
 		t.Fatal(err)
 	}
 	go publisher.Run(ctx)
-	handler := clusterhandler.New(store, nil, nil, nil, network.Prefix{}, publisher, nil, nil)
+	handler := clusterhandler.New(store, nil, nil, nil, network.Prefix{}, publisher, nil)
 	capi := apigen.NewOpsagentClusterV1Capi(inproc.URL, apigen.WithOpsagentClusterV1CapiHTTPClient(ServeLocal(ctx, handler, "m1")))
 
 	key := make([]byte, 32)

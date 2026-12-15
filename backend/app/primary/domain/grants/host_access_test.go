@@ -32,7 +32,7 @@ func assertHostAccessDefaults(t *testing.T, svc *Service) {
 			for _, space := range []uint64{0, 2, 3} {
 				for _, verb := range []apigen.AuthzVerb{apigen.AuthzVerb_AUTHZ_VERB_USE_HOST_MOUNTS, apigen.AuthzVerb_AUTHZ_VERB_USE_HOST_NETWORK, apigen.AuthzVerb_AUTHZ_VERB_USE_PRIVILEGED_PORTS} {
 					req := authz.RequestedAccess{Verb: verb, SpaceID: space, EntityType: apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_DEPLOYMENT, EntityID: 7, Delegated: delegated}
-					want := user == 1 && !delegated
+					want := user == 1 && !delegated && space != 0
 					if got := svc.HasAccess(authz.User(user), req); got != want {
 						t.Fatalf("user %d access %+v = %v, want %v", user, req, got, want)
 					}

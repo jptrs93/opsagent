@@ -85,7 +85,7 @@ export function normalSpec(spec) {
         const runtime = container.runtime;
         if (runtime) {
             runtime.envVars = trimmedKeys(runtime.envVars);
-            runtime.overrideCommand = (runtime.overrideCommand || []).map(trimmed).filter(Boolean);
+            if (runtime.overrideCommand?.length) runtime.overrideCommand[0] = trimmed(runtime.overrideCommand[0]);
             if (runtime.defaultVolume?.containerPath) runtime.defaultVolume.containerPath = trimmed(runtime.defaultVolume.containerPath);
             for (const mount of runtime.mounts || []) {
                 mount.hostPath = trimmed(mount.hostPath);
@@ -93,7 +93,6 @@ export function normalSpec(spec) {
             }
             for (const mount of runtime.crossDeploymentMounts || []) mount.containerPath = trimmed(mount.containerPath);
             for (const mount of runtime.assetMounts || []) mount.containerPath = trimmed(mount.containerPath);
-            if (runtime.issuedTlsMount) runtime.issuedTlsMount.extraNames = (runtime.issuedTlsMount.extraNames || []).map(trimmed);
             runtime.resources = normalResources(runtime.resources);
         }
     }
@@ -106,29 +105,6 @@ export function normalSpec(spec) {
     return out;
 }
 
-// repository is an image reference without its tag and its digest.
-function repository(image) {
-    const name = String(image || '').split('@')[0];
-    const colon = name.lastIndexOf(':');
-    return colon > name.lastIndexOf('/') ? name.slice(0, colon) : name;
-}
-
-// versionSource is what a version of the workload is a version of: the
-// repository and the flake of a Nix build, or the repository of an image.
-function versionSource(spec) {
-    const source = spec?.workload?.value?.container?.source?.value || {};
-    if (source.nixImageBuild) return `nix\n${source.nixImageBuild.repo}\n${flakePath(source.nixImageBuild.flake)}`;
-    if (source.remoteImage) return `image\n${repository(source.remoteImage.image)}`;
-    return '';
-}
-
-// normalDeployment is the deployment in normal form. before is the
-// deployment as it is, absent in a create. A stopped deployment whose version
-// source changed states no version: the version it held is one of the source
-// before.
-export function normalDeployment(before, deployment) {
-    const out = {...deployment, spec: normalSpec(deployment.spec)};
-    const container = out.spec?.workload?.value?.container;
-    if (before && container && !out.scheduling?.running && versionSource(before.spec) !== versionSource(out.spec)) container.version = '';
-    return out;
+export function normalDeployment(deployment) {
+    return {...deployment, spec: normalSpec(deployment.spec)};
 }

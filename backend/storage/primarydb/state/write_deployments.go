@@ -133,9 +133,6 @@ func deploymentType() *Type {
 			if equal(c.After, &apigen.CoreEntity{Value: apigen.CoreEntityValueOneof{Deployment: normal}}) {
 				return nil
 			}
-			if normal.Spec.WorkloadVersion() == "" && c.After.Value.Deployment.Spec.WorkloadVersion() != "" {
-				return apigen.Breaks(apigen.LawDeploymentVersionClearedOnSourceChange, deployrules.NotNormalErr, atContainer.F(3))
-			}
 			return deployrules.NotNormalErr
 		},
 		Context: func(v *View, c *Change) error {

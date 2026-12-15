@@ -1,4 +1,4 @@
-import {allExcludingSelector, exactSelector, readSelector} from "./authz.js";
+import {allSpaces, exactSpaces, readSpaceSelector} from "./authz.js";
 
 const SYSTEM_SPACE_ID = 0;
 
@@ -22,7 +22,7 @@ const readPosition = (exact, excluding) => {
 
 export const readNodes = (sel) => readPosition(sel?.exactNodes, sel?.allNodesExcluding);
 export const readPermissions = (sel) => readPosition(sel?.exactPermissions, sel?.allPermissionsExcluding);
-export const readSpaces = (sel) => readSelector(sel, "spaces");
+export const readSpaces = (sel) => readSpaceSelector(sel);
 
 export const userSpaces = (spaces) => (spaces || []).filter((s) => Number(s.id) !== SYSTEM_SPACE_ID);
 
@@ -62,13 +62,14 @@ export function decide(policies, nodeId, spaceId) {
     return {allowed, policy: ""};
 }
 
+export const MODE_ALL = "all";
 export const MODE_EXACT = "exact";
 export const MODE_EXCEPT = "except";
 
 export const newDraft = () => ({
     name: "", deny: true, enabled: true,
     nodesMode: MODE_EXACT, nodeIds: [],
-    spacesMode: MODE_EXCEPT, spaceIds: [],
+    spacesMode: MODE_ALL, spaceIds: [],
     permissions: runPermission(),
 });
 
@@ -80,7 +81,9 @@ export function draftFromPolicy(policy) {
     return {
         name: policy.name, deny: isDeny(policy.rule), enabled: !policy.disabled,
         nodesMode: draftMode(nodes), nodeIds: nodes.values.map(Number),
-        spacesMode: draftMode(spaces), spaceIds: spaces.values.map(Number),
+        // An old exclusion list requires a fresh selection before saving.
+        spacesMode: spaces.mode === "all" ? MODE_ALL : MODE_EXACT,
+        spaceIds: spaces.mode === "list" ? spaces.values.map(Number) : [],
         permissions: policy.rule?.selector?.permissions || runPermission(),
     };
 }
@@ -103,7 +106,7 @@ export const draftRule = (draft) => ({
     effect: draft.deny ? denyEffect() : allowEffect(),
     selector: {
         permissions: draft.permissions,
-        spaces: draft.spacesMode === MODE_EXACT ? exactSelector("spaces", canonicalIds(draft.spaceIds)) : allExcludingSelector("spaces", canonicalIds(draft.spaceIds)),
+        spaces: draft.spacesMode === MODE_EXACT ? exactSpaces(canonicalIds(draft.spaceIds)) : allSpaces(),
     },
 });
 

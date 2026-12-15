@@ -8,6 +8,7 @@ import {spinnerButton} from "../components/spinnerbutton.js";
 import {closeIcon, infoIcon, trashIcon} from "../lib/icons.js";
 import {spaceDomainPoliciesS, spacesS} from "../state/deployments.js";
 import {
+    MODE_ALL,
     MODE_EXACT,
     MODE_EXCEPT,
     draftPolicy,
@@ -283,8 +284,8 @@ export function domainPoliciesPage() {
                     field("Spaces",
                         choices(
                             choiceButton(fields.spacesMode, MODE_EXACT, "These spaces", "domain-policy-spaces-mode-exact"),
-                            choiceButton(fields.spacesMode, MODE_EXCEPT, "All spaces except", "domain-policy-spaces-mode-except")),
-                        spaceChips),
+                            choiceButton(fields.spacesMode, MODE_ALL, "All spaces", "domain-policy-spaces-mode-all")),
+                        () => fields.spacesMode.val === MODE_EXACT ? spaceChips() : null),
                     field("Domains",
                         choices(
                             choiceButton(fields.domainsMode, MODE_EXACT, "These domains", "domain-policy-domains-mode-exact"),

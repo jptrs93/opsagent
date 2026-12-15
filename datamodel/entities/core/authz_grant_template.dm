@@ -1,3 +1,29 @@
+// A grant template is a set of rules with arguments. A grant made from it
+// binds each argument, and holds the rules with the bound values in place.
+//
+// The genesis block creates two built-in templates. Each lists its
+// permissions: a permission that is added to a kind later is in neither
+// until the template is changed. A rule for a person allows without
+// delegation, so an agent session does not hold it. A rule for an agent
+// session allows with delegation.
+//
+// - cluster_admin (id 1) has no argument. For a person: every permission of
+//   every kind, in every space, with no list of exact entities. For an agent
+//   session, in every space: deployment.view, deployment.write and
+//   deployment.delete; secret.view and secret.write; every permission of
+//   a plain value and of an asset. An agent session holds no
+//   permission of a kind that is held for the cluster, so none of a network
+//   policy, none of a service account, no logs and no host feature.
+// - space_admin (id 2) has one argument, spaces, of the kind Space. For a
+//   person, in those spaces: deployment.view, deployment.view_logs,
+//   deployment.write and deployment.delete; every permission of a secret, of
+//   a plain value and of an asset. For an agent session, in those spaces:
+//   the rules of an agent session of cluster_admin. A space admin holds no
+//   permission of a network policy.
+//
+// An agent session adds a secret and a new value of one, and reads no
+// value: it holds secret.write and not secret.delete or secret.reveal.
+
 type AuthzGrantTemplate@R12 {
     id@1: u64 [key]
     name@2: Identifier
@@ -7,10 +33,9 @@ type AuthzGrantTemplate@R12 {
             id@1: PositiveU32
             name@2: Identifier
             kind@3: enum AuthzArgumentKind {
-                Permission@1
-                Space@2
-                EntityType@3
-                EntityRef@4
+                Space@1
+                Deployment@2
+                ServiceAccount@3
             }
         }
         rules@2: []AuthzTemplateRule
@@ -22,13 +47,10 @@ type AuthzGrantTemplate@R12 {
                 assert all a in arguments : (count b in arguments where b.name == a.name) == 1
             }
             arguments_declared@3 {
-                assert all r in rules where r.selector.permissions is AuthzArgument p : any a in arguments : a.id == p.argument_id && a.kind == Permission
-                assert all r in rules where r.selector.spaces is AuthzArgument s : any a in arguments : a.id == s.argument_id && a.kind == Space
-                assert all r in rules where r.selector.entity_types is AuthzArgument e : any a in arguments : a.id == e.argument_id && a.kind == EntityType
-                assert all r in rules where r.selector.entity_refs is AuthzArgument f : any a in arguments : a.id == f.argument_id && a.kind == EntityRef
+                prose "Each argument that a rule names is declared with the kind of its place: Space for the spaces of a rule, Space or Deployment for the scope of a deployment rule, ServiceAccount for its exact service accounts."
             }
             arguments_used@4 {
-                assert all a in arguments : any r in rules : r.selector.permissions is AuthzArgument p && p.argument_id == a.id || r.selector.spaces is AuthzArgument s && s.argument_id == a.id || r.selector.entity_types is AuthzArgument e && e.argument_id == a.id || r.selector.entity_refs is AuthzArgument f && f.argument_id == a.id
+                prose "Each declared argument is named by at least one rule."
             }
             rules_not_empty@5 {
                 assert rules.len() >= 1
@@ -49,6 +71,19 @@ type AuthzGrantTemplate@R12 {
     laws entity {
         authz_template_name@4 {
             unique (name)
+        }
+    }
+    laws global {
+        delete_needs_unused@5 on delete {
+            prose "An AuthzGrantTemplate cannot be deleted while an AuthzGrant is made from it."
+        }
+    }
+    laws access {
+        write@1 {
+            prose "Creating, updating or deleting an AuthzGrantTemplate requires access.write."
+        }
+        view@2 {
+            prose "Every session views every AuthzGrantTemplate."
         }
     }
 }

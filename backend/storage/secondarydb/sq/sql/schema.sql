@@ -36,9 +36,9 @@ CREATE TABLE IF NOT EXISTS local_kv (
 -- can only become unreferenced, which is what the retention sweep collects.
 --
 CREATE TABLE IF NOT EXISTS local_runtime_inputs (
-    kind        INTEGER NOT NULL,  -- 1=secret, 2=plain value, 3=issued TLS
-    ref_id      INTEGER NOT NULL,  -- secret_id / plain_value_id, or deployment id for issued TLS
-    ref_version INTEGER NOT NULL,  -- value_version; 0 for issued TLS
+    kind        INTEGER NOT NULL,  -- 1=secret, 2=plain value
+    ref_id      INTEGER NOT NULL,  -- secret_id / plain_value_id
+    ref_version INTEGER NOT NULL,  -- value_version
     ciphertext  BLOB    NOT NULL,  -- AEAD(value, machine KEK), AAD = kind + ref_id + ref_version
     nonce       BLOB    NOT NULL,
     fetched_at  INTEGER NOT NULL,  -- epoch ms

@@ -17,7 +17,7 @@ test('a law is named as the data model names it', () => {
 });
 
 test('a law the data model implies is named by its identity', () => {
-    const [key, [identity]] = Object.entries(laws).find(([, v]) => v[1] === '' && v[0].endsWith('.exists'));
+    const [key, [identity]] = Object.entries(laws).find(([, v]) => v[1] === '' && v[0].endsWith('.key'));
     const [module, level, owner, ownerN, kind, n] = key.split('.').map(Number);
     assert.deepEqual(lawName({module, level, owner, ownerN, kind, n}), [identity, identity]);
 });

@@ -17,6 +17,7 @@ import (
 	"github.com/jptrs93/goutil/erru"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
+	"github.com/jptrs93/opsagent/backend/lib/authz"
 	"github.com/jptrs93/opsagent/backend/lib/domainpolicy"
 	"github.com/jptrs93/opsagent/backend/lib/nodeaccess"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
@@ -626,14 +627,7 @@ func createUserForTest(s *Engine, name string) uint64 {
 	return id
 }
 
-func allowRule() apigen.AuthzTemplateRule {
-	return apigen.AuthzTemplateRule{Effect: apigen.AuthzEffect{Value: apigen.AuthzEffectValueOneof{Allow: &apigen.AuthzAllow{}}}, Selector: apigen.AuthzTemplateSelector{
-		Permissions: apigen.AuthzTemplatePermissionSelector{Value: apigen.AuthzTemplatePermissionSelectorValueOneof{Selector: &apigen.AuthzPermissionSelector{}}},
-		Spaces:      apigen.AuthzTemplateSpaceSelector{Value: apigen.AuthzTemplateSpaceSelectorValueOneof{Selector: &apigen.AuthzSpaceSelector{}}},
-		EntityTypes: apigen.AuthzTemplateEntityTypeSelector{Value: apigen.AuthzTemplateEntityTypeSelectorValueOneof{Selector: &apigen.AuthzEntityTypeSelector{}}},
-		EntityRefs:  apigen.AuthzTemplateEntityRefSelector{Value: apigen.AuthzTemplateEntityRefSelectorValueOneof{Selector: &apigen.AuthzEntityRefSelector{}}},
-	}}
-}
+func allowRule() apigen.AuthzTemplateRule { return authz.BuiltinTemplates()[0].Spec.Rules[0] }
 
 func insertGrantTemplateForTest(t *testing.T, s *Engine, name string, author apigen.Author) uint64 {
 	t.Helper()
@@ -682,7 +676,7 @@ func insertNamedGrantForTest(t *testing.T, s *Engine, name string, author apigen
 			Name:     apigen.Some(name),
 			Disabled: true,
 			Users:    apigen.AuthzUserSelector{AllUsersExcluding: apigen.Some(apigen.UserIdList{Values: []uint64{4}})},
-			Grant:    apigen.AuthzGrantSource{Value: apigen.AuthzGrantSourceValueOneof{Rule: &apigen.AuthzRule{Effect: apigen.AuthzEffect{Value: apigen.AuthzEffectValueOneof{Deny: &apigen.AuthzDeny{}}}}}},
+			Grant:    authz.Direct(authz.DefaultUserVisibilityRule()),
 		}
 		b.Apply(ctx, pq.AuthzGrantMutation(pq.Create, id, record))
 		return nil

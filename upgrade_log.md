@@ -4,10 +4,29 @@ Notes for operators upgrading a cluster, newest release first. Each entry
 covers what changes on disk and on the wire, what to check before upgrading,
 and what to expect during and after the rollout.
 
-v0.0.654 is the first release of this log. Every cluster runs it on every
-node, the proxy of each node included, and no earlier release is published.
-A release after it reads the databases and speaks the cluster protocol of
-v0.0.654, and of no release before it.
+## Unreleased upgrade from v0.0.655
+
+This release changes the primary database from format 7 to 8 and the
+cluster protocol from 21 to 22. Secondary databases keep their format.
+
+**Before upgrading**, record the grants, templates and invite offers you
+need to recreate. Confirm that an active user has an enabled grant of the
+built-in `cluster_admin` template. The migration keeps those grants and the
+built-ins. It drops other grants, custom templates and other invite offers.
+Removing denies can broaden access. Check that no deployment depends on
+issued workload TLS. This release retains the workload CA but stops issuing
+and delivering workload certificates.
+
+Use **self-deployment**. Upgrade every secondary through the running
+primary. Confirm each has restarted and is waiting for protocol 22 before
+upgrading the primary itself. On restart the primary takes a private
+format-7 recovery copy, rewrites the log and rebuilds state before serving.
+The secondaries reconnect automatically.
+
+Verify the nodes, sign in as an administrator, restore the intended access
+and check the first format-8 backup. The log hashes change. See the
+[rollout and recovery procedure](docs/future-work/go-access-upgrade.md)
+for disk space, policy compatibility and rollback.
 
 ## v0.0.655 (released 2026-12-14)
 

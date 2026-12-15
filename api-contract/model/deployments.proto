@@ -69,7 +69,7 @@ message ContainerRuntime {
   repeated AssetMount asset_mounts = 8;
   optional uint32 dev_shm_size_kb = 9 [(buf.validate.field).uint32.gte = 1];
   optional uint32 file_descriptor_limit = 10 [(buf.validate.field).uint32.gte = 1];
-  IssuedTLSMount issued_tls_mount = 11;
+  reserved 11;
   ContainerResources resources = 12;
 }
 
@@ -143,12 +143,6 @@ message AssetMount {
   AssetRef asset = 1 [(cp.go_value) = true];
   string container_path = 2;
   FilePermission permission = 3 [(buf.validate.field).enum = {defined_only: true, not_in: [0]}];
-}
-
-message IssuedTLSMount {
-  string container_path = 1;
-  repeated string extra_names = 2;
-  bool ca_only = 3;          // mount only the workload CA certificate
 }
 
 enum ContainerUpgradeStrategy {

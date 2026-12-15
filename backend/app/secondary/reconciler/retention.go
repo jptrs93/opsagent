@@ -54,7 +54,6 @@ func sweepRuntimeInputs(ctx context.Context, store *instances, inputs *runtimein
 	secrets := map[apigen.ValueRef]struct{}{}
 	plainValues := map[apigen.ValueRef]struct{}{}
 	assets := map[apigen.ValueRef]struct{}{}
-	issued := map[uint64]struct{}{}
 	for i := range states {
 		cfg := &states[i].Config
 		for _, ref := range runtimeinputs.SecretRefs(cfg) {
@@ -65,9 +64,6 @@ func sweepRuntimeInputs(ctx context.Context, store *instances, inputs *runtimein
 		}
 		for _, ref := range runtimeinputs.RequiredAssetRefs(cfg) {
 			assets[ref.Ref] = struct{}{}
-		}
-		if runtimeinputs.IssuedTLSMountOf(cfg) != nil {
-			issued[cfg.Deployment.ID] = struct{}{}
 		}
 	}
 	// A certificate the bundle still serves may be under a secret the
@@ -95,18 +91,6 @@ func sweepRuntimeInputs(ctx context.Context, store *instances, inputs *runtimein
 		slog.WarnContext(ctx, "retention: dropping unreferenced cached assets failed", "err", err)
 	} else if removed > 0 {
 		slog.InfoContext(ctx, fmt.Sprintf("retention: dropped %d unreferenced cached assets", removed))
-	}
-
-	if removed, err := inputs.RetainIssuedTLS(issued); err != nil {
-		slog.WarnContext(ctx, "retention: dropping unreferenced issued TLS failed", "err", err)
-	} else if removed > 0 {
-		slog.InfoContext(ctx, fmt.Sprintf("retention: dropped %d unreferenced issued TLS", removed))
-	}
-
-	if removed, err := runtimeinputs.RetainIssuedTLSDirs(issued); err != nil {
-		slog.WarnContext(ctx, "retention: dropping unreferenced issued TLS files failed", "err", err)
-	} else if removed > 0 {
-		slog.InfoContext(ctx, fmt.Sprintf("retention: dropped %d unreferenced issued TLS files", removed))
 	}
 }
 

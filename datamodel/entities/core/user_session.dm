@@ -46,4 +46,14 @@ type UserSession@R19 {
             unique (session_id)
         }
     }
+    laws global {
+        user_active_at_creation@5 on create {
+            prose "Creating a UserSession requires its user to be Active."
+        }
+    }
+    laws access {
+        owner@1 {
+            prose "A UserSession is owned by its user. Only that user (themselves and not their agent) views or revokes it."
+        }
+    }
 }

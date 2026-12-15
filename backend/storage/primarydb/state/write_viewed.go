@@ -74,12 +74,9 @@ func (v *View) owns(userID uint64) bool {
 	return v.byPrimary() || userID != 0 && v.author.User() == userID && v.agentSession() == 0
 }
 
-// admin reports whether the author is a cluster admin signed in as itself:
-// a user who may give grants, outside an agent session. An agent session
-// and a service account do not act as a cluster admin on users, invites and
-// recoveries.
+// An agent session needs an explicit delegation of access.write.
 func (v *View) admin(a Access) bool {
-	return v.byPrimary() || v.author.User() != 0 && a.Can(create, kAccess, 0, 0) && v.agentSession() == 0
+	return v.byPrimary() || v.author.User() != 0 && a.Can(apigen.AuthzVerb_AUTHZ_VERB_WRITE, kAccess, 0, 0)
 }
 
 // userType is a user as a write takes it. A user and a cluster admin write

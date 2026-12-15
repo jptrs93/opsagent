@@ -29,7 +29,7 @@ type Invitation {
     label@1: string
     max_uses@2: u32
     expires_in_days@3: ?u32
-    grants@4: [](core.AuthzRule@1 | core.AuthzGrant.AuthzTemplateGrant@2)
+    grants@4: [](core.AuthzRules@1 | core.AuthzGrant.AuthzTemplateGrant@2)
 }
 
 type CreatedLink {
@@ -51,6 +51,12 @@ protocol Client@1 {
             start on client.Request -> Processing
             Processing on server.Result -> end
             Processing on server.Refused -> end
+        }
+
+        laws access {
+            link@1 {
+                prose "The author is a user invite that is not revoked, expired or used up, or a user recovery that is not revoked, redeemed or expired."
+            }
         }
     }
 
@@ -74,6 +80,12 @@ protocol Client@1 {
             Registering on client.Proof -> Verifying
             Verifying on server.PendingApproval -> end
             Verifying on server.Refused -> end
+        }
+
+        laws access {
+            link@1 {
+                prose "The author is a user invite."
+            }
         }
     }
 
@@ -99,6 +111,12 @@ protocol Client@1 {
             Verifying on server.PendingApproval -> end
             Verifying on server.Refused -> end
         }
+
+        laws access {
+            link@1 {
+                prose "The author is a user recovery that is not revoked, redeemed or expired. Its user is an approved user."
+            }
+        }
     }
 
     /// The proposed grants take effect only through approval.
@@ -114,6 +132,12 @@ protocol Client@1 {
             Processing on server.Result -> end
             Processing on server.Refused -> end
         }
+
+        laws access {
+            cluster_admin@1 {
+                prose "The author is a cluster admin."
+            }
+        }
     }
 
     /// Create a recovery link for the requested user ID.
@@ -128,6 +152,12 @@ protocol Client@1 {
             start on client.Request -> Processing
             Processing on server.Result -> end
             Processing on server.Refused -> end
+        }
+
+        laws access {
+            cluster_admin@1 {
+                prose "The author is a cluster admin."
+            }
         }
     }
 }

@@ -304,7 +304,6 @@ export function installMockApi(capi, {delayMs = 300} = {}) {
                 deployments: held.map((row, i) => ({id: 100 + i, name: row.config.deployment.name, version: 3})),
                 secrets: held.length ? [{id: 7, name: "db_password", version: 2}] : [],
                 plainValues: [],
-                issuedTlsDeployments: [],
                 acmeHostnames: [],
                 githubToken: held.length > 0,
             };

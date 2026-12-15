@@ -291,8 +291,8 @@ func TestInviteMakesALockedUserUntilAnAdminApproves(t *testing.T) {
 	}
 
 	// The approver gives the grants; the invite only offered some.
-	rule := ruleSource(allowRule(apigen.AuthzSelector{Permissions: exactVerbs(apigen.AuthzVerb_AUTHZ_VERB_VIEW), Spaces: exactSpaces(0),
-		EntityTypes: exactEntityTypes(apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_USER), EntityRefs: allEntityRefs()}))
+	roster := authz.DefaultUserVisibilityRule()
+	rule := ruleSource(&roster)
 	approve := &userApproveRequest{UserID: res.UserID, Grants: []apigen.AuthzGrantSource{rule}}
 	if _, err := h.usersApprove(plain, approve); !errors.Is(err, state.ErrUserNotFound) {
 		t.Fatalf("a user who is no admin approves: %v, want ErrUserNotFound", err)
@@ -329,7 +329,7 @@ func TestInviteMakesALockedUserUntilAnAdminApproves(t *testing.T) {
 	for _, g := range heldGrants(t, h, admin) {
 		if slices.Contains(g.Users.ExactUsers.Value.Values, res.UserID) {
 			given++
-			if g.Grant.Value.Rule == nil {
+			if g.Grant.Value.Rules == nil {
 				t.Fatalf("the user was given %+v, want the rule the approver chose", g.Grant)
 			}
 		}
@@ -370,6 +370,14 @@ func TestInviteRefusals(t *testing.T) {
 		t.Fatal("an invite offering a grant of an unknown role was created")
 	}
 
+	for _, src := range []apigen.AuthzGrantSource{
+		templateSource(authz.SpaceAdminTemplateID, spaceBinding(1, 999)),
+		ruleSource(deploymentAccess(0, 999, allowEffect(false), vView)),
+	} {
+		if _, err := h.PostV1UserInvitesCreate(admin, &apigen.UserInviteCreateRequest{MaxUses: 1, Grants: []apigen.AuthzGrantSource{src}}); !errors.Is(err, AccessNotFoundErr) {
+			t.Fatalf("invite with a missing grant target: %v", err)
+		}
+	}
 	open := h.mustInvite(t, admin, apigen.UserInviteCreateRequest{ExpiresInDays: apigen.Some[uint32](30)})
 	if until := time.Until(open.ExpiresAt); until < 29*24*time.Hour {
 		t.Fatalf("expiry in %v, want about 30 days", until)
@@ -542,8 +550,8 @@ func TestRejectLeavesAUserWhoWasNeverApprovedRejected(t *testing.T) {
 
 func TestRecoverySetsNewCredentialsAndLocksUntilApproved(t *testing.T) {
 	h, _, admin, plain := newEnrolHandler(t)
-	if _, err := seedGrant(h.Store, ruleGrant(2, allowRule(apigen.AuthzSelector{Permissions: exactVerbs(apigen.AuthzVerb_AUTHZ_VERB_VIEW), Spaces: exactSpaces(0),
-		EntityTypes: exactEntityTypes(apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_USER), EntityRefs: allEntityRefs()}))); err != nil {
+	roster := authz.DefaultUserVisibilityRule()
+	if _, err := seedGrant(h.Store, ruleGrant(2, &roster)); err != nil {
 		t.Fatal(err)
 	}
 	if err := users.UpdateMatching(h.Store, func(u *apigen.User) bool { return u.ID == 2 }, func(u *apigen.User) {

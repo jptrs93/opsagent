@@ -62,7 +62,7 @@ const lawKey = (l) => [l.module, l.level, l.owner, l.ownerN, l.kind, l.n].map(Nu
 
 // lawName is the name of a law as the data model writes it, and its
 // identity: ["Deployment.volume_held_once", "core.entity.Deployment@R1.13"]. A law the
-// data model implies and does not name (a key, a reference that exists, the
+// data model implies and does not name (a key, the
 // transitions of an enum) is named by its identity. A law the table does not
 // hold is named by its numbers.
 export function lawName(identity) {

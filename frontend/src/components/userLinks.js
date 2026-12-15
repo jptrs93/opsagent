@@ -2,8 +2,6 @@ import van from "vanjs-core";
 import {capi} from "../capi/index.js";
 import {approveUser} from "../state/write.js";
 import {spinnerButton} from "./spinnerbutton.js";
-import {grantEditor, menuBackdrop} from "./accessEditors.js";
-import {describeGrant} from "../lib/authz.js";
 import {DEFAULT_LINK_USES, MAX_LINK_USES, daysLeft, linkUrl, linkUses, userRecovering, userUnapproved} from "../lib/userLinks.js";
 import {checkIcon, closeIcon, copyIcon, lifeBuoyIcon, plusIcon} from "../lib/icons.js";
 
@@ -103,39 +101,19 @@ const grantChip = (chip, onRemove) => span(
 
 // grantPicker edits a list of grant sources: the grants an invite offers, or
 // the grants an approval gives.
-const grantPicker = ({initial = [], templates, spaces, spaceNames, openMenu, empty}) => {
+const grantPicker = ({initial = [], access, empty}) => {
     const list = van.state(initial.map((source) => ({source})));
-    const adding = van.state(false);
-    const describe = (source) => describeGrant({grant: source}, new Map((templates() || []).map((t) => [Number(t.id), t])), spaceNames());
-
-    const addPanel = () => {
-        const editor = grantEditor({templates, spaces, spaceNames, openMenu, menuPrefix: "user-link"});
-        const addError = van.state("");
-        return div({class: "flex flex-col gap-3 rounded-md border border-gray-700/60 bg-gray-950/30 p-3", "data-testid": "user-link-add-grant"},
-            editor.node,
-            () => addError.val ? p({class: "text-xs text-red-400"}, addError.val) : "",
-            div({class: "flex items-center justify-end gap-2"},
-                quietButton("Cancel", () => { adding.val = false; }),
-                actionButton("Add", () => {
-                    try {
-                        list.val = [...list.val, {source: editor.build()}];
-                        adding.val = false;
-                    } catch (e) {
-                        addError.val = e.message;
-                    }
-                }, {primary: true, testid: "user-link-add-grant-confirm"})));
-    };
-
+    const add = () => access.offer(source => { list.val = [...list.val, {source}]; });
     const node = div({class: "flex flex-col gap-2"},
         () => list.val.length
             ? div({class: "flex flex-wrap items-center gap-1.5"},
-                ...list.val.map((entry) => grantChip(describe(entry.source), () => { list.val = list.val.filter((g) => g !== entry); })))
+                ...list.val.map((entry) => grantChip(access.describeOffer(entry.source), () => { list.val = list.val.filter((g) => g !== entry); })))
             : p({class: "text-xs text-gray-500"}, empty),
-        () => adding.val ? addPanel() : button({
+        button({
             type: "button",
             class: "inline-flex w-max cursor-pointer items-center gap-1 rounded-md border border-dashed border-gray-600 px-2 py-1 text-xs text-gray-300 hover:border-gray-400 hover:text-gray-100",
             "data-testid": "user-link-add-grant-open",
-            onclick: () => { adding.val = true; },
+            onclick: add,
         }, plusIcon({class: "w-3 h-3"}), "Add privilege"));
     return {node, sources: () => list.val.map((g) => g.source)};
 };
@@ -194,15 +172,14 @@ export function linkChoiceOverlay({onInvite, onRecover, onClose}) {
 // An invite is a link that many may follow. Each of them makes a user who is
 // locked until a cluster admin approves it; the grants here are what the
 // approver is offered for those users, and the approver may change them.
-export function inviteOverlay({templates, spaces, spaceNames, onClose, onBack}) {
+export function inviteOverlay({access, onClose, onBack}) {
     const error = van.state("");
     const created = van.state(null);
     const label = van.state("");
     const maxUses = van.state(String(DEFAULT_LINK_USES));
     const days = van.state(String(DEFAULT_INVITE_DAYS));
-    const openMenu = van.state(null);
     const run = runner(error);
-    const grants = grantPicker({templates, spaces, spaceNames, openMenu,
+    const grants = grantPicker({access,
         empty: "None offered. The approver chooses what each user is given."});
 
     const create = () => run(async () => {
@@ -232,20 +209,18 @@ export function inviteOverlay({templates, spaces, spaceNames, onClose, onBack}) 
         () => created.val
             ? linkPanel({kind: "invite", created: created.val, onClose,
                 text: "Whoever follows this link chooses a username and credentials. The account is locked until a cluster admin approves it."})
-            : formPanel,
-        menuBackdrop(openMenu));
+            : formPanel);
 }
 
 // Approving a locked user makes it active. A user who followed an invite is
 // given grants in the same write, starting from what the invite offers. A
 // user in recovery keeps the grants it had.
-export function approveOverlay({user, invite, templates, spaces, spaceNames, onClose}) {
+export function approveOverlay({user, invite, access, onClose}) {
     const error = van.state("");
-    const openMenu = van.state(null);
     const run = runner(error);
     const who = user.name || `user ${user.id}`;
     const recovering = userRecovering(user);
-    const grants = recovering ? null : grantPicker({initial: invite?.grants || [], templates, spaces, spaceNames, openMenu,
+    const grants = recovering ? null : grantPicker({initial: invite?.grants || [], access,
         empty: "None. The user will see only what the grants for all users allow."});
 
     const approve = () => run(async () => {
@@ -265,8 +240,7 @@ export function approveOverlay({user, invite, templates, spaces, spaceNames, onC
                 section("Privileges", "given with the approval", grants.node)),
         actionRow(
             quietButton("Cancel", onClose, "approve-cancel"),
-            actionButton("Approve", approve, {primary: true, testid: "approve-confirm"})),
-        menuBackdrop(openMenu));
+            actionButton("Approve", approve, {primary: true, testid: "approve-confirm"})));
 }
 
 // A recovery link lets one user set new credentials, once. The account is

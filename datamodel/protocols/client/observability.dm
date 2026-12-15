@@ -180,6 +180,12 @@ protocol Client@1 {
             Processing on server.Result -> end
             Processing on server.Refused -> end
         }
+
+        laws access {
+            cluster_view@1 {
+                prose "Reading the state of the archive requires cluster.view."
+            }
+        }
     }
 
     operation DeploymentLogs@42 {
@@ -194,6 +200,12 @@ protocol Client@1 {
             Processing on server.Result -> end
             Processing on server.Refused -> end
         }
+
+        laws access {
+            view_logs@1 {
+                prose "Reading the logs of a Deployment requires deployment.view_logs on it, live or deleted. Reading the logs of a component of a node requires node.view_logs, and the node is a member."
+            }
+        }
     }
 
     operation RunReport@43 {
@@ -207,6 +219,12 @@ protocol Client@1 {
             start on client.Request -> Processing
             Processing on server.Result -> end
             Processing on server.Refused -> end
+        }
+
+        laws access {
+            view_logs@1 {
+                prose "Reading the run report of an Instance requires deployment.view_logs on its Deployment, live or deleted."
+            }
         }
     }
 
@@ -225,6 +243,12 @@ protocol Client@1 {
             Streaming on server.Finished -> end
             Streaming on server.Failed -> end
         }
+
+        laws access {
+            view_logs@1 {
+                prose "Reading the build output of a Deployment requires deployment.view_logs on it, live or deleted."
+            }
+        }
     }
 
     /// Return the requested mode for workload or node metrics. An absent sample
@@ -240,6 +264,12 @@ protocol Client@1 {
             start on client.Request -> Processing
             Processing on server.Result -> end
             Processing on server.Refused -> end
+        }
+
+        laws access {
+            view_logs@1 {
+                prose "Reading the metrics of nodes requires node.view_logs, and each node read is a member. Reading the metrics of a workload requires deployment.view_logs on its Deployment, live or deleted."
+            }
         }
     }
 }

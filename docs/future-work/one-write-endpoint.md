@@ -312,7 +312,7 @@ The data model gained 100 laws, 73 of them as prose, with no change to an identi
 
 | Owner | Laws added |
 |---|---|
-| `Deployment@R1` | value: `running_needs_version@5`, `issued_names_in_own_zone@6`\*, `listen_node_is_own_node@7`\*, `self_stays_running@8`\*, `internal_image_reserved@23`\*, `protected_host_paths_reserved@24`\*; instance: `self_not_restarted@9`\*, `version_cleared_on_source_change@10`\*; entity: `address_refs_in_reach@11`\*, `mount_sources_in_reach@12`\*, `volume_held_once@13`\*, `host_port_forwarded_once@14`\*, `forward_and_ingress_ports_disjoint@15`\*, `route_claimed_once@16`\*, `one_kind_per_hostname_on_node@17`\*, `cert_source_per_hostname@18`\*, `acme_method_per_hostname_in_cluster@19`\*; global: `issued_addresses_are_own@20`\*, `stopped_after_write_on_draining_node@21`\*, `pinned_values_in_reach@22`\* |
+| `Deployment@R1` | value: `running_needs_version@5`, `listen_node_is_own_node@7`\*, `self_stays_running@8`\*, `internal_image_reserved@23`\*, `protected_host_paths_reserved@24`\*; instance: `self_not_restarted@9`\*, `version_cleared_on_source_change@10`\*; entity: `address_refs_in_reach@11`\*, `mount_sources_in_reach@12`\*, `volume_held_once@13`\*, `host_port_forwarded_once@14`\*, `forward_and_ingress_ports_disjoint@15`\*, `route_claimed_once@16`\*, `one_kind_per_hostname_on_node@17`\*, `cert_source_per_hostname@18`\*, `acme_method_per_hostname_in_cluster@19`\*; global: `stopped_after_write_on_draining_node@21`\*, `pinned_values_in_reach@22`\* |
 | `Node@R3` | value: `primary_not_drained@1`; entity: `node_name@2` |
 | `PlainValue@R5` | value: `not_in_system_space@4`\* |
 | `NetworkPolicy@R7` | global: `peers_in_different_spaces@1`\* |
@@ -339,7 +339,6 @@ The data model gained 100 laws, 73 of them as prose, with no change to an identi
 | `DefaultVolumeMount@C42` | value: `container_path_clean@1`\* |
 | `HostMount@C43` | value: `permission_read_write_or_read_only@1` |
 | `AssetMount@C44` | value: `permission_read_only_or_execute@1` |
-| `IssuedTLSMount@C45` | value: `no_extra_names_with_ca_only@1`, `extra_names_max@2` |
 | `PortForward@C46` | value: `ip_filter_distinct@1`\* |
 | `IpFilter@C47` | value: `deny_not_supported@1` |
 | `IngressListen@C48` | value: `addresses_distinct@1`\* |
@@ -358,12 +357,11 @@ The data model gained 100 laws, 73 of them as prose, with no change to an identi
 | `EnvKey@S13` | value: `not_empty@1`, `trimmed@2`\* |
 | `ContainerPath@S14` | value: `clean_absolute@1`\* |
 | `HostPath@S15` | value: `clean_absolute@1`\* |
-| `IssuedName@S16` | value: `not_empty@1`, `max_length@2`, `plain@3`\* |
 | `DomainPattern@S17` | value: `hostname_or_wildcard@1`\* |
 | `deployment_and_scheduling@G2` | global: `placements_allowed@2`\*, `published_hostnames_allowed@3`\*, `listeners_not_reserved@4`\* |
 | `access@G4` | global: `admin_remains@1`\* |
 
-The types that changed with the laws: seven scalars are new (`Label` for the name of a space and of a node, `Identifier` for the name of a grant, a template and an argument, `EnvKey`, `ContainerPath`, `HostPath`, `IssuedName`, `DomainPattern`), `Ingress.hostname` is a `Hostname`, `name` joined the fields of a deployment that never change, and `RunnerStatus` of the `reported` module gained `crash_reason`, which the proto had alone.
+The types that changed with the laws: six scalars are new (`Label` for the name of a space and of a node, `Identifier` for the name of a grant, a template and an argument, `EnvKey`, `ContainerPath`, `HostPath`, `DomainPattern`), `Ingress.hostname` is a `Hostname`, `name` joined the fields of a deployment that never change, and `RunnerStatus` of the `reported` module gained `crash_reason`, which the proto had alone.
 
 The rules of a group, for a `GroupRejection`. The numbers are given with the constants in `apigen`.
 
@@ -471,7 +469,7 @@ Open points, found while building:
 - **The placements law has no path** when a deployment write causes it.
 - **A cluster may hold a network policy whose peer names a deleted deployment**, since the delete passed before this change. The law is checked for the keys a write makes dirty, so such a policy stays until a write touches the reference. No database copy was checked for one.
 - **A reference is checked twice** where a type states its own check beside the index: a user of a grant, and a pinned value of a deployment.
-- **The data model**, from the forks: `AuthzEntityRef` has no `exists` law; `Deployment.space_id` and the space references are not a `SpaceNumber`; `TlsPassthroughConfig.host_port` accepts 0; `IssuedName.max_length` counts characters where the code counted bytes; `DomainPattern` bounds the name after `*.` at 253; `self_stays_running` reads the identity of a system deployment, which a value law cannot name.
+- **The data model**, from the forks: `AuthzEntityRef` has no `exists` law; `Deployment.space_id` and the space references are not a `SpaceNumber`; `TlsPassthroughConfig.host_port` accepts 0; `DomainPattern` bounds the name after `*.` at 253; `self_stays_running` reads the identity of a system deployment, which a value law cannot name.
 
 ### Checks beside a write
 
@@ -572,7 +570,7 @@ Built that day ([api.md](../engineering/api.md#status-reports), [The node of the
 - Group 5, the instance statuses a node states, with its pathway in the engine. The cluster session submits the write with the node as its author and answers it. Cluster protocol 21.
 - What a node may write is read from the state inside the operation (`nodeAccessOf`).
 - Group 6, the failure of an ACME attempt on the primary's decision ([api.md](../engineering/api.md#the-one-write)). The manager states the attempt as it read it with its failure. A stale write is refused, and the manager asks for a pass at once and reads the attempt again.
-- The primary runs the runtime of a worker for its own node, over a connection inside the process. The code that did by hand for the primary's node what a session does for a worker is removed: the applier of its network, its watch of the projection, its chunk registry, its secret, plain value, asset and issued TLS providers, its ACME reporter, its own status writes, and the reads of its logs and metrics in the web handler.
+- The primary runs the runtime of a worker for its own node, over a connection inside the process. The code that did by hand for the primary's node what a session does for a worker is removed: the applier of its network, its watch of the projection, its chunk registry, its secret, plain value and asset providers, its ACME reporter, its own status writes, and the reads of its logs and metrics in the web handler.
 
 Chosen by the assistant and not confirmed:
 
@@ -1208,7 +1206,7 @@ Checks that still walk the cluster:
 | Law | Walk | Index that would replace it |
 |---|---|---|
 | A domain policy write strands no hostname | Every deployment of the state the write would leave | Hostname to its holders, ordered by reversed labels |
-| The listen claims of a node, the deployments an address or a mount names, the issued names | Every active deployment, the scheduled instances and every member node, with the write laid over them (`View.live`) | One index for each rule |
+| The listen claims of a node, the deployments an address or a mount names | Every active deployment, the scheduled instances and every member node, with the write laid over them (`View.live`) | One index for each rule |
 | A node access policy write strands no deployment | Every key of the `Placement` index | The pairs the selectors of the policy match |
 
 Caches that are not the engine's:

@@ -124,7 +124,7 @@ func TestDefaultDomainPolicySeededOnce(t *testing.T) {
 func TestDomainPolicyDenyRefusesTheSave(t *testing.T) {
 	h, staging, node := newDomainPolicyHandler(t)
 	admin := enforceCtx(1, false)
-	createDomainPolicy(t, h, "staging-names", domainRule(true, allSpacesBut(staging.ID), exactDomains("*.example.com", "example.com")))
+	createDomainPolicy(t, h, "staging-names", domainRule(true, exactSpaces(nodes.DefaultSpaceID), exactDomains("*.example.com", "example.com")))
 
 	for _, hostname := range []string{"example.com", "api.example.com", "a.b.example.com"} {
 		_, err := h.deploymentsCreate(admin, publishRequest(nodes.DefaultSpaceID, node.ID, "squat", hostname))
@@ -178,7 +178,7 @@ func TestDomainPolicyWritesKeepStoredRoutesAllowed(t *testing.T) {
 		}
 	}
 
-	_, err := createEntity(h, admin, &apigen.SpaceDomainPolicy{Name: "lock", Rule: domainRule(true, allSpacesBut(staging.ID), exactDomains("*.example.com"))})
+	_, err := createEntity(h, admin, &apigen.SpaceDomainPolicy{Name: "lock", Rule: domainRule(true, exactSpaces(nodes.DefaultSpaceID), exactDomains("*.example.com"))})
 	stranding("a deny over a published name", err)
 	stranding("disabling the only allow", setDomainPolicyDisabled(h, def, true))
 	stranding("deleting the only allow", deleteEntity(h, admin, spaceDomainPolicyEntity, def.ID))
@@ -200,7 +200,7 @@ func TestDomainPolicyWritesKeepStoredRoutesAllowed(t *testing.T) {
 }
 
 func TestDomainPolicyWriteReadsTheVersionAnInstanceStillRuns(t *testing.T) {
-	h, staging, node := newDomainPolicyHandler(t)
+	h, _, node := newDomainPolicyHandler(t)
 	admin := enforceCtx(1, false)
 	record, err := h.deploymentsCreate(admin, publishRequest(nodes.DefaultSpaceID, node.ID, "db", "db.example.com"))
 	if err != nil {
@@ -210,7 +210,7 @@ func TestDomainPolicyWriteReadsTheVersionAnInstanceStillRuns(t *testing.T) {
 	withoutRoute := remoteDeploymentSpec("nginx", apigen.NetworkingConfig{Mode: apigen.NetworkingMode_NETWORKING_MODE_VIRTUAL})
 	statetest.UpdateDeploymentSpec(h.Store, apigen.Context{}, record.Deployment.ID, &withoutRoute)
 
-	lock := &apigen.SpaceDomainPolicy{Name: "lock", Rule: domainRule(true, allSpacesBut(staging.ID), exactDomains("db.example.com"))}
+	lock := &apigen.SpaceDomainPolicy{Name: "lock", Rule: domainRule(true, exactSpaces(nodes.DefaultSpaceID), exactDomains("db.example.com"))}
 	_, err = createEntity(h, admin, lock)
 	if !errors.Is(err, laws.SpaceDomainPolicyRoutesInUseErr) {
 		t.Fatalf("a deny over a hostname an instance still serves: err = %v, want RoutesInUseErr", err)
@@ -232,7 +232,7 @@ func TestSpaceMoveChecksTheDestinationSpace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("publishing under the default: %v", err)
 	}
-	createDomainPolicy(t, h, "global-only", domainRule(true, allSpacesBut(nodes.DefaultSpaceID), exactDomains("db.example.com")))
+	createDomainPolicy(t, h, "global-only", domainRule(true, exactSpaces(staging.ID), exactDomains("db.example.com")))
 	refusals := moveRefusals(t, h, admin, apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT, cfg.Deployment.ID, staging.ID)
 	if _, refused := refusals[deployrules.IngressDomainNotAllowedErr.InternalErr]; !refused {
 		t.Fatalf("moving a published hostname into a denied space: refusals = %v, want %s", refusals, deployrules.IngressDomainNotAllowedErr.InternalErr)
@@ -254,6 +254,9 @@ func TestDomainPolicyValidation(t *testing.T) {
 	}
 	if err := create("bad", apigen.SpaceDomainRule{Selector: apigen.SpaceDomainSelector{Spaces: allSpacesBut(), Domains: allDomains()}}); !valueRefused(err) {
 		t.Fatalf("no effect: err = %v, want InvalidErr", err)
+	}
+	if err := create("legacy", domainRule(false, allSpacesBut(staging.ID), allDomains())); !valueRefused(err) {
+		t.Fatalf("new policy with a space exclusion: %v", err)
 	}
 	if err := create("ghost", domainRule(false, exactSpaces(999), allDomains())); !errors.Is(err, laws.SpaceDomainPolicySpaceNotFoundErr) {
 		t.Fatalf("unknown space: err = %v, want SpaceNotFoundErr", err)

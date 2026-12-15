@@ -527,19 +527,6 @@ func (m *ContainerRuntime) validate(seen map[any]bool) error {
 		_ = value
 	}
 	{
-		v, present := m.IssuedTlsMount.Value, m.IssuedTlsMount.Present
-		var value *IssuedTLSMount
-		if present {
-			value = &v
-		}
-		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "issued_tls_mount")
-			}
-		}
-		_ = value
-	}
-	{
 		v, present := m.Resources.Value, m.Resources.Present
 		var value *ContainerResources
 		if present {
@@ -857,19 +844,6 @@ func (m *AssetMount) validate(seen map[any]bool) error {
 	if slices.Contains([]int32{0}, int32(m.Permission)) {
 		return newValidationError([]string{"permission"}, "must not be one of the disallowed values")
 	}
-	return nil
-}
-
-func (m *IssuedTLSMount) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *IssuedTLSMount) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
 	return nil
 }
 
@@ -5571,548 +5545,6 @@ func (m *AgentSessionPickup) validate(seen map[any]bool) error {
 	return nil
 }
 
-func (m *AuthzEntityRef) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *AuthzEntityRef) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	{
-		value := &m.Target
-		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "target")
-			}
-		}
-		_ = value
-	}
-	return nil
-}
-
-func (m *AuthzEntityRefTarget) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *AuthzEntityRefTarget) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	if m.Value.Present {
-		if err := m.Value.Value.Validate(); err != nil {
-			return wrapValidationError(err, "value")
-		}
-	}
-	{
-		var choice AuthzEntityRefTargetValueOneof
-		if m.Value.Present {
-			choice = m.Value.Value
-		}
-		value := choice.Deployment
-		_ = value
-	}
-	{
-		var choice AuthzEntityRefTargetValueOneof
-		if m.Value.Present {
-			choice = m.Value.Value
-		}
-		value := choice.ServiceAccount
-		_ = value
-	}
-	return nil
-}
-
-func (m *AuthzPermissionSelector) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *AuthzPermissionSelector) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	{
-		v, present := m.ExactVerbs.Value, m.ExactVerbs.Present
-		var value *AuthzVerbList
-		if present {
-			value = &v
-		}
-		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "exact_verbs")
-			}
-		}
-		_ = value
-	}
-	{
-		v, present := m.AllVerbsExcluding.Value, m.AllVerbsExcluding.Present
-		var value *AuthzVerbList
-		if present {
-			value = &v
-		}
-		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "all_verbs_excluding")
-			}
-		}
-		_ = value
-	}
-	return nil
-}
-
-func (m *AuthzSpaceSelector) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *AuthzSpaceSelector) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	{
-		v, present := m.ExactSpaces.Value, m.ExactSpaces.Present
-		var value *SpaceIdList
-		if present {
-			value = &v
-		}
-		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "exact_spaces")
-			}
-		}
-		_ = value
-	}
-	{
-		v, present := m.AllSpacesExcluding.Value, m.AllSpacesExcluding.Present
-		var value *SpaceIdList
-		if present {
-			value = &v
-		}
-		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "all_spaces_excluding")
-			}
-		}
-		_ = value
-	}
-	return nil
-}
-
-func (m *AuthzEntityTypeSelector) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *AuthzEntityTypeSelector) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	{
-		v, present := m.ExactEntityTypes.Value, m.ExactEntityTypes.Present
-		var value *AuthzEntityKindList
-		if present {
-			value = &v
-		}
-		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "exact_entity_types")
-			}
-		}
-		_ = value
-	}
-	{
-		v, present := m.AllEntityTypesExcluding.Value, m.AllEntityTypesExcluding.Present
-		var value *AuthzEntityKindList
-		if present {
-			value = &v
-		}
-		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "all_entity_types_excluding")
-			}
-		}
-		_ = value
-	}
-	return nil
-}
-
-func (m *AuthzEntityRefSelector) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *AuthzEntityRefSelector) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	{
-		v, present := m.ExactEntityRefs.Value, m.ExactEntityRefs.Present
-		var value *AuthzEntityRefList
-		if present {
-			value = &v
-		}
-		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "exact_entity_refs")
-			}
-		}
-		_ = value
-	}
-	{
-		v, present := m.AllEntityRefsExcluding.Value, m.AllEntityRefsExcluding.Present
-		var value *AuthzEntityRefList
-		if present {
-			value = &v
-		}
-		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "all_entity_refs_excluding")
-			}
-		}
-		_ = value
-	}
-	return nil
-}
-
-func (m *AuthzVerbList) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *AuthzVerbList) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	for i, item := range m.Values {
-		_ = i
-		switch int32(item) {
-		case 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10:
-		default:
-			return newValidationError([]string{fmt.Sprintf("values[%d]", i)}, "must be a defined enum value")
-		}
-		if slices.Contains([]int32{0}, int32(item)) {
-			return newValidationError([]string{fmt.Sprintf("values[%d]", i)}, "must not be one of the disallowed values")
-		}
-	}
-	return nil
-}
-
-func (m *SpaceIdList) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *SpaceIdList) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	return nil
-}
-
-func (m *AuthzEntityKindList) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *AuthzEntityKindList) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	for i, item := range m.Values {
-		_ = i
-		switch int32(item) {
-		case 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11:
-		default:
-			return newValidationError([]string{fmt.Sprintf("values[%d]", i)}, "must be a defined enum value")
-		}
-		if slices.Contains([]int32{0}, int32(item)) {
-			return newValidationError([]string{fmt.Sprintf("values[%d]", i)}, "must not be one of the disallowed values")
-		}
-	}
-	return nil
-}
-
-func (m *AuthzEntityRefList) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *AuthzEntityRefList) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	for i, item := range m.Values {
-		_ = i
-		if err := item.validate(seen); err != nil {
-			return wrapValidationError(err, fmt.Sprintf("values[%d]", i))
-		}
-	}
-	return nil
-}
-
-func (m *AuthzSelector) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *AuthzSelector) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	{
-		value := &m.Permissions
-		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "permissions")
-			}
-		}
-		_ = value
-	}
-	{
-		value := &m.Spaces
-		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "spaces")
-			}
-		}
-		_ = value
-	}
-	{
-		value := &m.EntityTypes
-		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "entity_types")
-			}
-		}
-		_ = value
-	}
-	{
-		value := &m.EntityRefs
-		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "entity_refs")
-			}
-		}
-		_ = value
-	}
-	return nil
-}
-
-func (m *AuthzArgument) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *AuthzArgument) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	if !(m.ArgumentID >= 1) {
-		return newValidationError([]string{"argument_id"}, "must be at least 1")
-	}
-	return nil
-}
-
-func (m *AuthzTemplatePermissionSelector) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *AuthzTemplatePermissionSelector) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	if err := m.Value.Validate(); err != nil {
-		return wrapValidationError(err, "value")
-	}
-	{
-		value := m.Value.Argument
-		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "argument")
-			}
-		}
-		_ = value
-	}
-	{
-		value := m.Value.Selector
-		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "selector")
-			}
-		}
-		_ = value
-	}
-	return nil
-}
-
-func (m *AuthzTemplateSpaceSelector) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *AuthzTemplateSpaceSelector) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	if err := m.Value.Validate(); err != nil {
-		return wrapValidationError(err, "value")
-	}
-	{
-		value := m.Value.Argument
-		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "argument")
-			}
-		}
-		_ = value
-	}
-	{
-		value := m.Value.Selector
-		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "selector")
-			}
-		}
-		_ = value
-	}
-	return nil
-}
-
-func (m *AuthzTemplateEntityTypeSelector) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *AuthzTemplateEntityTypeSelector) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	if err := m.Value.Validate(); err != nil {
-		return wrapValidationError(err, "value")
-	}
-	{
-		value := m.Value.Argument
-		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "argument")
-			}
-		}
-		_ = value
-	}
-	{
-		value := m.Value.Selector
-		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "selector")
-			}
-		}
-		_ = value
-	}
-	return nil
-}
-
-func (m *AuthzTemplateEntityRefSelector) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *AuthzTemplateEntityRefSelector) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	if err := m.Value.Validate(); err != nil {
-		return wrapValidationError(err, "value")
-	}
-	{
-		value := m.Value.Argument
-		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "argument")
-			}
-		}
-		_ = value
-	}
-	{
-		value := m.Value.Selector
-		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "selector")
-			}
-		}
-		_ = value
-	}
-	return nil
-}
-
-func (m *AuthzTemplateSelector) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *AuthzTemplateSelector) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	{
-		value := &m.Permissions
-		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "permissions")
-			}
-		}
-		_ = value
-	}
-	{
-		value := &m.Spaces
-		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "spaces")
-			}
-		}
-		_ = value
-	}
-	{
-		value := &m.EntityTypes
-		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "entity_types")
-			}
-		}
-		_ = value
-	}
-	{
-		value := &m.EntityRefs
-		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "entity_refs")
-			}
-		}
-		_ = value
-	}
-	return nil
-}
-
 func (m *AuthzAllow) Validate() error { return m.validate(make(map[any]bool)) }
 func (m *AuthzAllow) validate(seen map[any]bool) error {
 	if m == nil {
@@ -6173,6 +5605,826 @@ func (m *AuthzEffect) validate(seen map[any]bool) error {
 	return nil
 }
 
+func (m *AuthzSpaceSelector) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *AuthzSpaceSelector) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	{
+		v, present := m.ExactSpaces.Value, m.ExactSpaces.Present
+		var value *SpaceIdList
+		if present {
+			value = &v
+		}
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "exact_spaces")
+			}
+		}
+		_ = value
+	}
+	{
+		v, present := m.AllSpacesExcluding.Value, m.AllSpacesExcluding.Present
+		var value *SpaceIdList
+		if present {
+			value = &v
+		}
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "all_spaces_excluding")
+			}
+		}
+		_ = value
+	}
+	return nil
+}
+
+func (m *SpaceIdList) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *SpaceIdList) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	return nil
+}
+
+func (m *AuthzSpaceScope) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *AuthzSpaceScope) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	{
+		v, present := m.ExactSpaces.Value, m.ExactSpaces.Present
+		var value *SpaceIdList
+		if present {
+			value = &v
+		}
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "exact_spaces")
+			}
+		}
+		_ = value
+	}
+	return nil
+}
+
+func (m *AuthzArgument) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *AuthzArgument) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	if !(m.ArgumentID >= 1) {
+		return newValidationError([]string{"argument_id"}, "must be at least 1")
+	}
+	return nil
+}
+
+func (m *AuthzSpaceValues) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *AuthzSpaceValues) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	if len(m.Values) < 1 {
+		return newValidationError([]string{"values"}, "must contain at least 1 item")
+	}
+	return nil
+}
+
+func (m *AuthzDeploymentValues) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *AuthzDeploymentValues) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	if len(m.Values) < 1 {
+		return newValidationError([]string{"values"}, "must contain at least 1 item")
+	}
+	return nil
+}
+
+func (m *AuthzServiceAccountValues) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *AuthzServiceAccountValues) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	if len(m.Values) < 1 {
+		return newValidationError([]string{"values"}, "must contain at least 1 item")
+	}
+	return nil
+}
+
+func (m *AuthzDeploymentScope) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *AuthzDeploymentScope) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	if err := m.Value.Validate(); err != nil {
+		return wrapValidationError(err, "value")
+	}
+	{
+		value := m.Value.Spaces
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "spaces")
+			}
+		}
+		_ = value
+	}
+	{
+		value := m.Value.Deployments
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "deployments")
+			}
+		}
+		_ = value
+	}
+	return nil
+}
+
+func (m *AuthzTemplateDeploymentScope) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *AuthzTemplateDeploymentScope) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	if err := m.Value.Validate(); err != nil {
+		return wrapValidationError(err, "value")
+	}
+	{
+		value := m.Value.Argument
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "argument")
+			}
+		}
+		_ = value
+	}
+	{
+		value := m.Value.Spaces
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "spaces")
+			}
+		}
+		_ = value
+	}
+	{
+		value := m.Value.Deployments
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "deployments")
+			}
+		}
+		_ = value
+	}
+	return nil
+}
+
+func (m *AuthzTemplateSpaceScope) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *AuthzTemplateSpaceScope) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	if err := m.Value.Validate(); err != nil {
+		return wrapValidationError(err, "value")
+	}
+	{
+		value := m.Value.Argument
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "argument")
+			}
+		}
+		_ = value
+	}
+	{
+		value := m.Value.Spaces
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "spaces")
+			}
+		}
+		_ = value
+	}
+	return nil
+}
+
+func (m *AuthzTemplateAccountScope) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *AuthzTemplateAccountScope) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	if err := m.Value.Validate(); err != nil {
+		return wrapValidationError(err, "value")
+	}
+	{
+		value := m.Value.Argument
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "argument")
+			}
+		}
+		_ = value
+	}
+	{
+		value := m.Value.ServiceAccounts
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "service_accounts")
+			}
+		}
+		_ = value
+	}
+	return nil
+}
+
+func (m *AuthzDeploymentRule) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *AuthzDeploymentRule) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	if len(m.Permissions) < 1 {
+		return newValidationError([]string{"permissions"}, "must contain at least 1 item")
+	}
+	for i, item := range m.Permissions {
+		_ = i
+		switch int32(item) {
+		case 0, 1, 2, 3, 4, 5, 6, 7:
+		default:
+			return newValidationError([]string{fmt.Sprintf("permissions[%d]", i)}, "must be a defined enum value")
+		}
+		if slices.Contains([]int32{0}, int32(item)) {
+			return newValidationError([]string{fmt.Sprintf("permissions[%d]", i)}, "must not be one of the disallowed values")
+		}
+	}
+	{
+		value := &m.Scope
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "scope")
+			}
+		}
+		_ = value
+	}
+	return nil
+}
+
+func (m *AuthzSecretRule) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *AuthzSecretRule) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	if len(m.Permissions) < 1 {
+		return newValidationError([]string{"permissions"}, "must contain at least 1 item")
+	}
+	for i, item := range m.Permissions {
+		_ = i
+		switch int32(item) {
+		case 0, 1, 2, 4, 6:
+		default:
+			return newValidationError([]string{fmt.Sprintf("permissions[%d]", i)}, "must be a defined enum value")
+		}
+		if slices.Contains([]int32{0}, int32(item)) {
+			return newValidationError([]string{fmt.Sprintf("permissions[%d]", i)}, "must not be one of the disallowed values")
+		}
+	}
+	{
+		value := &m.Spaces
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "spaces")
+			}
+		}
+		_ = value
+	}
+	return nil
+}
+
+func (m *AuthzPlainValueRule) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *AuthzPlainValueRule) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	if len(m.Permissions) < 1 {
+		return newValidationError([]string{"permissions"}, "must contain at least 1 item")
+	}
+	for i, item := range m.Permissions {
+		_ = i
+		switch int32(item) {
+		case 0, 1, 2, 3:
+		default:
+			return newValidationError([]string{fmt.Sprintf("permissions[%d]", i)}, "must be a defined enum value")
+		}
+		if slices.Contains([]int32{0}, int32(item)) {
+			return newValidationError([]string{fmt.Sprintf("permissions[%d]", i)}, "must not be one of the disallowed values")
+		}
+	}
+	{
+		value := &m.Spaces
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "spaces")
+			}
+		}
+		_ = value
+	}
+	return nil
+}
+
+func (m *AuthzAssetRule) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *AuthzAssetRule) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	if len(m.Permissions) < 1 {
+		return newValidationError([]string{"permissions"}, "must contain at least 1 item")
+	}
+	for i, item := range m.Permissions {
+		_ = i
+		switch int32(item) {
+		case 0, 1, 2, 3:
+		default:
+			return newValidationError([]string{fmt.Sprintf("permissions[%d]", i)}, "must be a defined enum value")
+		}
+		if slices.Contains([]int32{0}, int32(item)) {
+			return newValidationError([]string{fmt.Sprintf("permissions[%d]", i)}, "must not be one of the disallowed values")
+		}
+	}
+	{
+		value := &m.Spaces
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "spaces")
+			}
+		}
+		_ = value
+	}
+	return nil
+}
+
+func (m *AuthzNetworkPolicyRule) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *AuthzNetworkPolicyRule) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	if len(m.Permissions) < 1 {
+		return newValidationError([]string{"permissions"}, "must contain at least 1 item")
+	}
+	for i, item := range m.Permissions {
+		_ = i
+		switch int32(item) {
+		case 0, 1, 2:
+		default:
+			return newValidationError([]string{fmt.Sprintf("permissions[%d]", i)}, "must be a defined enum value")
+		}
+		if slices.Contains([]int32{0}, int32(item)) {
+			return newValidationError([]string{fmt.Sprintf("permissions[%d]", i)}, "must not be one of the disallowed values")
+		}
+	}
+	return nil
+}
+
+func (m *AuthzServiceAccountRule) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *AuthzServiceAccountRule) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	if len(m.Permissions) < 1 {
+		return newValidationError([]string{"permissions"}, "must contain at least 1 item")
+	}
+	for i, item := range m.Permissions {
+		_ = i
+		switch int32(item) {
+		case 0, 1, 2, 3:
+		default:
+			return newValidationError([]string{fmt.Sprintf("permissions[%d]", i)}, "must be a defined enum value")
+		}
+		if slices.Contains([]int32{0}, int32(item)) {
+			return newValidationError([]string{fmt.Sprintf("permissions[%d]", i)}, "must not be one of the disallowed values")
+		}
+	}
+	{
+		v, present := m.ServiceAccounts.Value, m.ServiceAccounts.Present
+		var value *AuthzServiceAccountValues
+		if present {
+			value = &v
+		}
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "service_accounts")
+			}
+		}
+		_ = value
+	}
+	return nil
+}
+
+func (m *AuthzNodeRule) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *AuthzNodeRule) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	if len(m.Permissions) < 1 {
+		return newValidationError([]string{"permissions"}, "must contain at least 1 item")
+	}
+	for i, item := range m.Permissions {
+		_ = i
+		switch int32(item) {
+		case 0, 1, 2, 3, 4, 5, 6:
+		default:
+			return newValidationError([]string{fmt.Sprintf("permissions[%d]", i)}, "must be a defined enum value")
+		}
+		if slices.Contains([]int32{0}, int32(item)) {
+			return newValidationError([]string{fmt.Sprintf("permissions[%d]", i)}, "must not be one of the disallowed values")
+		}
+	}
+	return nil
+}
+
+func (m *AuthzSpaceRule) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *AuthzSpaceRule) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	if len(m.Permissions) < 1 {
+		return newValidationError([]string{"permissions"}, "must contain at least 1 item")
+	}
+	for i, item := range m.Permissions {
+		_ = i
+		switch int32(item) {
+		case 0, 1:
+		default:
+			return newValidationError([]string{fmt.Sprintf("permissions[%d]", i)}, "must be a defined enum value")
+		}
+		if slices.Contains([]int32{0}, int32(item)) {
+			return newValidationError([]string{fmt.Sprintf("permissions[%d]", i)}, "must not be one of the disallowed values")
+		}
+	}
+	return nil
+}
+
+func (m *AuthzNodeAccessPolicyRule) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *AuthzNodeAccessPolicyRule) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	if len(m.Permissions) < 1 {
+		return newValidationError([]string{"permissions"}, "must contain at least 1 item")
+	}
+	for i, item := range m.Permissions {
+		_ = i
+		switch int32(item) {
+		case 0, 1, 2:
+		default:
+			return newValidationError([]string{fmt.Sprintf("permissions[%d]", i)}, "must be a defined enum value")
+		}
+		if slices.Contains([]int32{0}, int32(item)) {
+			return newValidationError([]string{fmt.Sprintf("permissions[%d]", i)}, "must not be one of the disallowed values")
+		}
+	}
+	return nil
+}
+
+func (m *AuthzSpaceDomainPolicyRule) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *AuthzSpaceDomainPolicyRule) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	if len(m.Permissions) < 1 {
+		return newValidationError([]string{"permissions"}, "must contain at least 1 item")
+	}
+	for i, item := range m.Permissions {
+		_ = i
+		switch int32(item) {
+		case 0, 1, 2:
+		default:
+			return newValidationError([]string{fmt.Sprintf("permissions[%d]", i)}, "must be a defined enum value")
+		}
+		if slices.Contains([]int32{0}, int32(item)) {
+			return newValidationError([]string{fmt.Sprintf("permissions[%d]", i)}, "must not be one of the disallowed values")
+		}
+	}
+	return nil
+}
+
+func (m *AuthzClusterRule) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *AuthzClusterRule) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	if len(m.Permissions) < 1 {
+		return newValidationError([]string{"permissions"}, "must contain at least 1 item")
+	}
+	for i, item := range m.Permissions {
+		_ = i
+		switch int32(item) {
+		case 0, 1, 2:
+		default:
+			return newValidationError([]string{fmt.Sprintf("permissions[%d]", i)}, "must be a defined enum value")
+		}
+		if slices.Contains([]int32{0}, int32(item)) {
+			return newValidationError([]string{fmt.Sprintf("permissions[%d]", i)}, "must not be one of the disallowed values")
+		}
+	}
+	return nil
+}
+
+func (m *AuthzUserRule) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *AuthzUserRule) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	if len(m.Permissions) < 1 {
+		return newValidationError([]string{"permissions"}, "must contain at least 1 item")
+	}
+	for i, item := range m.Permissions {
+		_ = i
+		switch int32(item) {
+		case 0, 1:
+		default:
+			return newValidationError([]string{fmt.Sprintf("permissions[%d]", i)}, "must be a defined enum value")
+		}
+		if slices.Contains([]int32{0}, int32(item)) {
+			return newValidationError([]string{fmt.Sprintf("permissions[%d]", i)}, "must not be one of the disallowed values")
+		}
+	}
+	return nil
+}
+
+func (m *AuthzAccessRule) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *AuthzAccessRule) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	if len(m.Permissions) < 1 {
+		return newValidationError([]string{"permissions"}, "must contain at least 1 item")
+	}
+	for i, item := range m.Permissions {
+		_ = i
+		switch int32(item) {
+		case 0, 1, 2:
+		default:
+			return newValidationError([]string{fmt.Sprintf("permissions[%d]", i)}, "must be a defined enum value")
+		}
+		if slices.Contains([]int32{0}, int32(item)) {
+			return newValidationError([]string{fmt.Sprintf("permissions[%d]", i)}, "must not be one of the disallowed values")
+		}
+	}
+	return nil
+}
+
+func (m *AuthzRuleKind) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *AuthzRuleKind) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	if err := m.Value.Validate(); err != nil {
+		return wrapValidationError(err, "value")
+	}
+	{
+		value := m.Value.Deployment
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "deployment")
+			}
+		}
+		_ = value
+	}
+	{
+		value := m.Value.Secret
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "secret")
+			}
+		}
+		_ = value
+	}
+	{
+		value := m.Value.PlainValue
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "plain_value")
+			}
+		}
+		_ = value
+	}
+	{
+		value := m.Value.Asset
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "asset")
+			}
+		}
+		_ = value
+	}
+	{
+		value := m.Value.NetworkPolicy
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "network_policy")
+			}
+		}
+		_ = value
+	}
+	{
+		value := m.Value.ServiceAccount
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "service_account")
+			}
+		}
+		_ = value
+	}
+	{
+		value := m.Value.Node
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "node")
+			}
+		}
+		_ = value
+	}
+	{
+		value := m.Value.Space
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "space")
+			}
+		}
+		_ = value
+	}
+	{
+		value := m.Value.NodeAccessPolicy
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "node_access_policy")
+			}
+		}
+		_ = value
+	}
+	{
+		value := m.Value.SpaceDomainPolicy
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "space_domain_policy")
+			}
+		}
+		_ = value
+	}
+	{
+		value := m.Value.Cluster
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "cluster")
+			}
+		}
+		_ = value
+	}
+	{
+		value := m.Value.User
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "user")
+			}
+		}
+		_ = value
+	}
+	{
+		value := m.Value.Access
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "access")
+			}
+		}
+		_ = value
+	}
+	return nil
+}
+
 func (m *AuthzRule) Validate() error { return m.validate(make(map[any]bool)) }
 func (m *AuthzRule) validate(seen map[any]bool) error {
 	if m == nil {
@@ -6193,10 +6445,327 @@ func (m *AuthzRule) validate(seen map[any]bool) error {
 		_ = value
 	}
 	{
-		value := &m.Selector
+		value := &m.Kind
 		if value != nil {
 			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "selector")
+				return wrapValidationError(err, "kind")
+			}
+		}
+		_ = value
+	}
+	return nil
+}
+
+func (m *AuthzDeploymentTemplateRule) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *AuthzDeploymentTemplateRule) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	if len(m.Permissions) < 1 {
+		return newValidationError([]string{"permissions"}, "must contain at least 1 item")
+	}
+	for i, item := range m.Permissions {
+		_ = i
+		switch int32(item) {
+		case 0, 1, 2, 3, 4, 5, 6, 7:
+		default:
+			return newValidationError([]string{fmt.Sprintf("permissions[%d]", i)}, "must be a defined enum value")
+		}
+		if slices.Contains([]int32{0}, int32(item)) {
+			return newValidationError([]string{fmt.Sprintf("permissions[%d]", i)}, "must not be one of the disallowed values")
+		}
+	}
+	{
+		value := &m.Scope
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "scope")
+			}
+		}
+		_ = value
+	}
+	return nil
+}
+
+func (m *AuthzSecretTemplateRule) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *AuthzSecretTemplateRule) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	if len(m.Permissions) < 1 {
+		return newValidationError([]string{"permissions"}, "must contain at least 1 item")
+	}
+	for i, item := range m.Permissions {
+		_ = i
+		switch int32(item) {
+		case 0, 1, 2, 4, 6:
+		default:
+			return newValidationError([]string{fmt.Sprintf("permissions[%d]", i)}, "must be a defined enum value")
+		}
+		if slices.Contains([]int32{0}, int32(item)) {
+			return newValidationError([]string{fmt.Sprintf("permissions[%d]", i)}, "must not be one of the disallowed values")
+		}
+	}
+	{
+		value := &m.Spaces
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "spaces")
+			}
+		}
+		_ = value
+	}
+	return nil
+}
+
+func (m *AuthzPlainValueTemplateRule) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *AuthzPlainValueTemplateRule) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	if len(m.Permissions) < 1 {
+		return newValidationError([]string{"permissions"}, "must contain at least 1 item")
+	}
+	for i, item := range m.Permissions {
+		_ = i
+		switch int32(item) {
+		case 0, 1, 2, 3:
+		default:
+			return newValidationError([]string{fmt.Sprintf("permissions[%d]", i)}, "must be a defined enum value")
+		}
+		if slices.Contains([]int32{0}, int32(item)) {
+			return newValidationError([]string{fmt.Sprintf("permissions[%d]", i)}, "must not be one of the disallowed values")
+		}
+	}
+	{
+		value := &m.Spaces
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "spaces")
+			}
+		}
+		_ = value
+	}
+	return nil
+}
+
+func (m *AuthzAssetTemplateRule) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *AuthzAssetTemplateRule) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	if len(m.Permissions) < 1 {
+		return newValidationError([]string{"permissions"}, "must contain at least 1 item")
+	}
+	for i, item := range m.Permissions {
+		_ = i
+		switch int32(item) {
+		case 0, 1, 2, 3:
+		default:
+			return newValidationError([]string{fmt.Sprintf("permissions[%d]", i)}, "must be a defined enum value")
+		}
+		if slices.Contains([]int32{0}, int32(item)) {
+			return newValidationError([]string{fmt.Sprintf("permissions[%d]", i)}, "must not be one of the disallowed values")
+		}
+	}
+	{
+		value := &m.Spaces
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "spaces")
+			}
+		}
+		_ = value
+	}
+	return nil
+}
+
+func (m *AuthzServiceAccountTemplateRule) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *AuthzServiceAccountTemplateRule) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	if len(m.Permissions) < 1 {
+		return newValidationError([]string{"permissions"}, "must contain at least 1 item")
+	}
+	for i, item := range m.Permissions {
+		_ = i
+		switch int32(item) {
+		case 0, 1, 2, 3:
+		default:
+			return newValidationError([]string{fmt.Sprintf("permissions[%d]", i)}, "must be a defined enum value")
+		}
+		if slices.Contains([]int32{0}, int32(item)) {
+			return newValidationError([]string{fmt.Sprintf("permissions[%d]", i)}, "must not be one of the disallowed values")
+		}
+	}
+	{
+		v, present := m.ServiceAccounts.Value, m.ServiceAccounts.Present
+		var value *AuthzTemplateAccountScope
+		if present {
+			value = &v
+		}
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "service_accounts")
+			}
+		}
+		_ = value
+	}
+	return nil
+}
+
+func (m *AuthzTemplateRuleKind) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *AuthzTemplateRuleKind) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	if err := m.Value.Validate(); err != nil {
+		return wrapValidationError(err, "value")
+	}
+	{
+		value := m.Value.Deployment
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "deployment")
+			}
+		}
+		_ = value
+	}
+	{
+		value := m.Value.Secret
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "secret")
+			}
+		}
+		_ = value
+	}
+	{
+		value := m.Value.PlainValue
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "plain_value")
+			}
+		}
+		_ = value
+	}
+	{
+		value := m.Value.Asset
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "asset")
+			}
+		}
+		_ = value
+	}
+	{
+		value := m.Value.NetworkPolicy
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "network_policy")
+			}
+		}
+		_ = value
+	}
+	{
+		value := m.Value.ServiceAccount
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "service_account")
+			}
+		}
+		_ = value
+	}
+	{
+		value := m.Value.Node
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "node")
+			}
+		}
+		_ = value
+	}
+	{
+		value := m.Value.Space
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "space")
+			}
+		}
+		_ = value
+	}
+	{
+		value := m.Value.NodeAccessPolicy
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "node_access_policy")
+			}
+		}
+		_ = value
+	}
+	{
+		value := m.Value.SpaceDomainPolicy
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "space_domain_policy")
+			}
+		}
+		_ = value
+	}
+	{
+		value := m.Value.Cluster
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "cluster")
+			}
+		}
+		_ = value
+	}
+	{
+		value := m.Value.User
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "user")
+			}
+		}
+		_ = value
+	}
+	{
+		value := m.Value.Access
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "access")
 			}
 		}
 		_ = value
@@ -6224,13 +6793,35 @@ func (m *AuthzTemplateRule) validate(seen map[any]bool) error {
 		_ = value
 	}
 	{
-		value := &m.Selector
+		value := &m.Kind
 		if value != nil {
 			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "selector")
+				return wrapValidationError(err, "kind")
 			}
 		}
 		_ = value
+	}
+	return nil
+}
+
+func (m *AuthzRules) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *AuthzRules) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	if len(m.Rules) < 1 {
+		return newValidationError([]string{"rules"}, "must contain at least 1 item")
+	}
+	for i, item := range m.Rules {
+		_ = i
+		if err := item.validate(seen); err != nil {
+			return wrapValidationError(err, fmt.Sprintf("rules[%d]", i))
+		}
 	}
 	return nil
 }
@@ -6255,7 +6846,7 @@ func (m *AuthzTemplateArgument) validate(seen map[any]bool) error {
 		return newValidationError([]string{"name"}, "must be at most 64 characters")
 	}
 	switch int32(m.Kind) {
-	case 0, 1, 2, 3, 4:
+	case 0, 1, 2, 3:
 	default:
 		return newValidationError([]string{"kind"}, "must be a defined enum value")
 	}
@@ -6321,98 +6912,6 @@ func (m *AuthzGrantTemplate) validate(seen map[any]bool) error {
 	return nil
 }
 
-func (m *AuthzPermissionValues) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *AuthzPermissionValues) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	if len(m.Values) < 1 {
-		return newValidationError([]string{"values"}, "must contain at least 1 item")
-	}
-	for i, item := range m.Values {
-		_ = i
-		switch int32(item) {
-		case 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10:
-		default:
-			return newValidationError([]string{fmt.Sprintf("values[%d]", i)}, "must be a defined enum value")
-		}
-		if slices.Contains([]int32{0}, int32(item)) {
-			return newValidationError([]string{fmt.Sprintf("values[%d]", i)}, "must not be one of the disallowed values")
-		}
-	}
-	return nil
-}
-
-func (m *AuthzSpaceValues) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *AuthzSpaceValues) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	if len(m.Values) < 1 {
-		return newValidationError([]string{"values"}, "must contain at least 1 item")
-	}
-	return nil
-}
-
-func (m *AuthzEntityValues) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *AuthzEntityValues) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	if len(m.Values) < 1 {
-		return newValidationError([]string{"values"}, "must contain at least 1 item")
-	}
-	for i, item := range m.Values {
-		_ = i
-		switch int32(item) {
-		case 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11:
-		default:
-			return newValidationError([]string{fmt.Sprintf("values[%d]", i)}, "must be a defined enum value")
-		}
-		if slices.Contains([]int32{0}, int32(item)) {
-			return newValidationError([]string{fmt.Sprintf("values[%d]", i)}, "must not be one of the disallowed values")
-		}
-	}
-	return nil
-}
-
-func (m *AuthzReferenceValues) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *AuthzReferenceValues) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	if len(m.Values) < 1 {
-		return newValidationError([]string{"values"}, "must contain at least 1 item")
-	}
-	for i, item := range m.Values {
-		_ = i
-		if err := item.validate(seen); err != nil {
-			return wrapValidationError(err, fmt.Sprintf("values[%d]", i))
-		}
-	}
-	return nil
-}
-
 func (m *AuthzArgumentValues) Validate() error { return m.validate(make(map[any]bool)) }
 func (m *AuthzArgumentValues) validate(seen map[any]bool) error {
 	if m == nil {
@@ -6427,15 +6926,6 @@ func (m *AuthzArgumentValues) validate(seen map[any]bool) error {
 		return wrapValidationError(err, "value")
 	}
 	{
-		value := m.Value.Permissions
-		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "permissions")
-			}
-		}
-		_ = value
-	}
-	{
 		value := m.Value.Spaces
 		if value != nil {
 			if err := value.validate(seen); err != nil {
@@ -6445,19 +6935,19 @@ func (m *AuthzArgumentValues) validate(seen map[any]bool) error {
 		_ = value
 	}
 	{
-		value := m.Value.EntityTypes
+		value := m.Value.Deployments
 		if value != nil {
 			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "entity_types")
+				return wrapValidationError(err, "deployments")
 			}
 		}
 		_ = value
 	}
 	{
-		value := m.Value.EntityRefs
+		value := m.Value.ServiceAccounts
 		if value != nil {
 			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "entity_refs")
+				return wrapValidationError(err, "service_accounts")
 			}
 		}
 		_ = value
@@ -6523,10 +7013,10 @@ func (m *AuthzGrantSource) validate(seen map[any]bool) error {
 		return wrapValidationError(err, "value")
 	}
 	{
-		value := m.Value.Rule
+		value := m.Value.Rules
 		if value != nil {
 			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "rule")
+				return wrapValidationError(err, "rules")
 			}
 		}
 		_ = value
@@ -7252,12 +7742,6 @@ func (m *NodeExposure) validate(seen map[any]bool) error {
 		_ = i
 		if err := item.validate(seen); err != nil {
 			return wrapValidationError(err, fmt.Sprintf("plain_values[%d]", i))
-		}
-	}
-	for i, item := range m.IssuedTlsDeployments {
-		_ = i
-		if err := item.validate(seen); err != nil {
-			return wrapValidationError(err, fmt.Sprintf("issued_tls_deployments[%d]", i))
 		}
 	}
 	return nil
@@ -10280,35 +10764,6 @@ func (m *ClusterPlainValuesResponse) validate(seen map[any]bool) error {
 			return wrapValidationError(err, fmt.Sprintf("items[%d]", i))
 		}
 	}
-	return nil
-}
-
-func (m *ClusterIssuedTLSRequest) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *ClusterIssuedTLSRequest) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	if !(m.DeploymentVersion >= 1) {
-		return newValidationError([]string{"deployment_version"}, "must be at least 1")
-	}
-	return nil
-}
-
-func (m *ClusterIssuedTLSResponse) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *ClusterIssuedTLSResponse) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
 	return nil
 }
 

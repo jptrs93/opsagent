@@ -190,13 +190,12 @@ func (h *Handler) createSecret(ctx apigen.Context, name string, value []byte, sp
 }
 
 // PostV1RootKeyRotate replaces the root key and answers with the new one,
-// once. The key and the unlock act on the whole cluster, so they are
-// cluster-level operations and not any one secret's.
+// once, to an administrator acting in person.
 func (h *Handler) PostV1RootKeyRotate(ctx apigen.Context) (*apigen.RootKeyResponse, error) {
 	if err := requireHuman(ctx); err != nil {
 		return nil, err
 	}
-	if err := h.requireAccess(ctx, vUpdate, eCluster, 0, 0); err != nil {
+	if err := h.requireAdmin(ctx); err != nil {
 		return nil, err
 	}
 	rootKey, err := h.Secrets.RotateRootKey(ctx.Author())

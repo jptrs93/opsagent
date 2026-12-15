@@ -35,22 +35,22 @@ type NodeProfile@R31 {
             }
             laws value {
                 user_is_an_account_name@1 {
-                    prose "each user is a POSIX account name: a lowercase letter or an underscore, then lowercase letters, digits, underscores or hyphens, at most 32 in all"
+                    prose "Each user is a POSIX account name: a lowercase letter or an underscore, then lowercase letters, digits, underscores or hyphens, at most 32 in all."
                 }
                 keys_unique@2 {
-                    prose "no key is listed twice, the comment left out"
+                    prose "No key is listed twice, the comment left out."
                 }
                 has_a_key@3 {
                     forbid authorized_keys == []
                 }
                 keys_one_line@4 {
-                    prose "no key and no comment holds a line break or another control character"
+                    prose "No key and no comment holds a line break or another control character."
                 }
                 has_a_user@5 {
                     forbid users == []
                 }
                 users_unique@6 {
-                    prose "no user is listed twice"
+                    prose "No user is listed twice."
                 }
             }
         }
@@ -66,16 +66,26 @@ type NodeProfile@R31 {
         passwordless_users@1: []NonEmptyString
         laws value {
             user_is_an_account_name@1 {
-                prose "each user is a POSIX account name"
+                prose "Each user is a POSIX account name."
             }
             users_unique@2 {
-                prose "no user is listed twice"
+                prose "No user is listed twice."
             }
         }
     }
     laws entity {
         node_profile_name@1 {
             unique (name)
+        }
+    }
+    laws global {
+        delete_needs_unused@2 on delete {
+            prose "A NodeProfile cannot be deleted while a Node has it."
+        }
+    }
+    laws access {
+        permissions@1 {
+            prose "Viewing a NodeProfile requires cluster.view. Creating one requires cluster.configure. Updating or deleting one requires both."
         }
     }
 }

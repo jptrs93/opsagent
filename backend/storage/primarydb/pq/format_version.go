@@ -6,7 +6,7 @@ import (
 	"fmt"
 )
 
-const DataModelFormatVersion = 7
+const DataModelFormatVersion = 8
 
 const formatRefusal = "this database is of an earlier format than this release reads"
 

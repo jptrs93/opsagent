@@ -12,7 +12,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/ainit"
 )
 
-const ClusterProtocolVersion uint32 = 21
+const ClusterProtocolVersion uint32 = 22
 
 // WantsRunning reports whether a node should be running this placement. The
 // three RUN_* states are deliberately indistinguishable here: they differ only

@@ -18,10 +18,10 @@ type NodeAccessPolicy@R23 {
                 forbid exact_nodes == []
             }
             max_256_values@3 {
-                prose "neither list holds more than 256 values"
+                prose "Neither list holds more than 256 values."
             }
             sorted_unique@4 {
-                prose "the list that is present is in ascending order and holds no value twice"
+                prose "The list that is present is in ascending order and holds no value twice."
             }
         }
     }
@@ -44,20 +44,20 @@ type NodeAccessPolicy@R23 {
                         forbid exact_permissions == []
                     }
                     max_256_values@3 {
-                        prose "neither list holds more than 256 values"
+                        prose "Neither list holds more than 256 values."
                     }
                     sorted_unique@4 {
-                        prose "the list that is present is in ascending order and holds no value twice"
+                        prose "The list that is present is in ascending order and holds no value twice."
                     }
                 }
             }
             spaces@2: AuthzSpaceSelector
             laws value {
                 spaces_max_256_values@1 {
-                    prose "neither list of spaces holds more than 256 values"
+                    prose "The list of spaces holds no more than 256 values."
                 }
                 spaces_sorted_unique@2 {
-                    prose "the list of spaces that is present is in ascending order and holds no value twice"
+                    prose "The list of spaces is in ascending order and holds no value twice."
                 }
             }
         }
@@ -76,6 +76,11 @@ type NodeAccessPolicy@R23 {
     laws entity {
         node_access_policy_name@2 {
             unique (name)
+        }
+    }
+    laws access {
+        permissions@1 {
+            prose "Viewing a NodeAccessPolicy requires node_access_policy.view. Creating one requires node_access_policy.manage. Updating or deleting one requires both."
         }
     }
 }

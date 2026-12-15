@@ -13,7 +13,7 @@ import (
 )
 
 func minimalTemplateSpec() *apigen.AuthzGrantTemplateSpec {
-	return &apigen.AuthzGrantTemplateSpec{Rules: []apigen.AuthzTemplateRule{templateRule(authz.Allow(false), anyTemplateSelector())}}
+	return &apigen.AuthzGrantTemplateSpec{Rules: []apigen.AuthzTemplateRule{authz.BuiltinTemplates()[0].Spec.Rules[0]}}
 }
 
 func TestAuthzStoreRoundTrip(t *testing.T) {
@@ -22,9 +22,9 @@ func TestAuthzStoreRoundTrip(t *testing.T) {
 
 	seedUsers(t, store, 7, 8)
 	svc := Open(store)
-	viewSel := spacesArgTemplateSelector(1)
-	viewSel.Permissions = authz.TemplatePermissions(authz.ExactVerbs(apigen.AuthzVerb_AUTHZ_VERB_VIEW))
-	created, err := svc.CreateGrantTemplate("deployer", spacesTemplate(1, templateRule(authz.Allow(false), viewSel)), apigen.UserAuthor(1))
+	viewSel := deploymentTemplate(1)
+	viewSel.Kind.Value.Deployment.Permissions = []apigen.AuthzDeploymentPermission{apigen.AuthzDeploymentPermission_AUTHZ_DEPLOYMENT_PERMISSION_VIEW}
+	created, err := svc.CreateGrantTemplate("deployer", spacesTemplate(1, viewSel), apigen.UserAuthor(1))
 	if err != nil {
 		t.Fatalf("CreateGrantTemplate: %v", err)
 	}
@@ -38,12 +38,9 @@ func TestAuthzStoreRoundTrip(t *testing.T) {
 	if _, err := svc.CreateGrant(templateGrant(8, authz.ClusterAdminTemplateID), apigen.UserAuthor(1)); err != nil {
 		t.Fatalf("CreateGrant builtin: %v", err)
 	}
-	rule, err := createRuleForAll(svc, "no_reveal_space_2", denyRule(false, apigen.AuthzSelector{
-		Permissions: authz.ExactVerbs(apigen.AuthzVerb_AUTHZ_VERB_REVEAL),
-		Spaces:      authz.ExactSpaces(2),
-		EntityTypes: authz.ExactEntityTypes(apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_SECRET),
-		EntityRefs:  authz.AllEntityRefs(),
-	}), apigen.UserAuthor(1))
+	denied := &apigen.AuthzRule{Effect: deny(false)}
+	denied.Kind.Value.Secret = &apigen.AuthzSecretRule{Permissions: []apigen.AuthzSecretPermission{apigen.AuthzSecretPermission_AUTHZ_SECRET_PERMISSION_REVEAL}, Spaces: apigen.AuthzSpaceScope{ExactSpaces: apigen.Some(apigen.SpaceIdList{Values: []uint64{2}})}}
+	rule, err := createRuleForAll(svc, "no_reveal_space_2", denied, apigen.UserAuthor(1))
 	if err != nil {
 		t.Fatalf("create grant for all users: %v", err)
 	}

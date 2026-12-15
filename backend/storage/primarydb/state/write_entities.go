@@ -383,7 +383,6 @@ var (
 	update = apigen.AuthzVerb_AUTHZ_VERB_UPDATE
 	remove = apigen.AuthzVerb_AUTHZ_VERB_DELETE
 	view   = apigen.AuthzVerb_AUTHZ_VERB_VIEW
-	reveal = apigen.AuthzVerb_AUTHZ_VERB_REVEAL
 )
 
 func verbOf(kind apigen.MutationKind) apigen.AuthzVerb {
@@ -412,21 +411,20 @@ func entityAccess(a Access, verb apigen.AuthzVerb, kind apigen.AuthzEntityKind, 
 // create needs the verb. An update or a delete of an entity the author
 // cannot view is answered as an entity that does not exist.
 func require(a Access, c *Change, notFound error, spaceID, entityID uint64, kinds ...apigen.AuthzEntityKind) error {
-	can := func(verb apigen.AuthzVerb) bool {
-		for _, kind := range kinds {
-			if a.Can(verb, kind, spaceID, entityID) {
-				return true
-			}
+	visible := c.Kind == pq.Create
+	for _, kind := range kinds {
+		if c.Kind != pq.Create && (c.Before == nil || !a.Can(view, kind, spaceID, entityID)) {
+			continue
 		}
-		return false
+		visible = true
+		if a.Can(verbOf(c.Kind), kind, spaceID, entityID) {
+			return nil
+		}
 	}
-	if c.Kind != pq.Create && (c.Before == nil || !can(view)) {
+	if !visible {
 		return apigen.NoAccess(view, kinds[0], notFound)
 	}
-	if !can(verbOf(c.Kind)) {
-		return apigen.NoAccess(verbOf(c.Kind), kinds[0], ErrDenied)
-	}
-	return nil
+	return apigen.NoAccess(verbOf(c.Kind), kinds[0], ErrDenied)
 }
 
 func malformed(reason apigen.MalformedReason) error {

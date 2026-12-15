@@ -9,7 +9,7 @@ import {spinnerButton} from "../components/spinnerbutton.js";
 import {trashIcon} from "../lib/icons.js";
 import {authzGrantsS, deploymentsS, serviceAccountsS} from "../state/deployments.js";
 import {
-    ACCOUNT_HAS_A_GRANT, ACCOUNT_NAME_TAKEN, ACCOUNT_RUNS_A_DEPLOYMENT, deploymentsRunningAs, grantsOfAccount, nameProblem,
+    ACCOUNT_IN_USE, ACCOUNT_NAME_TAKEN, deploymentsRunningAs, grantsOfAccount, nameProblem,
 } from "../lib/serviceAccounts.js";
 import {breaksLaw} from "../lib/writeRefusal.js";
 
@@ -19,7 +19,7 @@ const withTestId = (el, testId) => { el.setAttribute("data-testid", testId); ret
 const fieldLabel = (text) => span({class: "text-[10px] uppercase tracking-wider text-gray-500 slate:text-[11px] slate:font-medium slate:normal-case slate:tracking-normal"}, text);
 
 // onGrant opens a new grant with the account picked.
-export function serviceAccountsPage({onGrant}) {
+export function serviceAccountsPage({onGrant, onInspect}) {
     const editor = van.state(null);
     const deleteTarget = van.state(null);
     const deleteError = van.state(null);
@@ -41,7 +41,7 @@ export function serviceAccountsPage({onGrant}) {
         const grants = grantsOfAccount(authzGrantsS.val, account.id).map((g) => g.name || `grant ${g.id}`);
         return div(
             {class: "data-row grid grid-cols-[minmax(0,1.2fr)_minmax(0,1.4fr)_minmax(0,1.4fr)_auto] items-center gap-x-3 py-0.5 classic:border-gray-800 classic:last:border-0", "data-testid": `service-account-row-${account.name}`},
-            span({class: "truncate text-gray-200", title: account.name}, account.name, span({class: "pl-2 text-xs text-gray-500"}, `id ${account.id}`)),
+            span({class: "truncate text-gray-200", title: account.name, ...onInspect?.(account)}, account.name, span({class: "pl-2 text-xs text-gray-500"}, `id ${account.id}`)),
             span({class: "truncate text-gray-400", title: deployments.join(", "), "data-testid": `service-account-deployments-${account.name}`},
                 deployments.length ? deployments.join(", ") : "no deployments"),
             span({class: "truncate text-gray-400", title: grants.join(", "), "data-testid": `service-account-grants-${account.name}`},
@@ -134,8 +134,7 @@ export function serviceAccountsPage({onGrant}) {
             await write(remove(SERVICE_ACCOUNT, target.id));
             deleteTarget.val = null;
         } catch (e) {
-            deleteError.val = breaksLaw(e, ACCOUNT_RUNS_A_DEPLOYMENT) ? `A deployment runs as ${target.name}. Set it to run as another account or as none first.`
-                : breaksLaw(e, ACCOUNT_HAS_A_GRANT) ? `A grant selects ${target.name}. Delete the grant or take the account out of it first.`
+            deleteError.val = breaksLaw(e, ACCOUNT_IN_USE) ? `Remove references to ${target.name} from deployments, grants and grant templates before deleting it.`
                     : e.message;
         } finally {
             deleteSaving.val = false;

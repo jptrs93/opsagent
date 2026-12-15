@@ -40,8 +40,8 @@ func (s *Service) current() *heldAt {
 		trees := s.store.Trees()
 		at.gen = trees.AccessGen
 		at.held = state.HeldBy(trees).With(nil, nil)
+		at.rules = state.RulesFor(trees, at.held)
 	})
-	at.rules = at.held.Rules()
 	s.held.Store(at)
 	return at
 }
@@ -52,7 +52,11 @@ func (s *Service) HasAccess(who authz.Principal, req authz.RequestedAccess) bool
 
 // IsAdmin reports whether the user is a cluster admin.
 func (s *Service) IsAdmin(userID uint64) bool {
-	return s.current().rules.IsAdmin(authz.User(userID), false)
+	return s.SessionIsAdmin(userID, false)
+}
+
+func (s *Service) SessionIsAdmin(userID uint64, delegated bool) bool {
+	return s.current().rules.IsAdmin(authz.User(userID), delegated)
 }
 
 func (s *Service) SpaceVisible(who authz.Principal, spaceID uint64, delegated bool) bool {
@@ -82,18 +86,6 @@ func (s *Service) GrantTemplates() []*apigen.AuthzGrantTemplate {
 // allocated, it builds the grant creates.
 type GrantMutations func(q *pq.Queries, userID uint64) ([]pq.Mutation, error)
 
-// ValidateGrantSources reports the first source that could not become a
-// grant.
-func (s *Service) ValidateGrantSources(sources []apigen.AuthzGrantSource) error {
-	held := s.current().held
-	for i := range sources {
-		if err := held.ValidateSource(&sources[i]); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // CreateGrantsWithin runs commit with a builder for the mutations of the
 // sources, so a user and its grants land in one write. Each source becomes a
 // grant that selects that one user. The builder runs inside the write of the
@@ -101,11 +93,8 @@ func (s *Service) ValidateGrantSources(sources []apigen.AuthzGrantSource) error 
 func (s *Service) CreateGrantsWithin(sources []apigen.AuthzGrantSource, commit func(build GrantMutations) error) ([]*apigen.AuthzGrant, error) {
 	var recs []*apigen.AuthzGrant
 	build := func(q *pq.Queries, userID uint64) ([]pq.Mutation, error) {
-		held := state.HeldBy(s.store.Trees())
-		for i := range sources {
-			if err := held.ValidateSource(&sources[i]); err != nil {
-				return nil, err
-			}
+		if err := state.ValidateGrantSources(context.Background(), q, s.store.Trees(), sources); err != nil {
+			return nil, err
 		}
 		recs = recs[:0]
 		ms := make([]pq.Mutation, 0, len(sources))

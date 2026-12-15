@@ -144,10 +144,13 @@ func (s *Engine) deploymentMove(op Operation) (pathway, error) {
 // preview and a refusal take no id.
 func (s *Engine) moveDeployment(ctx context.Context, q *pq.Queries, b *Block, author apigen.Author, req MoveRequest) (*MovePlan, error) {
 	plan := &MovePlan{}
-	v := &View{ctx: ctx, q: q, e: s, trees: s.trees, changes: map[laws.Holder]*Change{}}
-	access, err := s.accessOf(v, author)
+	v := &View{ctx: ctx, q: q, e: s, author: author, trees: s.trees, changes: map[laws.Holder]*Change{}}
+	access, err := s.accessOf(v, v.author)
 	if err != nil {
 		return nil, err
+	}
+	if !v.admin(access) {
+		return nil, apigen.NoAccess(apigen.AuthzVerb_AUTHZ_VERB_WRITE, kAccess, ErrDenied)
 	}
 	reservations, err := v.reservations()
 	if err != nil {
@@ -159,7 +162,7 @@ func (s *Engine) moveDeployment(ctx context.Context, q *pq.Queries, b *Block, au
 			return nil, err
 		}
 		source := live.Deployments[req.DeploymentID]
-		if source == nil || source.Deleted || !access.Can(view, kDeployment, source.Deployment.SpaceID, source.Deployment.ID) {
+		if source == nil || source.Deleted {
 			return nil, DeploymentReference.notFound()
 		}
 		if !req.Preview && req.SpaceID == laws.SystemSpaceID {
@@ -175,26 +178,7 @@ func (s *Engine) moveDeployment(ctx context.Context, q *pq.Queries, b *Block, au
 		}
 		var referrers []*apigen.DeploymentRecord
 		var policies []*pq.NetworkPolicyEvent
-		// left is the state the move would leave. It is nil until the
-		// clone has its id, and the permission on a policy is read against
-		// the policy as it is until then.
-		var left *View
-		// finish puts the refusals of the permissions before the others and
-		// ends a preview and a refused move.
 		finish := func() (*MovePlan, error) {
-			var denied []uint64
-			for _, prev := range policies {
-				updatable := networkPolicyHeld(v, access, &prev.Value) == nil
-				if updatable && left != nil {
-					next := netpolicy.RewriteDeployment(prev.Value, source.Deployment.ID, plan.CloneID)
-					updatable = movedPolicyUpdatable(v, left, access, &prev.Value, &next)
-				}
-				if !updatable {
-					denied = append(denied, prev.NetworkPolicyID)
-				}
-			}
-			subject := moved{kind: kDeployment, id: source.Deployment.ID, spaceID: source.Deployment.SpaceID, destSpace: req.SpaceID, spec: &source.Deployment.Spec}
-			plan.Refusals = append(moveAccessRefusals(access, subject, referrers, denied), plan.Refusals...)
 			if req.Preview {
 				return plan, nil
 			}
@@ -271,7 +255,6 @@ func (s *Engine) moveDeployment(ctx context.Context, q *pq.Queries, b *Block, au
 		staged := without
 		staged.Deployments = maps.Clone(without.Deployments)
 		staged.Deployments[cloneID] = clone
-		left = v.leaving(source.Deployment.ID, &clone.Deployment)
 
 		ms := []pq.Mutation{pq.CloneMutation(pq.DeploymentMutation(pq.Create, &clone.Deployment), source.Deployment.ID)}
 		var outside []*apigen.DeploymentRecord

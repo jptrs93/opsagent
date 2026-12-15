@@ -18,12 +18,8 @@ var (
 	LawDeploymentPlacementNodesAreMembers = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 1, Kind: LawKind_LAW_KIND_WRITTEN, N: 4}
 	// core.value.Deployment@R1.5
 	LawDeploymentRunningNeedsVersion = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 1, Kind: LawKind_LAW_KIND_WRITTEN, N: 5}
-	// core.value.Deployment@R1.6
-	LawDeploymentIssuedNamesInOwnZone = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 1, Kind: LawKind_LAW_KIND_WRITTEN, N: 6}
 	// core.value.Deployment@R1.7
 	LawDeploymentListenNodeIsOwnNode = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 1, Kind: LawKind_LAW_KIND_WRITTEN, N: 7}
-	// core.instance.Deployment@R1.10
-	LawDeploymentVersionClearedOnSourceChange = Law{Module: 2, Level: LawLevel_LAW_LEVEL_INSTANCE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 1, Kind: LawKind_LAW_KIND_WRITTEN, N: 10}
 	// core.entity.Deployment@R1.11
 	LawDeploymentAddressRefsInReach = Law{Module: 2, Level: LawLevel_LAW_LEVEL_ENTITY, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 1, Kind: LawKind_LAW_KIND_WRITTEN, N: 11}
 	// core.entity.Deployment@R1.12
@@ -42,20 +38,18 @@ var (
 	LawDeploymentCertSourcePerHostname = Law{Module: 2, Level: LawLevel_LAW_LEVEL_ENTITY, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 1, Kind: LawKind_LAW_KIND_WRITTEN, N: 18}
 	// core.entity.Deployment@R1.19
 	LawDeploymentAcmeMethodPerHostnameInCluster = Law{Module: 2, Level: LawLevel_LAW_LEVEL_ENTITY, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 1, Kind: LawKind_LAW_KIND_WRITTEN, N: 19}
-	// core.global.Deployment@R1.20
-	LawDeploymentIssuedAddressesAreOwn = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 1, Kind: LawKind_LAW_KIND_WRITTEN, N: 20}
 	// core.global.Deployment@R1.21
 	LawDeploymentStoppedAfterWriteOnDrainingNode = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 1, Kind: LawKind_LAW_KIND_WRITTEN, N: 21}
 	// core.global.Deployment@R1.22
 	LawDeploymentPinnedValuesInReach = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 1, Kind: LawKind_LAW_KIND_WRITTEN, N: 22}
 	// core.value.Deployment@R1.24
 	LawDeploymentProtectedHostPathsReserved = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 1, Kind: LawKind_LAW_KIND_WRITTEN, N: 24}
-	// core.value.Deployment@R1.25
-	LawDeploymentNotInSpaceZero = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 1, Kind: LawKind_LAW_KIND_WRITTEN, N: 25}
 	// core.global.Deployment@R1.26
 	LawDeploymentResourcesWithinNodeCapacity = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 1, Kind: LawKind_LAW_KIND_WRITTEN, N: 26}
-	// core.global.Deployment@R1.space_id@3.exists
-	LawDeploymentSpaceIdExists = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 1, Kind: LawKind_LAW_KIND_EXISTS, N: 3}
+	// core.instance.Deployment@R1.27
+	LawDeploymentDeleteNeedsStopped = Law{Module: 2, Level: LawLevel_LAW_LEVEL_INSTANCE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 1, Kind: LawKind_LAW_KIND_WRITTEN, N: 27}
+	// core.global.Deployment@R1.28
+	LawDeploymentDeleteNeedsUnnamed = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 1, Kind: LawKind_LAW_KIND_WRITTEN, N: 28}
 	// core.instance.Instance@R2.key
 	LawInstanceKeyInstance = Law{Module: 2, Level: LawLevel_LAW_LEVEL_INSTANCE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 2, Kind: LawKind_LAW_KIND_KEY, N: 0}
 	// core.entity.Instance@R2.key
@@ -68,8 +62,10 @@ var (
 	LawInstancePendingStatesItsResource = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 2, Kind: LawKind_LAW_KIND_WRITTEN, N: 3}
 	// core.value.Instance@R2.4
 	LawInstanceFinalStatesItsEnding = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 2, Kind: LawKind_LAW_KIND_WRITTEN, N: 4}
-	// core.global.Instance@R2.node_id@2.exists
-	LawInstanceNodeIdExists = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 2, Kind: LawKind_LAW_KIND_EXISTS, N: 2}
+	// core.global.Instance@R2.5
+	LawInstanceDeploymentLiveAtCreation = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 2, Kind: LawKind_LAW_KIND_WRITTEN, N: 5}
+	// core.global.Instance@R2.6
+	LawInstanceDeploymentVersionResolvable = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 2, Kind: LawKind_LAW_KIND_WRITTEN, N: 6}
 	// core.instance.Node@R3.key
 	LawNodeKeyInstance = Law{Module: 2, Level: LawLevel_LAW_LEVEL_INSTANCE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 3, Kind: LawKind_LAW_KIND_KEY, N: 0}
 	// core.entity.Node@R3.key
@@ -80,10 +76,6 @@ var (
 	LawNodeNodeName = Law{Module: 2, Level: LawLevel_LAW_LEVEL_ENTITY, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 3, Kind: LawKind_LAW_KIND_WRITTEN, N: 2}
 	// core.entity.Node@R3.3
 	LawNodeNodeIdentifier = Law{Module: 2, Level: LawLevel_LAW_LEVEL_ENTITY, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 3, Kind: LawKind_LAW_KIND_WRITTEN, N: 3}
-	// core.global.Node@R3.invite@7.exists
-	LawNodeInviteExists = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 3, Kind: LawKind_LAW_KIND_EXISTS, N: 7}
-	// core.global.Node@R3.profile@9.exists
-	LawNodeProfileExists = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 3, Kind: LawKind_LAW_KIND_EXISTS, N: 9}
 	// core.instance.Secret@R4.key
 	LawSecretKeyInstance = Law{Module: 2, Level: LawLevel_LAW_LEVEL_INSTANCE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 4, Kind: LawKind_LAW_KIND_KEY, N: 0}
 	// core.entity.Secret@R4.key
@@ -94,8 +86,10 @@ var (
 	LawSecretSecretSiblingKey = Law{Module: 2, Level: LawLevel_LAW_LEVEL_ENTITY, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 4, Kind: LawKind_LAW_KIND_WRITTEN, N: 2}
 	// core.global.Secret@R4.3
 	LawSecretDirectoryInSpace = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 4, Kind: LawKind_LAW_KIND_WRITTEN, N: 3}
-	// core.global.Secret@R4.space_id@3.exists
-	LawSecretSpaceIdExists = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 4, Kind: LawKind_LAW_KIND_EXISTS, N: 3}
+	// core.global.Secret@R4.4
+	LawSecretDeleteNeedsUnused = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 4, Kind: LawKind_LAW_KIND_WRITTEN, N: 4}
+	// core.value.Secret@R4.5
+	LawSecretSystemSecretHasNoDirectory = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 4, Kind: LawKind_LAW_KIND_WRITTEN, N: 5}
 	// core.instance.PlainValue@R5.key
 	LawPlainValueKeyInstance = Law{Module: 2, Level: LawLevel_LAW_LEVEL_INSTANCE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 5, Kind: LawKind_LAW_KIND_KEY, N: 0}
 	// core.entity.PlainValue@R5.key
@@ -106,10 +100,8 @@ var (
 	LawPlainValuePlainValueSiblingKey = Law{Module: 2, Level: LawLevel_LAW_LEVEL_ENTITY, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 5, Kind: LawKind_LAW_KIND_WRITTEN, N: 2}
 	// core.global.PlainValue@R5.3
 	LawPlainValueDirectoryInSpace = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 5, Kind: LawKind_LAW_KIND_WRITTEN, N: 3}
-	// core.value.PlainValue@R5.4
-	LawPlainValueNotInSystemSpace = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 5, Kind: LawKind_LAW_KIND_WRITTEN, N: 4}
-	// core.global.PlainValue@R5.space_id@3.exists
-	LawPlainValueSpaceIdExists = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 5, Kind: LawKind_LAW_KIND_EXISTS, N: 3}
+	// core.global.PlainValue@R5.5
+	LawPlainValueDeleteNeedsUnused = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 5, Kind: LawKind_LAW_KIND_WRITTEN, N: 5}
 	// core.instance.Asset@R6.key
 	LawAssetKeyInstance = Law{Module: 2, Level: LawLevel_LAW_LEVEL_INSTANCE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 6, Kind: LawKind_LAW_KIND_KEY, N: 0}
 	// core.entity.Asset@R6.key
@@ -120,8 +112,8 @@ var (
 	LawAssetAssetSiblingKey = Law{Module: 2, Level: LawLevel_LAW_LEVEL_ENTITY, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 6, Kind: LawKind_LAW_KIND_WRITTEN, N: 2}
 	// core.global.Asset@R6.3
 	LawAssetDirectoryInSpace = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 6, Kind: LawKind_LAW_KIND_WRITTEN, N: 3}
-	// core.global.Asset@R6.space_id@3.exists
-	LawAssetSpaceIdExists = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 6, Kind: LawKind_LAW_KIND_EXISTS, N: 3}
+	// core.global.Asset@R6.7
+	LawAssetDeleteNeedsUnused = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 6, Kind: LawKind_LAW_KIND_WRITTEN, N: 7}
 	// core.instance.NetworkPolicy@R7.key
 	LawNetworkPolicyKeyInstance = Law{Module: 2, Level: LawLevel_LAW_LEVEL_INSTANCE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 7, Kind: LawKind_LAW_KIND_KEY, N: 0}
 	// core.entity.NetworkPolicy@R7.key
@@ -138,6 +130,8 @@ var (
 	LawSpaceBuiltinSpaceNotUpdated = Law{Module: 2, Level: LawLevel_LAW_LEVEL_INSTANCE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 8, Kind: LawKind_LAW_KIND_WRITTEN, N: 2}
 	// core.instance.Space@R8.3
 	LawSpaceBuiltinSpaceUndeletable = Law{Module: 2, Level: LawLevel_LAW_LEVEL_INSTANCE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 8, Kind: LawKind_LAW_KIND_WRITTEN, N: 3}
+	// core.global.Space@R8.4
+	LawSpaceDeleteNeedsUnused = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 8, Kind: LawKind_LAW_KIND_WRITTEN, N: 4}
 	// core.instance.User@R9.key
 	LawUserKeyInstance = Law{Module: 2, Level: LawLevel_LAW_LEVEL_INSTANCE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 9, Kind: LawKind_LAW_KIND_KEY, N: 0}
 	// core.entity.User@R9.key
@@ -162,8 +156,6 @@ var (
 	LawUserRejectedIsFinal = Law{Module: 2, Level: LawLevel_LAW_LEVEL_INSTANCE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 9, Kind: LawKind_LAW_KIND_WRITTEN, N: 9}
 	// core.instance.User@R9.10
 	LawUserNeverDeleted = Law{Module: 2, Level: LawLevel_LAW_LEVEL_INSTANCE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 9, Kind: LawKind_LAW_KIND_WRITTEN, N: 10}
-	// core.global.User@R9.invite@8.exists
-	LawUserInviteExists = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 9, Kind: LawKind_LAW_KIND_EXISTS, N: 8}
 	// core.instance.VaultDirectory@R10.key
 	LawVaultDirectoryKeyInstance = Law{Module: 2, Level: LawLevel_LAW_LEVEL_INSTANCE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 10, Kind: LawKind_LAW_KIND_KEY, N: 0}
 	// core.entity.VaultDirectory@R10.key
@@ -176,14 +168,10 @@ var (
 	LawVaultDirectoryParentInSpace = Law{Module: 2, Level: LawLevel_LAW_LEVEL_ENTITY, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 10, Kind: LawKind_LAW_KIND_WRITTEN, N: 3}
 	// core.entity.VaultDirectory@R10.4
 	LawVaultDirectoryVaultDirectorySiblingKey = Law{Module: 2, Level: LawLevel_LAW_LEVEL_ENTITY, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 10, Kind: LawKind_LAW_KIND_WRITTEN, N: 4}
-	// core.value.VaultDirectory@R10.5
-	LawVaultDirectoryNotInSystemSpace = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 10, Kind: LawKind_LAW_KIND_WRITTEN, N: 5}
 	// core.entity.VaultDirectory@R10.6
 	LawVaultDirectoryNoParentCycle = Law{Module: 2, Level: LawLevel_LAW_LEVEL_ENTITY, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 10, Kind: LawKind_LAW_KIND_WRITTEN, N: 6}
-	// core.global.VaultDirectory@R10.space_id@2.exists
-	LawVaultDirectorySpaceIdExists = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 10, Kind: LawKind_LAW_KIND_EXISTS, N: 2}
-	// core.entity.VaultDirectory@R10.parent_id@4.exists
-	LawVaultDirectoryParentIdExists = Law{Module: 2, Level: LawLevel_LAW_LEVEL_ENTITY, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 10, Kind: LawKind_LAW_KIND_EXISTS, N: 4}
+	// core.global.VaultDirectory@R10.7
+	LawVaultDirectoryDeleteNeedsEmpty = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 10, Kind: LawKind_LAW_KIND_WRITTEN, N: 7}
 	// core.instance.AssetDirectory@R11.key
 	LawAssetDirectoryKeyInstance = Law{Module: 2, Level: LawLevel_LAW_LEVEL_INSTANCE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 11, Kind: LawKind_LAW_KIND_KEY, N: 0}
 	// core.entity.AssetDirectory@R11.key
@@ -196,14 +184,10 @@ var (
 	LawAssetDirectoryParentInSpace = Law{Module: 2, Level: LawLevel_LAW_LEVEL_ENTITY, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 11, Kind: LawKind_LAW_KIND_WRITTEN, N: 3}
 	// core.entity.AssetDirectory@R11.4
 	LawAssetDirectoryAssetDirectorySiblingKey = Law{Module: 2, Level: LawLevel_LAW_LEVEL_ENTITY, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 11, Kind: LawKind_LAW_KIND_WRITTEN, N: 4}
-	// core.value.AssetDirectory@R11.5
-	LawAssetDirectoryNotInSystemSpace = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 11, Kind: LawKind_LAW_KIND_WRITTEN, N: 5}
 	// core.entity.AssetDirectory@R11.6
 	LawAssetDirectoryNoParentCycle = Law{Module: 2, Level: LawLevel_LAW_LEVEL_ENTITY, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 11, Kind: LawKind_LAW_KIND_WRITTEN, N: 6}
-	// core.global.AssetDirectory@R11.space_id@2.exists
-	LawAssetDirectorySpaceIdExists = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 11, Kind: LawKind_LAW_KIND_EXISTS, N: 2}
-	// core.entity.AssetDirectory@R11.parent_id@4.exists
-	LawAssetDirectoryParentIdExists = Law{Module: 2, Level: LawLevel_LAW_LEVEL_ENTITY, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 11, Kind: LawKind_LAW_KIND_EXISTS, N: 4}
+	// core.global.AssetDirectory@R11.7
+	LawAssetDirectoryDeleteNeedsEmpty = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 11, Kind: LawKind_LAW_KIND_WRITTEN, N: 7}
 	// core.instance.AuthzGrantTemplate@R12.key
 	LawAuthzGrantTemplateKeyInstance = Law{Module: 2, Level: LawLevel_LAW_LEVEL_INSTANCE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 12, Kind: LawKind_LAW_KIND_KEY, N: 0}
 	// core.entity.AuthzGrantTemplate@R12.key
@@ -216,6 +200,8 @@ var (
 	LawAuthzGrantTemplateFixedAfterCreation = Law{Module: 2, Level: LawLevel_LAW_LEVEL_INSTANCE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 12, Kind: LawKind_LAW_KIND_WRITTEN, N: 3}
 	// core.entity.AuthzGrantTemplate@R12.4
 	LawAuthzGrantTemplateAuthzTemplateName = Law{Module: 2, Level: LawLevel_LAW_LEVEL_ENTITY, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 12, Kind: LawKind_LAW_KIND_WRITTEN, N: 4}
+	// core.global.AuthzGrantTemplate@R12.5
+	LawAuthzGrantTemplateDeleteNeedsUnused = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 12, Kind: LawKind_LAW_KIND_WRITTEN, N: 5}
 	// core.instance.AuthzGrant@R13.key
 	LawAuthzGrantKeyInstance = Law{Module: 2, Level: LawLevel_LAW_LEVEL_INSTANCE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 13, Kind: LawKind_LAW_KIND_KEY, N: 0}
 	// core.entity.AuthzGrant@R13.key
@@ -256,10 +242,6 @@ var (
 	LawAgentSessionFixedAfterCreation = Law{Module: 2, Level: LawLevel_LAW_LEVEL_INSTANCE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 18, Kind: LawKind_LAW_KIND_WRITTEN, N: 5}
 	// core.entity.AgentSession@R18.6
 	LawAgentSessionAgentSessionId = Law{Module: 2, Level: LawLevel_LAW_LEVEL_ENTITY, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 18, Kind: LawKind_LAW_KIND_WRITTEN, N: 6}
-	// core.global.AgentSession@R18.user_id@3.exists
-	LawAgentSessionUserIdExists = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 18, Kind: LawKind_LAW_KIND_EXISTS, N: 3}
-	// core.global.AgentSession@R18.invite@9.exists
-	LawAgentSessionInviteExists = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 18, Kind: LawKind_LAW_KIND_EXISTS, N: 9}
 	// core.instance.UserSession@R19.key
 	LawUserSessionKeyInstance = Law{Module: 2, Level: LawLevel_LAW_LEVEL_INSTANCE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 19, Kind: LawKind_LAW_KIND_KEY, N: 0}
 	// core.entity.UserSession@R19.key
@@ -272,8 +254,8 @@ var (
 	LawUserSessionFixedAfterCreation = Law{Module: 2, Level: LawLevel_LAW_LEVEL_INSTANCE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 19, Kind: LawKind_LAW_KIND_WRITTEN, N: 3}
 	// core.entity.UserSession@R19.4
 	LawUserSessionUserSessionId = Law{Module: 2, Level: LawLevel_LAW_LEVEL_ENTITY, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 19, Kind: LawKind_LAW_KIND_WRITTEN, N: 4}
-	// core.global.UserSession@R19.user_id@3.exists
-	LawUserSessionUserIdExists = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 19, Kind: LawKind_LAW_KIND_EXISTS, N: 3}
+	// core.global.UserSession@R19.5
+	LawUserSessionUserActiveAtCreation = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 19, Kind: LawKind_LAW_KIND_WRITTEN, N: 5}
 	// core.instance.NixStoreReset@R20.key
 	LawNixStoreResetKeyInstance = Law{Module: 2, Level: LawLevel_LAW_LEVEL_INSTANCE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 20, Kind: LawKind_LAW_KIND_KEY, N: 0}
 	// core.entity.NixStoreReset@R20.key
@@ -328,10 +310,6 @@ var (
 	LawAcmeIssuanceAttemptFixedAfterCreation = Law{Module: 2, Level: LawLevel_LAW_LEVEL_INSTANCE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 27, Kind: LawKind_LAW_KIND_WRITTEN, N: 6}
 	// core.entity.AcmeIssuanceAttempt@R27.7
 	LawAcmeIssuanceAttemptOneOpenAttempt = Law{Module: 2, Level: LawLevel_LAW_LEVEL_ENTITY, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 27, Kind: LawKind_LAW_KIND_WRITTEN, N: 7}
-	// core.global.AcmeIssuanceAttempt@R27.initiator@5.exists
-	LawAcmeIssuanceAttemptInitiatorExists = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 27, Kind: LawKind_LAW_KIND_EXISTS, N: 5}
-	// core.global.AcmeIssuanceAttempt@R27.answering_nodes@6.exists
-	LawAcmeIssuanceAttemptAnsweringNodesExists = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 27, Kind: LawKind_LAW_KIND_EXISTS, N: 6}
 	// core.instance.UserInvite@R28.key
 	LawUserInviteKeyInstance = Law{Module: 2, Level: LawLevel_LAW_LEVEL_INSTANCE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 28, Kind: LawKind_LAW_KIND_KEY, N: 0}
 	// core.entity.UserInvite@R28.key
@@ -358,8 +336,6 @@ var (
 	LawUserRecoveryNeverDeleted = Law{Module: 2, Level: LawLevel_LAW_LEVEL_INSTANCE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 29, Kind: LawKind_LAW_KIND_WRITTEN, N: 3}
 	// core.instance.UserRecovery@R29.4
 	LawUserRecoveryFixedAfterCreation = Law{Module: 2, Level: LawLevel_LAW_LEVEL_INSTANCE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 29, Kind: LawKind_LAW_KIND_WRITTEN, N: 4}
-	// core.global.UserRecovery@R29.user_id@2.exists
-	LawUserRecoveryUserIdExists = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 29, Kind: LawKind_LAW_KIND_EXISTS, N: 2}
 	// core.instance.NodeInvite@R30.key
 	LawNodeInviteKeyInstance = Law{Module: 2, Level: LawLevel_LAW_LEVEL_INSTANCE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 30, Kind: LawKind_LAW_KIND_KEY, N: 0}
 	// core.entity.NodeInvite@R30.key
@@ -380,12 +356,16 @@ var (
 	LawNodeProfileKeyEntity = Law{Module: 2, Level: LawLevel_LAW_LEVEL_ENTITY, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 31, Kind: LawKind_LAW_KIND_KEY, N: 0}
 	// core.entity.NodeProfile@R31.1
 	LawNodeProfileNodeProfileName = Law{Module: 2, Level: LawLevel_LAW_LEVEL_ENTITY, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 31, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
+	// core.global.NodeProfile@R31.2
+	LawNodeProfileDeleteNeedsUnused = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 31, Kind: LawKind_LAW_KIND_WRITTEN, N: 2}
 	// core.instance.ServiceAccount@R33.key
 	LawServiceAccountKeyInstance = Law{Module: 2, Level: LawLevel_LAW_LEVEL_INSTANCE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 33, Kind: LawKind_LAW_KIND_KEY, N: 0}
 	// core.entity.ServiceAccount@R33.key
 	LawServiceAccountKeyEntity = Law{Module: 2, Level: LawLevel_LAW_LEVEL_ENTITY, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 33, Kind: LawKind_LAW_KIND_KEY, N: 0}
 	// core.entity.ServiceAccount@R33.1
 	LawServiceAccountServiceAccountName = Law{Module: 2, Level: LawLevel_LAW_LEVEL_ENTITY, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 33, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
+	// core.global.ServiceAccount@R33.2
+	LawServiceAccountDeleteNeedsUnused = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 33, Kind: LawKind_LAW_KIND_WRITTEN, N: 2}
 	// core.instance.InstanceSession@R34.key
 	LawInstanceSessionKeyInstance = Law{Module: 2, Level: LawLevel_LAW_LEVEL_INSTANCE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 34, Kind: LawKind_LAW_KIND_KEY, N: 0}
 	// core.entity.InstanceSession@R34.key
@@ -424,46 +404,30 @@ var (
 	LawAgentSessionInviteFixedAfterCreation = Law{Module: 2, Level: LawLevel_LAW_LEVEL_INSTANCE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 36, Kind: LawKind_LAW_KIND_WRITTEN, N: 5}
 	// core.instance.AgentSessionInvite@R36.6
 	LawAgentSessionInviteNeverDeleted = Law{Module: 2, Level: LawLevel_LAW_LEVEL_INSTANCE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 36, Kind: LawKind_LAW_KIND_WRITTEN, N: 6}
-	// core.global.AgentSessionInvite@R36.user_id@8.exists
-	LawAgentSessionInviteUserIdExists = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 36, Kind: LawKind_LAW_KIND_EXISTS, N: 8}
-	// core.global.AcmeChallengeReadyReport@C1.node@1.exists
-	LawAcmeChallengeReadyReportNodeExists = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 1, Kind: LawKind_LAW_KIND_EXISTS, N: 1}
-	// core.global.AssetFs@C2.directory_id@2.exists
-	LawAssetFsDirectoryIdExists = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 2, Kind: LawKind_LAW_KIND_EXISTS, N: 2}
+	// core.instance.AssetContent@R37.key
+	LawAssetContentKeyInstance = Law{Module: 2, Level: LawLevel_LAW_LEVEL_INSTANCE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 37, Kind: LawKind_LAW_KIND_KEY, N: 0}
+	// core.entity.AssetContent@R37.key
+	LawAssetContentKeyEntity = Law{Module: 2, Level: LawLevel_LAW_LEVEL_ENTITY, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 37, Kind: LawKind_LAW_KIND_KEY, N: 0}
+	// core.instance.AssetContent@R37.1
+	LawAssetContentFixedContent = Law{Module: 2, Level: LawLevel_LAW_LEVEL_INSTANCE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 37, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
+	// core.entity.AssetContent@R37.2
+	LawAssetContentDistinctObjects = Law{Module: 2, Level: LawLevel_LAW_LEVEL_ENTITY, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 37, Kind: LawKind_LAW_KIND_WRITTEN, N: 2}
+	// core.instance.AssetContent@R37.3
+	LawAssetContentLifecycle = Law{Module: 2, Level: LawLevel_LAW_LEVEL_INSTANCE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 37, Kind: LawKind_LAW_KIND_WRITTEN, N: 3}
 	// core.value.AuthzRule@C3.1
 	LawAuthzRuleCannotDenyAccess = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 3, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
+	// core.value.AuthzRule@C3.2
+	LawAuthzRulePermissionsStatedOnce = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 3, Kind: LawKind_LAW_KIND_WRITTEN, N: 2}
 	// core.value.AuthzTemplateRule@C4.1
 	LawAuthzTemplateRuleCannotDenyAccess = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 4, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
-	// core.value.AuthzPermissionSelector@C5.1
-	LawAuthzPermissionSelectorOneOrTheOther = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 5, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
-	// core.value.AuthzPermissionSelector@C5.2
-	LawAuthzPermissionSelectorExactVerbsNotEmpty = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 5, Kind: LawKind_LAW_KIND_WRITTEN, N: 2}
+	// core.value.AuthzTemplateRule@C4.2
+	LawAuthzTemplateRulePermissionsStatedOnce = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 4, Kind: LawKind_LAW_KIND_WRITTEN, N: 2}
 	// core.value.AuthzSpaceSelector@C6.1
 	LawAuthzSpaceSelectorOneOrTheOther = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 6, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
 	// core.value.AuthzSpaceSelector@C6.2
 	LawAuthzSpaceSelectorExactSpacesNotEmpty = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 6, Kind: LawKind_LAW_KIND_WRITTEN, N: 2}
-	// core.global.AuthzSpaceSelector@C6.exact_spaces@1.exists
-	LawAuthzSpaceSelectorExactSpacesExists = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 6, Kind: LawKind_LAW_KIND_EXISTS, N: 1}
-	// core.global.AuthzSpaceSelector@C6.all_spaces_excluding@2.exists
-	LawAuthzSpaceSelectorAllSpacesExcludingExists = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 6, Kind: LawKind_LAW_KIND_EXISTS, N: 2}
-	// core.value.AuthzEntityTypeSelector@C7.1
-	LawAuthzEntityTypeSelectorOneOrTheOther = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 7, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
-	// core.value.AuthzEntityTypeSelector@C7.2
-	LawAuthzEntityTypeSelectorExactEntityTypesNotEmpty = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 7, Kind: LawKind_LAW_KIND_WRITTEN, N: 2}
-	// core.value.AuthzEntityRefSelector@C8.1
-	LawAuthzEntityRefSelectorOneOrTheOther = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 8, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
-	// core.value.AuthzEntityRefSelector@C8.2
-	LawAuthzEntityRefSelectorExactEntityRefsNotEmpty = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 8, Kind: LawKind_LAW_KIND_WRITTEN, N: 2}
-	// core.value.AuthzPermissionValues@C9.1
-	LawAuthzPermissionValuesValuesNotEmpty = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 9, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
 	// core.value.AuthzSpaceValues@C10.1
 	LawAuthzSpaceValuesValuesNotEmpty = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 10, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
-	// core.global.AuthzSpaceValues@C10.values@1.exists
-	LawAuthzSpaceValuesValuesExists = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 10, Kind: LawKind_LAW_KIND_EXISTS, N: 1}
-	// core.value.AuthzEntityValues@C11.1
-	LawAuthzEntityValuesValuesNotEmpty = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 11, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
-	// core.value.AuthzReferenceValues@C12.1
-	LawAuthzReferenceValuesValuesNotEmpty = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 12, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
 	// core.value.AuthzUserSelector@C13.1
 	LawAuthzUserSelectorOneOrTheOther = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 13, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
 	// core.value.AuthzUserSelector@C13.2
@@ -476,22 +440,12 @@ var (
 	LawAuthzUserSelectorServiceAccountsDistinct = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 13, Kind: LawKind_LAW_KIND_WRITTEN, N: 5}
 	// core.global.AuthzUserSelector@C13.6
 	LawAuthzUserSelectorExactUsersApproved = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 13, Kind: LawKind_LAW_KIND_WRITTEN, N: 6}
-	// core.global.AuthzUserSelector@C13.exact_users@1.exists
-	LawAuthzUserSelectorExactUsersExists = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 13, Kind: LawKind_LAW_KIND_EXISTS, N: 1}
-	// core.global.AuthzUserSelector@C13.all_users_excluding@2.exists
-	LawAuthzUserSelectorAllUsersExcludingExists = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 13, Kind: LawKind_LAW_KIND_EXISTS, N: 2}
-	// core.global.AuthzUserSelector@C13.exact_service_accounts@3.exists
-	LawAuthzUserSelectorExactServiceAccountsExists = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 13, Kind: LawKind_LAW_KIND_EXISTS, N: 3}
 	// core.global.AuthzTemplateGrant@C14.1
 	LawAuthzTemplateGrantEveryArgumentBoundOnce = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 14, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
 	// core.global.AuthzTemplateGrant@C14.2
 	LawAuthzTemplateGrantEveryBindingDeclared = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 14, Kind: LawKind_LAW_KIND_WRITTEN, N: 2}
 	// core.global.AuthzTemplateGrant@C14.3
 	LawAuthzTemplateGrantBindingTypesMatch = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 14, Kind: LawKind_LAW_KIND_WRITTEN, N: 3}
-	// core.global.AuthzTemplateGrant@C14.4
-	LawAuthzTemplateGrantCannotDenyAccess = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 14, Kind: LawKind_LAW_KIND_WRITTEN, N: 4}
-	// core.global.AuthzTemplateGrant@C14.template_id@1.exists
-	LawAuthzTemplateGrantTemplateIdExists = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 14, Kind: LawKind_LAW_KIND_EXISTS, N: 1}
 	// core.value.AuthzGrantTemplateSpec@C15.1
 	LawAuthzGrantTemplateSpecArgumentIdsUnique = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 15, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
 	// core.value.AuthzGrantTemplateSpec@C15.2
@@ -510,14 +464,8 @@ var (
 	LawContainerSpecReadinessOnlyWithRollover = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 16, Kind: LawKind_LAW_KIND_WRITTEN, N: 4}
 	// core.value.ContainerSpec@C16.5
 	LawContainerSpecDevicesNeedRecreate = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 16, Kind: LawKind_LAW_KIND_WRITTEN, N: 5}
-	// core.global.AddressEnv@C17.deployment_id@1.exists
-	LawAddressEnvDeploymentIdExists = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 17, Kind: LawKind_LAW_KIND_EXISTS, N: 1}
-	// core.global.AddressEnv@C17.space_id@2.exists
-	LawAddressEnvSpaceIdExists = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 17, Kind: LawKind_LAW_KIND_EXISTS, N: 2}
 	// core.value.CrossDeploymentMount@C18.1
 	LawCrossDeploymentMountPermissionReadWriteOrReadOnly = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 18, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
-	// core.global.CrossDeploymentMount@C18.deployment_id@1.exists
-	LawCrossDeploymentMountDeploymentIdExists = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 18, Kind: LawKind_LAW_KIND_EXISTS, N: 1}
 	// core.value.NetworkingConfig@C19.1
 	LawNetworkingConfigPortForwardingNeedsVirtual = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 19, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
 	// core.value.NetworkingConfig@C19.2
@@ -532,20 +480,10 @@ var (
 	LawNetworkingConfigOneKindPerHostname = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 19, Kind: LawKind_LAW_KIND_WRITTEN, N: 6}
 	// core.value.NetworkingConfig@C19.7
 	LawNetworkingConfigAcmeMethodPerHostname = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 19, Kind: LawKind_LAW_KIND_WRITTEN, N: 7}
-	// core.global.SpecificNode@C20.node_id@1.exists
-	LawSpecificNodeNodeIdExists = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 20, Kind: LawKind_LAW_KIND_EXISTS, N: 1}
 	// core.value.DedicatedNodesScheduling@C21.1
 	LawDedicatedNodesSchedulingExactlyOneNode = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 21, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
 	// core.instance.DedicatedNodesScheduling@C21.2
 	LawDedicatedNodesSchedulingFixedAfterCreation = Law{Module: 2, Level: LawLevel_LAW_LEVEL_INSTANCE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 21, Kind: LawKind_LAW_KIND_WRITTEN, N: 2}
-	// core.global.DedicatedNodesScheduling@C21.nodes@1.exists
-	LawDedicatedNodesSchedulingNodesExists = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 21, Kind: LawKind_LAW_KIND_EXISTS, N: 1}
-	// core.global.DeploymentRef@C22.deployment_id@1.exists
-	LawDeploymentRefDeploymentIdExists = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 22, Kind: LawKind_LAW_KIND_EXISTS, N: 1}
-	// core.global.SpacePeer@C23.space_id@1.exists
-	LawSpacePeerSpaceIdExists = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 23, Kind: LawKind_LAW_KIND_EXISTS, N: 1}
-	// core.global.DeploymentPeer@C24.deployment_id@1.exists
-	LawDeploymentPeerDeploymentIdExists = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 24, Kind: LawKind_LAW_KIND_EXISTS, N: 1}
 	// core.value.PortRange@C25.1
 	LawPortRangeOrdered = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 25, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
 	// core.value.NodeSelector@C26.1
@@ -556,10 +494,6 @@ var (
 	LawNodeSelectorMax256Values = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 26, Kind: LawKind_LAW_KIND_WRITTEN, N: 3}
 	// core.value.NodeSelector@C26.4
 	LawNodeSelectorSortedUnique = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 26, Kind: LawKind_LAW_KIND_WRITTEN, N: 4}
-	// core.global.NodeSelector@C26.exact_nodes@1.exists
-	LawNodeSelectorExactNodesExists = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 26, Kind: LawKind_LAW_KIND_EXISTS, N: 1}
-	// core.global.NodeSelector@C26.all_nodes_excluding@2.exists
-	LawNodeSelectorAllNodesExcludingExists = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 26, Kind: LawKind_LAW_KIND_EXISTS, N: 2}
 	// core.value.NodePermissionSelector@C27.1
 	LawNodePermissionSelectorOneOrTheOther = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 27, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
 	// core.value.NodePermissionSelector@C27.2
@@ -568,12 +502,6 @@ var (
 	LawNodePermissionSelectorMax256Values = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 27, Kind: LawKind_LAW_KIND_WRITTEN, N: 3}
 	// core.value.NodePermissionSelector@C27.4
 	LawNodePermissionSelectorSortedUnique = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 27, Kind: LawKind_LAW_KIND_WRITTEN, N: 4}
-	// core.global.PlainValueFs@C28.directory_id@2.exists
-	LawPlainValueFsDirectoryIdExists = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 28, Kind: LawKind_LAW_KIND_EXISTS, N: 2}
-	// core.global.SecretFs@C29.directory_id@2.exists
-	LawSecretFsDirectoryIdExists = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 29, Kind: LawKind_LAW_KIND_EXISTS, N: 2}
-	// core.global.MachineKey@C30.node_id@1.exists
-	LawMachineKeyNodeIdExists = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 30, Kind: LawKind_LAW_KIND_EXISTS, N: 1}
 	// core.value.DomainSelector@C31.1
 	LawDomainSelectorOneOrTheOther = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 31, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
 	// core.value.DomainSelector@C31.2
@@ -594,16 +522,10 @@ var (
 	LawIPv6PrefixNotIpv4Mapped = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 33, Kind: LawKind_LAW_KIND_WRITTEN, N: 3}
 	// core.global.SecretRef@C34.1
 	LawSecretRefVersionExists = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 34, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
-	// core.global.SecretRef@C34.secret_id@1.exists
-	LawSecretRefSecretIdExists = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 34, Kind: LawKind_LAW_KIND_EXISTS, N: 1}
 	// core.global.PlainValueRef@C35.1
 	LawPlainValueRefVersionExists = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 35, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
-	// core.global.PlainValueRef@C35.plain_value_id@1.exists
-	LawPlainValueRefPlainValueIdExists = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 35, Kind: LawKind_LAW_KIND_EXISTS, N: 1}
 	// core.global.AssetRef@C36.1
 	LawAssetRefVersionExists = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 36, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
-	// core.global.AssetRef@C36.asset_id@1.exists
-	LawAssetRefAssetIdExists = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 36, Kind: LawKind_LAW_KIND_EXISTS, N: 1}
 	// core.instance.UserAuthentication@C37.1
 	LawUserAuthenticationFixedAfterCreation = Law{Module: 2, Level: LawLevel_LAW_LEVEL_INSTANCE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 37, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
 	// core.instance.WebAuthnCredential@C38.1
@@ -624,10 +546,6 @@ var (
 	LawHostMountPermissionReadWriteOrReadOnly = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 43, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
 	// core.value.AssetMount@C44.1
 	LawAssetMountPermissionReadOnlyOrExecute = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 44, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
-	// core.value.IssuedTLSMount@C45.1
-	LawIssuedTLSMountNoExtraNamesWithCaOnly = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 45, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
-	// core.value.IssuedTLSMount@C45.2
-	LawIssuedTLSMountExtraNamesMax = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 45, Kind: LawKind_LAW_KIND_WRITTEN, N: 2}
 	// core.value.PortForward@C46.1
 	LawPortForwardIpFilterDistinct = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 46, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
 	// core.value.IpFilter@C47.1
@@ -674,8 +592,6 @@ var (
 	LawSshAccessHasAUser = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 58, Kind: LawKind_LAW_KIND_WRITTEN, N: 5}
 	// core.value.SshAccess@C58.6
 	LawSshAccessUsersUnique = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 58, Kind: LawKind_LAW_KIND_WRITTEN, N: 6}
-	// core.global.DeploymentSpec@C59.service_account@3.exists
-	LawDeploymentSpecServiceAccountExists = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 59, Kind: LawKind_LAW_KIND_EXISTS, N: 3}
 	// core.value.ContainerResources@C60.1
 	LawContainerResourcesStatesAResource = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 60, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
 	// core.value.ContainerResources@C60.2
@@ -688,6 +604,14 @@ var (
 	LawSudoUserIsAnAccountName = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 61, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
 	// core.value.Sudo@C61.2
 	LawSudoUsersUnique = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 61, Kind: LawKind_LAW_KIND_WRITTEN, N: 2}
+	// core.value.AuthzRules@C62.1
+	LawAuthzRulesRulesNotEmpty = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 62, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
+	// core.value.AuthzDeploymentValues@C63.1
+	LawAuthzDeploymentValuesValuesNotEmpty = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 63, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
+	// core.value.AuthzServiceAccountValues@C64.1
+	LawAuthzServiceAccountValuesValuesNotEmpty = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 64, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
+	// core.value.AuthzServiceAccountRule@C66.1
+	LawAuthzServiceAccountRuleServiceAccountsNotEmpty = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 66, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
 	// core.value.Port@S1.1
 	LawPortInRange = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_SCALAR, OwnerN: 1, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
 	// core.value.PositiveU32@S2.1
@@ -740,12 +664,6 @@ var (
 	LawContainerPathCleanAbsolute = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_SCALAR, OwnerN: 14, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
 	// core.value.HostPath@S15.1
 	LawHostPathCleanAbsolute = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_SCALAR, OwnerN: 15, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
-	// core.value.IssuedName@S16.1
-	LawIssuedNameNotEmpty = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_SCALAR, OwnerN: 16, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
-	// core.value.IssuedName@S16.2
-	LawIssuedNameMaxLength = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_SCALAR, OwnerN: 16, Kind: LawKind_LAW_KIND_WRITTEN, N: 2}
-	// core.value.IssuedName@S16.3
-	LawIssuedNamePlain = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_SCALAR, OwnerN: 16, Kind: LawKind_LAW_KIND_WRITTEN, N: 3}
 	// core.value.DomainPattern@S17.1
 	LawDomainPatternHostnameOrWildcard = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_SCALAR, OwnerN: 17, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
 	// core.instance.AcmeIssuanceState@E1.transitions
@@ -772,18 +690,16 @@ var (
 	LawFilesystemKeysPlainValueDirectoryKeys = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_GROUP, OwnerN: 3, Kind: LawKind_LAW_KIND_WRITTEN, N: 3}
 	// core.global.access@G4.1
 	LawAccessAdminRemains = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_GROUP, OwnerN: 4, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
+	// core.global.references@G5.1
+	LawReferencesNamedExistsWhenWritten = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_GROUP, OwnerN: 5, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
 	// reported.instance.InstanceStatus@R16.key
 	LawReportedInstanceStatusKeyInstance = Law{Module: 4, Level: LawLevel_LAW_LEVEL_INSTANCE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 16, Kind: LawKind_LAW_KIND_KEY, N: 0}
 	// reported.entity.InstanceStatus@R16.key
 	LawReportedInstanceStatusKeyEntity = Law{Module: 4, Level: LawLevel_LAW_LEVEL_ENTITY, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 16, Kind: LawKind_LAW_KIND_KEY, N: 0}
-	// reported.global.InstanceStatus@R16.instance_id@1.exists
-	LawReportedInstanceStatusInstanceIdExists = Law{Module: 4, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 16, Kind: LawKind_LAW_KIND_EXISTS, N: 1}
 	// reported.instance.NodeObservedStatus@R17.key
 	LawReportedNodeObservedStatusKeyInstance = Law{Module: 4, Level: LawLevel_LAW_LEVEL_INSTANCE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 17, Kind: LawKind_LAW_KIND_KEY, N: 0}
 	// reported.entity.NodeObservedStatus@R17.key
 	LawReportedNodeObservedStatusKeyEntity = Law{Module: 4, Level: LawLevel_LAW_LEVEL_ENTITY, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 17, Kind: LawKind_LAW_KIND_KEY, N: 0}
-	// reported.global.NodeObservedStatus@R17.node_id@1.exists
-	LawReportedNodeObservedStatusNodeIdExists = Law{Module: 4, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 17, Kind: LawKind_LAW_KIND_EXISTS, N: 1}
 	// reported.instance.LogChunk@R24.key
 	LawReportedLogChunkKeyInstance = Law{Module: 4, Level: LawLevel_LAW_LEVEL_INSTANCE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 24, Kind: LawKind_LAW_KIND_KEY, N: 0}
 	// reported.entity.LogChunk@R24.key
@@ -796,8 +712,6 @@ var (
 	LawReportedLogChunkLogChunkFile = Law{Module: 4, Level: LawLevel_LAW_LEVEL_ENTITY, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 24, Kind: LawKind_LAW_KIND_WRITTEN, N: 3}
 	// reported.value.LogChunk@R24.4
 	LawReportedLogChunkDeploymentIdFits31Bits = Law{Module: 4, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 24, Kind: LawKind_LAW_KIND_WRITTEN, N: 4}
-	// reported.global.LogChunk@R24.node_id@3.exists
-	LawReportedLogChunkNodeIdExists = Law{Module: 4, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 24, Kind: LawKind_LAW_KIND_EXISTS, N: 3}
 	// reported.instance.DeploymentMetricsChunk@R25.key
 	LawReportedDeploymentMetricsChunkKeyInstance = Law{Module: 4, Level: LawLevel_LAW_LEVEL_INSTANCE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 25, Kind: LawKind_LAW_KIND_KEY, N: 0}
 	// reported.entity.DeploymentMetricsChunk@R25.key
@@ -808,8 +722,6 @@ var (
 	LawReportedDeploymentMetricsChunkDeploymentMetricsChunkFile = Law{Module: 4, Level: LawLevel_LAW_LEVEL_ENTITY, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 25, Kind: LawKind_LAW_KIND_WRITTEN, N: 2}
 	// reported.value.DeploymentMetricsChunk@R25.3
 	LawReportedDeploymentMetricsChunkDeploymentIdFits31Bits = Law{Module: 4, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 25, Kind: LawKind_LAW_KIND_WRITTEN, N: 3}
-	// reported.global.DeploymentMetricsChunk@R25.node_id@3.exists
-	LawReportedDeploymentMetricsChunkNodeIdExists = Law{Module: 4, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 25, Kind: LawKind_LAW_KIND_EXISTS, N: 3}
 	// reported.instance.NodeMetricsChunk@R26.key
 	LawReportedNodeMetricsChunkKeyInstance = Law{Module: 4, Level: LawLevel_LAW_LEVEL_INSTANCE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 26, Kind: LawKind_LAW_KIND_KEY, N: 0}
 	// reported.entity.NodeMetricsChunk@R26.key
@@ -818,14 +730,10 @@ var (
 	LawReportedNodeMetricsChunkNodeMetricsChunkTimeRange = Law{Module: 4, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 26, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
 	// reported.entity.NodeMetricsChunk@R26.2
 	LawReportedNodeMetricsChunkNodeMetricsChunkFile = Law{Module: 4, Level: LawLevel_LAW_LEVEL_ENTITY, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 26, Kind: LawKind_LAW_KIND_WRITTEN, N: 2}
-	// reported.global.NodeMetricsChunk@R26.node_id@2.exists
-	LawReportedNodeMetricsChunkNodeIdExists = Law{Module: 4, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 26, Kind: LawKind_LAW_KIND_EXISTS, N: 2}
 	// reported.instance.NodeReportedStatus@R32.key
 	LawReportedNodeReportedStatusKeyInstance = Law{Module: 4, Level: LawLevel_LAW_LEVEL_INSTANCE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 32, Kind: LawKind_LAW_KIND_KEY, N: 0}
 	// reported.entity.NodeReportedStatus@R32.key
 	LawReportedNodeReportedStatusKeyEntity = Law{Module: 4, Level: LawLevel_LAW_LEVEL_ENTITY, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 32, Kind: LawKind_LAW_KIND_KEY, N: 0}
-	// reported.global.NodeReportedStatus@R32.node_id@1.exists
-	LawReportedNodeReportedStatusNodeIdExists = Law{Module: 4, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 32, Kind: LawKind_LAW_KIND_EXISTS, N: 1}
 	// reported.value.ChunkLocation@C1.1
 	LawReportedChunkLocationHeldSomewhere = Law{Module: 4, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 1, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
 	// reported.value.ChunkBytes@S1.1
@@ -843,9 +751,7 @@ var lawIdentities = map[Law]string{
 	LawDeploymentCrossDeploymentMountsResolve:                        "core.entity.Deployment@R1.3",
 	LawDeploymentPlacementNodesAreMembers:                            "core.global.Deployment@R1.4",
 	LawDeploymentRunningNeedsVersion:                                 "core.value.Deployment@R1.5",
-	LawDeploymentIssuedNamesInOwnZone:                                "core.value.Deployment@R1.6",
 	LawDeploymentListenNodeIsOwnNode:                                 "core.value.Deployment@R1.7",
-	LawDeploymentVersionClearedOnSourceChange:                        "core.instance.Deployment@R1.10",
 	LawDeploymentAddressRefsInReach:                                  "core.entity.Deployment@R1.11",
 	LawDeploymentMountSourcesInReach:                                 "core.entity.Deployment@R1.12",
 	LawDeploymentVolumeHeldOnce:                                      "core.entity.Deployment@R1.13",
@@ -855,46 +761,44 @@ var lawIdentities = map[Law]string{
 	LawDeploymentOneKindPerHostnameOnNode:                            "core.entity.Deployment@R1.17",
 	LawDeploymentCertSourcePerHostname:                               "core.entity.Deployment@R1.18",
 	LawDeploymentAcmeMethodPerHostnameInCluster:                      "core.entity.Deployment@R1.19",
-	LawDeploymentIssuedAddressesAreOwn:                               "core.global.Deployment@R1.20",
 	LawDeploymentStoppedAfterWriteOnDrainingNode:                     "core.global.Deployment@R1.21",
 	LawDeploymentPinnedValuesInReach:                                 "core.global.Deployment@R1.22",
 	LawDeploymentProtectedHostPathsReserved:                          "core.value.Deployment@R1.24",
-	LawDeploymentNotInSpaceZero:                                      "core.value.Deployment@R1.25",
 	LawDeploymentResourcesWithinNodeCapacity:                         "core.global.Deployment@R1.26",
-	LawDeploymentSpaceIdExists:                                       "core.global.Deployment@R1.space_id@3.exists",
+	LawDeploymentDeleteNeedsStopped:                                  "core.instance.Deployment@R1.27",
+	LawDeploymentDeleteNeedsUnnamed:                                  "core.global.Deployment@R1.28",
 	LawInstanceKeyInstance:                                           "core.instance.Instance@R2.key",
 	LawInstanceKeyEntity:                                             "core.entity.Instance@R2.key",
 	LawInstanceFixedAfterCreation:                                    "core.instance.Instance@R2.1",
 	LawInstanceServingSlot:                                           "core.entity.Instance@R2.2",
 	LawInstancePendingStatesItsResource:                              "core.value.Instance@R2.3",
 	LawInstanceFinalStatesItsEnding:                                  "core.value.Instance@R2.4",
-	LawInstanceNodeIdExists:                                          "core.global.Instance@R2.node_id@2.exists",
+	LawInstanceDeploymentLiveAtCreation:                              "core.global.Instance@R2.5",
+	LawInstanceDeploymentVersionResolvable:                           "core.global.Instance@R2.6",
 	LawNodeKeyInstance:                                               "core.instance.Node@R3.key",
 	LawNodeKeyEntity:                                                 "core.entity.Node@R3.key",
 	LawNodePrimaryNotDrained:                                         "core.value.Node@R3.1",
 	LawNodeNodeName:                                                  "core.entity.Node@R3.2",
 	LawNodeNodeIdentifier:                                            "core.entity.Node@R3.3",
-	LawNodeInviteExists:                                              "core.global.Node@R3.invite@7.exists",
-	LawNodeProfileExists:                                             "core.global.Node@R3.profile@9.exists",
 	LawSecretKeyInstance:                                             "core.instance.Secret@R4.key",
 	LawSecretKeyEntity:                                               "core.entity.Secret@R4.key",
 	LawSecretFixedAfterCreation:                                      "core.instance.Secret@R4.1",
 	LawSecretSecretSiblingKey:                                        "core.entity.Secret@R4.2",
 	LawSecretDirectoryInSpace:                                        "core.global.Secret@R4.3",
-	LawSecretSpaceIdExists:                                           "core.global.Secret@R4.space_id@3.exists",
+	LawSecretDeleteNeedsUnused:                                       "core.global.Secret@R4.4",
+	LawSecretSystemSecretHasNoDirectory:                              "core.value.Secret@R4.5",
 	LawPlainValueKeyInstance:                                         "core.instance.PlainValue@R5.key",
 	LawPlainValueKeyEntity:                                           "core.entity.PlainValue@R5.key",
 	LawPlainValueFixedAfterCreation:                                  "core.instance.PlainValue@R5.1",
 	LawPlainValuePlainValueSiblingKey:                                "core.entity.PlainValue@R5.2",
 	LawPlainValueDirectoryInSpace:                                    "core.global.PlainValue@R5.3",
-	LawPlainValueNotInSystemSpace:                                    "core.value.PlainValue@R5.4",
-	LawPlainValueSpaceIdExists:                                       "core.global.PlainValue@R5.space_id@3.exists",
+	LawPlainValueDeleteNeedsUnused:                                   "core.global.PlainValue@R5.5",
 	LawAssetKeyInstance:                                              "core.instance.Asset@R6.key",
 	LawAssetKeyEntity:                                                "core.entity.Asset@R6.key",
 	LawAssetFixedAfterCreation:                                       "core.instance.Asset@R6.1",
 	LawAssetAssetSiblingKey:                                          "core.entity.Asset@R6.2",
 	LawAssetDirectoryInSpace:                                         "core.global.Asset@R6.3",
-	LawAssetSpaceIdExists:                                            "core.global.Asset@R6.space_id@3.exists",
+	LawAssetDeleteNeedsUnused:                                        "core.global.Asset@R6.7",
 	LawNetworkPolicyKeyInstance:                                      "core.instance.NetworkPolicy@R7.key",
 	LawNetworkPolicyKeyEntity:                                        "core.entity.NetworkPolicy@R7.key",
 	LawNetworkPolicyPeersInDifferentSpaces:                           "core.global.NetworkPolicy@R7.1",
@@ -903,6 +807,7 @@ var lawIdentities = map[Law]string{
 	LawSpaceSpaceName:                                                "core.entity.Space@R8.1",
 	LawSpaceBuiltinSpaceNotUpdated:                                   "core.instance.Space@R8.2",
 	LawSpaceBuiltinSpaceUndeletable:                                  "core.instance.Space@R8.3",
+	LawSpaceDeleteNeedsUnused:                                        "core.global.Space@R8.4",
 	LawUserKeyInstance:                                               "core.instance.User@R9.key",
 	LawUserKeyEntity:                                                 "core.entity.User@R9.key",
 	LawUserUnapprovedFollowedAnInvite:                                "core.value.User@R9.1",
@@ -915,33 +820,29 @@ var lawIdentities = map[Law]string{
 	LawUserRejectedFromUnapproved:                                    "core.instance.User@R9.8",
 	LawUserRejectedIsFinal:                                           "core.instance.User@R9.9",
 	LawUserNeverDeleted:                                              "core.instance.User@R9.10",
-	LawUserInviteExists:                                              "core.global.User@R9.invite@8.exists",
 	LawVaultDirectoryKeyInstance:                                     "core.instance.VaultDirectory@R10.key",
 	LawVaultDirectoryKeyEntity:                                       "core.entity.VaultDirectory@R10.key",
 	LawVaultDirectoryNotOwnParent:                                    "core.value.VaultDirectory@R10.1",
 	LawVaultDirectoryFixedAfterCreation:                              "core.instance.VaultDirectory@R10.2",
 	LawVaultDirectoryParentInSpace:                                   "core.entity.VaultDirectory@R10.3",
 	LawVaultDirectoryVaultDirectorySiblingKey:                        "core.entity.VaultDirectory@R10.4",
-	LawVaultDirectoryNotInSystemSpace:                                "core.value.VaultDirectory@R10.5",
 	LawVaultDirectoryNoParentCycle:                                   "core.entity.VaultDirectory@R10.6",
-	LawVaultDirectorySpaceIdExists:                                   "core.global.VaultDirectory@R10.space_id@2.exists",
-	LawVaultDirectoryParentIdExists:                                  "core.entity.VaultDirectory@R10.parent_id@4.exists",
+	LawVaultDirectoryDeleteNeedsEmpty:                                "core.global.VaultDirectory@R10.7",
 	LawAssetDirectoryKeyInstance:                                     "core.instance.AssetDirectory@R11.key",
 	LawAssetDirectoryKeyEntity:                                       "core.entity.AssetDirectory@R11.key",
 	LawAssetDirectoryNotOwnParent:                                    "core.value.AssetDirectory@R11.1",
 	LawAssetDirectoryFixedAfterCreation:                              "core.instance.AssetDirectory@R11.2",
 	LawAssetDirectoryParentInSpace:                                   "core.entity.AssetDirectory@R11.3",
 	LawAssetDirectoryAssetDirectorySiblingKey:                        "core.entity.AssetDirectory@R11.4",
-	LawAssetDirectoryNotInSystemSpace:                                "core.value.AssetDirectory@R11.5",
 	LawAssetDirectoryNoParentCycle:                                   "core.entity.AssetDirectory@R11.6",
-	LawAssetDirectorySpaceIdExists:                                   "core.global.AssetDirectory@R11.space_id@2.exists",
-	LawAssetDirectoryParentIdExists:                                  "core.entity.AssetDirectory@R11.parent_id@4.exists",
+	LawAssetDirectoryDeleteNeedsEmpty:                                "core.global.AssetDirectory@R11.7",
 	LawAuthzGrantTemplateKeyInstance:                                 "core.instance.AuthzGrantTemplate@R12.key",
 	LawAuthzGrantTemplateKeyEntity:                                   "core.entity.AuthzGrantTemplate@R12.key",
 	LawAuthzGrantTemplateBuiltinReadOnly:                             "core.instance.AuthzGrantTemplate@R12.1",
 	LawAuthzGrantTemplateBuiltinUndeletable:                          "core.instance.AuthzGrantTemplate@R12.2",
 	LawAuthzGrantTemplateFixedAfterCreation:                          "core.instance.AuthzGrantTemplate@R12.3",
 	LawAuthzGrantTemplateAuthzTemplateName:                           "core.entity.AuthzGrantTemplate@R12.4",
+	LawAuthzGrantTemplateDeleteNeedsUnused:                           "core.global.AuthzGrantTemplate@R12.5",
 	LawAuthzGrantKeyInstance:                                         "core.instance.AuthzGrant@R13.key",
 	LawAuthzGrantKeyEntity:                                           "core.entity.AuthzGrant@R13.key",
 	LawAuthzGrantBuiltinAlwaysEnabled:                                "core.value.AuthzGrant@R13.1",
@@ -962,15 +863,13 @@ var lawIdentities = map[Law]string{
 	LawAgentSessionNeverDeleted:                                      "core.instance.AgentSession@R18.4",
 	LawAgentSessionFixedAfterCreation:                                "core.instance.AgentSession@R18.5",
 	LawAgentSessionAgentSessionId:                                    "core.entity.AgentSession@R18.6",
-	LawAgentSessionUserIdExists:                                      "core.global.AgentSession@R18.user_id@3.exists",
-	LawAgentSessionInviteExists:                                      "core.global.AgentSession@R18.invite@9.exists",
 	LawUserSessionKeyInstance:                                        "core.instance.UserSession@R19.key",
 	LawUserSessionKeyEntity:                                          "core.entity.UserSession@R19.key",
 	LawUserSessionRevokedOnce:                                        "core.instance.UserSession@R19.1",
 	LawUserSessionNeverDeleted:                                       "core.instance.UserSession@R19.2",
 	LawUserSessionFixedAfterCreation:                                 "core.instance.UserSession@R19.3",
 	LawUserSessionUserSessionId:                                      "core.entity.UserSession@R19.4",
-	LawUserSessionUserIdExists:                                       "core.global.UserSession@R19.user_id@3.exists",
+	LawUserSessionUserActiveAtCreation:                               "core.global.UserSession@R19.5",
 	LawNixStoreResetKeyInstance:                                      "core.instance.NixStoreReset@R20.key",
 	LawNixStoreResetKeyEntity:                                        "core.entity.NixStoreReset@R20.key",
 	LawNixStoreResetRepoNotEmpty:                                     "core.value.NixStoreReset@R20.1",
@@ -998,8 +897,6 @@ var lawIdentities = map[Law]string{
 	LawAcmeIssuanceAttemptAnsweringNodesNotEmpty:                     "core.value.AcmeIssuanceAttempt@R27.5",
 	LawAcmeIssuanceAttemptFixedAfterCreation:                         "core.instance.AcmeIssuanceAttempt@R27.6",
 	LawAcmeIssuanceAttemptOneOpenAttempt:                             "core.entity.AcmeIssuanceAttempt@R27.7",
-	LawAcmeIssuanceAttemptInitiatorExists:                            "core.global.AcmeIssuanceAttempt@R27.initiator@5.exists",
-	LawAcmeIssuanceAttemptAnsweringNodesExists:                       "core.global.AcmeIssuanceAttempt@R27.answering_nodes@6.exists",
 	LawUserInviteKeyInstance:                                         "core.instance.UserInvite@R28.key",
 	LawUserInviteKeyEntity:                                           "core.entity.UserInvite@R28.key",
 	LawUserInviteUsesWithinLimit:                                     "core.value.UserInvite@R28.1",
@@ -1013,7 +910,6 @@ var lawIdentities = map[Law]string{
 	LawUserRecoveryRedeemedOnce:                                      "core.instance.UserRecovery@R29.2",
 	LawUserRecoveryNeverDeleted:                                      "core.instance.UserRecovery@R29.3",
 	LawUserRecoveryFixedAfterCreation:                                "core.instance.UserRecovery@R29.4",
-	LawUserRecoveryUserIdExists:                                      "core.global.UserRecovery@R29.user_id@2.exists",
 	LawNodeInviteKeyInstance:                                         "core.instance.NodeInvite@R30.key",
 	LawNodeInviteKeyEntity:                                           "core.entity.NodeInvite@R30.key",
 	LawNodeInviteUsesWithinLimit:                                     "core.value.NodeInvite@R30.1",
@@ -1024,9 +920,11 @@ var lawIdentities = map[Law]string{
 	LawNodeProfileKeyInstance:                                        "core.instance.NodeProfile@R31.key",
 	LawNodeProfileKeyEntity:                                          "core.entity.NodeProfile@R31.key",
 	LawNodeProfileNodeProfileName:                                    "core.entity.NodeProfile@R31.1",
+	LawNodeProfileDeleteNeedsUnused:                                  "core.global.NodeProfile@R31.2",
 	LawServiceAccountKeyInstance:                                     "core.instance.ServiceAccount@R33.key",
 	LawServiceAccountKeyEntity:                                       "core.entity.ServiceAccount@R33.key",
 	LawServiceAccountServiceAccountName:                              "core.entity.ServiceAccount@R33.1",
+	LawServiceAccountDeleteNeedsUnused:                               "core.global.ServiceAccount@R33.2",
 	LawInstanceSessionKeyInstance:                                    "core.instance.InstanceSession@R34.key",
 	LawInstanceSessionKeyEntity:                                      "core.entity.InstanceSession@R34.key",
 	LawInstanceSessionNamesItsParts:                                  "core.value.InstanceSession@R34.1",
@@ -1046,40 +944,27 @@ var lawIdentities = map[Law]string{
 	LawAgentSessionInviteRevokedOnce:                                 "core.instance.AgentSessionInvite@R36.4",
 	LawAgentSessionInviteFixedAfterCreation:                          "core.instance.AgentSessionInvite@R36.5",
 	LawAgentSessionInviteNeverDeleted:                                "core.instance.AgentSessionInvite@R36.6",
-	LawAgentSessionInviteUserIdExists:                                "core.global.AgentSessionInvite@R36.user_id@8.exists",
-	LawAcmeChallengeReadyReportNodeExists:                            "core.global.AcmeChallengeReadyReport@C1.node@1.exists",
-	LawAssetFsDirectoryIdExists:                                      "core.global.AssetFs@C2.directory_id@2.exists",
+	LawAssetContentKeyInstance:                                       "core.instance.AssetContent@R37.key",
+	LawAssetContentKeyEntity:                                         "core.entity.AssetContent@R37.key",
+	LawAssetContentFixedContent:                                      "core.instance.AssetContent@R37.1",
+	LawAssetContentDistinctObjects:                                   "core.entity.AssetContent@R37.2",
+	LawAssetContentLifecycle:                                         "core.instance.AssetContent@R37.3",
 	LawAuthzRuleCannotDenyAccess:                                     "core.value.AuthzRule@C3.1",
+	LawAuthzRulePermissionsStatedOnce:                                "core.value.AuthzRule@C3.2",
 	LawAuthzTemplateRuleCannotDenyAccess:                             "core.value.AuthzTemplateRule@C4.1",
-	LawAuthzPermissionSelectorOneOrTheOther:                          "core.value.AuthzPermissionSelector@C5.1",
-	LawAuthzPermissionSelectorExactVerbsNotEmpty:                     "core.value.AuthzPermissionSelector@C5.2",
+	LawAuthzTemplateRulePermissionsStatedOnce:                        "core.value.AuthzTemplateRule@C4.2",
 	LawAuthzSpaceSelectorOneOrTheOther:                               "core.value.AuthzSpaceSelector@C6.1",
 	LawAuthzSpaceSelectorExactSpacesNotEmpty:                         "core.value.AuthzSpaceSelector@C6.2",
-	LawAuthzSpaceSelectorExactSpacesExists:                           "core.global.AuthzSpaceSelector@C6.exact_spaces@1.exists",
-	LawAuthzSpaceSelectorAllSpacesExcludingExists:                    "core.global.AuthzSpaceSelector@C6.all_spaces_excluding@2.exists",
-	LawAuthzEntityTypeSelectorOneOrTheOther:                          "core.value.AuthzEntityTypeSelector@C7.1",
-	LawAuthzEntityTypeSelectorExactEntityTypesNotEmpty:               "core.value.AuthzEntityTypeSelector@C7.2",
-	LawAuthzEntityRefSelectorOneOrTheOther:                           "core.value.AuthzEntityRefSelector@C8.1",
-	LawAuthzEntityRefSelectorExactEntityRefsNotEmpty:                 "core.value.AuthzEntityRefSelector@C8.2",
-	LawAuthzPermissionValuesValuesNotEmpty:                           "core.value.AuthzPermissionValues@C9.1",
 	LawAuthzSpaceValuesValuesNotEmpty:                                "core.value.AuthzSpaceValues@C10.1",
-	LawAuthzSpaceValuesValuesExists:                                  "core.global.AuthzSpaceValues@C10.values@1.exists",
-	LawAuthzEntityValuesValuesNotEmpty:                               "core.value.AuthzEntityValues@C11.1",
-	LawAuthzReferenceValuesValuesNotEmpty:                            "core.value.AuthzReferenceValues@C12.1",
 	LawAuthzUserSelectorOneOrTheOther:                                "core.value.AuthzUserSelector@C13.1",
 	LawAuthzUserSelectorExactUsersNotEmpty:                           "core.value.AuthzUserSelector@C13.2",
 	LawAuthzUserSelectorUsersDistinct:                                "core.value.AuthzUserSelector@C13.3",
 	LawAuthzUserSelectorExactServiceAccountsNotEmpty:                 "core.value.AuthzUserSelector@C13.4",
 	LawAuthzUserSelectorServiceAccountsDistinct:                      "core.value.AuthzUserSelector@C13.5",
 	LawAuthzUserSelectorExactUsersApproved:                           "core.global.AuthzUserSelector@C13.6",
-	LawAuthzUserSelectorExactUsersExists:                             "core.global.AuthzUserSelector@C13.exact_users@1.exists",
-	LawAuthzUserSelectorAllUsersExcludingExists:                      "core.global.AuthzUserSelector@C13.all_users_excluding@2.exists",
-	LawAuthzUserSelectorExactServiceAccountsExists:                   "core.global.AuthzUserSelector@C13.exact_service_accounts@3.exists",
 	LawAuthzTemplateGrantEveryArgumentBoundOnce:                      "core.global.AuthzTemplateGrant@C14.1",
 	LawAuthzTemplateGrantEveryBindingDeclared:                        "core.global.AuthzTemplateGrant@C14.2",
 	LawAuthzTemplateGrantBindingTypesMatch:                           "core.global.AuthzTemplateGrant@C14.3",
-	LawAuthzTemplateGrantCannotDenyAccess:                            "core.global.AuthzTemplateGrant@C14.4",
-	LawAuthzTemplateGrantTemplateIdExists:                            "core.global.AuthzTemplateGrant@C14.template_id@1.exists",
 	LawAuthzGrantTemplateSpecArgumentIdsUnique:                       "core.value.AuthzGrantTemplateSpec@C15.1",
 	LawAuthzGrantTemplateSpecArgumentNamesUnique:                     "core.value.AuthzGrantTemplateSpec@C15.2",
 	LawAuthzGrantTemplateSpecArgumentsDeclared:                       "core.value.AuthzGrantTemplateSpec@C15.3",
@@ -1089,10 +974,7 @@ var lawIdentities = map[Law]string{
 	LawContainerSpecReadinessEnvKeyReserved:                          "core.value.ContainerSpec@C16.3",
 	LawContainerSpecReadinessOnlyWithRollover:                        "core.value.ContainerSpec@C16.4",
 	LawContainerSpecDevicesNeedRecreate:                              "core.value.ContainerSpec@C16.5",
-	LawAddressEnvDeploymentIdExists:                                  "core.global.AddressEnv@C17.deployment_id@1.exists",
-	LawAddressEnvSpaceIdExists:                                       "core.global.AddressEnv@C17.space_id@2.exists",
 	LawCrossDeploymentMountPermissionReadWriteOrReadOnly:             "core.value.CrossDeploymentMount@C18.1",
-	LawCrossDeploymentMountDeploymentIdExists:                        "core.global.CrossDeploymentMount@C18.deployment_id@1.exists",
 	LawNetworkingConfigPortForwardingNeedsVirtual:                    "core.value.NetworkingConfig@C19.1",
 	LawNetworkingConfigIngressNeedsVirtual:                           "core.value.NetworkingConfig@C19.2",
 	LawNetworkingConfigPortForwardsDistinct:                          "core.value.NetworkingConfig@C19.3",
@@ -1100,27 +982,17 @@ var lawIdentities = map[Law]string{
 	LawNetworkingConfigHttpsRoutesDistinct:                           "core.value.NetworkingConfig@C19.5",
 	LawNetworkingConfigOneKindPerHostname:                            "core.value.NetworkingConfig@C19.6",
 	LawNetworkingConfigAcmeMethodPerHostname:                         "core.value.NetworkingConfig@C19.7",
-	LawSpecificNodeNodeIdExists:                                      "core.global.SpecificNode@C20.node_id@1.exists",
 	LawDedicatedNodesSchedulingExactlyOneNode:                        "core.value.DedicatedNodesScheduling@C21.1",
 	LawDedicatedNodesSchedulingFixedAfterCreation:                    "core.instance.DedicatedNodesScheduling@C21.2",
-	LawDedicatedNodesSchedulingNodesExists:                           "core.global.DedicatedNodesScheduling@C21.nodes@1.exists",
-	LawDeploymentRefDeploymentIdExists:                               "core.global.DeploymentRef@C22.deployment_id@1.exists",
-	LawSpacePeerSpaceIdExists:                                        "core.global.SpacePeer@C23.space_id@1.exists",
-	LawDeploymentPeerDeploymentIdExists:                              "core.global.DeploymentPeer@C24.deployment_id@1.exists",
 	LawPortRangeOrdered:                                              "core.value.PortRange@C25.1",
 	LawNodeSelectorOneOrTheOther:                                     "core.value.NodeSelector@C26.1",
 	LawNodeSelectorExactNodesNotEmpty:                                "core.value.NodeSelector@C26.2",
 	LawNodeSelectorMax256Values:                                      "core.value.NodeSelector@C26.3",
 	LawNodeSelectorSortedUnique:                                      "core.value.NodeSelector@C26.4",
-	LawNodeSelectorExactNodesExists:                                  "core.global.NodeSelector@C26.exact_nodes@1.exists",
-	LawNodeSelectorAllNodesExcludingExists:                           "core.global.NodeSelector@C26.all_nodes_excluding@2.exists",
 	LawNodePermissionSelectorOneOrTheOther:                           "core.value.NodePermissionSelector@C27.1",
 	LawNodePermissionSelectorExactPermissionsNotEmpty:                "core.value.NodePermissionSelector@C27.2",
 	LawNodePermissionSelectorMax256Values:                            "core.value.NodePermissionSelector@C27.3",
 	LawNodePermissionSelectorSortedUnique:                            "core.value.NodePermissionSelector@C27.4",
-	LawPlainValueFsDirectoryIdExists:                                 "core.global.PlainValueFs@C28.directory_id@2.exists",
-	LawSecretFsDirectoryIdExists:                                     "core.global.SecretFs@C29.directory_id@2.exists",
-	LawMachineKeyNodeIdExists:                                        "core.global.MachineKey@C30.node_id@1.exists",
 	LawDomainSelectorOneOrTheOther:                                   "core.value.DomainSelector@C31.1",
 	LawDomainSelectorExactDomainsNotEmpty:                            "core.value.DomainSelector@C31.2",
 	LawDomainSelectorMax256Values:                                    "core.value.DomainSelector@C31.3",
@@ -1131,11 +1003,8 @@ var lawIdentities = map[Law]string{
 	LawIPv6PrefixNoHostBits:                                          "core.value.IPv6Prefix@C33.2",
 	LawIPv6PrefixNotIpv4Mapped:                                       "core.value.IPv6Prefix@C33.3",
 	LawSecretRefVersionExists:                                        "core.global.SecretRef@C34.1",
-	LawSecretRefSecretIdExists:                                       "core.global.SecretRef@C34.secret_id@1.exists",
 	LawPlainValueRefVersionExists:                                    "core.global.PlainValueRef@C35.1",
-	LawPlainValueRefPlainValueIdExists:                               "core.global.PlainValueRef@C35.plain_value_id@1.exists",
 	LawAssetRefVersionExists:                                         "core.global.AssetRef@C36.1",
-	LawAssetRefAssetIdExists:                                         "core.global.AssetRef@C36.asset_id@1.exists",
 	LawUserAuthenticationFixedAfterCreation:                          "core.instance.UserAuthentication@C37.1",
 	LawWebAuthnCredentialFixedAfterCreation:                          "core.instance.WebAuthnCredential@C38.1",
 	LawNixImageBuildRepoNotEmpty:                                     "core.value.NixImageBuild@C39.1",
@@ -1146,8 +1015,6 @@ var lawIdentities = map[Law]string{
 	LawDefaultVolumeMountContainerPathClean:                          "core.value.DefaultVolumeMount@C42.1",
 	LawHostMountPermissionReadWriteOrReadOnly:                        "core.value.HostMount@C43.1",
 	LawAssetMountPermissionReadOnlyOrExecute:                         "core.value.AssetMount@C44.1",
-	LawIssuedTLSMountNoExtraNamesWithCaOnly:                          "core.value.IssuedTLSMount@C45.1",
-	LawIssuedTLSMountExtraNamesMax:                                   "core.value.IssuedTLSMount@C45.2",
 	LawPortForwardIpFilterDistinct:                                   "core.value.PortForward@C46.1",
 	LawIpFilterDenyNotSupported:                                      "core.value.IpFilter@C47.1",
 	LawIngressListenAddressesDistinct:                                "core.value.IngressListen@C48.1",
@@ -1171,13 +1038,16 @@ var lawIdentities = map[Law]string{
 	LawSshAccessKeysOneLine:                                          "core.value.SshAccess@C58.4",
 	LawSshAccessHasAUser:                                             "core.value.SshAccess@C58.5",
 	LawSshAccessUsersUnique:                                          "core.value.SshAccess@C58.6",
-	LawDeploymentSpecServiceAccountExists:                            "core.global.DeploymentSpec@C59.service_account@3.exists",
 	LawContainerResourcesStatesAResource:                             "core.value.ContainerResources@C60.1",
 	LawContainerResourcesMemoryAtLeast4Mib:                           "core.value.ContainerResources@C60.2",
 	LawContainerResourcesCpuLimitAtLeastReservation:                  "core.value.ContainerResources@C60.3",
 	LawContainerResourcesDevicesSortedUnique:                         "core.value.ContainerResources@C60.4",
 	LawSudoUserIsAnAccountName:                                       "core.value.Sudo@C61.1",
 	LawSudoUsersUnique:                                               "core.value.Sudo@C61.2",
+	LawAuthzRulesRulesNotEmpty:                                       "core.value.AuthzRules@C62.1",
+	LawAuthzDeploymentValuesValuesNotEmpty:                           "core.value.AuthzDeploymentValues@C63.1",
+	LawAuthzServiceAccountValuesValuesNotEmpty:                       "core.value.AuthzServiceAccountValues@C64.1",
+	LawAuthzServiceAccountRuleServiceAccountsNotEmpty:                "core.value.AuthzServiceAccountRule@C66.1",
 	LawPortInRange:                                                   "core.value.Port@S1.1",
 	LawPositiveU32Positive:                                           "core.value.PositiveU32@S2.1",
 	LawPositiveU64Positive:                                           "core.value.PositiveU64@S3.1",
@@ -1204,9 +1074,6 @@ var lawIdentities = map[Law]string{
 	LawEnvKeyTrimmed:                                                 "core.value.EnvKey@S13.2",
 	LawContainerPathCleanAbsolute:                                    "core.value.ContainerPath@S14.1",
 	LawHostPathCleanAbsolute:                                         "core.value.HostPath@S15.1",
-	LawIssuedNameNotEmpty:                                            "core.value.IssuedName@S16.1",
-	LawIssuedNameMaxLength:                                           "core.value.IssuedName@S16.2",
-	LawIssuedNamePlain:                                               "core.value.IssuedName@S16.3",
 	LawDomainPatternHostnameOrWildcard:                               "core.value.DomainPattern@S17.1",
 	LawAcmeIssuanceStateTransitions:                                  "core.instance.AcmeIssuanceState@E1.transitions",
 	LawAgentSessionStatusTransitions:                                 "core.instance.AgentSessionStatus@E2.transitions",
@@ -1220,33 +1087,28 @@ var lawIdentities = map[Law]string{
 	LawFilesystemKeysSecretDirectoryKeys:                             "core.global.filesystem_keys@G3.2",
 	LawFilesystemKeysPlainValueDirectoryKeys:                         "core.global.filesystem_keys@G3.3",
 	LawAccessAdminRemains:                                            "core.global.access@G4.1",
+	LawReferencesNamedExistsWhenWritten:                              "core.global.references@G5.1",
 	LawReportedInstanceStatusKeyInstance:                             "reported.instance.InstanceStatus@R16.key",
 	LawReportedInstanceStatusKeyEntity:                               "reported.entity.InstanceStatus@R16.key",
-	LawReportedInstanceStatusInstanceIdExists:                        "reported.global.InstanceStatus@R16.instance_id@1.exists",
 	LawReportedNodeObservedStatusKeyInstance:                         "reported.instance.NodeObservedStatus@R17.key",
 	LawReportedNodeObservedStatusKeyEntity:                           "reported.entity.NodeObservedStatus@R17.key",
-	LawReportedNodeObservedStatusNodeIdExists:                        "reported.global.NodeObservedStatus@R17.node_id@1.exists",
 	LawReportedLogChunkKeyInstance:                                   "reported.instance.LogChunk@R24.key",
 	LawReportedLogChunkKeyEntity:                                     "reported.entity.LogChunk@R24.key",
 	LawReportedLogChunkLogChunkTimeRange:                             "reported.value.LogChunk@R24.1",
 	LawReportedLogChunkLevelRange:                                    "reported.value.LogChunk@R24.2",
 	LawReportedLogChunkLogChunkFile:                                  "reported.entity.LogChunk@R24.3",
 	LawReportedLogChunkDeploymentIdFits31Bits:                        "reported.value.LogChunk@R24.4",
-	LawReportedLogChunkNodeIdExists:                                  "reported.global.LogChunk@R24.node_id@3.exists",
 	LawReportedDeploymentMetricsChunkKeyInstance:                     "reported.instance.DeploymentMetricsChunk@R25.key",
 	LawReportedDeploymentMetricsChunkKeyEntity:                       "reported.entity.DeploymentMetricsChunk@R25.key",
 	LawReportedDeploymentMetricsChunkDeploymentMetricsChunkTimeRange: "reported.value.DeploymentMetricsChunk@R25.1",
 	LawReportedDeploymentMetricsChunkDeploymentMetricsChunkFile:      "reported.entity.DeploymentMetricsChunk@R25.2",
 	LawReportedDeploymentMetricsChunkDeploymentIdFits31Bits:          "reported.value.DeploymentMetricsChunk@R25.3",
-	LawReportedDeploymentMetricsChunkNodeIdExists:                    "reported.global.DeploymentMetricsChunk@R25.node_id@3.exists",
 	LawReportedNodeMetricsChunkKeyInstance:                           "reported.instance.NodeMetricsChunk@R26.key",
 	LawReportedNodeMetricsChunkKeyEntity:                             "reported.entity.NodeMetricsChunk@R26.key",
 	LawReportedNodeMetricsChunkNodeMetricsChunkTimeRange:             "reported.value.NodeMetricsChunk@R26.1",
 	LawReportedNodeMetricsChunkNodeMetricsChunkFile:                  "reported.entity.NodeMetricsChunk@R26.2",
-	LawReportedNodeMetricsChunkNodeIdExists:                          "reported.global.NodeMetricsChunk@R26.node_id@2.exists",
 	LawReportedNodeReportedStatusKeyInstance:                         "reported.instance.NodeReportedStatus@R32.key",
 	LawReportedNodeReportedStatusKeyEntity:                           "reported.entity.NodeReportedStatus@R32.key",
-	LawReportedNodeReportedStatusNodeIdExists:                        "reported.global.NodeReportedStatus@R32.node_id@1.exists",
 	LawReportedChunkLocationHeldSomewhere:                            "reported.value.ChunkLocation@C1.1",
 	LawReportedChunkBytesAtMostOneTebibyte:                           "reported.value.ChunkBytes@S1.1",
 	LawReportedChunkRowsAtMostTwoToThe40:                             "reported.value.ChunkRows@S2.1",

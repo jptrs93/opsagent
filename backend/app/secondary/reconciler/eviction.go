@@ -12,7 +12,6 @@ import (
 	"github.com/jptrs93/opsagent/backend/app/netproxy"
 	"github.com/jptrs93/opsagent/backend/lib/acmenode"
 	"github.com/jptrs93/opsagent/backend/lib/engine/ctrd"
-	"github.com/jptrs93/opsagent/backend/lib/engine/prepare/runtimeinputs"
 	"github.com/jptrs93/opsagent/backend/lib/wgkey"
 )
 
@@ -20,7 +19,7 @@ const evictionTeardownTimeout = 60 * time.Second
 
 // evict stops every workload of an evicted node, removes its containers and
 // wipes what the reconciler holds on the machine: the WireGuard and ACME
-// account keys, the files of opendeploy-net, the issued TLS material and the
+// account keys, the files of opendeploy-net and the
 // SSH files of a profile, which leaves sshd configured as it was before.
 func (r *Reconciler) evict(ctx context.Context) {
 	ctx = logu.AddTag(ctx, "Eviction")
@@ -39,9 +38,6 @@ func (r *Reconciler) evict(ctx context.Context) {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			slog.WarnContext(ctx, fmt.Sprintf("removing %s during eviction failed", path), "err", err)
 		}
-	}
-	if err := os.RemoveAll(runtimeinputs.IssuedTLSRoot()); err != nil {
-		slog.WarnContext(ctx, "removing issued TLS material during eviction failed", "err", err)
 	}
 }
 

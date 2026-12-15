@@ -69,7 +69,7 @@ func (h Held) GivesAdmin() bool {
 
 func (h Held) selectsAUser(g *apigen.AuthzGrant) bool {
 	if !g.Users.AllUsersExcluding.Present {
-		return true
+		return slices.ContainsFunc(g.Users.ExactUsers.Value.Values, func(id uint64) bool { _, ok := h.Approved[id]; return ok })
 	}
 	for id := range h.Approved {
 		if !slices.Contains(g.Users.AllUsersExcluding.Value.Values, id) {
@@ -85,49 +85,19 @@ func LastAdmin(before, after Held) bool { return before.GivesAdmin() && !after.G
 
 // ValidateGrant is the rules of a grant that read the grant alone.
 func ValidateGrant(g *apigen.AuthzGrant) error {
-	src := &g.Grant
-	if src.Value.Validate() != nil {
-		return Invalidf("authz: grant must set exactly one of template and rule")
-	}
-	if src.Value.Rule != nil {
-		if err := validateRule(src.Value.Rule); err != nil {
-			return fmt.Errorf("authz: grant rule: %w", err)
-		}
-	}
-	if g.Name.Present {
-		if err := validateGrantName(g.Name.Value); err != nil {
-			return err
-		}
-	}
-	return validateUserSelector(g.Users)
-}
-
-// ValidateSource is the rules of the source of a grant, for a caller that
-// makes a grant outside a write: a rule is valid, and a template exists and
-// takes the arguments with their values.
-func (h Held) ValidateSource(src *apigen.AuthzGrantSource) error {
-	if src.Value.Validate() != nil {
-		return Invalidf("authz: grant must set exactly one of template and rule")
-	}
-	if src.Value.Rule != nil {
-		if err := validateRule(src.Value.Rule); err != nil {
-			return fmt.Errorf("authz: grant rule: %w", err)
-		}
-	}
-	if err := h.ValidateBindings(src); err != nil {
-		return err
-	}
-	if tg := src.Value.Template; tg != nil {
-		t := h.Templates[tg.TemplateID]
-		for i := range tg.Args {
-			b := &tg.Args[i]
-			declared := slices.IndexFunc(t.Spec.Arguments, func(a apigen.AuthzTemplateArgument) bool { return a.ID == b.ArgumentID })
-			if err := validateBindingValues(t.Spec.Arguments[declared].Kind, b.Values.Value); err != nil {
-				return fmt.Errorf("authz: argument %d: %w", b.ArgumentID, err)
-			}
-		}
+	e := apigen.CoreEntity{Value: apigen.CoreEntityValueOneof{AuthzGrant: g}}
+	if checked := e.CheckValue(); !checked.OK() {
+		return Invalidf("authz: invalid grant")
 	}
 	return nil
+}
+
+// ValidateSource checks the rules offered by an invite before approval.
+func (h Held) ValidateSource(src *apigen.AuthzGrantSource) error {
+	if err := ValidateGrant(&apigen.AuthzGrant{Users: AllUsersExcluding(), Grant: *src}); err != nil {
+		return err
+	}
+	return h.ValidateBindings(src)
 }
 
 // ValidateBindings is the rules of a grant made from a template that read
@@ -147,9 +117,7 @@ func (h Held) ValidateBindings(src *apigen.AuthzGrantSource) error {
 	return validateArgs(t, tg.Args, at.F(2))
 }
 
-// ValidateGrantChange is the rules on the change of a grant: a built-in
-// grant is made and changed by the primary alone, and an entity ref of the
-// grant names an entity. A nil before is a create and a nil after a delete.
+// ValidateGrantChange protects the built-in user visibility grant.
 func ValidateGrantChange(before, after *apigen.AuthzGrant) error {
 	none := apigen.AuthzGrantBuiltin_AUTHZ_GRANT_BUILTIN_NONE
 	switch {
@@ -166,10 +134,7 @@ func ValidateGrantChange(before, after *apigen.AuthzGrant) error {
 	case before.Builtin != none:
 		return apigen.Breaks(apigen.LawAuthzGrantBuiltinGrantReadOnly, ErrBuiltinGrant)
 	}
-	if after == nil {
-		return nil
-	}
-	return grantRefs(after)
+	return nil
 }
 
 // ValidateTemplate is the rules of a grant template that read it alone.
@@ -177,9 +142,7 @@ func ValidateTemplate(t *apigen.AuthzGrantTemplate) error {
 	return ValidateTemplateSpec(t.Name, &t.Spec)
 }
 
-// ValidateTemplateChange is the rules on the change of a grant template: a
-// built-in template is made and changed by the primary alone, and an entity
-// ref of a rule names an entity.
+// ValidateTemplateChange protects the built-in grant templates.
 func ValidateTemplateChange(before, after *apigen.AuthzGrantTemplate) error {
 	switch {
 	case before == nil:
@@ -195,10 +158,7 @@ func ValidateTemplateChange(before, after *apigen.AuthzGrantTemplate) error {
 	case before.Builtin:
 		return apigen.Breaks(apigen.LawAuthzGrantTemplateBuiltinReadOnly, ErrBuiltin)
 	}
-	if after == nil {
-		return nil
-	}
-	return templateRefs(after)
+	return nil
 }
 
 // ValidateTemplateUse refuses a template that a grant made from it no longer

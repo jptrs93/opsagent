@@ -32,6 +32,12 @@ protocol Client@1 {
             Processing on server.Result -> end
             Processing on server.Refused -> end
         }
+
+        laws access {
+            link@1 {
+                prose "The author is an agent session invite. The request is for the user of the invite."
+            }
+        }
     }
 
     /// Present the opaque pickup secret returned by RequestAgentSession. Only
@@ -48,6 +54,12 @@ protocol Client@1 {
             Processing on server.Result -> end
             Processing on server.Refused -> end
         }
+
+        laws access {
+            pickup@1 {
+                prose "The author is the requester of the agent session. Reading the outcome requires that the token is not yet collected, that a pending request has not expired, and that an approval is less than 15 minutes old. Collecting the token requires, as well, the session to be Approved and its user to be Active."
+            }
+        }
     }
 
     /// Create an immediately usable delegation for the bound user.
@@ -63,6 +75,12 @@ protocol Client@1 {
             Processing on server.Result -> end
             Processing on server.Refused -> end
         }
+
+        laws access {
+            own_user@1 {
+                prose "A user (themselves and not their agent) creates an agent session for themselves alone."
+            }
+        }
     }
 
     /// Reject a pending request or revoke an active delegation.
@@ -77,6 +95,12 @@ protocol Client@1 {
             start on client.Request -> Processing
             Processing on server.Result -> end
             Processing on server.Refused -> end
+        }
+
+        laws access {
+            owner@1 {
+                prose "An agent session is revoked by its user (themselves and not their agent), or by the agent session itself."
+            }
         }
     }
 }

@@ -15,6 +15,12 @@ protocol Client@1 {
             Processing on server.Result -> end
             Processing on server.Refused -> end
         }
+
+        laws access {
+            scope@2 {
+                prose "Each leaf is shown as the access laws of its root require for viewing. Viewing the counts, the backup status and the size of the log requires cluster.view. The counts are totals of the cluster and are not limited to what the author views. The secrets status is shown to every author."
+            }
+        }
     }
 
     /// Expose only the current viewer scope. Sidecars precede the snapshot.
@@ -44,6 +50,12 @@ protocol Client@1 {
             Following on server.Stopped -> end
             Stopping on server.Update -> Stopping
             Stopping on server.Stopped -> end
+        }
+
+        laws access {
+            scope@2 {
+                prose "Each leaf is shown as the access laws of its root require for viewing, as the grants of the author stand at each block. Viewing the counts, the backup status and the size of the log requires cluster.view. The counts are totals of the cluster and are not limited to what the author views. The secrets status is shown to every author."
+            }
         }
     }
 }

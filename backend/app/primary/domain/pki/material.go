@@ -114,28 +114,6 @@ func webUIBundleCurrent(bundle, caCertPEM []byte, names []string) bool {
 	return true
 }
 
-func BootstrapWorkloadCA(store *secrets.Manager) (certPEM, keyPEM []byte, err error) {
-	certPEM, certErr := store.RevealInternal(secretWorkloadCACert)
-	keyPEM, keyErr := store.RevealInternal(secretWorkloadCAKey)
-	if certErr == nil && keyErr == nil {
-		return certPEM, keyPEM, nil
-	}
-	if (certErr != nil && !errors.Is(certErr, laws.ErrSecretNotFound)) || (keyErr != nil && !errors.Is(keyErr, laws.ErrSecretNotFound)) {
-		return nil, nil, errors.Join(certErr, keyErr)
-	}
-	certPEM, keyPEM, err = certu.GenerateWorkloadCA("opendeploy-workload-ca")
-	if err != nil {
-		return nil, nil, err
-	}
-	if err := store.SetInternal(secretWorkloadCAKey, keyPEM); err != nil {
-		return nil, nil, err
-	}
-	if err := store.SetInternal(secretWorkloadCACert, certPEM); err != nil {
-		return nil, nil, err
-	}
-	return certPEM, keyPEM, nil
-}
-
 func BootstrapPrimary(store *secrets.Manager, primaryIdentifier, primaryServerName string) (*Material, error) {
 	mat, err := LoadPrimary(store)
 	if err == nil {
@@ -148,6 +126,10 @@ func BootstrapPrimary(store *secrets.Manager, primaryIdentifier, primaryServerNa
 	if err != nil {
 		return nil, err
 	}
+	workloadCert, workloadKey, err := certu.GenerateClusterCA("opendeploy-workload-ca")
+	if err != nil {
+		return nil, err
+	}
 	primaryCert, primaryKey, err := certu.GenerateNodeCertificateWithServerName(caCert, caKey, primaryIdentifier, primaryServerName)
 	if err != nil {
 		return nil, err
@@ -157,6 +139,12 @@ func BootstrapPrimary(store *secrets.Manager, primaryIdentifier, primaryServerNa
 		return nil, err
 	}
 	if err := store.SetInternal(secretCAKey, mat.CAKey); err != nil {
+		return nil, err
+	}
+	if err := store.SetInternal(secretWorkloadCACert, workloadCert); err != nil {
+		return nil, err
+	}
+	if err := store.SetInternal(secretWorkloadCAKey, workloadKey); err != nil {
 		return nil, err
 	}
 	if err := store.SetInternal(secretPrimaryCert, mat.PrimaryCert); err != nil {

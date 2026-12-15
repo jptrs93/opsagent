@@ -117,7 +117,6 @@
  * @property {AssetMount[]} assetMounts
  * @property {number} devShmSizeKb
  * @property {number} fileDescriptorLimit
- * @property {IssuedTLSMount} issuedTlsMount
  * @property {ContainerResources} resources
  */
 /**
@@ -187,12 +186,6 @@
  * @property {AssetRef} asset
  * @property {string} containerPath
  * @property {number} permission
- */
-/**
- * @typedef {Object} IssuedTLSMount
- * @property {string} containerPath
- * @property {string[]} extraNames
- * @property {boolean} caOnly
  */
 /**
  * @typedef {Object} ContainerReadinessSignal
@@ -1367,109 +1360,6 @@
  * @property {Date} expiresAt
  */
 /**
- * @typedef {Object} AuthzEntityRef
- * @property {AuthzEntityRefTarget} target
- */
-/**
- * @typedef {Object} AuthzEntityRefTargetValueOneof
- * @property {number} [deployment]
- * @property {number} [serviceAccount]
- */
-/**
- * @typedef {Object} AuthzEntityRefTarget
- * @property {AuthzEntityRefTargetValueOneof} [value]
- */
-/**
- * @typedef {Object} AuthzPermissionSelector
- * @property {AuthzVerbList} exactVerbs
- * @property {AuthzVerbList} allVerbsExcluding
- */
-/**
- * @typedef {Object} AuthzSpaceSelector
- * @property {SpaceIdList} exactSpaces
- * @property {SpaceIdList} allSpacesExcluding
- */
-/**
- * @typedef {Object} AuthzEntityTypeSelector
- * @property {AuthzEntityKindList} exactEntityTypes
- * @property {AuthzEntityKindList} allEntityTypesExcluding
- */
-/**
- * @typedef {Object} AuthzEntityRefSelector
- * @property {AuthzEntityRefList} exactEntityRefs
- * @property {AuthzEntityRefList} allEntityRefsExcluding
- */
-/**
- * @typedef {Object} AuthzVerbList
- * @property {number[]} values
- */
-/**
- * @typedef {Object} SpaceIdList
- * @property {number[]} values
- */
-/**
- * @typedef {Object} AuthzEntityKindList
- * @property {number[]} values
- */
-/**
- * @typedef {Object} AuthzEntityRefList
- * @property {AuthzEntityRef[]} values
- */
-/**
- * @typedef {Object} AuthzSelector
- * @property {AuthzPermissionSelector} permissions
- * @property {AuthzSpaceSelector} spaces
- * @property {AuthzEntityTypeSelector} entityTypes
- * @property {AuthzEntityRefSelector} entityRefs
- */
-/**
- * @typedef {Object} AuthzArgument
- * @property {number} argumentId
- */
-/**
- * @typedef {Object} AuthzTemplatePermissionSelectorValueOneof
- * @property {AuthzArgument} [argument]
- * @property {AuthzPermissionSelector} [selector]
- */
-/**
- * @typedef {Object} AuthzTemplatePermissionSelector
- * @property {AuthzTemplatePermissionSelectorValueOneof} value
- */
-/**
- * @typedef {Object} AuthzTemplateSpaceSelectorValueOneof
- * @property {AuthzArgument} [argument]
- * @property {AuthzSpaceSelector} [selector]
- */
-/**
- * @typedef {Object} AuthzTemplateSpaceSelector
- * @property {AuthzTemplateSpaceSelectorValueOneof} value
- */
-/**
- * @typedef {Object} AuthzTemplateEntityTypeSelectorValueOneof
- * @property {AuthzArgument} [argument]
- * @property {AuthzEntityTypeSelector} [selector]
- */
-/**
- * @typedef {Object} AuthzTemplateEntityTypeSelector
- * @property {AuthzTemplateEntityTypeSelectorValueOneof} value
- */
-/**
- * @typedef {Object} AuthzTemplateEntityRefSelectorValueOneof
- * @property {AuthzArgument} [argument]
- * @property {AuthzEntityRefSelector} [selector]
- */
-/**
- * @typedef {Object} AuthzTemplateEntityRefSelector
- * @property {AuthzTemplateEntityRefSelectorValueOneof} value
- */
-/**
- * @typedef {Object} AuthzTemplateSelector
- * @property {AuthzTemplatePermissionSelector} permissions
- * @property {AuthzTemplateSpaceSelector} spaces
- * @property {AuthzTemplateEntityTypeSelector} entityTypes
- * @property {AuthzTemplateEntityRefSelector} entityRefs
- */
-/**
  * @typedef {Object} AuthzAllow
  * @property {boolean} delegationAllowed
  */
@@ -1487,14 +1377,207 @@
  * @property {AuthzEffectValueOneof} value
  */
 /**
+ * @typedef {Object} AuthzSpaceSelector
+ * @property {SpaceIdList} exactSpaces
+ * @property {SpaceIdList} allSpacesExcluding
+ */
+/**
+ * @typedef {Object} SpaceIdList
+ * @property {number[]} values
+ */
+/**
+ * @typedef {Object} AuthzSpaceScope
+ * @property {SpaceIdList} exactSpaces
+ * @property {boolean} allSpaces
+ */
+/**
+ * @typedef {Object} AuthzArgument
+ * @property {number} argumentId
+ */
+/**
+ * @typedef {Object} AuthzSpaceValues
+ * @property {number[]} values
+ */
+/**
+ * @typedef {Object} AuthzDeploymentValues
+ * @property {number[]} values
+ */
+/**
+ * @typedef {Object} AuthzServiceAccountValues
+ * @property {number[]} values
+ */
+/**
+ * @typedef {Object} AuthzDeploymentScopeValueOneof
+ * @property {AuthzSpaceScope} [spaces]
+ * @property {AuthzDeploymentValues} [deployments]
+ */
+/**
+ * @typedef {Object} AuthzDeploymentScope
+ * @property {AuthzDeploymentScopeValueOneof} value
+ */
+/**
+ * @typedef {Object} AuthzTemplateDeploymentScopeValueOneof
+ * @property {AuthzArgument} [argument]
+ * @property {AuthzSpaceScope} [spaces]
+ * @property {AuthzDeploymentValues} [deployments]
+ */
+/**
+ * @typedef {Object} AuthzTemplateDeploymentScope
+ * @property {AuthzTemplateDeploymentScopeValueOneof} value
+ */
+/**
+ * @typedef {Object} AuthzTemplateSpaceScopeValueOneof
+ * @property {AuthzArgument} [argument]
+ * @property {AuthzSpaceScope} [spaces]
+ */
+/**
+ * @typedef {Object} AuthzTemplateSpaceScope
+ * @property {AuthzTemplateSpaceScopeValueOneof} value
+ */
+/**
+ * @typedef {Object} AuthzTemplateAccountScopeValueOneof
+ * @property {AuthzArgument} [argument]
+ * @property {AuthzServiceAccountValues} [serviceAccounts]
+ */
+/**
+ * @typedef {Object} AuthzTemplateAccountScope
+ * @property {AuthzTemplateAccountScopeValueOneof} value
+ */
+/**
+ * @typedef {Object} AuthzDeploymentRule
+ * @property {number[]} permissions
+ * @property {AuthzDeploymentScope} scope
+ */
+/**
+ * @typedef {Object} AuthzSecretRule
+ * @property {number[]} permissions
+ * @property {AuthzSpaceScope} spaces
+ */
+/**
+ * @typedef {Object} AuthzPlainValueRule
+ * @property {number[]} permissions
+ * @property {AuthzSpaceScope} spaces
+ */
+/**
+ * @typedef {Object} AuthzAssetRule
+ * @property {number[]} permissions
+ * @property {AuthzSpaceScope} spaces
+ */
+/**
+ * @typedef {Object} AuthzNetworkPolicyRule
+ * @property {number[]} permissions
+ */
+/**
+ * @typedef {Object} AuthzServiceAccountRule
+ * @property {number[]} permissions
+ * @property {AuthzServiceAccountValues} serviceAccounts
+ */
+/**
+ * @typedef {Object} AuthzNodeRule
+ * @property {number[]} permissions
+ */
+/**
+ * @typedef {Object} AuthzSpaceRule
+ * @property {number[]} permissions
+ */
+/**
+ * @typedef {Object} AuthzNodeAccessPolicyRule
+ * @property {number[]} permissions
+ */
+/**
+ * @typedef {Object} AuthzSpaceDomainPolicyRule
+ * @property {number[]} permissions
+ */
+/**
+ * @typedef {Object} AuthzClusterRule
+ * @property {number[]} permissions
+ */
+/**
+ * @typedef {Object} AuthzUserRule
+ * @property {number[]} permissions
+ */
+/**
+ * @typedef {Object} AuthzAccessRule
+ * @property {number[]} permissions
+ */
+/**
+ * @typedef {Object} AuthzRuleKindValueOneof
+ * @property {AuthzDeploymentRule} [deployment]
+ * @property {AuthzSecretRule} [secret]
+ * @property {AuthzPlainValueRule} [plainValue]
+ * @property {AuthzAssetRule} [asset]
+ * @property {AuthzNetworkPolicyRule} [networkPolicy]
+ * @property {AuthzServiceAccountRule} [serviceAccount]
+ * @property {AuthzNodeRule} [node]
+ * @property {AuthzSpaceRule} [space]
+ * @property {AuthzNodeAccessPolicyRule} [nodeAccessPolicy]
+ * @property {AuthzSpaceDomainPolicyRule} [spaceDomainPolicy]
+ * @property {AuthzClusterRule} [cluster]
+ * @property {AuthzUserRule} [user]
+ * @property {AuthzAccessRule} [access]
+ */
+/**
+ * @typedef {Object} AuthzRuleKind
+ * @property {AuthzRuleKindValueOneof} value
+ */
+/**
  * @typedef {Object} AuthzRule
  * @property {AuthzEffect} effect
- * @property {AuthzSelector} selector
+ * @property {AuthzRuleKind} kind
+ */
+/**
+ * @typedef {Object} AuthzDeploymentTemplateRule
+ * @property {number[]} permissions
+ * @property {AuthzTemplateDeploymentScope} scope
+ */
+/**
+ * @typedef {Object} AuthzSecretTemplateRule
+ * @property {number[]} permissions
+ * @property {AuthzTemplateSpaceScope} spaces
+ */
+/**
+ * @typedef {Object} AuthzPlainValueTemplateRule
+ * @property {number[]} permissions
+ * @property {AuthzTemplateSpaceScope} spaces
+ */
+/**
+ * @typedef {Object} AuthzAssetTemplateRule
+ * @property {number[]} permissions
+ * @property {AuthzTemplateSpaceScope} spaces
+ */
+/**
+ * @typedef {Object} AuthzServiceAccountTemplateRule
+ * @property {number[]} permissions
+ * @property {AuthzTemplateAccountScope} serviceAccounts
+ */
+/**
+ * @typedef {Object} AuthzTemplateRuleKindValueOneof
+ * @property {AuthzDeploymentTemplateRule} [deployment]
+ * @property {AuthzSecretTemplateRule} [secret]
+ * @property {AuthzPlainValueTemplateRule} [plainValue]
+ * @property {AuthzAssetTemplateRule} [asset]
+ * @property {AuthzNetworkPolicyRule} [networkPolicy]
+ * @property {AuthzServiceAccountTemplateRule} [serviceAccount]
+ * @property {AuthzNodeRule} [node]
+ * @property {AuthzSpaceRule} [space]
+ * @property {AuthzNodeAccessPolicyRule} [nodeAccessPolicy]
+ * @property {AuthzSpaceDomainPolicyRule} [spaceDomainPolicy]
+ * @property {AuthzClusterRule} [cluster]
+ * @property {AuthzUserRule} [user]
+ * @property {AuthzAccessRule} [access]
+ */
+/**
+ * @typedef {Object} AuthzTemplateRuleKind
+ * @property {AuthzTemplateRuleKindValueOneof} value
  */
 /**
  * @typedef {Object} AuthzTemplateRule
  * @property {AuthzEffect} effect
- * @property {AuthzTemplateSelector} selector
+ * @property {AuthzTemplateRuleKind} kind
+ */
+/**
+ * @typedef {Object} AuthzRules
+ * @property {AuthzRule[]} rules
  */
 /**
  * @typedef {Object} AuthzTemplateArgument
@@ -1515,27 +1598,10 @@
  * @property {AuthzGrantTemplateSpec} spec
  */
 /**
- * @typedef {Object} AuthzPermissionValues
- * @property {number[]} values
- */
-/**
- * @typedef {Object} AuthzSpaceValues
- * @property {number[]} values
- */
-/**
- * @typedef {Object} AuthzEntityValues
- * @property {number[]} values
- */
-/**
- * @typedef {Object} AuthzReferenceValues
- * @property {AuthzEntityRef[]} values
- */
-/**
  * @typedef {Object} AuthzArgumentValuesValueOneof
- * @property {AuthzPermissionValues} [permissions]
  * @property {AuthzSpaceValues} [spaces]
- * @property {AuthzEntityValues} [entityTypes]
- * @property {AuthzReferenceValues} [entityRefs]
+ * @property {AuthzDeploymentValues} [deployments]
+ * @property {AuthzServiceAccountValues} [serviceAccounts]
  */
 /**
  * @typedef {Object} AuthzArgumentValues
@@ -1553,7 +1619,7 @@
  */
 /**
  * @typedef {Object} AuthzGrantSourceValueOneof
- * @property {AuthzRule} [rule]
+ * @property {AuthzRules} [rules]
  * @property {AuthzTemplateGrant} [template]
  */
 /**
@@ -1712,7 +1778,6 @@
  * @property {NodeExposureItem[]} deployments
  * @property {NodeExposureItem[]} secrets
  * @property {NodeExposureItem[]} plainValues
- * @property {NodeExposureItem[]} issuedTlsDeployments
  * @property {string[]} acmeHostnames
  * @property {boolean} githubToken
  */
@@ -2438,19 +2503,6 @@
 /**
  * @typedef {Object} ClusterPlainValuesResponse
  * @property {ClusterPlainValue[]} items
- */
-/**
- * @typedef {Object} ClusterIssuedTLSRequest
- * @property {number} deploymentId
- * @property {number} deploymentVersion
- */
-/**
- * @typedef {Object} ClusterIssuedTLSResponse
- * @property {Uint8Array} certPem
- * @property {Uint8Array} keyPem
- * @property {Uint8Array} caCertPem
- * @property {number} issuedAt
- * @property {number} notAfter
  */
 /**
  * @typedef {Object} ClusterRenewCertificateResponse
@@ -4381,11 +4433,6 @@ export function writeContainerRuntime(message, writer) {
     if (message.fileDescriptorLimit !== undefined && message.fileDescriptorLimit !== null) {
         writer.uint32(tag(10, WIRE.VARINT)).uint32(message.fileDescriptorLimit);
     }
-    if (message.issuedTlsMount !== undefined && message.issuedTlsMount !== null) {
-        writer.uint32(tag(11, WIRE.LDELIM)).fork();
-        writeIssuedTLSMount(message.issuedTlsMount, writer);
-        writer.ldelim();
-    }
     if (message.resources !== undefined && message.resources !== null) {
         writer.uint32(tag(12, WIRE.LDELIM)).fork();
         writeContainerResources(message.resources, writer);
@@ -4412,7 +4459,7 @@ export function encodeContainerRuntime(message) {
  */
 function decodeContainerRuntimeMessage(reader, length) {
     const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {user: "", envVars: {}, overrideCommand: [], overrideWorkingDir: "", defaultVolume: undefined, crossDeploymentMounts: [], mounts: [], assetMounts: [], devShmSizeKb: undefined, fileDescriptorLimit: undefined, issuedTlsMount: undefined, resources: undefined };
+    const message = {user: "", envVars: {}, overrideCommand: [], overrideWorkingDir: "", defaultVolume: undefined, crossDeploymentMounts: [], mounts: [], assetMounts: [], devShmSizeKb: undefined, fileDescriptorLimit: undefined, resources: undefined };
     while (reader.pos < end) {
         const tag = reader.uint32();
         switch (tag >>> 3) {
@@ -4471,10 +4518,6 @@ function decodeContainerRuntimeMessage(reader, length) {
             }
             case 10: {
                 message.fileDescriptorLimit = reader.uint32();
-                break;
-            }
-            case 11: {
-                message.issuedTlsMount = decodeIssuedTLSMountMessage(reader, reader.uint32());
                 break;
             }
             case 12: {
@@ -5310,78 +5353,6 @@ function decodeAssetMountMessage(reader, length) {
 export function decodeAssetMount(buffer) {
     const reader = Reader.create(new Uint8Array(buffer));
     return decodeAssetMountMessage(reader);
-}
-
-
-
-/**
- * @param {IssuedTLSMount} message
- * @param {Writer} writer
- */
-export function writeIssuedTLSMount(message, writer) {
-    if (message.containerPath !== undefined && message.containerPath !== null && message.containerPath !== "") {
-        writer.uint32(tag(1, WIRE.LDELIM)).string(message.containerPath);
-    }
-    if (message.extraNames && message.extraNames.length > 0) {
-        for (const item of message.extraNames) {
-            writer.uint32(tag(2, WIRE.LDELIM)).string(item);
-        }
-    }
-    if (message.caOnly === true) {
-        writer.uint32(tag(3, WIRE.VARINT)).bool(message.caOnly);
-    }
-}
-
-
-/**
- * @param {IssuedTLSMount} message
- * @returns {Uint8Array}
- */
-export function encodeIssuedTLSMount(message) {
-    const writer = Writer.create();
-    writeIssuedTLSMount(message, writer);
-    return writer.finish();
-}
-
-
-/**
- * @param {Reader} reader
- * @param {number} [length]
- * @returns {IssuedTLSMount}
- */
-function decodeIssuedTLSMountMessage(reader, length) {
-    const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {containerPath: "", extraNames: [], caOnly: false };
-    while (reader.pos < end) {
-        const tag = reader.uint32();
-        switch (tag >>> 3) {
-            case 1: {
-                message.containerPath = reader.string();
-                break;
-            }
-            case 2: {
-                message.extraNames.push(reader.string());
-                break;
-            }
-            case 3: {
-                message.caOnly = reader.bool();
-                break;
-            }
-            default:
-                reader.skipType(tag & 7);
-        }
-    }
-    return message;
-}
-
-
-/**
- * @param {ArrayBuffer} buffer
- * @returns {IssuedTLSMount}
- */
-export function decodeIssuedTLSMount(buffer) {
-    const reader = Reader.create(new Uint8Array(buffer));
-    return decodeIssuedTLSMountMessage(reader);
 }
 
 
@@ -18248,1182 +18219,6 @@ export function decodeAgentSessionPickup(buffer) {
 
 
 /**
- * @param {AuthzEntityRef} message
- * @param {Writer} writer
- */
-export function writeAuthzEntityRef(message, writer) {
-    if (message.target !== undefined && message.target !== null) {
-        writer.uint32(tag(1, WIRE.LDELIM)).fork();
-        writeAuthzEntityRefTarget(message.target, writer);
-        writer.ldelim();
-    }
-}
-
-
-/**
- * @param {AuthzEntityRef} message
- * @returns {Uint8Array}
- */
-export function encodeAuthzEntityRef(message) {
-    const writer = Writer.create();
-    writeAuthzEntityRef(message, writer);
-    return writer.finish();
-}
-
-
-/**
- * @param {Reader} reader
- * @param {number} [length]
- * @returns {AuthzEntityRef}
- */
-function decodeAuthzEntityRefMessage(reader, length) {
-    const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {target: undefined };
-    while (reader.pos < end) {
-        const tag = reader.uint32();
-        switch (tag >>> 3) {
-            case 1: {
-                message.target = decodeAuthzEntityRefTargetMessage(reader, reader.uint32());
-                break;
-            }
-            default:
-                reader.skipType(tag & 7);
-        }
-    }
-    return message;
-}
-
-
-/**
- * @param {ArrayBuffer} buffer
- * @returns {AuthzEntityRef}
- */
-export function decodeAuthzEntityRef(buffer) {
-    const reader = Reader.create(new Uint8Array(buffer));
-    return decodeAuthzEntityRefMessage(reader);
-}
-
-
-
-/**
- * @param {AuthzEntityRefTarget} message
- * @param {Writer} writer
- */
-export function writeAuthzEntityRefTarget(message, writer) {
-    if (message.value !== undefined && message.value !== null) {
-        const selected = [message.value.deployment, message.value.serviceAccount].filter((v) => v !== undefined && v !== null).length;
-        if (selected > 1) {
-            throw new Error("AuthzEntityRefTarget.value: expected at most one alternative, got " + selected);
-        }
-        if (message.value.deployment !== undefined && message.value.deployment !== null) {
-            writer.uint32(tag(2, WIRE.VARINT)).uint64(Math.trunc(message.value.deployment));
-        }
-        if (message.value.serviceAccount !== undefined && message.value.serviceAccount !== null) {
-            writer.uint32(tag(14, WIRE.VARINT)).uint64(Math.trunc(message.value.serviceAccount));
-        }
-    }
-}
-
-
-/**
- * @param {AuthzEntityRefTarget} message
- * @returns {Uint8Array}
- */
-export function encodeAuthzEntityRefTarget(message) {
-    const writer = Writer.create();
-    writeAuthzEntityRefTarget(message, writer);
-    return writer.finish();
-}
-
-
-/**
- * @param {Reader} reader
- * @param {number} [length]
- * @returns {AuthzEntityRefTarget}
- */
-function decodeAuthzEntityRefTargetMessage(reader, length) {
-    const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {value: undefined };
-    while (reader.pos < end) {
-        const tag = reader.uint32();
-        switch (tag >>> 3) {
-            case 2: {
-                message.value = { deployment: readInt64(reader, "uint64") };
-                break;
-            }
-            case 14: {
-                message.value = { serviceAccount: readInt64(reader, "uint64") };
-                break;
-            }
-            default:
-                reader.skipType(tag & 7);
-        }
-    }
-    return message;
-}
-
-
-/**
- * @param {ArrayBuffer} buffer
- * @returns {AuthzEntityRefTarget}
- */
-export function decodeAuthzEntityRefTarget(buffer) {
-    const reader = Reader.create(new Uint8Array(buffer));
-    return decodeAuthzEntityRefTargetMessage(reader);
-}
-
-
-
-/**
- * @param {AuthzPermissionSelector} message
- * @param {Writer} writer
- */
-export function writeAuthzPermissionSelector(message, writer) {
-    if (message.exactVerbs !== undefined && message.exactVerbs !== null) {
-        writer.uint32(tag(1, WIRE.LDELIM)).fork();
-        writeAuthzVerbList(message.exactVerbs, writer);
-        writer.ldelim();
-    }
-    if (message.allVerbsExcluding !== undefined && message.allVerbsExcluding !== null) {
-        writer.uint32(tag(2, WIRE.LDELIM)).fork();
-        writeAuthzVerbList(message.allVerbsExcluding, writer);
-        writer.ldelim();
-    }
-}
-
-
-/**
- * @param {AuthzPermissionSelector} message
- * @returns {Uint8Array}
- */
-export function encodeAuthzPermissionSelector(message) {
-    const writer = Writer.create();
-    writeAuthzPermissionSelector(message, writer);
-    return writer.finish();
-}
-
-
-/**
- * @param {Reader} reader
- * @param {number} [length]
- * @returns {AuthzPermissionSelector}
- */
-function decodeAuthzPermissionSelectorMessage(reader, length) {
-    const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {exactVerbs: undefined, allVerbsExcluding: undefined };
-    while (reader.pos < end) {
-        const tag = reader.uint32();
-        switch (tag >>> 3) {
-            case 1: {
-                message.exactVerbs = decodeAuthzVerbListMessage(reader, reader.uint32());
-                break;
-            }
-            case 2: {
-                message.allVerbsExcluding = decodeAuthzVerbListMessage(reader, reader.uint32());
-                break;
-            }
-            default:
-                reader.skipType(tag & 7);
-        }
-    }
-    return message;
-}
-
-
-/**
- * @param {ArrayBuffer} buffer
- * @returns {AuthzPermissionSelector}
- */
-export function decodeAuthzPermissionSelector(buffer) {
-    const reader = Reader.create(new Uint8Array(buffer));
-    return decodeAuthzPermissionSelectorMessage(reader);
-}
-
-
-
-/**
- * @param {AuthzSpaceSelector} message
- * @param {Writer} writer
- */
-export function writeAuthzSpaceSelector(message, writer) {
-    if (message.exactSpaces !== undefined && message.exactSpaces !== null) {
-        writer.uint32(tag(1, WIRE.LDELIM)).fork();
-        writeSpaceIdList(message.exactSpaces, writer);
-        writer.ldelim();
-    }
-    if (message.allSpacesExcluding !== undefined && message.allSpacesExcluding !== null) {
-        writer.uint32(tag(2, WIRE.LDELIM)).fork();
-        writeSpaceIdList(message.allSpacesExcluding, writer);
-        writer.ldelim();
-    }
-}
-
-
-/**
- * @param {AuthzSpaceSelector} message
- * @returns {Uint8Array}
- */
-export function encodeAuthzSpaceSelector(message) {
-    const writer = Writer.create();
-    writeAuthzSpaceSelector(message, writer);
-    return writer.finish();
-}
-
-
-/**
- * @param {Reader} reader
- * @param {number} [length]
- * @returns {AuthzSpaceSelector}
- */
-function decodeAuthzSpaceSelectorMessage(reader, length) {
-    const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {exactSpaces: undefined, allSpacesExcluding: undefined };
-    while (reader.pos < end) {
-        const tag = reader.uint32();
-        switch (tag >>> 3) {
-            case 1: {
-                message.exactSpaces = decodeSpaceIdListMessage(reader, reader.uint32());
-                break;
-            }
-            case 2: {
-                message.allSpacesExcluding = decodeSpaceIdListMessage(reader, reader.uint32());
-                break;
-            }
-            default:
-                reader.skipType(tag & 7);
-        }
-    }
-    return message;
-}
-
-
-/**
- * @param {ArrayBuffer} buffer
- * @returns {AuthzSpaceSelector}
- */
-export function decodeAuthzSpaceSelector(buffer) {
-    const reader = Reader.create(new Uint8Array(buffer));
-    return decodeAuthzSpaceSelectorMessage(reader);
-}
-
-
-
-/**
- * @param {AuthzEntityTypeSelector} message
- * @param {Writer} writer
- */
-export function writeAuthzEntityTypeSelector(message, writer) {
-    if (message.exactEntityTypes !== undefined && message.exactEntityTypes !== null) {
-        writer.uint32(tag(1, WIRE.LDELIM)).fork();
-        writeAuthzEntityKindList(message.exactEntityTypes, writer);
-        writer.ldelim();
-    }
-    if (message.allEntityTypesExcluding !== undefined && message.allEntityTypesExcluding !== null) {
-        writer.uint32(tag(2, WIRE.LDELIM)).fork();
-        writeAuthzEntityKindList(message.allEntityTypesExcluding, writer);
-        writer.ldelim();
-    }
-}
-
-
-/**
- * @param {AuthzEntityTypeSelector} message
- * @returns {Uint8Array}
- */
-export function encodeAuthzEntityTypeSelector(message) {
-    const writer = Writer.create();
-    writeAuthzEntityTypeSelector(message, writer);
-    return writer.finish();
-}
-
-
-/**
- * @param {Reader} reader
- * @param {number} [length]
- * @returns {AuthzEntityTypeSelector}
- */
-function decodeAuthzEntityTypeSelectorMessage(reader, length) {
-    const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {exactEntityTypes: undefined, allEntityTypesExcluding: undefined };
-    while (reader.pos < end) {
-        const tag = reader.uint32();
-        switch (tag >>> 3) {
-            case 1: {
-                message.exactEntityTypes = decodeAuthzEntityKindListMessage(reader, reader.uint32());
-                break;
-            }
-            case 2: {
-                message.allEntityTypesExcluding = decodeAuthzEntityKindListMessage(reader, reader.uint32());
-                break;
-            }
-            default:
-                reader.skipType(tag & 7);
-        }
-    }
-    return message;
-}
-
-
-/**
- * @param {ArrayBuffer} buffer
- * @returns {AuthzEntityTypeSelector}
- */
-export function decodeAuthzEntityTypeSelector(buffer) {
-    const reader = Reader.create(new Uint8Array(buffer));
-    return decodeAuthzEntityTypeSelectorMessage(reader);
-}
-
-
-
-/**
- * @param {AuthzEntityRefSelector} message
- * @param {Writer} writer
- */
-export function writeAuthzEntityRefSelector(message, writer) {
-    if (message.exactEntityRefs !== undefined && message.exactEntityRefs !== null) {
-        writer.uint32(tag(1, WIRE.LDELIM)).fork();
-        writeAuthzEntityRefList(message.exactEntityRefs, writer);
-        writer.ldelim();
-    }
-    if (message.allEntityRefsExcluding !== undefined && message.allEntityRefsExcluding !== null) {
-        writer.uint32(tag(2, WIRE.LDELIM)).fork();
-        writeAuthzEntityRefList(message.allEntityRefsExcluding, writer);
-        writer.ldelim();
-    }
-}
-
-
-/**
- * @param {AuthzEntityRefSelector} message
- * @returns {Uint8Array}
- */
-export function encodeAuthzEntityRefSelector(message) {
-    const writer = Writer.create();
-    writeAuthzEntityRefSelector(message, writer);
-    return writer.finish();
-}
-
-
-/**
- * @param {Reader} reader
- * @param {number} [length]
- * @returns {AuthzEntityRefSelector}
- */
-function decodeAuthzEntityRefSelectorMessage(reader, length) {
-    const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {exactEntityRefs: undefined, allEntityRefsExcluding: undefined };
-    while (reader.pos < end) {
-        const tag = reader.uint32();
-        switch (tag >>> 3) {
-            case 1: {
-                message.exactEntityRefs = decodeAuthzEntityRefListMessage(reader, reader.uint32());
-                break;
-            }
-            case 2: {
-                message.allEntityRefsExcluding = decodeAuthzEntityRefListMessage(reader, reader.uint32());
-                break;
-            }
-            default:
-                reader.skipType(tag & 7);
-        }
-    }
-    return message;
-}
-
-
-/**
- * @param {ArrayBuffer} buffer
- * @returns {AuthzEntityRefSelector}
- */
-export function decodeAuthzEntityRefSelector(buffer) {
-    const reader = Reader.create(new Uint8Array(buffer));
-    return decodeAuthzEntityRefSelectorMessage(reader);
-}
-
-
-
-/**
- * @param {AuthzVerbList} message
- * @param {Writer} writer
- */
-export function writeAuthzVerbList(message, writer) {
-    if (message.values) {
-        const packedWriter = Writer.create();
-        for (const item of message.values) {
-            packedWriter.int32(item);
-        }
-        if (packedWriter.len > 0) {
-            writer.uint32(tag(1, WIRE.LDELIM)).bytes(packedWriter.finish());
-        }
-    }
-}
-
-
-/**
- * @param {AuthzVerbList} message
- * @returns {Uint8Array}
- */
-export function encodeAuthzVerbList(message) {
-    const writer = Writer.create();
-    writeAuthzVerbList(message, writer);
-    return writer.finish();
-}
-
-
-/**
- * @param {Reader} reader
- * @param {number} [length]
- * @returns {AuthzVerbList}
- */
-function decodeAuthzVerbListMessage(reader, length) {
-    const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {values: [] };
-    while (reader.pos < end) {
-        const tag = reader.uint32();
-        switch (tag >>> 3) {
-            case 1: {
-                const end2 = reader.uint32() + reader.pos;
-                while (reader.pos < end2) {
-                    message.values.push(reader.int32());
-                }
-                break;
-            }
-            default:
-                reader.skipType(tag & 7);
-        }
-    }
-    return message;
-}
-
-
-/**
- * @param {ArrayBuffer} buffer
- * @returns {AuthzVerbList}
- */
-export function decodeAuthzVerbList(buffer) {
-    const reader = Reader.create(new Uint8Array(buffer));
-    return decodeAuthzVerbListMessage(reader);
-}
-
-
-
-/**
- * @param {SpaceIdList} message
- * @param {Writer} writer
- */
-export function writeSpaceIdList(message, writer) {
-    if (message.values) {
-        const packedWriter = Writer.create();
-        for (const item of message.values) {
-            packedWriter.uint64(item);
-        }
-        if (packedWriter.len > 0) {
-            writer.uint32(tag(1, WIRE.LDELIM)).bytes(packedWriter.finish());
-        }
-    }
-}
-
-
-/**
- * @param {SpaceIdList} message
- * @returns {Uint8Array}
- */
-export function encodeSpaceIdList(message) {
-    const writer = Writer.create();
-    writeSpaceIdList(message, writer);
-    return writer.finish();
-}
-
-
-/**
- * @param {Reader} reader
- * @param {number} [length]
- * @returns {SpaceIdList}
- */
-function decodeSpaceIdListMessage(reader, length) {
-    const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {values: [] };
-    while (reader.pos < end) {
-        const tag = reader.uint32();
-        switch (tag >>> 3) {
-            case 1: {
-                const end2 = reader.uint32() + reader.pos;
-                while (reader.pos < end2) {
-                    message.values.push(readInt64(reader, "uint64"));
-                }
-                break;
-            }
-            default:
-                reader.skipType(tag & 7);
-        }
-    }
-    return message;
-}
-
-
-/**
- * @param {ArrayBuffer} buffer
- * @returns {SpaceIdList}
- */
-export function decodeSpaceIdList(buffer) {
-    const reader = Reader.create(new Uint8Array(buffer));
-    return decodeSpaceIdListMessage(reader);
-}
-
-
-
-/**
- * @param {AuthzEntityKindList} message
- * @param {Writer} writer
- */
-export function writeAuthzEntityKindList(message, writer) {
-    if (message.values) {
-        const packedWriter = Writer.create();
-        for (const item of message.values) {
-            packedWriter.int32(item);
-        }
-        if (packedWriter.len > 0) {
-            writer.uint32(tag(1, WIRE.LDELIM)).bytes(packedWriter.finish());
-        }
-    }
-}
-
-
-/**
- * @param {AuthzEntityKindList} message
- * @returns {Uint8Array}
- */
-export function encodeAuthzEntityKindList(message) {
-    const writer = Writer.create();
-    writeAuthzEntityKindList(message, writer);
-    return writer.finish();
-}
-
-
-/**
- * @param {Reader} reader
- * @param {number} [length]
- * @returns {AuthzEntityKindList}
- */
-function decodeAuthzEntityKindListMessage(reader, length) {
-    const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {values: [] };
-    while (reader.pos < end) {
-        const tag = reader.uint32();
-        switch (tag >>> 3) {
-            case 1: {
-                const end2 = reader.uint32() + reader.pos;
-                while (reader.pos < end2) {
-                    message.values.push(reader.int32());
-                }
-                break;
-            }
-            default:
-                reader.skipType(tag & 7);
-        }
-    }
-    return message;
-}
-
-
-/**
- * @param {ArrayBuffer} buffer
- * @returns {AuthzEntityKindList}
- */
-export function decodeAuthzEntityKindList(buffer) {
-    const reader = Reader.create(new Uint8Array(buffer));
-    return decodeAuthzEntityKindListMessage(reader);
-}
-
-
-
-/**
- * @param {AuthzEntityRefList} message
- * @param {Writer} writer
- */
-export function writeAuthzEntityRefList(message, writer) {
-    if (message.values && message.values.length > 0) {
-        for (const item of message.values) {
-            writer.uint32(tag(1, WIRE.LDELIM)).fork();
-            writeAuthzEntityRef(item, writer);
-            writer.ldelim();
-        }
-    }
-}
-
-
-/**
- * @param {AuthzEntityRefList} message
- * @returns {Uint8Array}
- */
-export function encodeAuthzEntityRefList(message) {
-    const writer = Writer.create();
-    writeAuthzEntityRefList(message, writer);
-    return writer.finish();
-}
-
-
-/**
- * @param {Reader} reader
- * @param {number} [length]
- * @returns {AuthzEntityRefList}
- */
-function decodeAuthzEntityRefListMessage(reader, length) {
-    const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {values: [] };
-    while (reader.pos < end) {
-        const tag = reader.uint32();
-        switch (tag >>> 3) {
-            case 1: {
-                message.values.push(decodeAuthzEntityRefMessage(reader, reader.uint32()));
-                break;
-            }
-            default:
-                reader.skipType(tag & 7);
-        }
-    }
-    return message;
-}
-
-
-/**
- * @param {ArrayBuffer} buffer
- * @returns {AuthzEntityRefList}
- */
-export function decodeAuthzEntityRefList(buffer) {
-    const reader = Reader.create(new Uint8Array(buffer));
-    return decodeAuthzEntityRefListMessage(reader);
-}
-
-
-
-/**
- * @param {AuthzSelector} message
- * @param {Writer} writer
- */
-export function writeAuthzSelector(message, writer) {
-    if (message.permissions !== undefined && message.permissions !== null) {
-        writer.uint32(tag(1, WIRE.LDELIM)).fork();
-        writeAuthzPermissionSelector(message.permissions, writer);
-        writer.ldelim();
-    }
-    if (message.spaces !== undefined && message.spaces !== null) {
-        writer.uint32(tag(2, WIRE.LDELIM)).fork();
-        writeAuthzSpaceSelector(message.spaces, writer);
-        writer.ldelim();
-    }
-    if (message.entityTypes !== undefined && message.entityTypes !== null) {
-        writer.uint32(tag(3, WIRE.LDELIM)).fork();
-        writeAuthzEntityTypeSelector(message.entityTypes, writer);
-        writer.ldelim();
-    }
-    if (message.entityRefs !== undefined && message.entityRefs !== null) {
-        writer.uint32(tag(4, WIRE.LDELIM)).fork();
-        writeAuthzEntityRefSelector(message.entityRefs, writer);
-        writer.ldelim();
-    }
-}
-
-
-/**
- * @param {AuthzSelector} message
- * @returns {Uint8Array}
- */
-export function encodeAuthzSelector(message) {
-    const writer = Writer.create();
-    writeAuthzSelector(message, writer);
-    return writer.finish();
-}
-
-
-/**
- * @param {Reader} reader
- * @param {number} [length]
- * @returns {AuthzSelector}
- */
-function decodeAuthzSelectorMessage(reader, length) {
-    const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {permissions: undefined, spaces: undefined, entityTypes: undefined, entityRefs: undefined };
-    while (reader.pos < end) {
-        const tag = reader.uint32();
-        switch (tag >>> 3) {
-            case 1: {
-                message.permissions = decodeAuthzPermissionSelectorMessage(reader, reader.uint32());
-                break;
-            }
-            case 2: {
-                message.spaces = decodeAuthzSpaceSelectorMessage(reader, reader.uint32());
-                break;
-            }
-            case 3: {
-                message.entityTypes = decodeAuthzEntityTypeSelectorMessage(reader, reader.uint32());
-                break;
-            }
-            case 4: {
-                message.entityRefs = decodeAuthzEntityRefSelectorMessage(reader, reader.uint32());
-                break;
-            }
-            default:
-                reader.skipType(tag & 7);
-        }
-    }
-    return message;
-}
-
-
-/**
- * @param {ArrayBuffer} buffer
- * @returns {AuthzSelector}
- */
-export function decodeAuthzSelector(buffer) {
-    const reader = Reader.create(new Uint8Array(buffer));
-    return decodeAuthzSelectorMessage(reader);
-}
-
-
-
-/**
- * @param {AuthzArgument} message
- * @param {Writer} writer
- */
-export function writeAuthzArgument(message, writer) {
-    if (message.argumentId !== undefined && message.argumentId !== null && message.argumentId !== 0) {
-        writer.uint32(tag(1, WIRE.VARINT)).uint32(message.argumentId);
-    }
-}
-
-
-/**
- * @param {AuthzArgument} message
- * @returns {Uint8Array}
- */
-export function encodeAuthzArgument(message) {
-    const writer = Writer.create();
-    writeAuthzArgument(message, writer);
-    return writer.finish();
-}
-
-
-/**
- * @param {Reader} reader
- * @param {number} [length]
- * @returns {AuthzArgument}
- */
-function decodeAuthzArgumentMessage(reader, length) {
-    const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {argumentId: 0 };
-    while (reader.pos < end) {
-        const tag = reader.uint32();
-        switch (tag >>> 3) {
-            case 1: {
-                message.argumentId = reader.uint32();
-                break;
-            }
-            default:
-                reader.skipType(tag & 7);
-        }
-    }
-    return message;
-}
-
-
-/**
- * @param {ArrayBuffer} buffer
- * @returns {AuthzArgument}
- */
-export function decodeAuthzArgument(buffer) {
-    const reader = Reader.create(new Uint8Array(buffer));
-    return decodeAuthzArgumentMessage(reader);
-}
-
-
-
-/**
- * @param {AuthzTemplatePermissionSelector} message
- * @param {Writer} writer
- */
-export function writeAuthzTemplatePermissionSelector(message, writer) {
-    if (message.value !== undefined && message.value !== null) {
-        const selected = [message.value.argument, message.value.selector].filter((v) => v !== undefined && v !== null).length;
-        if (selected !== 1) {
-            throw new Error("AuthzTemplatePermissionSelector.value: expected exactly one alternative, got " + selected);
-        }
-        if (message.value.argument !== undefined && message.value.argument !== null) {
-            writer.uint32(tag(1, WIRE.LDELIM)).fork();
-            writeAuthzArgument(message.value.argument, writer);
-            writer.ldelim();
-        }
-        if (message.value.selector !== undefined && message.value.selector !== null) {
-            writer.uint32(tag(2, WIRE.LDELIM)).fork();
-            writeAuthzPermissionSelector(message.value.selector, writer);
-            writer.ldelim();
-        }
-    } else {
-        throw new Error("AuthzTemplatePermissionSelector.value: expected exactly one alternative, got none");
-    }
-}
-
-
-/**
- * @param {AuthzTemplatePermissionSelector} message
- * @returns {Uint8Array}
- */
-export function encodeAuthzTemplatePermissionSelector(message) {
-    const writer = Writer.create();
-    writeAuthzTemplatePermissionSelector(message, writer);
-    return writer.finish();
-}
-
-
-/**
- * @param {Reader} reader
- * @param {number} [length]
- * @returns {AuthzTemplatePermissionSelector}
- */
-function decodeAuthzTemplatePermissionSelectorMessage(reader, length) {
-    const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {value: {} };
-    while (reader.pos < end) {
-        const tag = reader.uint32();
-        switch (tag >>> 3) {
-            case 1: {
-                message.value = { argument: decodeAuthzArgumentMessage(reader, reader.uint32()) };
-                break;
-            }
-            case 2: {
-                message.value = { selector: decodeAuthzPermissionSelectorMessage(reader, reader.uint32()) };
-                break;
-            }
-            default:
-                reader.skipType(tag & 7);
-        }
-    }
-    return message;
-}
-
-
-/**
- * @param {ArrayBuffer} buffer
- * @returns {AuthzTemplatePermissionSelector}
- */
-export function decodeAuthzTemplatePermissionSelector(buffer) {
-    const reader = Reader.create(new Uint8Array(buffer));
-    return decodeAuthzTemplatePermissionSelectorMessage(reader);
-}
-
-
-
-/**
- * @param {AuthzTemplateSpaceSelector} message
- * @param {Writer} writer
- */
-export function writeAuthzTemplateSpaceSelector(message, writer) {
-    if (message.value !== undefined && message.value !== null) {
-        const selected = [message.value.argument, message.value.selector].filter((v) => v !== undefined && v !== null).length;
-        if (selected !== 1) {
-            throw new Error("AuthzTemplateSpaceSelector.value: expected exactly one alternative, got " + selected);
-        }
-        if (message.value.argument !== undefined && message.value.argument !== null) {
-            writer.uint32(tag(1, WIRE.LDELIM)).fork();
-            writeAuthzArgument(message.value.argument, writer);
-            writer.ldelim();
-        }
-        if (message.value.selector !== undefined && message.value.selector !== null) {
-            writer.uint32(tag(2, WIRE.LDELIM)).fork();
-            writeAuthzSpaceSelector(message.value.selector, writer);
-            writer.ldelim();
-        }
-    } else {
-        throw new Error("AuthzTemplateSpaceSelector.value: expected exactly one alternative, got none");
-    }
-}
-
-
-/**
- * @param {AuthzTemplateSpaceSelector} message
- * @returns {Uint8Array}
- */
-export function encodeAuthzTemplateSpaceSelector(message) {
-    const writer = Writer.create();
-    writeAuthzTemplateSpaceSelector(message, writer);
-    return writer.finish();
-}
-
-
-/**
- * @param {Reader} reader
- * @param {number} [length]
- * @returns {AuthzTemplateSpaceSelector}
- */
-function decodeAuthzTemplateSpaceSelectorMessage(reader, length) {
-    const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {value: {} };
-    while (reader.pos < end) {
-        const tag = reader.uint32();
-        switch (tag >>> 3) {
-            case 1: {
-                message.value = { argument: decodeAuthzArgumentMessage(reader, reader.uint32()) };
-                break;
-            }
-            case 2: {
-                message.value = { selector: decodeAuthzSpaceSelectorMessage(reader, reader.uint32()) };
-                break;
-            }
-            default:
-                reader.skipType(tag & 7);
-        }
-    }
-    return message;
-}
-
-
-/**
- * @param {ArrayBuffer} buffer
- * @returns {AuthzTemplateSpaceSelector}
- */
-export function decodeAuthzTemplateSpaceSelector(buffer) {
-    const reader = Reader.create(new Uint8Array(buffer));
-    return decodeAuthzTemplateSpaceSelectorMessage(reader);
-}
-
-
-
-/**
- * @param {AuthzTemplateEntityTypeSelector} message
- * @param {Writer} writer
- */
-export function writeAuthzTemplateEntityTypeSelector(message, writer) {
-    if (message.value !== undefined && message.value !== null) {
-        const selected = [message.value.argument, message.value.selector].filter((v) => v !== undefined && v !== null).length;
-        if (selected !== 1) {
-            throw new Error("AuthzTemplateEntityTypeSelector.value: expected exactly one alternative, got " + selected);
-        }
-        if (message.value.argument !== undefined && message.value.argument !== null) {
-            writer.uint32(tag(1, WIRE.LDELIM)).fork();
-            writeAuthzArgument(message.value.argument, writer);
-            writer.ldelim();
-        }
-        if (message.value.selector !== undefined && message.value.selector !== null) {
-            writer.uint32(tag(2, WIRE.LDELIM)).fork();
-            writeAuthzEntityTypeSelector(message.value.selector, writer);
-            writer.ldelim();
-        }
-    } else {
-        throw new Error("AuthzTemplateEntityTypeSelector.value: expected exactly one alternative, got none");
-    }
-}
-
-
-/**
- * @param {AuthzTemplateEntityTypeSelector} message
- * @returns {Uint8Array}
- */
-export function encodeAuthzTemplateEntityTypeSelector(message) {
-    const writer = Writer.create();
-    writeAuthzTemplateEntityTypeSelector(message, writer);
-    return writer.finish();
-}
-
-
-/**
- * @param {Reader} reader
- * @param {number} [length]
- * @returns {AuthzTemplateEntityTypeSelector}
- */
-function decodeAuthzTemplateEntityTypeSelectorMessage(reader, length) {
-    const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {value: {} };
-    while (reader.pos < end) {
-        const tag = reader.uint32();
-        switch (tag >>> 3) {
-            case 1: {
-                message.value = { argument: decodeAuthzArgumentMessage(reader, reader.uint32()) };
-                break;
-            }
-            case 2: {
-                message.value = { selector: decodeAuthzEntityTypeSelectorMessage(reader, reader.uint32()) };
-                break;
-            }
-            default:
-                reader.skipType(tag & 7);
-        }
-    }
-    return message;
-}
-
-
-/**
- * @param {ArrayBuffer} buffer
- * @returns {AuthzTemplateEntityTypeSelector}
- */
-export function decodeAuthzTemplateEntityTypeSelector(buffer) {
-    const reader = Reader.create(new Uint8Array(buffer));
-    return decodeAuthzTemplateEntityTypeSelectorMessage(reader);
-}
-
-
-
-/**
- * @param {AuthzTemplateEntityRefSelector} message
- * @param {Writer} writer
- */
-export function writeAuthzTemplateEntityRefSelector(message, writer) {
-    if (message.value !== undefined && message.value !== null) {
-        const selected = [message.value.argument, message.value.selector].filter((v) => v !== undefined && v !== null).length;
-        if (selected !== 1) {
-            throw new Error("AuthzTemplateEntityRefSelector.value: expected exactly one alternative, got " + selected);
-        }
-        if (message.value.argument !== undefined && message.value.argument !== null) {
-            writer.uint32(tag(1, WIRE.LDELIM)).fork();
-            writeAuthzArgument(message.value.argument, writer);
-            writer.ldelim();
-        }
-        if (message.value.selector !== undefined && message.value.selector !== null) {
-            writer.uint32(tag(2, WIRE.LDELIM)).fork();
-            writeAuthzEntityRefSelector(message.value.selector, writer);
-            writer.ldelim();
-        }
-    } else {
-        throw new Error("AuthzTemplateEntityRefSelector.value: expected exactly one alternative, got none");
-    }
-}
-
-
-/**
- * @param {AuthzTemplateEntityRefSelector} message
- * @returns {Uint8Array}
- */
-export function encodeAuthzTemplateEntityRefSelector(message) {
-    const writer = Writer.create();
-    writeAuthzTemplateEntityRefSelector(message, writer);
-    return writer.finish();
-}
-
-
-/**
- * @param {Reader} reader
- * @param {number} [length]
- * @returns {AuthzTemplateEntityRefSelector}
- */
-function decodeAuthzTemplateEntityRefSelectorMessage(reader, length) {
-    const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {value: {} };
-    while (reader.pos < end) {
-        const tag = reader.uint32();
-        switch (tag >>> 3) {
-            case 1: {
-                message.value = { argument: decodeAuthzArgumentMessage(reader, reader.uint32()) };
-                break;
-            }
-            case 2: {
-                message.value = { selector: decodeAuthzEntityRefSelectorMessage(reader, reader.uint32()) };
-                break;
-            }
-            default:
-                reader.skipType(tag & 7);
-        }
-    }
-    return message;
-}
-
-
-/**
- * @param {ArrayBuffer} buffer
- * @returns {AuthzTemplateEntityRefSelector}
- */
-export function decodeAuthzTemplateEntityRefSelector(buffer) {
-    const reader = Reader.create(new Uint8Array(buffer));
-    return decodeAuthzTemplateEntityRefSelectorMessage(reader);
-}
-
-
-
-/**
- * @param {AuthzTemplateSelector} message
- * @param {Writer} writer
- */
-export function writeAuthzTemplateSelector(message, writer) {
-    if (message.permissions !== undefined && message.permissions !== null) {
-        writer.uint32(tag(1, WIRE.LDELIM)).fork();
-        writeAuthzTemplatePermissionSelector(message.permissions, writer);
-        writer.ldelim();
-    }
-    if (message.spaces !== undefined && message.spaces !== null) {
-        writer.uint32(tag(2, WIRE.LDELIM)).fork();
-        writeAuthzTemplateSpaceSelector(message.spaces, writer);
-        writer.ldelim();
-    }
-    if (message.entityTypes !== undefined && message.entityTypes !== null) {
-        writer.uint32(tag(3, WIRE.LDELIM)).fork();
-        writeAuthzTemplateEntityTypeSelector(message.entityTypes, writer);
-        writer.ldelim();
-    }
-    if (message.entityRefs !== undefined && message.entityRefs !== null) {
-        writer.uint32(tag(4, WIRE.LDELIM)).fork();
-        writeAuthzTemplateEntityRefSelector(message.entityRefs, writer);
-        writer.ldelim();
-    }
-}
-
-
-/**
- * @param {AuthzTemplateSelector} message
- * @returns {Uint8Array}
- */
-export function encodeAuthzTemplateSelector(message) {
-    const writer = Writer.create();
-    writeAuthzTemplateSelector(message, writer);
-    return writer.finish();
-}
-
-
-/**
- * @param {Reader} reader
- * @param {number} [length]
- * @returns {AuthzTemplateSelector}
- */
-function decodeAuthzTemplateSelectorMessage(reader, length) {
-    const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {permissions: undefined, spaces: undefined, entityTypes: undefined, entityRefs: undefined };
-    while (reader.pos < end) {
-        const tag = reader.uint32();
-        switch (tag >>> 3) {
-            case 1: {
-                message.permissions = decodeAuthzTemplatePermissionSelectorMessage(reader, reader.uint32());
-                break;
-            }
-            case 2: {
-                message.spaces = decodeAuthzTemplateSpaceSelectorMessage(reader, reader.uint32());
-                break;
-            }
-            case 3: {
-                message.entityTypes = decodeAuthzTemplateEntityTypeSelectorMessage(reader, reader.uint32());
-                break;
-            }
-            case 4: {
-                message.entityRefs = decodeAuthzTemplateEntityRefSelectorMessage(reader, reader.uint32());
-                break;
-            }
-            default:
-                reader.skipType(tag & 7);
-        }
-    }
-    return message;
-}
-
-
-/**
- * @param {ArrayBuffer} buffer
- * @returns {AuthzTemplateSelector}
- */
-export function decodeAuthzTemplateSelector(buffer) {
-    const reader = Reader.create(new Uint8Array(buffer));
-    return decodeAuthzTemplateSelectorMessage(reader);
-}
-
-
-
-/**
  * @param {AuthzAllow} message
  * @param {Writer} writer
  */
@@ -19611,6 +18406,1827 @@ export function decodeAuthzEffect(buffer) {
 
 
 /**
+ * @param {AuthzSpaceSelector} message
+ * @param {Writer} writer
+ */
+export function writeAuthzSpaceSelector(message, writer) {
+    if (message.exactSpaces !== undefined && message.exactSpaces !== null) {
+        writer.uint32(tag(1, WIRE.LDELIM)).fork();
+        writeSpaceIdList(message.exactSpaces, writer);
+        writer.ldelim();
+    }
+    if (message.allSpacesExcluding !== undefined && message.allSpacesExcluding !== null) {
+        writer.uint32(tag(2, WIRE.LDELIM)).fork();
+        writeSpaceIdList(message.allSpacesExcluding, writer);
+        writer.ldelim();
+    }
+}
+
+
+/**
+ * @param {AuthzSpaceSelector} message
+ * @returns {Uint8Array}
+ */
+export function encodeAuthzSpaceSelector(message) {
+    const writer = Writer.create();
+    writeAuthzSpaceSelector(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {AuthzSpaceSelector}
+ */
+function decodeAuthzSpaceSelectorMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {exactSpaces: undefined, allSpacesExcluding: undefined };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                message.exactSpaces = decodeSpaceIdListMessage(reader, reader.uint32());
+                break;
+            }
+            case 2: {
+                message.allSpacesExcluding = decodeSpaceIdListMessage(reader, reader.uint32());
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {AuthzSpaceSelector}
+ */
+export function decodeAuthzSpaceSelector(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeAuthzSpaceSelectorMessage(reader);
+}
+
+
+
+/**
+ * @param {SpaceIdList} message
+ * @param {Writer} writer
+ */
+export function writeSpaceIdList(message, writer) {
+    if (message.values) {
+        const packedWriter = Writer.create();
+        for (const item of message.values) {
+            packedWriter.uint64(item);
+        }
+        if (packedWriter.len > 0) {
+            writer.uint32(tag(1, WIRE.LDELIM)).bytes(packedWriter.finish());
+        }
+    }
+}
+
+
+/**
+ * @param {SpaceIdList} message
+ * @returns {Uint8Array}
+ */
+export function encodeSpaceIdList(message) {
+    const writer = Writer.create();
+    writeSpaceIdList(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {SpaceIdList}
+ */
+function decodeSpaceIdListMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {values: [] };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                const end2 = reader.uint32() + reader.pos;
+                while (reader.pos < end2) {
+                    message.values.push(readInt64(reader, "uint64"));
+                }
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {SpaceIdList}
+ */
+export function decodeSpaceIdList(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeSpaceIdListMessage(reader);
+}
+
+
+
+/**
+ * @param {AuthzSpaceScope} message
+ * @param {Writer} writer
+ */
+export function writeAuthzSpaceScope(message, writer) {
+    if (message.exactSpaces !== undefined && message.exactSpaces !== null) {
+        writer.uint32(tag(1, WIRE.LDELIM)).fork();
+        writeSpaceIdList(message.exactSpaces, writer);
+        writer.ldelim();
+    }
+    if (message.allSpaces === true) {
+        writer.uint32(tag(3, WIRE.VARINT)).bool(message.allSpaces);
+    }
+}
+
+
+/**
+ * @param {AuthzSpaceScope} message
+ * @returns {Uint8Array}
+ */
+export function encodeAuthzSpaceScope(message) {
+    const writer = Writer.create();
+    writeAuthzSpaceScope(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {AuthzSpaceScope}
+ */
+function decodeAuthzSpaceScopeMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {exactSpaces: undefined, allSpaces: false };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                message.exactSpaces = decodeSpaceIdListMessage(reader, reader.uint32());
+                break;
+            }
+            case 3: {
+                message.allSpaces = reader.bool();
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {AuthzSpaceScope}
+ */
+export function decodeAuthzSpaceScope(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeAuthzSpaceScopeMessage(reader);
+}
+
+
+
+/**
+ * @param {AuthzArgument} message
+ * @param {Writer} writer
+ */
+export function writeAuthzArgument(message, writer) {
+    if (message.argumentId !== undefined && message.argumentId !== null && message.argumentId !== 0) {
+        writer.uint32(tag(1, WIRE.VARINT)).uint32(message.argumentId);
+    }
+}
+
+
+/**
+ * @param {AuthzArgument} message
+ * @returns {Uint8Array}
+ */
+export function encodeAuthzArgument(message) {
+    const writer = Writer.create();
+    writeAuthzArgument(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {AuthzArgument}
+ */
+function decodeAuthzArgumentMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {argumentId: 0 };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                message.argumentId = reader.uint32();
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {AuthzArgument}
+ */
+export function decodeAuthzArgument(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeAuthzArgumentMessage(reader);
+}
+
+
+
+/**
+ * @param {AuthzSpaceValues} message
+ * @param {Writer} writer
+ */
+export function writeAuthzSpaceValues(message, writer) {
+    if (message.values) {
+        const packedWriter = Writer.create();
+        for (const item of message.values) {
+            packedWriter.uint64(item);
+        }
+        if (packedWriter.len > 0) {
+            writer.uint32(tag(1, WIRE.LDELIM)).bytes(packedWriter.finish());
+        }
+    }
+}
+
+
+/**
+ * @param {AuthzSpaceValues} message
+ * @returns {Uint8Array}
+ */
+export function encodeAuthzSpaceValues(message) {
+    const writer = Writer.create();
+    writeAuthzSpaceValues(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {AuthzSpaceValues}
+ */
+function decodeAuthzSpaceValuesMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {values: [] };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                const end2 = reader.uint32() + reader.pos;
+                while (reader.pos < end2) {
+                    message.values.push(readInt64(reader, "uint64"));
+                }
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {AuthzSpaceValues}
+ */
+export function decodeAuthzSpaceValues(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeAuthzSpaceValuesMessage(reader);
+}
+
+
+
+/**
+ * @param {AuthzDeploymentValues} message
+ * @param {Writer} writer
+ */
+export function writeAuthzDeploymentValues(message, writer) {
+    if (message.values) {
+        const packedWriter = Writer.create();
+        for (const item of message.values) {
+            packedWriter.uint64(item);
+        }
+        if (packedWriter.len > 0) {
+            writer.uint32(tag(1, WIRE.LDELIM)).bytes(packedWriter.finish());
+        }
+    }
+}
+
+
+/**
+ * @param {AuthzDeploymentValues} message
+ * @returns {Uint8Array}
+ */
+export function encodeAuthzDeploymentValues(message) {
+    const writer = Writer.create();
+    writeAuthzDeploymentValues(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {AuthzDeploymentValues}
+ */
+function decodeAuthzDeploymentValuesMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {values: [] };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                const end2 = reader.uint32() + reader.pos;
+                while (reader.pos < end2) {
+                    message.values.push(readInt64(reader, "uint64"));
+                }
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {AuthzDeploymentValues}
+ */
+export function decodeAuthzDeploymentValues(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeAuthzDeploymentValuesMessage(reader);
+}
+
+
+
+/**
+ * @param {AuthzServiceAccountValues} message
+ * @param {Writer} writer
+ */
+export function writeAuthzServiceAccountValues(message, writer) {
+    if (message.values) {
+        const packedWriter = Writer.create();
+        for (const item of message.values) {
+            packedWriter.uint64(item);
+        }
+        if (packedWriter.len > 0) {
+            writer.uint32(tag(1, WIRE.LDELIM)).bytes(packedWriter.finish());
+        }
+    }
+}
+
+
+/**
+ * @param {AuthzServiceAccountValues} message
+ * @returns {Uint8Array}
+ */
+export function encodeAuthzServiceAccountValues(message) {
+    const writer = Writer.create();
+    writeAuthzServiceAccountValues(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {AuthzServiceAccountValues}
+ */
+function decodeAuthzServiceAccountValuesMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {values: [] };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                const end2 = reader.uint32() + reader.pos;
+                while (reader.pos < end2) {
+                    message.values.push(readInt64(reader, "uint64"));
+                }
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {AuthzServiceAccountValues}
+ */
+export function decodeAuthzServiceAccountValues(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeAuthzServiceAccountValuesMessage(reader);
+}
+
+
+
+/**
+ * @param {AuthzDeploymentScope} message
+ * @param {Writer} writer
+ */
+export function writeAuthzDeploymentScope(message, writer) {
+    if (message.value !== undefined && message.value !== null) {
+        const selected = [message.value.spaces, message.value.deployments].filter((v) => v !== undefined && v !== null).length;
+        if (selected !== 1) {
+            throw new Error("AuthzDeploymentScope.value: expected exactly one alternative, got " + selected);
+        }
+        if (message.value.spaces !== undefined && message.value.spaces !== null) {
+            writer.uint32(tag(1, WIRE.LDELIM)).fork();
+            writeAuthzSpaceScope(message.value.spaces, writer);
+            writer.ldelim();
+        }
+        if (message.value.deployments !== undefined && message.value.deployments !== null) {
+            writer.uint32(tag(2, WIRE.LDELIM)).fork();
+            writeAuthzDeploymentValues(message.value.deployments, writer);
+            writer.ldelim();
+        }
+    } else {
+        throw new Error("AuthzDeploymentScope.value: expected exactly one alternative, got none");
+    }
+}
+
+
+/**
+ * @param {AuthzDeploymentScope} message
+ * @returns {Uint8Array}
+ */
+export function encodeAuthzDeploymentScope(message) {
+    const writer = Writer.create();
+    writeAuthzDeploymentScope(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {AuthzDeploymentScope}
+ */
+function decodeAuthzDeploymentScopeMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {value: {} };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                message.value = { spaces: decodeAuthzSpaceScopeMessage(reader, reader.uint32()) };
+                break;
+            }
+            case 2: {
+                message.value = { deployments: decodeAuthzDeploymentValuesMessage(reader, reader.uint32()) };
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {AuthzDeploymentScope}
+ */
+export function decodeAuthzDeploymentScope(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeAuthzDeploymentScopeMessage(reader);
+}
+
+
+
+/**
+ * @param {AuthzTemplateDeploymentScope} message
+ * @param {Writer} writer
+ */
+export function writeAuthzTemplateDeploymentScope(message, writer) {
+    if (message.value !== undefined && message.value !== null) {
+        const selected = [message.value.argument, message.value.spaces, message.value.deployments].filter((v) => v !== undefined && v !== null).length;
+        if (selected !== 1) {
+            throw new Error("AuthzTemplateDeploymentScope.value: expected exactly one alternative, got " + selected);
+        }
+        if (message.value.argument !== undefined && message.value.argument !== null) {
+            writer.uint32(tag(1, WIRE.LDELIM)).fork();
+            writeAuthzArgument(message.value.argument, writer);
+            writer.ldelim();
+        }
+        if (message.value.spaces !== undefined && message.value.spaces !== null) {
+            writer.uint32(tag(2, WIRE.LDELIM)).fork();
+            writeAuthzSpaceScope(message.value.spaces, writer);
+            writer.ldelim();
+        }
+        if (message.value.deployments !== undefined && message.value.deployments !== null) {
+            writer.uint32(tag(3, WIRE.LDELIM)).fork();
+            writeAuthzDeploymentValues(message.value.deployments, writer);
+            writer.ldelim();
+        }
+    } else {
+        throw new Error("AuthzTemplateDeploymentScope.value: expected exactly one alternative, got none");
+    }
+}
+
+
+/**
+ * @param {AuthzTemplateDeploymentScope} message
+ * @returns {Uint8Array}
+ */
+export function encodeAuthzTemplateDeploymentScope(message) {
+    const writer = Writer.create();
+    writeAuthzTemplateDeploymentScope(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {AuthzTemplateDeploymentScope}
+ */
+function decodeAuthzTemplateDeploymentScopeMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {value: {} };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                message.value = { argument: decodeAuthzArgumentMessage(reader, reader.uint32()) };
+                break;
+            }
+            case 2: {
+                message.value = { spaces: decodeAuthzSpaceScopeMessage(reader, reader.uint32()) };
+                break;
+            }
+            case 3: {
+                message.value = { deployments: decodeAuthzDeploymentValuesMessage(reader, reader.uint32()) };
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {AuthzTemplateDeploymentScope}
+ */
+export function decodeAuthzTemplateDeploymentScope(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeAuthzTemplateDeploymentScopeMessage(reader);
+}
+
+
+
+/**
+ * @param {AuthzTemplateSpaceScope} message
+ * @param {Writer} writer
+ */
+export function writeAuthzTemplateSpaceScope(message, writer) {
+    if (message.value !== undefined && message.value !== null) {
+        const selected = [message.value.argument, message.value.spaces].filter((v) => v !== undefined && v !== null).length;
+        if (selected !== 1) {
+            throw new Error("AuthzTemplateSpaceScope.value: expected exactly one alternative, got " + selected);
+        }
+        if (message.value.argument !== undefined && message.value.argument !== null) {
+            writer.uint32(tag(1, WIRE.LDELIM)).fork();
+            writeAuthzArgument(message.value.argument, writer);
+            writer.ldelim();
+        }
+        if (message.value.spaces !== undefined && message.value.spaces !== null) {
+            writer.uint32(tag(2, WIRE.LDELIM)).fork();
+            writeAuthzSpaceScope(message.value.spaces, writer);
+            writer.ldelim();
+        }
+    } else {
+        throw new Error("AuthzTemplateSpaceScope.value: expected exactly one alternative, got none");
+    }
+}
+
+
+/**
+ * @param {AuthzTemplateSpaceScope} message
+ * @returns {Uint8Array}
+ */
+export function encodeAuthzTemplateSpaceScope(message) {
+    const writer = Writer.create();
+    writeAuthzTemplateSpaceScope(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {AuthzTemplateSpaceScope}
+ */
+function decodeAuthzTemplateSpaceScopeMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {value: {} };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                message.value = { argument: decodeAuthzArgumentMessage(reader, reader.uint32()) };
+                break;
+            }
+            case 2: {
+                message.value = { spaces: decodeAuthzSpaceScopeMessage(reader, reader.uint32()) };
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {AuthzTemplateSpaceScope}
+ */
+export function decodeAuthzTemplateSpaceScope(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeAuthzTemplateSpaceScopeMessage(reader);
+}
+
+
+
+/**
+ * @param {AuthzTemplateAccountScope} message
+ * @param {Writer} writer
+ */
+export function writeAuthzTemplateAccountScope(message, writer) {
+    if (message.value !== undefined && message.value !== null) {
+        const selected = [message.value.argument, message.value.serviceAccounts].filter((v) => v !== undefined && v !== null).length;
+        if (selected !== 1) {
+            throw new Error("AuthzTemplateAccountScope.value: expected exactly one alternative, got " + selected);
+        }
+        if (message.value.argument !== undefined && message.value.argument !== null) {
+            writer.uint32(tag(1, WIRE.LDELIM)).fork();
+            writeAuthzArgument(message.value.argument, writer);
+            writer.ldelim();
+        }
+        if (message.value.serviceAccounts !== undefined && message.value.serviceAccounts !== null) {
+            writer.uint32(tag(2, WIRE.LDELIM)).fork();
+            writeAuthzServiceAccountValues(message.value.serviceAccounts, writer);
+            writer.ldelim();
+        }
+    } else {
+        throw new Error("AuthzTemplateAccountScope.value: expected exactly one alternative, got none");
+    }
+}
+
+
+/**
+ * @param {AuthzTemplateAccountScope} message
+ * @returns {Uint8Array}
+ */
+export function encodeAuthzTemplateAccountScope(message) {
+    const writer = Writer.create();
+    writeAuthzTemplateAccountScope(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {AuthzTemplateAccountScope}
+ */
+function decodeAuthzTemplateAccountScopeMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {value: {} };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                message.value = { argument: decodeAuthzArgumentMessage(reader, reader.uint32()) };
+                break;
+            }
+            case 2: {
+                message.value = { serviceAccounts: decodeAuthzServiceAccountValuesMessage(reader, reader.uint32()) };
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {AuthzTemplateAccountScope}
+ */
+export function decodeAuthzTemplateAccountScope(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeAuthzTemplateAccountScopeMessage(reader);
+}
+
+
+
+/**
+ * @param {AuthzDeploymentRule} message
+ * @param {Writer} writer
+ */
+export function writeAuthzDeploymentRule(message, writer) {
+    if (message.permissions) {
+        const packedWriter = Writer.create();
+        for (const item of message.permissions) {
+            packedWriter.int32(item);
+        }
+        if (packedWriter.len > 0) {
+            writer.uint32(tag(1, WIRE.LDELIM)).bytes(packedWriter.finish());
+        }
+    }
+    if (message.scope !== undefined && message.scope !== null) {
+        writer.uint32(tag(2, WIRE.LDELIM)).fork();
+        writeAuthzDeploymentScope(message.scope, writer);
+        writer.ldelim();
+    }
+}
+
+
+/**
+ * @param {AuthzDeploymentRule} message
+ * @returns {Uint8Array}
+ */
+export function encodeAuthzDeploymentRule(message) {
+    const writer = Writer.create();
+    writeAuthzDeploymentRule(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {AuthzDeploymentRule}
+ */
+function decodeAuthzDeploymentRuleMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {permissions: [], scope: undefined };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                const end2 = reader.uint32() + reader.pos;
+                while (reader.pos < end2) {
+                    message.permissions.push(reader.int32());
+                }
+                break;
+            }
+            case 2: {
+                message.scope = decodeAuthzDeploymentScopeMessage(reader, reader.uint32());
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {AuthzDeploymentRule}
+ */
+export function decodeAuthzDeploymentRule(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeAuthzDeploymentRuleMessage(reader);
+}
+
+
+
+/**
+ * @param {AuthzSecretRule} message
+ * @param {Writer} writer
+ */
+export function writeAuthzSecretRule(message, writer) {
+    if (message.permissions) {
+        const packedWriter = Writer.create();
+        for (const item of message.permissions) {
+            packedWriter.int32(item);
+        }
+        if (packedWriter.len > 0) {
+            writer.uint32(tag(1, WIRE.LDELIM)).bytes(packedWriter.finish());
+        }
+    }
+    if (message.spaces !== undefined && message.spaces !== null) {
+        writer.uint32(tag(2, WIRE.LDELIM)).fork();
+        writeAuthzSpaceScope(message.spaces, writer);
+        writer.ldelim();
+    }
+}
+
+
+/**
+ * @param {AuthzSecretRule} message
+ * @returns {Uint8Array}
+ */
+export function encodeAuthzSecretRule(message) {
+    const writer = Writer.create();
+    writeAuthzSecretRule(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {AuthzSecretRule}
+ */
+function decodeAuthzSecretRuleMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {permissions: [], spaces: undefined };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                const end2 = reader.uint32() + reader.pos;
+                while (reader.pos < end2) {
+                    message.permissions.push(reader.int32());
+                }
+                break;
+            }
+            case 2: {
+                message.spaces = decodeAuthzSpaceScopeMessage(reader, reader.uint32());
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {AuthzSecretRule}
+ */
+export function decodeAuthzSecretRule(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeAuthzSecretRuleMessage(reader);
+}
+
+
+
+/**
+ * @param {AuthzPlainValueRule} message
+ * @param {Writer} writer
+ */
+export function writeAuthzPlainValueRule(message, writer) {
+    if (message.permissions) {
+        const packedWriter = Writer.create();
+        for (const item of message.permissions) {
+            packedWriter.int32(item);
+        }
+        if (packedWriter.len > 0) {
+            writer.uint32(tag(1, WIRE.LDELIM)).bytes(packedWriter.finish());
+        }
+    }
+    if (message.spaces !== undefined && message.spaces !== null) {
+        writer.uint32(tag(2, WIRE.LDELIM)).fork();
+        writeAuthzSpaceScope(message.spaces, writer);
+        writer.ldelim();
+    }
+}
+
+
+/**
+ * @param {AuthzPlainValueRule} message
+ * @returns {Uint8Array}
+ */
+export function encodeAuthzPlainValueRule(message) {
+    const writer = Writer.create();
+    writeAuthzPlainValueRule(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {AuthzPlainValueRule}
+ */
+function decodeAuthzPlainValueRuleMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {permissions: [], spaces: undefined };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                const end2 = reader.uint32() + reader.pos;
+                while (reader.pos < end2) {
+                    message.permissions.push(reader.int32());
+                }
+                break;
+            }
+            case 2: {
+                message.spaces = decodeAuthzSpaceScopeMessage(reader, reader.uint32());
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {AuthzPlainValueRule}
+ */
+export function decodeAuthzPlainValueRule(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeAuthzPlainValueRuleMessage(reader);
+}
+
+
+
+/**
+ * @param {AuthzAssetRule} message
+ * @param {Writer} writer
+ */
+export function writeAuthzAssetRule(message, writer) {
+    if (message.permissions) {
+        const packedWriter = Writer.create();
+        for (const item of message.permissions) {
+            packedWriter.int32(item);
+        }
+        if (packedWriter.len > 0) {
+            writer.uint32(tag(1, WIRE.LDELIM)).bytes(packedWriter.finish());
+        }
+    }
+    if (message.spaces !== undefined && message.spaces !== null) {
+        writer.uint32(tag(2, WIRE.LDELIM)).fork();
+        writeAuthzSpaceScope(message.spaces, writer);
+        writer.ldelim();
+    }
+}
+
+
+/**
+ * @param {AuthzAssetRule} message
+ * @returns {Uint8Array}
+ */
+export function encodeAuthzAssetRule(message) {
+    const writer = Writer.create();
+    writeAuthzAssetRule(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {AuthzAssetRule}
+ */
+function decodeAuthzAssetRuleMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {permissions: [], spaces: undefined };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                const end2 = reader.uint32() + reader.pos;
+                while (reader.pos < end2) {
+                    message.permissions.push(reader.int32());
+                }
+                break;
+            }
+            case 2: {
+                message.spaces = decodeAuthzSpaceScopeMessage(reader, reader.uint32());
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {AuthzAssetRule}
+ */
+export function decodeAuthzAssetRule(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeAuthzAssetRuleMessage(reader);
+}
+
+
+
+/**
+ * @param {AuthzNetworkPolicyRule} message
+ * @param {Writer} writer
+ */
+export function writeAuthzNetworkPolicyRule(message, writer) {
+    if (message.permissions) {
+        const packedWriter = Writer.create();
+        for (const item of message.permissions) {
+            packedWriter.int32(item);
+        }
+        if (packedWriter.len > 0) {
+            writer.uint32(tag(1, WIRE.LDELIM)).bytes(packedWriter.finish());
+        }
+    }
+}
+
+
+/**
+ * @param {AuthzNetworkPolicyRule} message
+ * @returns {Uint8Array}
+ */
+export function encodeAuthzNetworkPolicyRule(message) {
+    const writer = Writer.create();
+    writeAuthzNetworkPolicyRule(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {AuthzNetworkPolicyRule}
+ */
+function decodeAuthzNetworkPolicyRuleMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {permissions: [] };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                const end2 = reader.uint32() + reader.pos;
+                while (reader.pos < end2) {
+                    message.permissions.push(reader.int32());
+                }
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {AuthzNetworkPolicyRule}
+ */
+export function decodeAuthzNetworkPolicyRule(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeAuthzNetworkPolicyRuleMessage(reader);
+}
+
+
+
+/**
+ * @param {AuthzServiceAccountRule} message
+ * @param {Writer} writer
+ */
+export function writeAuthzServiceAccountRule(message, writer) {
+    if (message.permissions) {
+        const packedWriter = Writer.create();
+        for (const item of message.permissions) {
+            packedWriter.int32(item);
+        }
+        if (packedWriter.len > 0) {
+            writer.uint32(tag(1, WIRE.LDELIM)).bytes(packedWriter.finish());
+        }
+    }
+    if (message.serviceAccounts !== undefined && message.serviceAccounts !== null) {
+        writer.uint32(tag(2, WIRE.LDELIM)).fork();
+        writeAuthzServiceAccountValues(message.serviceAccounts, writer);
+        writer.ldelim();
+    }
+}
+
+
+/**
+ * @param {AuthzServiceAccountRule} message
+ * @returns {Uint8Array}
+ */
+export function encodeAuthzServiceAccountRule(message) {
+    const writer = Writer.create();
+    writeAuthzServiceAccountRule(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {AuthzServiceAccountRule}
+ */
+function decodeAuthzServiceAccountRuleMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {permissions: [], serviceAccounts: undefined };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                const end2 = reader.uint32() + reader.pos;
+                while (reader.pos < end2) {
+                    message.permissions.push(reader.int32());
+                }
+                break;
+            }
+            case 2: {
+                message.serviceAccounts = decodeAuthzServiceAccountValuesMessage(reader, reader.uint32());
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {AuthzServiceAccountRule}
+ */
+export function decodeAuthzServiceAccountRule(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeAuthzServiceAccountRuleMessage(reader);
+}
+
+
+
+/**
+ * @param {AuthzNodeRule} message
+ * @param {Writer} writer
+ */
+export function writeAuthzNodeRule(message, writer) {
+    if (message.permissions) {
+        const packedWriter = Writer.create();
+        for (const item of message.permissions) {
+            packedWriter.int32(item);
+        }
+        if (packedWriter.len > 0) {
+            writer.uint32(tag(1, WIRE.LDELIM)).bytes(packedWriter.finish());
+        }
+    }
+}
+
+
+/**
+ * @param {AuthzNodeRule} message
+ * @returns {Uint8Array}
+ */
+export function encodeAuthzNodeRule(message) {
+    const writer = Writer.create();
+    writeAuthzNodeRule(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {AuthzNodeRule}
+ */
+function decodeAuthzNodeRuleMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {permissions: [] };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                const end2 = reader.uint32() + reader.pos;
+                while (reader.pos < end2) {
+                    message.permissions.push(reader.int32());
+                }
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {AuthzNodeRule}
+ */
+export function decodeAuthzNodeRule(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeAuthzNodeRuleMessage(reader);
+}
+
+
+
+/**
+ * @param {AuthzSpaceRule} message
+ * @param {Writer} writer
+ */
+export function writeAuthzSpaceRule(message, writer) {
+    if (message.permissions) {
+        const packedWriter = Writer.create();
+        for (const item of message.permissions) {
+            packedWriter.int32(item);
+        }
+        if (packedWriter.len > 0) {
+            writer.uint32(tag(1, WIRE.LDELIM)).bytes(packedWriter.finish());
+        }
+    }
+}
+
+
+/**
+ * @param {AuthzSpaceRule} message
+ * @returns {Uint8Array}
+ */
+export function encodeAuthzSpaceRule(message) {
+    const writer = Writer.create();
+    writeAuthzSpaceRule(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {AuthzSpaceRule}
+ */
+function decodeAuthzSpaceRuleMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {permissions: [] };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                const end2 = reader.uint32() + reader.pos;
+                while (reader.pos < end2) {
+                    message.permissions.push(reader.int32());
+                }
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {AuthzSpaceRule}
+ */
+export function decodeAuthzSpaceRule(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeAuthzSpaceRuleMessage(reader);
+}
+
+
+
+/**
+ * @param {AuthzNodeAccessPolicyRule} message
+ * @param {Writer} writer
+ */
+export function writeAuthzNodeAccessPolicyRule(message, writer) {
+    if (message.permissions) {
+        const packedWriter = Writer.create();
+        for (const item of message.permissions) {
+            packedWriter.int32(item);
+        }
+        if (packedWriter.len > 0) {
+            writer.uint32(tag(1, WIRE.LDELIM)).bytes(packedWriter.finish());
+        }
+    }
+}
+
+
+/**
+ * @param {AuthzNodeAccessPolicyRule} message
+ * @returns {Uint8Array}
+ */
+export function encodeAuthzNodeAccessPolicyRule(message) {
+    const writer = Writer.create();
+    writeAuthzNodeAccessPolicyRule(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {AuthzNodeAccessPolicyRule}
+ */
+function decodeAuthzNodeAccessPolicyRuleMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {permissions: [] };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                const end2 = reader.uint32() + reader.pos;
+                while (reader.pos < end2) {
+                    message.permissions.push(reader.int32());
+                }
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {AuthzNodeAccessPolicyRule}
+ */
+export function decodeAuthzNodeAccessPolicyRule(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeAuthzNodeAccessPolicyRuleMessage(reader);
+}
+
+
+
+/**
+ * @param {AuthzSpaceDomainPolicyRule} message
+ * @param {Writer} writer
+ */
+export function writeAuthzSpaceDomainPolicyRule(message, writer) {
+    if (message.permissions) {
+        const packedWriter = Writer.create();
+        for (const item of message.permissions) {
+            packedWriter.int32(item);
+        }
+        if (packedWriter.len > 0) {
+            writer.uint32(tag(1, WIRE.LDELIM)).bytes(packedWriter.finish());
+        }
+    }
+}
+
+
+/**
+ * @param {AuthzSpaceDomainPolicyRule} message
+ * @returns {Uint8Array}
+ */
+export function encodeAuthzSpaceDomainPolicyRule(message) {
+    const writer = Writer.create();
+    writeAuthzSpaceDomainPolicyRule(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {AuthzSpaceDomainPolicyRule}
+ */
+function decodeAuthzSpaceDomainPolicyRuleMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {permissions: [] };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                const end2 = reader.uint32() + reader.pos;
+                while (reader.pos < end2) {
+                    message.permissions.push(reader.int32());
+                }
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {AuthzSpaceDomainPolicyRule}
+ */
+export function decodeAuthzSpaceDomainPolicyRule(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeAuthzSpaceDomainPolicyRuleMessage(reader);
+}
+
+
+
+/**
+ * @param {AuthzClusterRule} message
+ * @param {Writer} writer
+ */
+export function writeAuthzClusterRule(message, writer) {
+    if (message.permissions) {
+        const packedWriter = Writer.create();
+        for (const item of message.permissions) {
+            packedWriter.int32(item);
+        }
+        if (packedWriter.len > 0) {
+            writer.uint32(tag(1, WIRE.LDELIM)).bytes(packedWriter.finish());
+        }
+    }
+}
+
+
+/**
+ * @param {AuthzClusterRule} message
+ * @returns {Uint8Array}
+ */
+export function encodeAuthzClusterRule(message) {
+    const writer = Writer.create();
+    writeAuthzClusterRule(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {AuthzClusterRule}
+ */
+function decodeAuthzClusterRuleMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {permissions: [] };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                const end2 = reader.uint32() + reader.pos;
+                while (reader.pos < end2) {
+                    message.permissions.push(reader.int32());
+                }
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {AuthzClusterRule}
+ */
+export function decodeAuthzClusterRule(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeAuthzClusterRuleMessage(reader);
+}
+
+
+
+/**
+ * @param {AuthzUserRule} message
+ * @param {Writer} writer
+ */
+export function writeAuthzUserRule(message, writer) {
+    if (message.permissions) {
+        const packedWriter = Writer.create();
+        for (const item of message.permissions) {
+            packedWriter.int32(item);
+        }
+        if (packedWriter.len > 0) {
+            writer.uint32(tag(1, WIRE.LDELIM)).bytes(packedWriter.finish());
+        }
+    }
+}
+
+
+/**
+ * @param {AuthzUserRule} message
+ * @returns {Uint8Array}
+ */
+export function encodeAuthzUserRule(message) {
+    const writer = Writer.create();
+    writeAuthzUserRule(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {AuthzUserRule}
+ */
+function decodeAuthzUserRuleMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {permissions: [] };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                const end2 = reader.uint32() + reader.pos;
+                while (reader.pos < end2) {
+                    message.permissions.push(reader.int32());
+                }
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {AuthzUserRule}
+ */
+export function decodeAuthzUserRule(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeAuthzUserRuleMessage(reader);
+}
+
+
+
+/**
+ * @param {AuthzAccessRule} message
+ * @param {Writer} writer
+ */
+export function writeAuthzAccessRule(message, writer) {
+    if (message.permissions) {
+        const packedWriter = Writer.create();
+        for (const item of message.permissions) {
+            packedWriter.int32(item);
+        }
+        if (packedWriter.len > 0) {
+            writer.uint32(tag(1, WIRE.LDELIM)).bytes(packedWriter.finish());
+        }
+    }
+}
+
+
+/**
+ * @param {AuthzAccessRule} message
+ * @returns {Uint8Array}
+ */
+export function encodeAuthzAccessRule(message) {
+    const writer = Writer.create();
+    writeAuthzAccessRule(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {AuthzAccessRule}
+ */
+function decodeAuthzAccessRuleMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {permissions: [] };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                const end2 = reader.uint32() + reader.pos;
+                while (reader.pos < end2) {
+                    message.permissions.push(reader.int32());
+                }
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {AuthzAccessRule}
+ */
+export function decodeAuthzAccessRule(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeAuthzAccessRuleMessage(reader);
+}
+
+
+
+/**
+ * @param {AuthzRuleKind} message
+ * @param {Writer} writer
+ */
+export function writeAuthzRuleKind(message, writer) {
+    if (message.value !== undefined && message.value !== null) {
+        const selected = [message.value.deployment, message.value.secret, message.value.plainValue, message.value.asset, message.value.networkPolicy, message.value.serviceAccount, message.value.node, message.value.space, message.value.nodeAccessPolicy, message.value.spaceDomainPolicy, message.value.cluster, message.value.user, message.value.access].filter((v) => v !== undefined && v !== null).length;
+        if (selected !== 1) {
+            throw new Error("AuthzRuleKind.value: expected exactly one alternative, got " + selected);
+        }
+        if (message.value.deployment !== undefined && message.value.deployment !== null) {
+            writer.uint32(tag(1, WIRE.LDELIM)).fork();
+            writeAuthzDeploymentRule(message.value.deployment, writer);
+            writer.ldelim();
+        }
+        if (message.value.secret !== undefined && message.value.secret !== null) {
+            writer.uint32(tag(2, WIRE.LDELIM)).fork();
+            writeAuthzSecretRule(message.value.secret, writer);
+            writer.ldelim();
+        }
+        if (message.value.plainValue !== undefined && message.value.plainValue !== null) {
+            writer.uint32(tag(3, WIRE.LDELIM)).fork();
+            writeAuthzPlainValueRule(message.value.plainValue, writer);
+            writer.ldelim();
+        }
+        if (message.value.asset !== undefined && message.value.asset !== null) {
+            writer.uint32(tag(4, WIRE.LDELIM)).fork();
+            writeAuthzAssetRule(message.value.asset, writer);
+            writer.ldelim();
+        }
+        if (message.value.networkPolicy !== undefined && message.value.networkPolicy !== null) {
+            writer.uint32(tag(5, WIRE.LDELIM)).fork();
+            writeAuthzNetworkPolicyRule(message.value.networkPolicy, writer);
+            writer.ldelim();
+        }
+        if (message.value.serviceAccount !== undefined && message.value.serviceAccount !== null) {
+            writer.uint32(tag(6, WIRE.LDELIM)).fork();
+            writeAuthzServiceAccountRule(message.value.serviceAccount, writer);
+            writer.ldelim();
+        }
+        if (message.value.node !== undefined && message.value.node !== null) {
+            writer.uint32(tag(7, WIRE.LDELIM)).fork();
+            writeAuthzNodeRule(message.value.node, writer);
+            writer.ldelim();
+        }
+        if (message.value.space !== undefined && message.value.space !== null) {
+            writer.uint32(tag(8, WIRE.LDELIM)).fork();
+            writeAuthzSpaceRule(message.value.space, writer);
+            writer.ldelim();
+        }
+        if (message.value.nodeAccessPolicy !== undefined && message.value.nodeAccessPolicy !== null) {
+            writer.uint32(tag(9, WIRE.LDELIM)).fork();
+            writeAuthzNodeAccessPolicyRule(message.value.nodeAccessPolicy, writer);
+            writer.ldelim();
+        }
+        if (message.value.spaceDomainPolicy !== undefined && message.value.spaceDomainPolicy !== null) {
+            writer.uint32(tag(10, WIRE.LDELIM)).fork();
+            writeAuthzSpaceDomainPolicyRule(message.value.spaceDomainPolicy, writer);
+            writer.ldelim();
+        }
+        if (message.value.cluster !== undefined && message.value.cluster !== null) {
+            writer.uint32(tag(11, WIRE.LDELIM)).fork();
+            writeAuthzClusterRule(message.value.cluster, writer);
+            writer.ldelim();
+        }
+        if (message.value.user !== undefined && message.value.user !== null) {
+            writer.uint32(tag(12, WIRE.LDELIM)).fork();
+            writeAuthzUserRule(message.value.user, writer);
+            writer.ldelim();
+        }
+        if (message.value.access !== undefined && message.value.access !== null) {
+            writer.uint32(tag(13, WIRE.LDELIM)).fork();
+            writeAuthzAccessRule(message.value.access, writer);
+            writer.ldelim();
+        }
+    } else {
+        throw new Error("AuthzRuleKind.value: expected exactly one alternative, got none");
+    }
+}
+
+
+/**
+ * @param {AuthzRuleKind} message
+ * @returns {Uint8Array}
+ */
+export function encodeAuthzRuleKind(message) {
+    const writer = Writer.create();
+    writeAuthzRuleKind(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {AuthzRuleKind}
+ */
+function decodeAuthzRuleKindMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {value: {} };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                message.value = { deployment: decodeAuthzDeploymentRuleMessage(reader, reader.uint32()) };
+                break;
+            }
+            case 2: {
+                message.value = { secret: decodeAuthzSecretRuleMessage(reader, reader.uint32()) };
+                break;
+            }
+            case 3: {
+                message.value = { plainValue: decodeAuthzPlainValueRuleMessage(reader, reader.uint32()) };
+                break;
+            }
+            case 4: {
+                message.value = { asset: decodeAuthzAssetRuleMessage(reader, reader.uint32()) };
+                break;
+            }
+            case 5: {
+                message.value = { networkPolicy: decodeAuthzNetworkPolicyRuleMessage(reader, reader.uint32()) };
+                break;
+            }
+            case 6: {
+                message.value = { serviceAccount: decodeAuthzServiceAccountRuleMessage(reader, reader.uint32()) };
+                break;
+            }
+            case 7: {
+                message.value = { node: decodeAuthzNodeRuleMessage(reader, reader.uint32()) };
+                break;
+            }
+            case 8: {
+                message.value = { space: decodeAuthzSpaceRuleMessage(reader, reader.uint32()) };
+                break;
+            }
+            case 9: {
+                message.value = { nodeAccessPolicy: decodeAuthzNodeAccessPolicyRuleMessage(reader, reader.uint32()) };
+                break;
+            }
+            case 10: {
+                message.value = { spaceDomainPolicy: decodeAuthzSpaceDomainPolicyRuleMessage(reader, reader.uint32()) };
+                break;
+            }
+            case 11: {
+                message.value = { cluster: decodeAuthzClusterRuleMessage(reader, reader.uint32()) };
+                break;
+            }
+            case 12: {
+                message.value = { user: decodeAuthzUserRuleMessage(reader, reader.uint32()) };
+                break;
+            }
+            case 13: {
+                message.value = { access: decodeAuthzAccessRuleMessage(reader, reader.uint32()) };
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {AuthzRuleKind}
+ */
+export function decodeAuthzRuleKind(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeAuthzRuleKindMessage(reader);
+}
+
+
+
+/**
  * @param {AuthzRule} message
  * @param {Writer} writer
  */
@@ -19620,9 +20236,9 @@ export function writeAuthzRule(message, writer) {
         writeAuthzEffect(message.effect, writer);
         writer.ldelim();
     }
-    if (message.selector !== undefined && message.selector !== null) {
+    if (message.kind !== undefined && message.kind !== null) {
         writer.uint32(tag(2, WIRE.LDELIM)).fork();
-        writeAuthzSelector(message.selector, writer);
+        writeAuthzRuleKind(message.kind, writer);
         writer.ldelim();
     }
 }
@@ -19646,7 +20262,7 @@ export function encodeAuthzRule(message) {
  */
 function decodeAuthzRuleMessage(reader, length) {
     const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {effect: undefined, selector: undefined };
+    const message = {effect: undefined, kind: undefined };
     while (reader.pos < end) {
         const tag = reader.uint32();
         switch (tag >>> 3) {
@@ -19655,7 +20271,7 @@ function decodeAuthzRuleMessage(reader, length) {
                 break;
             }
             case 2: {
-                message.selector = decodeAuthzSelectorMessage(reader, reader.uint32());
+                message.kind = decodeAuthzRuleKindMessage(reader, reader.uint32());
                 break;
             }
             default:
@@ -19678,6 +20294,550 @@ export function decodeAuthzRule(buffer) {
 
 
 /**
+ * @param {AuthzDeploymentTemplateRule} message
+ * @param {Writer} writer
+ */
+export function writeAuthzDeploymentTemplateRule(message, writer) {
+    if (message.permissions) {
+        const packedWriter = Writer.create();
+        for (const item of message.permissions) {
+            packedWriter.int32(item);
+        }
+        if (packedWriter.len > 0) {
+            writer.uint32(tag(1, WIRE.LDELIM)).bytes(packedWriter.finish());
+        }
+    }
+    if (message.scope !== undefined && message.scope !== null) {
+        writer.uint32(tag(2, WIRE.LDELIM)).fork();
+        writeAuthzTemplateDeploymentScope(message.scope, writer);
+        writer.ldelim();
+    }
+}
+
+
+/**
+ * @param {AuthzDeploymentTemplateRule} message
+ * @returns {Uint8Array}
+ */
+export function encodeAuthzDeploymentTemplateRule(message) {
+    const writer = Writer.create();
+    writeAuthzDeploymentTemplateRule(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {AuthzDeploymentTemplateRule}
+ */
+function decodeAuthzDeploymentTemplateRuleMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {permissions: [], scope: undefined };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                const end2 = reader.uint32() + reader.pos;
+                while (reader.pos < end2) {
+                    message.permissions.push(reader.int32());
+                }
+                break;
+            }
+            case 2: {
+                message.scope = decodeAuthzTemplateDeploymentScopeMessage(reader, reader.uint32());
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {AuthzDeploymentTemplateRule}
+ */
+export function decodeAuthzDeploymentTemplateRule(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeAuthzDeploymentTemplateRuleMessage(reader);
+}
+
+
+
+/**
+ * @param {AuthzSecretTemplateRule} message
+ * @param {Writer} writer
+ */
+export function writeAuthzSecretTemplateRule(message, writer) {
+    if (message.permissions) {
+        const packedWriter = Writer.create();
+        for (const item of message.permissions) {
+            packedWriter.int32(item);
+        }
+        if (packedWriter.len > 0) {
+            writer.uint32(tag(1, WIRE.LDELIM)).bytes(packedWriter.finish());
+        }
+    }
+    if (message.spaces !== undefined && message.spaces !== null) {
+        writer.uint32(tag(2, WIRE.LDELIM)).fork();
+        writeAuthzTemplateSpaceScope(message.spaces, writer);
+        writer.ldelim();
+    }
+}
+
+
+/**
+ * @param {AuthzSecretTemplateRule} message
+ * @returns {Uint8Array}
+ */
+export function encodeAuthzSecretTemplateRule(message) {
+    const writer = Writer.create();
+    writeAuthzSecretTemplateRule(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {AuthzSecretTemplateRule}
+ */
+function decodeAuthzSecretTemplateRuleMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {permissions: [], spaces: undefined };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                const end2 = reader.uint32() + reader.pos;
+                while (reader.pos < end2) {
+                    message.permissions.push(reader.int32());
+                }
+                break;
+            }
+            case 2: {
+                message.spaces = decodeAuthzTemplateSpaceScopeMessage(reader, reader.uint32());
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {AuthzSecretTemplateRule}
+ */
+export function decodeAuthzSecretTemplateRule(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeAuthzSecretTemplateRuleMessage(reader);
+}
+
+
+
+/**
+ * @param {AuthzPlainValueTemplateRule} message
+ * @param {Writer} writer
+ */
+export function writeAuthzPlainValueTemplateRule(message, writer) {
+    if (message.permissions) {
+        const packedWriter = Writer.create();
+        for (const item of message.permissions) {
+            packedWriter.int32(item);
+        }
+        if (packedWriter.len > 0) {
+            writer.uint32(tag(1, WIRE.LDELIM)).bytes(packedWriter.finish());
+        }
+    }
+    if (message.spaces !== undefined && message.spaces !== null) {
+        writer.uint32(tag(2, WIRE.LDELIM)).fork();
+        writeAuthzTemplateSpaceScope(message.spaces, writer);
+        writer.ldelim();
+    }
+}
+
+
+/**
+ * @param {AuthzPlainValueTemplateRule} message
+ * @returns {Uint8Array}
+ */
+export function encodeAuthzPlainValueTemplateRule(message) {
+    const writer = Writer.create();
+    writeAuthzPlainValueTemplateRule(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {AuthzPlainValueTemplateRule}
+ */
+function decodeAuthzPlainValueTemplateRuleMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {permissions: [], spaces: undefined };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                const end2 = reader.uint32() + reader.pos;
+                while (reader.pos < end2) {
+                    message.permissions.push(reader.int32());
+                }
+                break;
+            }
+            case 2: {
+                message.spaces = decodeAuthzTemplateSpaceScopeMessage(reader, reader.uint32());
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {AuthzPlainValueTemplateRule}
+ */
+export function decodeAuthzPlainValueTemplateRule(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeAuthzPlainValueTemplateRuleMessage(reader);
+}
+
+
+
+/**
+ * @param {AuthzAssetTemplateRule} message
+ * @param {Writer} writer
+ */
+export function writeAuthzAssetTemplateRule(message, writer) {
+    if (message.permissions) {
+        const packedWriter = Writer.create();
+        for (const item of message.permissions) {
+            packedWriter.int32(item);
+        }
+        if (packedWriter.len > 0) {
+            writer.uint32(tag(1, WIRE.LDELIM)).bytes(packedWriter.finish());
+        }
+    }
+    if (message.spaces !== undefined && message.spaces !== null) {
+        writer.uint32(tag(2, WIRE.LDELIM)).fork();
+        writeAuthzTemplateSpaceScope(message.spaces, writer);
+        writer.ldelim();
+    }
+}
+
+
+/**
+ * @param {AuthzAssetTemplateRule} message
+ * @returns {Uint8Array}
+ */
+export function encodeAuthzAssetTemplateRule(message) {
+    const writer = Writer.create();
+    writeAuthzAssetTemplateRule(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {AuthzAssetTemplateRule}
+ */
+function decodeAuthzAssetTemplateRuleMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {permissions: [], spaces: undefined };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                const end2 = reader.uint32() + reader.pos;
+                while (reader.pos < end2) {
+                    message.permissions.push(reader.int32());
+                }
+                break;
+            }
+            case 2: {
+                message.spaces = decodeAuthzTemplateSpaceScopeMessage(reader, reader.uint32());
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {AuthzAssetTemplateRule}
+ */
+export function decodeAuthzAssetTemplateRule(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeAuthzAssetTemplateRuleMessage(reader);
+}
+
+
+
+/**
+ * @param {AuthzServiceAccountTemplateRule} message
+ * @param {Writer} writer
+ */
+export function writeAuthzServiceAccountTemplateRule(message, writer) {
+    if (message.permissions) {
+        const packedWriter = Writer.create();
+        for (const item of message.permissions) {
+            packedWriter.int32(item);
+        }
+        if (packedWriter.len > 0) {
+            writer.uint32(tag(1, WIRE.LDELIM)).bytes(packedWriter.finish());
+        }
+    }
+    if (message.serviceAccounts !== undefined && message.serviceAccounts !== null) {
+        writer.uint32(tag(2, WIRE.LDELIM)).fork();
+        writeAuthzTemplateAccountScope(message.serviceAccounts, writer);
+        writer.ldelim();
+    }
+}
+
+
+/**
+ * @param {AuthzServiceAccountTemplateRule} message
+ * @returns {Uint8Array}
+ */
+export function encodeAuthzServiceAccountTemplateRule(message) {
+    const writer = Writer.create();
+    writeAuthzServiceAccountTemplateRule(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {AuthzServiceAccountTemplateRule}
+ */
+function decodeAuthzServiceAccountTemplateRuleMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {permissions: [], serviceAccounts: undefined };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                const end2 = reader.uint32() + reader.pos;
+                while (reader.pos < end2) {
+                    message.permissions.push(reader.int32());
+                }
+                break;
+            }
+            case 2: {
+                message.serviceAccounts = decodeAuthzTemplateAccountScopeMessage(reader, reader.uint32());
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {AuthzServiceAccountTemplateRule}
+ */
+export function decodeAuthzServiceAccountTemplateRule(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeAuthzServiceAccountTemplateRuleMessage(reader);
+}
+
+
+
+/**
+ * @param {AuthzTemplateRuleKind} message
+ * @param {Writer} writer
+ */
+export function writeAuthzTemplateRuleKind(message, writer) {
+    if (message.value !== undefined && message.value !== null) {
+        const selected = [message.value.deployment, message.value.secret, message.value.plainValue, message.value.asset, message.value.networkPolicy, message.value.serviceAccount, message.value.node, message.value.space, message.value.nodeAccessPolicy, message.value.spaceDomainPolicy, message.value.cluster, message.value.user, message.value.access].filter((v) => v !== undefined && v !== null).length;
+        if (selected !== 1) {
+            throw new Error("AuthzTemplateRuleKind.value: expected exactly one alternative, got " + selected);
+        }
+        if (message.value.deployment !== undefined && message.value.deployment !== null) {
+            writer.uint32(tag(1, WIRE.LDELIM)).fork();
+            writeAuthzDeploymentTemplateRule(message.value.deployment, writer);
+            writer.ldelim();
+        }
+        if (message.value.secret !== undefined && message.value.secret !== null) {
+            writer.uint32(tag(2, WIRE.LDELIM)).fork();
+            writeAuthzSecretTemplateRule(message.value.secret, writer);
+            writer.ldelim();
+        }
+        if (message.value.plainValue !== undefined && message.value.plainValue !== null) {
+            writer.uint32(tag(3, WIRE.LDELIM)).fork();
+            writeAuthzPlainValueTemplateRule(message.value.plainValue, writer);
+            writer.ldelim();
+        }
+        if (message.value.asset !== undefined && message.value.asset !== null) {
+            writer.uint32(tag(4, WIRE.LDELIM)).fork();
+            writeAuthzAssetTemplateRule(message.value.asset, writer);
+            writer.ldelim();
+        }
+        if (message.value.networkPolicy !== undefined && message.value.networkPolicy !== null) {
+            writer.uint32(tag(5, WIRE.LDELIM)).fork();
+            writeAuthzNetworkPolicyRule(message.value.networkPolicy, writer);
+            writer.ldelim();
+        }
+        if (message.value.serviceAccount !== undefined && message.value.serviceAccount !== null) {
+            writer.uint32(tag(6, WIRE.LDELIM)).fork();
+            writeAuthzServiceAccountTemplateRule(message.value.serviceAccount, writer);
+            writer.ldelim();
+        }
+        if (message.value.node !== undefined && message.value.node !== null) {
+            writer.uint32(tag(7, WIRE.LDELIM)).fork();
+            writeAuthzNodeRule(message.value.node, writer);
+            writer.ldelim();
+        }
+        if (message.value.space !== undefined && message.value.space !== null) {
+            writer.uint32(tag(8, WIRE.LDELIM)).fork();
+            writeAuthzSpaceRule(message.value.space, writer);
+            writer.ldelim();
+        }
+        if (message.value.nodeAccessPolicy !== undefined && message.value.nodeAccessPolicy !== null) {
+            writer.uint32(tag(9, WIRE.LDELIM)).fork();
+            writeAuthzNodeAccessPolicyRule(message.value.nodeAccessPolicy, writer);
+            writer.ldelim();
+        }
+        if (message.value.spaceDomainPolicy !== undefined && message.value.spaceDomainPolicy !== null) {
+            writer.uint32(tag(10, WIRE.LDELIM)).fork();
+            writeAuthzSpaceDomainPolicyRule(message.value.spaceDomainPolicy, writer);
+            writer.ldelim();
+        }
+        if (message.value.cluster !== undefined && message.value.cluster !== null) {
+            writer.uint32(tag(11, WIRE.LDELIM)).fork();
+            writeAuthzClusterRule(message.value.cluster, writer);
+            writer.ldelim();
+        }
+        if (message.value.user !== undefined && message.value.user !== null) {
+            writer.uint32(tag(12, WIRE.LDELIM)).fork();
+            writeAuthzUserRule(message.value.user, writer);
+            writer.ldelim();
+        }
+        if (message.value.access !== undefined && message.value.access !== null) {
+            writer.uint32(tag(13, WIRE.LDELIM)).fork();
+            writeAuthzAccessRule(message.value.access, writer);
+            writer.ldelim();
+        }
+    } else {
+        throw new Error("AuthzTemplateRuleKind.value: expected exactly one alternative, got none");
+    }
+}
+
+
+/**
+ * @param {AuthzTemplateRuleKind} message
+ * @returns {Uint8Array}
+ */
+export function encodeAuthzTemplateRuleKind(message) {
+    const writer = Writer.create();
+    writeAuthzTemplateRuleKind(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {AuthzTemplateRuleKind}
+ */
+function decodeAuthzTemplateRuleKindMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {value: {} };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                message.value = { deployment: decodeAuthzDeploymentTemplateRuleMessage(reader, reader.uint32()) };
+                break;
+            }
+            case 2: {
+                message.value = { secret: decodeAuthzSecretTemplateRuleMessage(reader, reader.uint32()) };
+                break;
+            }
+            case 3: {
+                message.value = { plainValue: decodeAuthzPlainValueTemplateRuleMessage(reader, reader.uint32()) };
+                break;
+            }
+            case 4: {
+                message.value = { asset: decodeAuthzAssetTemplateRuleMessage(reader, reader.uint32()) };
+                break;
+            }
+            case 5: {
+                message.value = { networkPolicy: decodeAuthzNetworkPolicyRuleMessage(reader, reader.uint32()) };
+                break;
+            }
+            case 6: {
+                message.value = { serviceAccount: decodeAuthzServiceAccountTemplateRuleMessage(reader, reader.uint32()) };
+                break;
+            }
+            case 7: {
+                message.value = { node: decodeAuthzNodeRuleMessage(reader, reader.uint32()) };
+                break;
+            }
+            case 8: {
+                message.value = { space: decodeAuthzSpaceRuleMessage(reader, reader.uint32()) };
+                break;
+            }
+            case 9: {
+                message.value = { nodeAccessPolicy: decodeAuthzNodeAccessPolicyRuleMessage(reader, reader.uint32()) };
+                break;
+            }
+            case 10: {
+                message.value = { spaceDomainPolicy: decodeAuthzSpaceDomainPolicyRuleMessage(reader, reader.uint32()) };
+                break;
+            }
+            case 11: {
+                message.value = { cluster: decodeAuthzClusterRuleMessage(reader, reader.uint32()) };
+                break;
+            }
+            case 12: {
+                message.value = { user: decodeAuthzUserRuleMessage(reader, reader.uint32()) };
+                break;
+            }
+            case 13: {
+                message.value = { access: decodeAuthzAccessRuleMessage(reader, reader.uint32()) };
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {AuthzTemplateRuleKind}
+ */
+export function decodeAuthzTemplateRuleKind(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeAuthzTemplateRuleKindMessage(reader);
+}
+
+
+
+/**
  * @param {AuthzTemplateRule} message
  * @param {Writer} writer
  */
@@ -19687,9 +20847,9 @@ export function writeAuthzTemplateRule(message, writer) {
         writeAuthzEffect(message.effect, writer);
         writer.ldelim();
     }
-    if (message.selector !== undefined && message.selector !== null) {
+    if (message.kind !== undefined && message.kind !== null) {
         writer.uint32(tag(2, WIRE.LDELIM)).fork();
-        writeAuthzTemplateSelector(message.selector, writer);
+        writeAuthzTemplateRuleKind(message.kind, writer);
         writer.ldelim();
     }
 }
@@ -19713,7 +20873,7 @@ export function encodeAuthzTemplateRule(message) {
  */
 function decodeAuthzTemplateRuleMessage(reader, length) {
     const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {effect: undefined, selector: undefined };
+    const message = {effect: undefined, kind: undefined };
     while (reader.pos < end) {
         const tag = reader.uint32();
         switch (tag >>> 3) {
@@ -19722,7 +20882,7 @@ function decodeAuthzTemplateRuleMessage(reader, length) {
                 break;
             }
             case 2: {
-                message.selector = decodeAuthzTemplateSelectorMessage(reader, reader.uint32());
+                message.kind = decodeAuthzTemplateRuleKindMessage(reader, reader.uint32());
                 break;
             }
             default:
@@ -19740,6 +20900,66 @@ function decodeAuthzTemplateRuleMessage(reader, length) {
 export function decodeAuthzTemplateRule(buffer) {
     const reader = Reader.create(new Uint8Array(buffer));
     return decodeAuthzTemplateRuleMessage(reader);
+}
+
+
+
+/**
+ * @param {AuthzRules} message
+ * @param {Writer} writer
+ */
+export function writeAuthzRules(message, writer) {
+    if (message.rules && message.rules.length > 0) {
+        for (const item of message.rules) {
+            writer.uint32(tag(1, WIRE.LDELIM)).fork();
+            writeAuthzRule(item, writer);
+            writer.ldelim();
+        }
+    }
+}
+
+
+/**
+ * @param {AuthzRules} message
+ * @returns {Uint8Array}
+ */
+export function encodeAuthzRules(message) {
+    const writer = Writer.create();
+    writeAuthzRules(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {AuthzRules}
+ */
+function decodeAuthzRulesMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {rules: [] };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                message.rules.push(decodeAuthzRuleMessage(reader, reader.uint32()));
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {AuthzRules}
+ */
+export function decodeAuthzRules(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeAuthzRulesMessage(reader);
 }
 
 
@@ -19965,288 +21185,28 @@ export function decodeAuthzGrantTemplate(buffer) {
 
 
 /**
- * @param {AuthzPermissionValues} message
- * @param {Writer} writer
- */
-export function writeAuthzPermissionValues(message, writer) {
-    if (message.values) {
-        const packedWriter = Writer.create();
-        for (const item of message.values) {
-            packedWriter.int32(item);
-        }
-        if (packedWriter.len > 0) {
-            writer.uint32(tag(1, WIRE.LDELIM)).bytes(packedWriter.finish());
-        }
-    }
-}
-
-
-/**
- * @param {AuthzPermissionValues} message
- * @returns {Uint8Array}
- */
-export function encodeAuthzPermissionValues(message) {
-    const writer = Writer.create();
-    writeAuthzPermissionValues(message, writer);
-    return writer.finish();
-}
-
-
-/**
- * @param {Reader} reader
- * @param {number} [length]
- * @returns {AuthzPermissionValues}
- */
-function decodeAuthzPermissionValuesMessage(reader, length) {
-    const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {values: [] };
-    while (reader.pos < end) {
-        const tag = reader.uint32();
-        switch (tag >>> 3) {
-            case 1: {
-                const end2 = reader.uint32() + reader.pos;
-                while (reader.pos < end2) {
-                    message.values.push(reader.int32());
-                }
-                break;
-            }
-            default:
-                reader.skipType(tag & 7);
-        }
-    }
-    return message;
-}
-
-
-/**
- * @param {ArrayBuffer} buffer
- * @returns {AuthzPermissionValues}
- */
-export function decodeAuthzPermissionValues(buffer) {
-    const reader = Reader.create(new Uint8Array(buffer));
-    return decodeAuthzPermissionValuesMessage(reader);
-}
-
-
-
-/**
- * @param {AuthzSpaceValues} message
- * @param {Writer} writer
- */
-export function writeAuthzSpaceValues(message, writer) {
-    if (message.values) {
-        const packedWriter = Writer.create();
-        for (const item of message.values) {
-            packedWriter.uint64(item);
-        }
-        if (packedWriter.len > 0) {
-            writer.uint32(tag(1, WIRE.LDELIM)).bytes(packedWriter.finish());
-        }
-    }
-}
-
-
-/**
- * @param {AuthzSpaceValues} message
- * @returns {Uint8Array}
- */
-export function encodeAuthzSpaceValues(message) {
-    const writer = Writer.create();
-    writeAuthzSpaceValues(message, writer);
-    return writer.finish();
-}
-
-
-/**
- * @param {Reader} reader
- * @param {number} [length]
- * @returns {AuthzSpaceValues}
- */
-function decodeAuthzSpaceValuesMessage(reader, length) {
-    const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {values: [] };
-    while (reader.pos < end) {
-        const tag = reader.uint32();
-        switch (tag >>> 3) {
-            case 1: {
-                const end2 = reader.uint32() + reader.pos;
-                while (reader.pos < end2) {
-                    message.values.push(readInt64(reader, "uint64"));
-                }
-                break;
-            }
-            default:
-                reader.skipType(tag & 7);
-        }
-    }
-    return message;
-}
-
-
-/**
- * @param {ArrayBuffer} buffer
- * @returns {AuthzSpaceValues}
- */
-export function decodeAuthzSpaceValues(buffer) {
-    const reader = Reader.create(new Uint8Array(buffer));
-    return decodeAuthzSpaceValuesMessage(reader);
-}
-
-
-
-/**
- * @param {AuthzEntityValues} message
- * @param {Writer} writer
- */
-export function writeAuthzEntityValues(message, writer) {
-    if (message.values) {
-        const packedWriter = Writer.create();
-        for (const item of message.values) {
-            packedWriter.int32(item);
-        }
-        if (packedWriter.len > 0) {
-            writer.uint32(tag(1, WIRE.LDELIM)).bytes(packedWriter.finish());
-        }
-    }
-}
-
-
-/**
- * @param {AuthzEntityValues} message
- * @returns {Uint8Array}
- */
-export function encodeAuthzEntityValues(message) {
-    const writer = Writer.create();
-    writeAuthzEntityValues(message, writer);
-    return writer.finish();
-}
-
-
-/**
- * @param {Reader} reader
- * @param {number} [length]
- * @returns {AuthzEntityValues}
- */
-function decodeAuthzEntityValuesMessage(reader, length) {
-    const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {values: [] };
-    while (reader.pos < end) {
-        const tag = reader.uint32();
-        switch (tag >>> 3) {
-            case 1: {
-                const end2 = reader.uint32() + reader.pos;
-                while (reader.pos < end2) {
-                    message.values.push(reader.int32());
-                }
-                break;
-            }
-            default:
-                reader.skipType(tag & 7);
-        }
-    }
-    return message;
-}
-
-
-/**
- * @param {ArrayBuffer} buffer
- * @returns {AuthzEntityValues}
- */
-export function decodeAuthzEntityValues(buffer) {
-    const reader = Reader.create(new Uint8Array(buffer));
-    return decodeAuthzEntityValuesMessage(reader);
-}
-
-
-
-/**
- * @param {AuthzReferenceValues} message
- * @param {Writer} writer
- */
-export function writeAuthzReferenceValues(message, writer) {
-    if (message.values && message.values.length > 0) {
-        for (const item of message.values) {
-            writer.uint32(tag(1, WIRE.LDELIM)).fork();
-            writeAuthzEntityRef(item, writer);
-            writer.ldelim();
-        }
-    }
-}
-
-
-/**
- * @param {AuthzReferenceValues} message
- * @returns {Uint8Array}
- */
-export function encodeAuthzReferenceValues(message) {
-    const writer = Writer.create();
-    writeAuthzReferenceValues(message, writer);
-    return writer.finish();
-}
-
-
-/**
- * @param {Reader} reader
- * @param {number} [length]
- * @returns {AuthzReferenceValues}
- */
-function decodeAuthzReferenceValuesMessage(reader, length) {
-    const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {values: [] };
-    while (reader.pos < end) {
-        const tag = reader.uint32();
-        switch (tag >>> 3) {
-            case 1: {
-                message.values.push(decodeAuthzEntityRefMessage(reader, reader.uint32()));
-                break;
-            }
-            default:
-                reader.skipType(tag & 7);
-        }
-    }
-    return message;
-}
-
-
-/**
- * @param {ArrayBuffer} buffer
- * @returns {AuthzReferenceValues}
- */
-export function decodeAuthzReferenceValues(buffer) {
-    const reader = Reader.create(new Uint8Array(buffer));
-    return decodeAuthzReferenceValuesMessage(reader);
-}
-
-
-
-/**
  * @param {AuthzArgumentValues} message
  * @param {Writer} writer
  */
 export function writeAuthzArgumentValues(message, writer) {
     if (message.value !== undefined && message.value !== null) {
-        const selected = [message.value.permissions, message.value.spaces, message.value.entityTypes, message.value.entityRefs].filter((v) => v !== undefined && v !== null).length;
+        const selected = [message.value.spaces, message.value.deployments, message.value.serviceAccounts].filter((v) => v !== undefined && v !== null).length;
         if (selected !== 1) {
             throw new Error("AuthzArgumentValues.value: expected exactly one alternative, got " + selected);
         }
-        if (message.value.permissions !== undefined && message.value.permissions !== null) {
-            writer.uint32(tag(1, WIRE.LDELIM)).fork();
-            writeAuthzPermissionValues(message.value.permissions, writer);
-            writer.ldelim();
-        }
         if (message.value.spaces !== undefined && message.value.spaces !== null) {
-            writer.uint32(tag(2, WIRE.LDELIM)).fork();
+            writer.uint32(tag(1, WIRE.LDELIM)).fork();
             writeAuthzSpaceValues(message.value.spaces, writer);
             writer.ldelim();
         }
-        if (message.value.entityTypes !== undefined && message.value.entityTypes !== null) {
-            writer.uint32(tag(3, WIRE.LDELIM)).fork();
-            writeAuthzEntityValues(message.value.entityTypes, writer);
+        if (message.value.deployments !== undefined && message.value.deployments !== null) {
+            writer.uint32(tag(2, WIRE.LDELIM)).fork();
+            writeAuthzDeploymentValues(message.value.deployments, writer);
             writer.ldelim();
         }
-        if (message.value.entityRefs !== undefined && message.value.entityRefs !== null) {
-            writer.uint32(tag(4, WIRE.LDELIM)).fork();
-            writeAuthzReferenceValues(message.value.entityRefs, writer);
+        if (message.value.serviceAccounts !== undefined && message.value.serviceAccounts !== null) {
+            writer.uint32(tag(3, WIRE.LDELIM)).fork();
+            writeAuthzServiceAccountValues(message.value.serviceAccounts, writer);
             writer.ldelim();
         }
     } else {
@@ -20278,19 +21238,15 @@ function decodeAuthzArgumentValuesMessage(reader, length) {
         const tag = reader.uint32();
         switch (tag >>> 3) {
             case 1: {
-                message.value = { permissions: decodeAuthzPermissionValuesMessage(reader, reader.uint32()) };
-                break;
-            }
-            case 2: {
                 message.value = { spaces: decodeAuthzSpaceValuesMessage(reader, reader.uint32()) };
                 break;
             }
-            case 3: {
-                message.value = { entityTypes: decodeAuthzEntityValuesMessage(reader, reader.uint32()) };
+            case 2: {
+                message.value = { deployments: decodeAuthzDeploymentValuesMessage(reader, reader.uint32()) };
                 break;
             }
-            case 4: {
-                message.value = { entityRefs: decodeAuthzReferenceValuesMessage(reader, reader.uint32()) };
+            case 3: {
+                message.value = { serviceAccounts: decodeAuthzServiceAccountValuesMessage(reader, reader.uint32()) };
                 break;
             }
             default:
@@ -20450,13 +21406,13 @@ export function decodeAuthzTemplateGrant(buffer) {
  */
 export function writeAuthzGrantSource(message, writer) {
     if (message.value !== undefined && message.value !== null) {
-        const selected = [message.value.rule, message.value.template].filter((v) => v !== undefined && v !== null).length;
+        const selected = [message.value.rules, message.value.template].filter((v) => v !== undefined && v !== null).length;
         if (selected !== 1) {
             throw new Error("AuthzGrantSource.value: expected exactly one alternative, got " + selected);
         }
-        if (message.value.rule !== undefined && message.value.rule !== null) {
+        if (message.value.rules !== undefined && message.value.rules !== null) {
             writer.uint32(tag(1, WIRE.LDELIM)).fork();
-            writeAuthzRule(message.value.rule, writer);
+            writeAuthzRules(message.value.rules, writer);
             writer.ldelim();
         }
         if (message.value.template !== undefined && message.value.template !== null) {
@@ -20493,7 +21449,7 @@ function decodeAuthzGrantSourceMessage(reader, length) {
         const tag = reader.uint32();
         switch (tag >>> 3) {
             case 1: {
-                message.value = { rule: decodeAuthzRuleMessage(reader, reader.uint32()) };
+                message.value = { rules: decodeAuthzRulesMessage(reader, reader.uint32()) };
                 break;
             }
             case 2: {
@@ -22265,13 +23221,6 @@ export function writeNodeExposure(message, writer) {
             writer.ldelim();
         }
     }
-    if (message.issuedTlsDeployments && message.issuedTlsDeployments.length > 0) {
-        for (const item of message.issuedTlsDeployments) {
-            writer.uint32(tag(5, WIRE.LDELIM)).fork();
-            writeNodeExposureItem(item, writer);
-            writer.ldelim();
-        }
-    }
     if (message.acmeHostnames && message.acmeHostnames.length > 0) {
         for (const item of message.acmeHostnames) {
             writer.uint32(tag(6, WIRE.LDELIM)).string(item);
@@ -22301,7 +23250,7 @@ export function encodeNodeExposure(message) {
  */
 function decodeNodeExposureMessage(reader, length) {
     const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {nodeId: 0, deployments: [], secrets: [], plainValues: [], issuedTlsDeployments: [], acmeHostnames: [], githubToken: false };
+    const message = {nodeId: 0, deployments: [], secrets: [], plainValues: [], acmeHostnames: [], githubToken: false };
     while (reader.pos < end) {
         const tag = reader.uint32();
         switch (tag >>> 3) {
@@ -22319,10 +23268,6 @@ function decodeNodeExposureMessage(reader, length) {
             }
             case 4: {
                 message.plainValues.push(decodeNodeExposureItemMessage(reader, reader.uint32()));
-                break;
-            }
-            case 5: {
-                message.issuedTlsDeployments.push(decodeNodeExposureItemMessage(reader, reader.uint32()));
                 break;
             }
             case 6: {
@@ -31066,153 +32011,6 @@ function decodeClusterPlainValuesResponseMessage(reader, length) {
 export function decodeClusterPlainValuesResponse(buffer) {
     const reader = Reader.create(new Uint8Array(buffer));
     return decodeClusterPlainValuesResponseMessage(reader);
-}
-
-
-
-/**
- * @param {ClusterIssuedTLSRequest} message
- * @param {Writer} writer
- */
-export function writeClusterIssuedTLSRequest(message, writer) {
-    if (message.deploymentId !== undefined && message.deploymentId !== null && message.deploymentId !== 0) {
-        writer.uint32(tag(1, WIRE.VARINT)).uint64(Math.trunc(message.deploymentId));
-    }
-    if (message.deploymentVersion !== undefined && message.deploymentVersion !== null && message.deploymentVersion !== 0) {
-        writer.uint32(tag(3, WIRE.VARINT)).uint32(message.deploymentVersion);
-    }
-}
-
-
-/**
- * @param {ClusterIssuedTLSRequest} message
- * @returns {Uint8Array}
- */
-export function encodeClusterIssuedTLSRequest(message) {
-    const writer = Writer.create();
-    writeClusterIssuedTLSRequest(message, writer);
-    return writer.finish();
-}
-
-
-/**
- * @param {Reader} reader
- * @param {number} [length]
- * @returns {ClusterIssuedTLSRequest}
- */
-function decodeClusterIssuedTLSRequestMessage(reader, length) {
-    const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {deploymentId: 0, deploymentVersion: 0 };
-    while (reader.pos < end) {
-        const tag = reader.uint32();
-        switch (tag >>> 3) {
-            case 1: {
-                message.deploymentId = readInt64(reader, "uint64");
-                break;
-            }
-            case 3: {
-                message.deploymentVersion = reader.uint32();
-                break;
-            }
-            default:
-                reader.skipType(tag & 7);
-        }
-    }
-    return message;
-}
-
-
-/**
- * @param {ArrayBuffer} buffer
- * @returns {ClusterIssuedTLSRequest}
- */
-export function decodeClusterIssuedTLSRequest(buffer) {
-    const reader = Reader.create(new Uint8Array(buffer));
-    return decodeClusterIssuedTLSRequestMessage(reader);
-}
-
-
-
-/**
- * @param {ClusterIssuedTLSResponse} message
- * @param {Writer} writer
- */
-export function writeClusterIssuedTLSResponse(message, writer) {
-    if (message.certPem && message.certPem.length > 0) {
-        writer.uint32(tag(1, WIRE.LDELIM)).bytes(message.certPem);
-    }
-    if (message.keyPem && message.keyPem.length > 0) {
-        writer.uint32(tag(2, WIRE.LDELIM)).bytes(message.keyPem);
-    }
-    if (message.caCertPem && message.caCertPem.length > 0) {
-        writer.uint32(tag(3, WIRE.LDELIM)).bytes(message.caCertPem);
-    }
-    if (message.issuedAt !== undefined && message.issuedAt !== null && message.issuedAt !== 0) {
-        writer.uint32(tag(4, WIRE.VARINT)).int64(Math.trunc(message.issuedAt));
-    }
-    if (message.notAfter !== undefined && message.notAfter !== null && message.notAfter !== 0) {
-        writer.uint32(tag(5, WIRE.VARINT)).int64(Math.trunc(message.notAfter));
-    }
-}
-
-
-/**
- * @param {ClusterIssuedTLSResponse} message
- * @returns {Uint8Array}
- */
-export function encodeClusterIssuedTLSResponse(message) {
-    const writer = Writer.create();
-    writeClusterIssuedTLSResponse(message, writer);
-    return writer.finish();
-}
-
-
-/**
- * @param {Reader} reader
- * @param {number} [length]
- * @returns {ClusterIssuedTLSResponse}
- */
-function decodeClusterIssuedTLSResponseMessage(reader, length) {
-    const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {certPem: new Uint8Array(0), keyPem: new Uint8Array(0), caCertPem: new Uint8Array(0), issuedAt: 0, notAfter: 0 };
-    while (reader.pos < end) {
-        const tag = reader.uint32();
-        switch (tag >>> 3) {
-            case 1: {
-                message.certPem = reader.bytes();
-                break;
-            }
-            case 2: {
-                message.keyPem = reader.bytes();
-                break;
-            }
-            case 3: {
-                message.caCertPem = reader.bytes();
-                break;
-            }
-            case 4: {
-                message.issuedAt = readInt64(reader, "int64");
-                break;
-            }
-            case 5: {
-                message.notAfter = readInt64(reader, "int64");
-                break;
-            }
-            default:
-                reader.skipType(tag & 7);
-        }
-    }
-    return message;
-}
-
-
-/**
- * @param {ArrayBuffer} buffer
- * @returns {ClusterIssuedTLSResponse}
- */
-export function decodeClusterIssuedTLSResponse(buffer) {
-    const reader = Reader.create(new Uint8Array(buffer));
-    return decodeClusterIssuedTLSResponseMessage(reader);
 }
 
 

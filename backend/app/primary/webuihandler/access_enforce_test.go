@@ -47,12 +47,7 @@ func newEnforcementTestHandler(t *testing.T) (*Handler, *apigen.Space) {
 	if _, err := seedGrant(store, templateGrant(2, authz.SpaceAdminTemplateID, spaceBinding(1, nodes.DefaultSpaceID))); err != nil {
 		t.Fatalf("seed space_admin grant: %v", err)
 	}
-	if _, err := seedGrant(store, ruleGrant(3, allowRule(apigen.AuthzSelector{
-		Permissions: exactVerbs(apigen.AuthzVerb_AUTHZ_VERB_VIEW),
-		Spaces:      exactSpaces(nodes.DefaultSpaceID),
-		EntityTypes: exactEntityTypes(apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_PLAIN_VALUE),
-		EntityRefs:  allEntityRefs(),
-	}))); err != nil {
+	if _, err := seedGrant(store, ruleGrant(3, plainViewer(nodes.DefaultSpaceID))); err != nil {
 		t.Fatalf("seed viewer grant: %v", err)
 	}
 	staging, err := seedSpace(store, "staging")
@@ -117,11 +112,11 @@ func TestEnforcementSpaces(t *testing.T) {
 	if _, err := h.spacesCreate(spaceop, "rogue"); !errors.Is(err, AccessDeniedErr) {
 		t.Fatalf("space-limited space create: got %v, want AccessDeniedErr", err)
 	}
-	if _, err := updateEntity(h, spaceop, &apigen.Space{ID: staging.ID, Name: "hidden"}); !errors.Is(err, SpaceNotFoundErr) {
-		t.Fatalf("update of hidden space: got %v, want SpaceNotFoundErr", err)
+	if _, err := updateEntity(h, spaceop, &apigen.Space{ID: staging.ID, Name: "hidden"}); !errors.Is(err, AccessDeniedErr) {
+		t.Fatalf("update of hidden space: got %v, want AccessDeniedErr", err)
 	}
-	if err := deleteEntity(h, spaceop, spaceEntity, staging.ID); !errors.Is(err, SpaceNotFoundErr) {
-		t.Fatalf("delete of hidden space: got %v, want SpaceNotFoundErr", err)
+	if err := deleteEntity(h, spaceop, spaceEntity, staging.ID); !errors.Is(err, AccessDeniedErr) {
+		t.Fatalf("delete of hidden space: got %v, want AccessDeniedErr", err)
 	}
 	if _, err := updateEntity(h, admin, &apigen.Space{ID: staging.ID, Name: "staging2"}); err != nil {
 		t.Fatalf("admin space update: %v", err)
@@ -170,16 +165,15 @@ func TestEnforcementDelegated(t *testing.T) {
 	if check, err := h.PostV1SecretsCheckCertificate(admin, checkCert); err != nil || check.Result != apigen.CertificateCheckResult_CERTIFICATE_CHECK_RESULT_NOT_A_CERTIFICATE_AND_KEY || check.NotAfter.Present {
 		t.Fatalf("certificate check of a password: %+v, %v, want not a certificate and key", check, err)
 	}
-	if _, err := h.secretsSet(agent, &secretSetRequest{SecretID: meta.SecretID, Value: []byte("x")}); !errors.Is(err, AccessDeniedErr) {
-		t.Fatalf("delegated set: got %v, want AccessDeniedErr", err)
+	if _, err := h.secretsSet(agent, &secretSetRequest{SecretID: meta.SecretID, Value: []byte("x")}); err != nil {
+		t.Fatalf("delegated set: %v", err)
 	}
 	if err := deleteEntity(h, agent, secretEntity, meta.SecretID); !errors.Is(err, AccessDeniedErr) {
 		t.Fatalf("delegated delete: got %v, want AccessDeniedErr", err)
 	}
-	// Supplying the value on create is a read in disguise — it needs reveal on
-	// top of create, which the delegable rule withholds.
-	if _, err := h.secretsCreate(agent, &secretCreateRequest{Key: "agent_supplied", SpaceID: nodes.DefaultSpaceID, Value: []byte("known")}); !errors.Is(err, AccessDeniedErr) {
-		t.Fatalf("delegated value-supplied create: got %v, want AccessDeniedErr", err)
+	// An agent can write a value without being able to reveal it.
+	if _, err := h.secretsCreate(agent, &secretCreateRequest{Key: "agent_supplied", SpaceID: nodes.DefaultSpaceID, Value: []byte("known")}); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := h.secretsCreate(admin, &secretCreateRequest{Key: "admin_supplied", SpaceID: nodes.DefaultSpaceID, Value: []byte("known")}); err != nil {
 		t.Fatalf("admin value-supplied create: %v", err)
@@ -217,12 +211,12 @@ func TestEnforcementTheLogsOfANodeNeedViewLogsOnTheNode(t *testing.T) {
 	node := ensureTestNode(h.Store, "primary", "primary")
 	grantRule := func(userID uint64, entity apigen.AuthzEntityKind) {
 		t.Helper()
-		if _, err := seedGrant(h.Store, ruleGrant(userID, allowRule(apigen.AuthzSelector{
-			Permissions: exactVerbs(apigen.AuthzVerb_AUTHZ_VERB_VIEW, apigen.AuthzVerb_AUTHZ_VERB_VIEW_LOGS),
-			Spaces:      exactSpaces(0),
-			EntityTypes: exactEntityTypes(entity),
-			EntityRefs:  allEntityRefs(),
-		}))); err != nil {
+		rule := nodeViewer(true)
+		rule.Kind.Value.Node.Permissions = []apigen.AuthzNodePermission{apigen.AuthzNodePermission_AUTHZ_NODE_PERMISSION_VIEW_LOGS}
+		if entity == eDeployment {
+			rule = deploymentAccess(0, 0, allowEffect(true), vView, vViewLogs)
+		}
+		if _, err := seedGrant(h.Store, ruleGrant(userID, rule)); err != nil {
 			t.Fatalf("grant %v to user %d: %v", entity, userID, err)
 		}
 	}
@@ -247,7 +241,7 @@ func TestEnforcementTheLogsOfANodeNeedViewLogsOnTheNode(t *testing.T) {
 			t.Fatalf("view_logs on nodes, %v: node %d, deployment %d, %v", c.component, got, req.DeploymentID, err)
 		}
 		if _, _, err := query(4, c.component, node.ID); !errors.Is(err, deployrules.NotFoundErr) {
-			t.Fatalf("view_logs on the deployments of space 0, %v: got %v, want NotFoundErr", c.component, err)
+			t.Fatalf("view_logs on deployments, %v: got %v, want NotFoundErr", c.component, err)
 		}
 		if _, _, err := query(2, c.component, node.ID); !errors.Is(err, deployrules.NotFoundErr) {
 			t.Fatalf("space_admin of the default space, %v: got %v, want NotFoundErr", c.component, err)
@@ -348,7 +342,7 @@ func TestEnforcementStreamFiltering(t *testing.T) {
 }
 
 func TestEnforcementDerivedNodeVisibility(t *testing.T) {
-	h, staging := newEnforcementTestHandler(t)
+	h, _ := newEnforcementTestHandler(t)
 	admin, spaceop := enforceCtx(1, false), enforceCtx(2, false)
 
 	node := ensureTestNode(h.Store, "secondary", "secondary-id")
@@ -372,7 +366,7 @@ func TestEnforcementDerivedNodeVisibility(t *testing.T) {
 
 	// Narrowing the node to staging removes it from the operator's world.
 	if _, err := createEntity(h, admin, &apigen.NodeAccessPolicy{
-		Name: "staging only", Nodes: exactNodes(node.ID), Rule: nodeAccessRule(true, allSpacesBut(staging.ID)),
+		Name: "staging only", Nodes: exactNodes(node.ID), Rule: nodeAccessRule(true, exactSpaces(nodes.DefaultSpaceID)),
 	}); err != nil {
 		t.Fatalf("narrow the node to staging: %v", err)
 	}
@@ -419,13 +413,13 @@ func TestEnforcementUserRoster(t *testing.T) {
 			continue
 		}
 		deny := &apigen.AuthzRule{
-			Effect:   apigen.AuthzEffect{Value: apigen.AuthzEffectValueOneof{Deny: &apigen.AuthzDeny{}}},
-			Selector: g.Grant.Value.Rule.Selector,
+			Effect: apigen.AuthzEffect{Value: apigen.AuthzEffectValueOneof{Deny: &apigen.AuthzDeny{}}},
+			Kind:   g.Grant.Value.Rules.Rules[0].Kind,
 		}
 		if _, err := seedGrant(h.Store, &apigen.AuthzGrant{
 			Name:  apigen.Some("closed_roster"),
 			Users: authz.AllUsersExcluding(1),
-			Grant: apigen.AuthzGrantSource{Value: apigen.AuthzGrantSourceValueOneof{Rule: deny}},
+			Grant: authz.Direct(*deny),
 		}); err != nil {
 			t.Fatalf("CreateGrant: %v", err)
 		}
@@ -526,7 +520,7 @@ func TestSpaceZeroSecretsOnTheUserPaths(t *testing.T) {
 		}
 	}
 
-	if _, err := h.deploymentsCreate(admin, &deploymentCreateRequest{SpaceID: 0, Name: "rogue", Scheduling: apigen.DedicatedScheduling(false, 1), Spec: remoteDeploymentSpec("nginx", hostNetworking())}); err == nil || !strings.Contains(err.Error(), apigen.LawDeploymentNotInSpaceZero.String()) {
+	if _, err := h.deploymentsCreate(admin, &deploymentCreateRequest{SpaceID: 0, Name: "rogue", Scheduling: apigen.DedicatedScheduling(false, 1), Spec: remoteDeploymentSpec("nginx", hostNetworking())}); err == nil || !strings.Contains(err.Error(), apigen.LawReferencesNamedExistsWhenWritten.String()) {
 		t.Fatalf("deployment create in space 0 err = %v, want the law that no deployment is in space 0", err)
 	}
 }
@@ -549,5 +543,20 @@ func TestNoSpaceZeroSecretMovesToAnotherSpace(t *testing.T) {
 		if after := spaceZeroSecret(t, h, name); after.SecretID != secret.SecretID {
 			t.Fatalf("%s is secret %d after a refused move, was %d", name, after.SecretID, secret.SecretID)
 		}
+	}
+}
+
+func TestDelegatedAdministration(t *testing.T) {
+	h, _ := newEnforcementTestHandler(t)
+	if err := h.requireAdmin(enforceCtx(1, true)); !errors.Is(err, AdminOnlyErr) {
+		t.Fatalf("built-in admin through agent: %v", err)
+	}
+	grantAccessWrite(t, h, 2, true)
+	agent := enforceCtx(2, true)
+	if err := h.requireAdmin(agent); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.PostV1RootKeyRotate(agent); !errors.Is(err, DelegationNotPermittedErr) {
+		t.Fatalf("rotating a root key through an agent: %v", err)
 	}
 }

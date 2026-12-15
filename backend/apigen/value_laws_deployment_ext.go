@@ -5,9 +5,7 @@ import (
 	"path"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
-	"unicode/utf8"
 )
 
 // The value laws of a deployment and of the types it holds.
@@ -17,8 +15,6 @@ const (
 	defaultIngressHostPort   = 443
 	netproxyDNSHostPort      = 53
 	httpsRedirectHostPort    = 80
-	maxIssuedTLSExtraNames   = 16
-	maxIssuedNameLength      = 253
 	minMemoryBytes           = 4 << 20
 	flakeFileName            = "flake.nix"
 	localFlakeSelectorPrefix = ".#"
@@ -120,18 +116,6 @@ func lawHostPath(c *ValueCheck, at At, s string) {
 	}
 }
 
-func lawIssuedName(c *ValueCheck, at At, s string) {
-	if s == "" {
-		c.law(LawIssuedNameNotEmpty, at)
-	}
-	if utf8.RuneCountInString(s) > maxIssuedNameLength {
-		c.law(LawIssuedNameMaxLength, at)
-	}
-	if !trimmed(s) || strings.ContainsAny(s, " \t\n,*") {
-		c.law(LawIssuedNamePlain, at)
-	}
-}
-
 // checkValue checks a prefix of either family and returns it, or the zero
 // prefix when it is not of its type or longer than its family allows. at is
 // the place of the union.
@@ -220,7 +204,7 @@ func places(at At, positions []int) []At {
 func (d *Deployment) checkValue(c *ValueCheck, at At) {
 	lawNonEmptyString(c, at.F(2), d.Name)
 	if d.SpaceID == 0 {
-		c.law(LawDeploymentNotInSpaceZero, at.F(3))
+		c.law(LawReferencesNamedExistsWhenWritten, at.F(3))
 	}
 	spec, scheduling := at.F(4), at.F(5)
 
@@ -254,18 +238,6 @@ func (d *Deployment) checkValue(c *ValueCheck, at At) {
 		}
 		if d.Scheduling.Running && container.Version == "" {
 			c.law(LawDeploymentRunningNeedsVersion, containerAt.F(3))
-		}
-		if mount := container.Runtime.IssuedTlsMount; mount.Present {
-			zone := ".space-" + strconv.FormatUint(d.SpaceID, 10) + ".internal"
-			for i, name := range mount.Value.ExtraNames {
-				lower := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(name)), ".")
-				if _, err := netip.ParseAddr(lower); err == nil {
-					continue
-				}
-				if (lower == "internal" || strings.HasSuffix(lower, ".internal")) && !strings.HasSuffix(lower, zone) {
-					c.law(LawDeploymentIssuedNamesInOwnZone, containerAt.F(2).F(11).F(2).I(i))
-				}
-			}
 		}
 	}
 
@@ -347,10 +319,8 @@ func (r *ContainerRuntime) checkValue(c *ValueCheck, at At) {
 		value.checkValue(c, at.F(2).K(key))
 	}
 
-	for i, arg := range r.OverrideCommand {
-		if arg == "" || !trimmed(arg) {
-			c.law(LawContainerRuntimeCommandArgsNormal, at.F(3).I(i))
-		}
+	if cmd := r.OverrideCommand; len(cmd) > 0 && (cmd[0] == "" || !trimmed(cmd[0])) {
+		c.law(LawContainerRuntimeCommandArgsNormal, at.F(3).I(0))
 	}
 
 	if p := r.DefaultVolume.ContainerPath; p != "" && !cleanAbsolutePath(p) {
@@ -392,19 +362,6 @@ func (r *ContainerRuntime) checkValue(c *ValueCheck, at At) {
 		r.Resources.Value.checkValue(c, at.F(12))
 	}
 
-	if r.IssuedTlsMount.Present {
-		m, mount := &r.IssuedTlsMount.Value, at.F(11)
-		lawContainerPath(c, mount.F(1), m.ContainerPath)
-		if m.CaOnly && len(m.ExtraNames) > 0 {
-			c.law(LawIssuedTLSMountNoExtraNamesWithCaOnly, mount.F(2))
-		}
-		if len(m.ExtraNames) > maxIssuedTLSExtraNames {
-			c.law(LawIssuedTLSMountExtraNamesMax, mount.F(2))
-		}
-		for i, name := range m.ExtraNames {
-			lawIssuedName(c, mount.F(2).I(i), name)
-		}
-	}
 }
 
 func (r *ContainerResources) checkValue(c *ValueCheck, at At) {

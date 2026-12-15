@@ -78,7 +78,6 @@ type Provided struct {
 	Assets            *PrimaryAssetProvider
 	Secrets           *PrimarySecretProvider
 	PlainValues       *PrimaryPlainValueProvider
-	IssuedTLS         *PrimaryIssuedTLSProvider
 	InputPersistence  *localinputs.Store
 	GithubCredentials *PrimaryGithubCredentialsProvider
 	AcmeWrites        *SessionWrites
@@ -176,7 +175,6 @@ func Open(ctx context.Context, cfg Config) *Core {
 		Assets:            NewPrimaryAssetProvider(c.url, c.client),
 		Secrets:           NewPrimarySecretProvider(c.url, c.client),
 		PlainValues:       NewPrimaryPlainValueProvider(c.url, c.client),
-		IssuedTLS:         NewPrimaryIssuedTLSProvider(c.url, c.client),
 		GithubCredentials: NewPrimaryGithubCredentialsProvider(c.url, c.client),
 		AcmeWrites:        c.writes,
 	}

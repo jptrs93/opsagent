@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/lib/engine/imageref"
 	"github.com/jptrs93/opsagent/backend/lib/network"
 	gitrepo "github.com/jptrs93/opsagent/backend/lib/repo/git"
 )
@@ -486,39 +485,16 @@ func NixSource(spec *apigen.DeploymentSpec) *apigen.NixImageBuild {
 	return spec.Container().Source.Value.NixImageBuild
 }
 
-func SameDesiredVersionSource(a, b *apigen.DeploymentSpec) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-	aContainer, bContainer := a.Container(), b.Container()
-	switch {
-	case aContainer != nil && bContainer != nil && aContainer.Source.Value.NixImageBuild != nil && bContainer.Source.Value.NixImageBuild != nil:
-		aNix, bNix := aContainer.Source.Value.NixImageBuild, bContainer.Source.Value.NixImageBuild
-		aFlake, aErr := gitrepo.CleanFlakePath(aNix.Flake)
-		bFlake, bErr := gitrepo.CleanFlakePath(bNix.Flake)
-		if aErr != nil || bErr != nil {
-			return aNix.Repo == bNix.Repo && aNix.Flake == bNix.Flake
-		}
-		return aNix.Repo == bNix.Repo && aFlake == bFlake
-	case aContainer != nil && bContainer != nil && aContainer.Source.Value.RemoteImage != nil && bContainer.Source.Value.RemoteImage != nil:
-		// A tag inside the stored reference is a version, not a source.
-		aImage, bImage := aContainer.Source.Value.RemoteImage.Image, bContainer.Source.Value.RemoteImage.Image
-		aRef, aErr := imageref.RepositoryRef(aImage)
-		bRef, bErr := imageref.RepositoryRef(bImage)
-		if aErr != nil || bErr != nil {
-			return aImage == bImage
-		}
-		return aRef == bRef
-	default:
-		return false
-	}
-}
-
 func validateContainerSpec(container *apigen.ContainerSpec, assets AssetResolver) error {
 	if container == nil {
 		return InvalidConfigErrf("container1Spec is required")
 	}
-	validateContainerCommand(&container.Runtime)
+	if cmd := container.Runtime.OverrideCommand; len(cmd) > 0 {
+		cmd[0] = strings.TrimSpace(cmd[0])
+		if cmd[0] == "" {
+			return InvalidConfigErrf("the command must name an executable")
+		}
+	}
 	if err := validateEnvVars("container1Spec.runtime.envVars", container.Runtime.EnvVars); err != nil {
 		return err
 	}
@@ -548,68 +524,7 @@ func validateContainerSpec(container *apigen.ContainerSpec, assets AssetResolver
 		return err
 	}
 	container.Runtime.AssetMounts = assetMounts
-	if container.Runtime.IssuedTlsMount.Present {
-		if err := validateIssuedTLSMount(&container.Runtime.IssuedTlsMount.Value); err != nil {
-			return err
-		}
-	}
 	return nil
-}
-
-func validateIssuedTLSMount(mount *apigen.IssuedTLSMount) error {
-	path := strings.TrimSpace(mount.ContainerPath)
-	if path == "" {
-		return InvalidConfigErrf("container1Spec.runtime.issuedTlsMount: containerPath is required")
-	}
-	if !filepath.IsAbs(path) {
-		return InvalidConfigErrf("container1Spec.runtime.issuedTlsMount: containerPath must be absolute")
-	}
-	cleanPath := filepath.Clean(path)
-	if cleanPath != path || cleanPath == "/" || strings.HasSuffix(path, "/") {
-		return InvalidConfigErrf("container1Spec.runtime.issuedTlsMount: containerPath must be an absolute directory path")
-	}
-	mount.ContainerPath = cleanPath
-	if mount.CaOnly && len(mount.ExtraNames) > 0 {
-		return InvalidConfigErrf("container1Spec.runtime.issuedTlsMount: extraNames are not allowed with caOnly")
-	}
-	if len(mount.ExtraNames) > 16 {
-		return InvalidConfigErrf("container1Spec.runtime.issuedTlsMount: at most 16 extra names are allowed")
-	}
-	for i, name := range mount.ExtraNames {
-		name = strings.TrimSpace(name)
-		if name == "" || len(name) > 253 || strings.ContainsAny(name, " \t\n,*") {
-			return InvalidConfigErrf("container1Spec.runtime.issuedTlsMount: extraNames[%d] is not a valid host name or IP address", i)
-		}
-		mount.ExtraNames[i] = name
-	}
-	return nil
-}
-
-func ValidateIssuedTLSNames(spec *apigen.DeploymentSpec, deploymentID, spaceID uint64) error {
-	if spec == nil || spec.Container() == nil || !spec.Container().Runtime.IssuedTlsMount.Present {
-		return nil
-	}
-	prefix, hasPrefix := network.Default.PrefixValue()
-	for i, name := range spec.Container().Runtime.IssuedTlsMount.Value.ExtraNames {
-		if err := network.ValidateIssuedName(name, int32(spaceID), int32(deploymentID), prefix, hasPrefix); err != nil {
-			return InvalidConfigErrf("container1Spec.runtime.issuedTlsMount: extraNames[%d] %v", i, err)
-		}
-	}
-	return nil
-}
-
-func validateContainerCommand(cfg *apigen.ContainerRuntime) {
-	if cfg == nil || len(cfg.OverrideCommand) == 0 {
-		return
-	}
-	out := make([]string, 0, len(cfg.OverrideCommand))
-	for _, arg := range cfg.OverrideCommand {
-		arg = strings.TrimSpace(arg)
-		if arg != "" {
-			out = append(out, arg)
-		}
-	}
-	cfg.OverrideCommand = out
 }
 
 func validateContainerUpgrade(cfg *apigen.ContainerSpec) error {

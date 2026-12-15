@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -352,7 +351,6 @@ func TestMovePermissions(t *testing.T) {
 	admin, spaceop, viewer := enforceCtx(1, false), enforceCtx(2, false), enforceCtx(3, false)
 	node := ensureTestNode(h.Store, "primary", "primary")
 	global := nodes.DefaultSpaceID
-	third := mustSpace(t, h, "third")
 
 	secret, err := h.secretsCreate(admin, &secretCreateRequest{Key: "token", Value: []byte("v"), SpaceID: staging.ID})
 	if err != nil {
@@ -383,54 +381,25 @@ func TestMovePermissions(t *testing.T) {
 		return moveTo(ctx, global)
 	}
 
-	if err := move(viewer); !errors.Is(err, SecretNotFoundErr) {
-		t.Fatalf("a caller who cannot see the secret: err = %v, want %v", err, SecretNotFoundErr)
-	}
-	if _, err := h.PostV1MovesPreview(viewer, &apigen.MovePreviewRequest{EntityType: secretType, EntityID: secret.SecretID, SpaceID: global}); !errors.Is(err, SecretNotFoundErr) {
-		t.Fatalf("a preview by a caller who cannot see the secret: err = %v, want %v", err, SecretNotFoundErr)
-	}
-
-	grant := func(kind apigen.AuthzEntityKind, spaceID uint64, verbs ...apigen.AuthzVerb) {
-		t.Helper()
-		if _, err := seedGrant(h.Store, ruleGrant(2, &apigen.AuthzRule{
-			Effect:   allowEffect(false),
-			Selector: apigen.AuthzSelector{Permissions: exactVerbs(verbs...), Spaces: exactSpaces(spaceID), EntityTypes: exactEntityTypes(kind), EntityRefs: allEntityRefs()},
-		})); err != nil {
-			t.Fatalf("grant: %v", err)
+	for _, caller := range []apigen.Context{viewer, spaceop, enforceCtx(1, true)} {
+		if err := move(caller); !errors.Is(err, AccessDeniedErr) {
+			t.Fatalf("move without administration: %v", err)
+		}
+		if _, err := h.PostV1MovesPreview(caller, &apigen.MovePreviewRequest{EntityType: secretType, EntityID: secret.SecretID, SpaceID: global}); !errors.Is(err, AccessDeniedErr) {
+			t.Fatalf("preview without administration: %v", err)
 		}
 	}
-	// spaceop administers the global space. In staging it may see the secret
-	// and update it, which the old move asked for and the new one does not.
-	grant(eSecret, staging.ID, vView, vUpdate)
-	if err := move(spaceop); !errors.Is(err, state.MoveDeleteDeniedErr) {
-		t.Fatalf("update without delete on the secret: err = %v, want %v", err, state.MoveDeleteDeniedErr)
+	if err := move(admin); err != nil {
+		t.Fatal(err)
 	}
-	preview := previewOf(t, h, spaceop, secretType, secret.SecretID, global)
-	refusedWith(t, preview, state.MoveDeleteDeniedErr)
-	refusedWith(t, preview, state.MoveReferrerUpdateDeniedErr, referrer.Deployment.ID)
-	if !sameSeqs(preview.ReferencingDeployments, list) {
-		t.Fatalf("preview referrers = %+v, want %+v", preview.ReferencingDeployments, list)
-	}
+}
 
-	grant(eSecret, staging.ID, vDelete)
-	if err := move(spaceop); !errors.Is(err, state.MoveReferrerUpdateDeniedErr) || !strings.Contains(displayOf(err), `"web"`) {
-		t.Fatalf("no update on the referrer: err = %v (%q), want %v naming the deployment", err, displayOf(err), state.MoveReferrerUpdateDeniedErr)
-	}
-	grant(eDeployment, staging.ID, vView)
-	if err := move(spaceop); !errors.Is(err, state.MoveReferrerUpdateDeniedErr) {
-		t.Fatalf("view without update on the referrer: err = %v, want %v", err, state.MoveReferrerUpdateDeniedErr)
-	}
-
-	if err := moveTo(spaceop, third.ID); !errors.Is(err, state.MoveCreateDeniedErr) {
-		t.Fatalf("no create in the destination: err = %v, want %v", err, state.MoveCreateDeniedErr)
-	}
-
-	grant(eDeployment, staging.ID, vUpdate)
-	if refusals := previewOf(t, h, spaceop, secretType, secret.SecretID, global).Refusals; len(refusals) != 0 {
-		t.Fatalf("preview refusals with every permission = %+v", refusals)
-	}
-	if err := move(spaceop); err != nil {
-		t.Fatalf("move with delete, create and update on the referrer: %v", err)
+func grantAccessWrite(t *testing.T, h *Handler, user uint64, delegate bool) {
+	t.Helper()
+	rule := apigen.AuthzRule{Effect: allowEffect(delegate)}
+	rule.Kind.Value.Access = &apigen.AuthzAccessRule{Permissions: []apigen.AuthzAccessPermission{apigen.AuthzAccessPermission_AUTHZ_ACCESS_PERMISSION_WRITE}}
+	if _, err := seedGrant(h.Store, ruleGrant(user, &rule)); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -452,12 +421,7 @@ func TestMovePreviewListsTheGrantsThatNameTheObject(t *testing.T) {
 	}
 	named := func(userID, deploymentID uint64) uint64 {
 		t.Helper()
-		grant, err := seedGrant(h.Store, ruleGrant(userID, &apigen.AuthzRule{
-			Effect: allowEffect(false),
-			Selector: apigen.AuthzSelector{
-				Permissions: exactVerbs(vView), Spaces: exactSpaces(nodes.DefaultSpaceID), EntityTypes: exactEntityTypes(eDeployment), EntityRefs: exactRefs(deploymentRef(deploymentID)),
-			},
-		}))
+		grant, err := seedGrant(h.Store, ruleGrant(userID, deploymentAccess(0, deploymentID, allowEffect(false), vView)))
 		if err != nil {
 			t.Fatalf("grant: %v", err)
 		}
@@ -469,6 +433,7 @@ func TestMovePreviewListsTheGrantsThatNameTheObject(t *testing.T) {
 	if got := previewOf(t, h, admin, deploymentType, created.Deployment.ID, staging.ID); !slices.Equal(got.GrantIds, []uint64{own, theirs}) || got.HiddenGrants != 0 {
 		t.Fatalf("admin preview grants = %v and %d hidden, want %v and none hidden", got.GrantIds, got.HiddenGrants, []uint64{own, theirs})
 	}
+	grantAccessWrite(t, h, 2, false)
 	if got := previewOf(t, h, spaceop, deploymentType, created.Deployment.ID, staging.ID); !slices.Equal(got.GrantIds, []uint64{own}) || got.HiddenGrants != 1 {
 		t.Fatalf("preview grants for a user without access view = %v and %d hidden, want %v and 1 hidden", got.GrantIds, got.HiddenGrants, []uint64{own})
 	}

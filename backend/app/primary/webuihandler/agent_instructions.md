@@ -591,9 +591,9 @@ law of the value that is not normal, at its path (section 4). A spec copied
 from the snapshot is in normal form. For what you add or edit:
 
 - No space around an env var name, a mount path (`default_volume`, `mounts`,
-  `cross_deployment_mounts`, `asset_mounts`), a host path or an extra name of
-  an issued TLS mount.
-- `override_command` holds no empty argument and no space around one.
+  `cross_deployment_mounts`, `asset_mounts`) or a host path.
+- In `override_command`, give a nonempty executable with no surrounding
+  space. Later arguments may contain whitespace or be empty.
 - An ingress `hostname` is lower case with no trailing dot.
 - An HTTPS `path_prefix` is `/`, or starts with `/` and does not end with one.
 - An address of an ingress `listen` entry has no bit set past its prefix
@@ -602,8 +602,6 @@ from the snapshot is in normal form. For what you add or edit:
   no `./` and no `//`).
 - `readiness_signal` is stated with the rollover upgrade strategy alone
   (`upgrade_strategy` `2`).
-- A stopped deployment whose source changes to another repository, flake or
-  image repository states an empty `version`.
 
 After any change, poll `POST /v1/global/events` and read the deployment's
 instances and their statuses until it settles. A `200` from the write means the config was accepted, not that the
@@ -1064,13 +1062,13 @@ rule shaped like an access rule:
 ```json
 {"name": "prod-names", "disabled": false,
  "rule": {"effect": {"value": {"deny": {}}},
-          "selector": {"spaces": {"all_spaces_excluding": {"values": [3]}},
+          "selector": {"spaces": {"exact_spaces": {"values": [3]}},
                        "domains": {"exact_domains": {"values": ["example.com", "*.example.com"]}}}}}
 ```
 
-`effect.value` is `allow` or `deny`. Each selector position sets exactly one
-list: `exact_…` covers the listed values, `all_…_excluding` covers everything
-else, and an empty excluding list covers everything. A domain is a hostname,
+`effect.value` is `allow` or `deny`. For spaces, use `exact_spaces` with a
+nonempty list or `all_spaces_excluding` with an empty list for all spaces.
+For domains, choose `exact_domains` or `all_domains_excluding`. A domain is a hostname,
 or `*.` and a hostname for every name below it at any depth, which does not
 include the hostname itself. Enabled denies are checked first, then enabled
 allows, and a hostname no allow covers is refused.
@@ -1100,16 +1098,16 @@ When your session does hold them, a policy is a name, a `disabled` flag, a
 rule:
 
 ```json
-{"name": "edge_runs_edge_only", "disabled": false, "builtin": 0,
+{"name": "deny_edge_in_space_4", "disabled": false, "builtin": 0,
  "nodes": {"exact_nodes": {"values": [5]}},
  "rule": {"effect": {"value": {"deny": {}}},
           "selector": {"permissions": {"exact_permissions": {"values": [1]}},
-                       "spaces": {"all_spaces_excluding": {"values": [4]}}}}}
+                       "spaces": {"exact_spaces": {"values": [4]}}}}}
 ```
 
-`effect.value` is `allow` or `deny`. `nodes` and each selector position set
-exactly one list: `exact_…` covers the listed values, `all_…_excluding`
-covers everything else, and an empty excluding list covers everything.
+`effect.value` is `allow` or `deny`. Nodes and permissions accept an exact list
+or an exclusion list. For spaces, use `exact_spaces` with a nonempty list
+or `all_spaces_excluding` with an empty list for all spaces.
 Permission `1` is running deployments, the only node permission. Enabled
 denies are checked first, then enabled allows, and what no allow covers is
 refused. Space `0` holds no deployment, so no node runs it.

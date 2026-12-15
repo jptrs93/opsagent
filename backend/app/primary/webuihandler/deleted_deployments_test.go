@@ -33,12 +33,7 @@ func newDeletedFixture(t *testing.T) *deletedFixture {
 	t.Helper()
 	h, staging := newEnforcementTestHandler(t)
 	statetest.WriteUser(h.Store, &apigen.User{ID: deploymentViewerID, Name: apigen.Some("depviewer")})
-	if _, err := seedGrant(h.Store, ruleGrant(deploymentViewerID, allowRule(apigen.AuthzSelector{
-		Permissions: exactVerbs(apigen.AuthzVerb_AUTHZ_VERB_VIEW),
-		Spaces:      exactSpaces(nodes.DefaultSpaceID),
-		EntityTypes: exactEntityTypes(apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_DEPLOYMENT),
-		EntityRefs:  allEntityRefs(),
-	}))); err != nil {
+	if _, err := seedGrant(h.Store, ruleGrant(deploymentViewerID, deploymentAccess(nodes.DefaultSpaceID, 0, allowEffect(true), vView))); err != nil {
 		t.Fatalf("seed deployment viewer grant: %v", err)
 	}
 	node := ensureTestNode(h.Store, "primary", "primary")

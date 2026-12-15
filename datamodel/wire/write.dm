@@ -138,13 +138,15 @@ type RuleRejection {
         MoveSameSpace@21
         MoveReferrersDiffer@22
         MoveMutationsDiffer@23
-        MoveToSystemSpace@24
+        // No secret becomes a system secret.
+        MoveToSystemSecret@24
         reserve @25
         MoveNotStopped@26
         MoveReferrerPinsOldVersion@27
         MoveNamedBySettings@28
         MoveContentNotLocal@29
-        MoveSecretOfSystemSpace@30
+        // A system secret does not move.
+        MoveOfSystemSecret@30
         // Rules of a write of the cluster settings that read what is
         // outside the state, which the caller of the engine checks before
         // the write is queued. The operation for the certificate of an ACME
@@ -228,10 +230,10 @@ type RuleRejection {
 // or adds a reference to does not exist. It does not say which of the two.
 type AccessRejection {
     items@1: []type AccessRejectionItem {
+        reserve @3, @4
         mutation@1: u32
         paths@2: []Path
-        verb@3: core.AuthzVerb
-        kind@4: core.AuthzEntityKind
+        permission@5: core.AuthzDeploymentPermission@1 | core.AuthzSecretPermission@2 | core.AuthzPlainValuePermission@3 | core.AuthzAssetPermission@4 | core.AuthzNetworkPolicyPermission@5 | core.AuthzServiceAccountPermission@6 | core.AuthzNodePermission@7 | core.AuthzSpacePermission@8 | core.AuthzNodeAccessPolicyPermission@9 | core.AuthzSpaceDomainPolicyPermission@10 | core.AuthzClusterPermission@11 | core.AuthzUserPermission@12 | core.AuthzAccessPermission@13
     }
 }
 

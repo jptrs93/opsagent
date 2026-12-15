@@ -107,7 +107,6 @@ export function emptyDeploymentForm() {
         containerReadinessTimeoutSeconds: DEFAULT_READINESS_TIMEOUT_SECONDS,
         assetMounts: [],
         volumeMounts: [],
-        issuedTlsMount: null,
         serviceAccountId: 0,
     });
 }
@@ -173,7 +172,6 @@ export function deploymentToForm(record) {
             ...(runtime.crossDeploymentMounts || []).map(m => crossDeploymentMountToFormRow(m)),
             ...(runtime.mounts || []).map(m => mountToFormRow(m)),
         ],
-        issuedTlsMount: runtime.issuedTlsMount || null,
         serviceAccountId: Number(spec.serviceAccount || 0),
     });
 }
@@ -332,7 +330,6 @@ const DEPLOYMENT_FORM_DOCUMENT_FIELDS = [
     'envVars',
     'assetMounts',
     'volumeMounts',
-    'issuedTlsMount',
     'serviceAccountId',
 ];
 
@@ -404,7 +401,6 @@ export function formToSpec(form, workloadState = {}) {
     if (mounts.length) runtime.mounts = mounts;
     const assetMounts = formAssetMounts(form);
     if (assetMounts.length) runtime.assetMounts = assetMounts;
-    if (form.issuedTlsMount.val) runtime.issuedTlsMount = form.issuedTlsMount.val;
 
     return spec;
 }
@@ -489,7 +485,6 @@ function makeFormState(values) {
         envVars: van.state(values.envVars || []),
         assetMounts: van.state(values.assetMounts || []),
         volumeMounts: van.state(values.volumeMounts || []),
-        issuedTlsMount: van.state(values.issuedTlsMount || null),
         serviceAccountId: van.state(Number(values.serviceAccountId || 0)),
         identityLockNotice: van.state(''),
         identityLockNoticeTimer: null,

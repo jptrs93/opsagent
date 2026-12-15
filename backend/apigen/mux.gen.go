@@ -160,7 +160,7 @@ func CreateApiServerMux(h ApiServerHandler, config *MuxConfig) *http.ServeMux {
 		}
 	}
 	m.HandleFunc("GET /v1/healthz", buildHandlerFunc(config, verifyAuth, getV1HealthzAccessPolicy, postAuthHandlerGetV1Healthz, compressionModeAuto, false))
-	postV1ArchiveStatusAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full"}}
+	postV1ArchiveStatusAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full", "account"}}
 	postAuthHandlerPostV1ArchiveStatus := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
 		req, err := decodeWithMaxBodySize(r, config.MaxRequestBodySize, DecodeArchiveStatusRequest)
 		if err != nil {
@@ -175,7 +175,7 @@ func CreateApiServerMux(h ApiServerHandler, config *MuxConfig) *http.ServeMux {
 		Respond(authCtx, r, w, res, err)
 	}
 	m.HandleFunc("POST /v1/archive/status", buildHandlerFunc(config, verifyAuth, postV1ArchiveStatusAccessPolicy, postAuthHandlerPostV1ArchiveStatus, compressionModeAuto, false))
-	postV1NixStoreResetAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full"}}
+	postV1NixStoreResetAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full", "account"}}
 	postAuthHandlerPostV1NixStoreReset := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
 		req, err := decodeWithMaxBodySize(r, config.MaxRequestBodySize, DecodeNixStoreResetRequest)
 		if err != nil {
@@ -835,7 +835,7 @@ func CreateApiServerMux(h ApiServerHandler, config *MuxConfig) *http.ServeMux {
 		Respond(authCtx, r, w, res, err)
 	}
 	m.HandleFunc("POST /v1/nodes/exposure", buildHandlerFunc(config, verifyAuth, postV1NodesExposureAccessPolicy, postAuthHandlerPostV1NodesExposure, compressionModeAuto, false))
-	getV1NodeInvitesClusterCaAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full"}}
+	getV1NodeInvitesClusterCaAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full", "account"}}
 	postAuthHandlerGetV1NodeInvitesClusterCa := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
 		res, err := h.GetV1NodeInvitesClusterCa(authCtx)
 		Respond(authCtx, r, w, res, err)
@@ -897,7 +897,7 @@ func CreateApiServerMux(h ApiServerHandler, config *MuxConfig) *http.ServeMux {
 		Respond(authCtx, r, w, res, err)
 	}
 	m.HandleFunc("POST /v1/secrets/generate", buildHandlerFunc(config, verifyAuth, postV1SecretsGenerateAccessPolicy, postAuthHandlerPostV1SecretsGenerate, compressionModeAuto, false))
-	postV1SecretsRevealAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full"}}
+	postV1SecretsRevealAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full", "account"}}
 	postAuthHandlerPostV1SecretsReveal := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
 		req, err := decodeWithMaxBodySize(r, config.MaxRequestBodySize, DecodeSecretRevealRequest)
 		if err != nil {
@@ -968,7 +968,6 @@ type OpsagentClusterV1Handler interface {
 	GetV1ClusterAsset(Context, *http.Request, http.ResponseWriter) error
 	GetV1ClusterSecrets(Context, *ClusterSecretsRequest) (*ClusterSecretsResponse, error)
 	GetV1ClusterPlainValues(Context, *ClusterPlainValuesRequest) (*ClusterPlainValuesResponse, error)
-	GetV1ClusterIssuedTls(Context, *ClusterIssuedTLSRequest) (*ClusterIssuedTLSResponse, error)
 	GetV1ClusterRenewCertificate(Context) (*ClusterRenewCertificateResponse, error)
 	PostV1ClusterChunksSync(Context, *ClusterChunksSyncRequest) (*ClusterChunksSyncResponse, error)
 	PostV1ClusterChunksUploadWork(Context, *ClusterChunksUploadWorkRequest) (*ClusterChunksUploadWorkResponse, error)
@@ -1033,21 +1032,6 @@ func CreateOpsagentClusterV1Mux(h OpsagentClusterV1Handler, config *MuxConfig) *
 		Respond(authCtx, r, w, res, err)
 	}
 	m.HandleFunc("GET /v1/cluster/configs", buildHandlerFunc(config, verifyAuth, getV1ClusterPlainValuesAccessPolicy, postAuthHandlerGetV1ClusterPlainValues, compressionModeAuto, false))
-	getV1ClusterIssuedTlsAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_NO_AUTH}
-	postAuthHandlerGetV1ClusterIssuedTls := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
-		req, err := decodeWithMaxBodySize(r, config.MaxRequestBodySize, DecodeClusterIssuedTLSRequest)
-		if err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		if err := req.Validate(); err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		res, err := h.GetV1ClusterIssuedTls(authCtx, req)
-		Respond(authCtx, r, w, res, err)
-	}
-	m.HandleFunc("GET /v1/cluster/issued-tls", buildHandlerFunc(config, verifyAuth, getV1ClusterIssuedTlsAccessPolicy, postAuthHandlerGetV1ClusterIssuedTls, compressionModeAuto, false))
 	getV1ClusterRenewCertificateAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_NO_AUTH}
 	postAuthHandlerGetV1ClusterRenewCertificate := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
 		res, err := h.GetV1ClusterRenewCertificate(authCtx)

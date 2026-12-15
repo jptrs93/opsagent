@@ -8,7 +8,13 @@
 // - max_uses and expires_at are checked by the rule that accepts the create
 //   of a user, so every holder of core enforces them.
 // - grants is what the approver is offered for a user of the invite. It
-//   gives nothing: the approval is the write that gives a grant.
+//   gives nothing: the approval is the write that gives a grant. A
+//   suggestion has the shape of a grant, with the same references. On an
+//   invite a reference means less than on a grant: what it names exists
+//   when the grants are written, and the invite does not hold it. A space,
+//   a deployment, a service account or a grant template that a suggestion
+//   names may be deleted or changed later, and no delete law lists an
+//   invite. The suggestion is then not offered.
 // - link_key is the key of the link, in the clear. The token of the link
 //   is the kind, the id, a dot and the key, so whoever is sent the entity
 //   reads the link again. Stated by the user on 2026-12-07: a link is made
@@ -28,7 +34,7 @@ type UserInvite@R28 {
     uses@5: u32
     expires_at@6: i64
     revoked_at@7: ?i64
-    grants@8: [](AuthzRule@1 | AuthzGrant.AuthzTemplateGrant@2)
+    grants@8: [](AuthzRules@1 | AuthzGrant.AuthzTemplateGrant@2)
     link_key@9: string
     laws value {
         uses_within_limit@1 {
@@ -47,6 +53,11 @@ type UserInvite@R28 {
         }
         fixed_after_creation@5 on update {
             immutable (link_key, max_uses, expires_at)
+        }
+    }
+    laws access {
+        permissions@1 {
+            prose "Only a cluster admin views, creates or revokes a UserInvite."
         }
     }
 }

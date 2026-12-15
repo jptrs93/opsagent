@@ -146,7 +146,7 @@ func TestARefusedDeploymentWriteStatesItsClass(t *testing.T) {
 	wantClass(t, "a create with a volume id", rejected(t, w, with("web", func(d *apigen.Deployment) { d.VolumeID = apigen.Some[uint64](7) })),
 		againstGroup(apigen.GroupRule_GROUP_RULE_VOLUME_ID_STATED))
 	wantClass(t, "a create in space 0", rejected(t, w, with("web", func(d *apigen.Deployment) { d.SpaceID = 0 })),
-		breaks(apigen.LawDeploymentNotInSpaceZero, ".3"))
+		breaks(apigen.LawReferencesNamedExistsWhenWritten, ".3"))
 	wantClass(t, "a create on a node that does not exist", rejected(t, w, createDeployment(stopped("web", 999))),
 		noAccess(view, kNode, ".5.2|1.1[0]"))
 	wantClass(t, "a create on node 0", rejected(t, w, createDeployment(stopped("web", 0))),
@@ -168,9 +168,6 @@ func TestARefusedDeploymentWriteStatesItsClass(t *testing.T) {
 		route.Listen = []apigen.IngressListen{{Node: apigen.Some(apigen.IngressNode{Value: apigen.IngressNodeValueOneof{Specific: &apigen.SpecificNode{NodeID: 999}}})}}
 		d.Spec.Networking.Ingress = []apigen.Ingress{route}
 	})), breaks(apigen.LawDeploymentListenNodeIsOwnNode, ".4.2.3[0].2[0].1|2.1"))
-	wantClass(t, "an internal name of another space", rejected(t, w, with("web", func(d *apigen.Deployment) {
-		d.Spec.Container().Runtime.IssuedTlsMount = apigen.Some(apigen.IssuedTLSMount{ContainerPath: "/tls", ExtraNames: []string{"web.example.test", "api.space-9.internal"}})
-	})), breaks(apigen.LawDeploymentIssuedNamesInOwnZone, ".4.1|1.2.11.2[1]"))
 	wantClass(t, "two ACME challenges of one hostname", rejected(t, w, with("web", func(d *apigen.Deployment) {
 		second := httpsIngress("web.example.test", tlsAlpn)
 		second.Config.Value.Https.PathPrefix = "/api"
@@ -239,7 +236,7 @@ func TestARefusedDeploymentWriteStatesItsClass(t *testing.T) {
 
 	mustRun(t, w, update(func(d *apigen.Deployment) { d.Spec.Container().Runtime.EnvVars = addressEnv(db, nodes.DefaultSpaceID) }))
 	wantClass(t, "a delete of a deployment whose address another names", rejected(t, w, deleteDeployment(w, db)),
-		breaks(apigen.LawAddressEnvDeploymentIdExists))
+		breaks(apigen.LawDeploymentDeleteNeedsUnnamed))
 	wantClass(t, "leaving virtual mode while an address names the deployment", rejected(t, w, updateDeployment(t, w, db, func(r *apigen.DeploymentRecord) {
 		r.Deployment.Spec.Networking = apigen.NetworkingConfig{Mode: apigen.NetworkingMode_NETWORKING_MODE_HOST}
 	})), breaks(apigen.LawDeploymentAddressRefsResolve, ".4.2.1"))
@@ -251,10 +248,6 @@ func TestARefusedDeploymentWriteStatesItsClass(t *testing.T) {
 	}))
 	wantClass(t, "a restart that moves the generation by two", rejected(t, w, update(func(d *apigen.Deployment) { d.Scheduling.RestartGeneration += 2 })),
 		breaks(apigen.LawSchedulingRestartMovesByOne, ".5.3"))
-	wantClass(t, "a version kept on a stopped deployment whose image changed", rejected(t, w, update(func(d *apigen.Deployment) {
-		d.Scheduling.Running = false
-		d.Spec.Container().Source.Value.RemoteImage.Image = "caddy"
-	})), breaks(apigen.LawDeploymentVersionClearedOnSourceChange, ".4.1|1.3"))
 	wantClass(t, "a delete of a running deployment", rejected(t, w, deleteDeployment(w, web)),
 		againstGroup(apigen.GroupRule_GROUP_RULE_DEPLOYMENT_NOT_STOPPED))
 	wantClass(t, "a delete of a deployment that does not exist", rejected(t, w, mutation(pq.Delete, deploymentT, 999, 2, apigen.CoreEntityValueOneof{})),

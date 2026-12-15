@@ -178,21 +178,6 @@ message ClusterPlainValuesResponse {
   repeated ClusterPlainValue items = 1;
 }
 
-message ClusterIssuedTLSRequest {
-  uint64 deployment_id = 1 [(cp.js_type) = "number"];
-  uint32 deployment_version = 3 [(buf.validate.field).uint32.gte = 1];
-  reserved 2;
-  reserved "deployment_spec_version";
-}
-
-message ClusterIssuedTLSResponse {
-  bytes cert_pem = 1;
-  bytes key_pem = 2;
-  bytes ca_cert_pem = 3;
-  int64 issued_at = 4 [(cp.js_type) = "number"];
-  int64 not_after = 5 [(cp.js_type) = "number"];
-}
-
 message ClusterRenewCertificateResponse {
   bytes cert_pem = 1;
   bytes ca_cert_pem = 2;

@@ -137,7 +137,7 @@ func (h *Handler) logQueryTargetNode(ctx apigen.Context, req *apigen.LogQueryReq
 		if req.TargetNodeID == 0 || req.DeploymentID != 0 {
 			return 0, MissingKeyErr
 		}
-		if err := h.requireEntityAccess(ctx, vViewLogs, eNode, 0, req.TargetNodeID, deployrules.NotFoundErr); err != nil {
+		if err := h.nodeLogs(ctx, req.TargetNodeID); err != nil {
 			return 0, err
 		}
 		switch req.NodeComponent {

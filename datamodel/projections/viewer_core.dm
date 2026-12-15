@@ -38,6 +38,8 @@ type ViewerCore@M {
         node_invites@14: []leaf Wrapper<core.NodeInvite>
         node_profiles@15: []leaf Wrapper<core.NodeProfile>
         service_accounts@16: []leaf Wrapper<core.ServiceAccount>
+        /// the secrets with no space, held for the cluster
+        system_secrets@18: []SpaceState.SecretState
     }
     spaces@2: []type SpaceState {
         space@1: leaf Wrapper<core.Space>

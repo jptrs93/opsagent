@@ -187,12 +187,7 @@ func TestANodeInviteIsSentWithItsKeyToAViewerWhoCreatesNodes(t *testing.T) {
 	}
 	ensureTestNode(h.Store, "primary", "primary")
 	statetest.WriteUser(h.Store, &apigen.User{ID: 4, Name: apigen.Some("nodeviewer")})
-	if _, err := seedGrant(h.Store, ruleGrant(4, allowRule(apigen.AuthzSelector{
-		Permissions: exactVerbs(apigen.AuthzVerb_AUTHZ_VERB_VIEW),
-		Spaces:      exactSpaces(0),
-		EntityTypes: exactEntityTypes(apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_NODE),
-		EntityRefs:  allEntityRefs(),
-	}))); err != nil {
+	if _, err := seedGrant(h.Store, ruleGrant(4, nodeViewer(false))); err != nil {
 		t.Fatal(err)
 	}
 	opening := visibleOpening(t, h, enforceCtx(4, false))

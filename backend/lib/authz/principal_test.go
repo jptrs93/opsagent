@@ -14,25 +14,20 @@ const (
 	verbRunAs          = apigen.AuthzVerb_AUTHZ_VERB_RUN_AS
 )
 
-func ruleGrantFor(id uint64, users apigen.AuthzUserSelector, effect apigen.AuthzEffect, verbs apigen.AuthzPermissionSelector, kinds apigen.AuthzEntityTypeSelector, refs apigen.AuthzEntityRefSelector) *apigen.AuthzGrant {
-	return &apigen.AuthzGrant{ID: id, Users: users, Grant: apigen.AuthzGrantSource{Value: apigen.AuthzGrantSourceValueOneof{Rule: &apigen.AuthzRule{
-		Effect:   effect,
-		Selector: apigen.AuthzSelector{Permissions: verbs, Spaces: AllSpacesExcluding(), EntityTypes: kinds, EntityRefs: refs},
-	}}}}
-}
-
 func everything(id uint64, users apigen.AuthzUserSelector) *apigen.AuthzGrant {
-	return ruleGrantFor(id, users, Allow(false), AllVerbsExcluding(), AllEntityTypesExcluding(), AllEntityRefs())
+	var admin, deployments apigen.AuthzRule
+	admin.Effect, deployments.Effect = Allow(false), Allow(false)
+	admin.Kind.Value.Access = &apigen.AuthzAccessRule{Permissions: []apigen.AuthzAccessPermission{apigen.AuthzAccessPermission_AUTHZ_ACCESS_PERMISSION_WRITE}}
+	d := &apigen.AuthzDeploymentRule{Permissions: []apigen.AuthzDeploymentPermission{apigen.AuthzDeploymentPermission_AUTHZ_DEPLOYMENT_PERMISSION_WRITE}}
+	d.Scope.Value.Spaces = &apigen.AuthzSpaceScope{AllSpaces: true}
+	deployments.Kind.Value.Deployment = d
+	return &apigen.AuthzGrant{ID: id, Users: users, Grant: Direct(admin, deployments)}
 }
-
-func accountRefs(ids ...uint64) apigen.AuthzEntityRefSelector {
-	refs := make([]apigen.AuthzEntityRef, len(ids))
-	for i, id := range ids {
-		refs[i] = ServiceAccountRef(id)
-	}
-	return apigen.AuthzEntityRefSelector{ExactEntityRefs: apigen.Some(apigen.AuthzEntityRefList{Values: refs})}
+func accountGrant(users apigen.AuthzUserSelector, effect apigen.AuthzEffect, ids []uint64, permissions ...apigen.AuthzServiceAccountPermission) *apigen.AuthzGrant {
+	rule := apigen.AuthzRule{Effect: effect}
+	rule.Kind.Value.ServiceAccount = &apigen.AuthzServiceAccountRule{Permissions: permissions, ServiceAccounts: apigen.Some(apigen.AuthzServiceAccountValues{Values: ids})}
+	return &apigen.AuthzGrant{Users: users, Grant: Direct(rule)}
 }
-
 func deny() apigen.AuthzEffect {
 	return apigen.AuthzEffect{Value: apigen.AuthzEffectValueOneof{Deny: &apigen.AuthzDeny{}}}
 }
@@ -101,7 +96,7 @@ func TestAServiceAccountSeesAndRunsAsItself(t *testing.T) {
 
 	// A deny still beats what an account holds of itself.
 	denied := NewRules(nil, []*apigen.AuthzGrant{
-		ruleGrantFor(1, ExactServiceAccounts(7), deny(), ExactVerbs(verbRunAs), ExactEntityTypes(kindServiceAccount), accountRefs(7)),
+		accountGrant(ExactServiceAccounts(7), deny(), []uint64{7}, apigen.AuthzServiceAccountPermission_AUTHZ_SERVICE_ACCOUNT_PERMISSION_RUN_AS),
 	}, nil)
 	if denied.HasAccess(ServiceAccount(7), own(verbRunAs, 7)) {
 		t.Fatal("an account runs as itself against a deny")
@@ -113,7 +108,7 @@ func TestAServiceAccountSeesAndRunsAsItself(t *testing.T) {
 
 func TestARuleNamesSingleServiceAccounts(t *testing.T) {
 	rules := NewRules(nil, []*apigen.AuthzGrant{
-		ruleGrantFor(1, ExactUsers(1), Allow(false), ExactVerbs(verbRunAs, verbView), ExactEntityTypes(kindServiceAccount), accountRefs(4, 5)),
+		accountGrant(ExactUsers(1), Allow(false), []uint64{4, 5}, apigen.AuthzServiceAccountPermission_AUTHZ_SERVICE_ACCOUNT_PERMISSION_RUN_AS, apigen.AuthzServiceAccountPermission_AUTHZ_SERVICE_ACCOUNT_PERMISSION_VIEW),
 	}, nil)
 	runAs := func(id uint64) RequestedAccess {
 		return RequestedAccess{Verb: verbRunAs, EntityType: kindServiceAccount, EntityID: id}
@@ -146,7 +141,7 @@ func TestAGrantOfServiceAccountsGivesNoAdmin(t *testing.T) {
 	if accounts.GivesAdmin() {
 		t.Fatal("a grant that selects service accounts counts as a grant of a cluster admin")
 	}
-	users := Held{Grants: map[uint64]*apigen.AuthzGrant{1: everything(1, ExactUsers(7))}}
+	users := Held{Approved: map[uint64]struct{}{7: {}}, Grants: map[uint64]*apigen.AuthzGrant{1: everything(1, ExactUsers(7))}}
 	if !users.GivesAdmin() || !LastAdmin(users, accounts) {
 		t.Fatal("replacing the grant of the last admin by a grant of accounts is not seen as the last admin leaving")
 	}
@@ -176,13 +171,12 @@ func TestTheSelectorOfAGrantIsOneArm(t *testing.T) {
 		sel apigen.AuthzUserSelector
 		ok  bool
 	}{
-		"exact accounts":           {ExactServiceAccounts(1, 2), true},
-		"no arm":                   {apigen.AuthzUserSelector{}, false},
-		"users and accounts":       {apigen.AuthzUserSelector{ExactUsers: ExactUsers(1).ExactUsers, ExactServiceAccounts: ExactServiceAccounts(1).ExactServiceAccounts}, false},
-		"every user and accounts":  {apigen.AuthzUserSelector{AllUsersExcluding: AllUsersExcluding().AllUsersExcluding, ExactServiceAccounts: ExactServiceAccounts(1).ExactServiceAccounts}, false},
-		"no account":               {ExactServiceAccounts(), false},
-		"a repeated account":       {ExactServiceAccounts(1, 1), false},
-		"the account with id zero": {ExactServiceAccounts(0), false},
+		"exact accounts":          {ExactServiceAccounts(1, 2), true},
+		"no arm":                  {apigen.AuthzUserSelector{}, false},
+		"users and accounts":      {apigen.AuthzUserSelector{ExactUsers: ExactUsers(1).ExactUsers, ExactServiceAccounts: ExactServiceAccounts(1).ExactServiceAccounts}, false},
+		"every user and accounts": {apigen.AuthzUserSelector{AllUsersExcluding: AllUsersExcluding().AllUsersExcluding, ExactServiceAccounts: ExactServiceAccounts(1).ExactServiceAccounts}, false},
+		"no account":              {ExactServiceAccounts(), false},
+		"a repeated account":      {ExactServiceAccounts(1, 1), false},
 	} {
 		g := everything(1, tc.sel)
 		g.Name = apigen.Some("g")

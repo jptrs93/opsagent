@@ -208,8 +208,8 @@ func TestAWriteNeedsThePermissionOfEachMutation(t *testing.T) {
 	if _, err := w.run(apigen.UserAuthor(2), []apigen.Mutation{space(pq.Create, 0, 1, "other")}); !errors.Is(err, state.ErrDenied) {
 		t.Fatalf("create without permission = %v, want state.ErrDenied", err)
 	}
-	if _, err := w.run(apigen.UserAuthor(2), []apigen.Mutation{space(pq.Update, id, 2, "other")}); !errors.Is(err, laws.ErrSpaceNotFound) {
-		t.Fatalf("update of a space the author cannot view = %v, want laws.ErrSpaceNotFound", err)
+	if _, err := w.run(apigen.UserAuthor(2), []apigen.Mutation{space(pq.Update, id, 2, "other")}); !errors.Is(err, state.ErrDenied) {
+		t.Fatalf("update of a space the author cannot view = %v, want state.ErrDenied", err)
 	}
 }
 

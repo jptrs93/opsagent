@@ -38,6 +38,12 @@ protocol Client@1 {
             Processing on server.Result -> end
             Processing on server.Refused -> end
         }
+
+        laws access {
+            may_enrol@1 {
+                prose "Reading the fingerprint of the cluster authority requires node.enrol."
+            }
+        }
     }
 
     /// Verify the invite and signed CSR against the proposed node identifier.
@@ -53,6 +59,12 @@ protocol Client@1 {
             start on client.Request -> Processing
             Processing on server.Written -> end
             Processing on server.Refused -> end
+        }
+
+        laws access {
+            link@1 {
+                prose "The author is a node invite. The identifier of the node is that of the key in the certificate request."
+            }
         }
     }
 
@@ -75,6 +87,12 @@ protocol Client@1 {
             Checking on server.Rejected -> end
             Checking on server.Accepted -> end
             Checking on server.Refused -> end
+        }
+
+        laws access {
+            key@1 {
+                prose "The author is the machine of the node asked about."
+            }
         }
     }
 }

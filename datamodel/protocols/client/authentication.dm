@@ -42,10 +42,10 @@ type SignedIn {
 }
 
 type LoginMethods {
+    reserve @4
     passkey_enabled@1: bool
     passkey_required@2: bool
     local_ca_available@3: bool
-    password_enabled@4: bool
 }
 
 type PasswordCredentials {
@@ -111,6 +111,12 @@ protocol Client@1 {
             Processing on server.Result -> end
             Processing on server.Refused -> end
         }
+
+        laws access {
+            anyone@1 {
+                prose "No author is asked."
+            }
+        }
     }
 
     /// Authenticate this connection after session creation commits.
@@ -142,6 +148,12 @@ protocol Client@1 {
             Processing on server.Result -> end
             Processing on server.Refused -> end
         }
+
+        laws access {
+            own_session@1 {
+                prose "A user (themselves and not their agent) revokes a session of their own that is not yet revoked."
+            }
+        }
     }
 
     operation Account@12 {
@@ -155,6 +167,12 @@ protocol Client@1 {
             start on client.Request -> Processing
             Processing on server.Result -> end
             Processing on server.Refused -> end
+        }
+
+        laws access {
+            own_account@1 {
+                prose "A user (themselves and not their agent) reads their own account."
+            }
         }
     }
 
@@ -171,6 +189,12 @@ protocol Client@1 {
             Processing on server.Result -> end
             Processing on server.Refused -> end
         }
+
+        laws access {
+            own_account@1 {
+                prose "A user (themselves and not their agent) renames their own account."
+            }
+        }
     }
 
     operation ChangePassword@14 {
@@ -184,6 +208,12 @@ protocol Client@1 {
             start on client.Request -> Processing
             Processing on server.Result -> end
             Processing on server.Refused -> end
+        }
+
+        laws access {
+            own_account@1 {
+                prose "A user (themselves and not their agent) who is Active changes the credentials of their own account."
+            }
         }
     }
 
@@ -206,6 +236,12 @@ protocol Client@1 {
             Verifying on server.Registered -> end
             Verifying on server.Refused -> end
         }
+
+        laws access {
+            own_account@1 {
+                prose "A user (themselves and not their agent) who is Active changes the credentials of their own account."
+            }
+        }
     }
 
     /// Remove the credential by its WebAuthn ID subject to the active sign-in
@@ -221,6 +257,12 @@ protocol Client@1 {
             start on client.Request -> Processing
             Processing on server.Result -> end
             Processing on server.Refused -> end
+        }
+
+        laws access {
+            own_account@1 {
+                prose "A user (themselves and not their agent) removes a passkey of their own account."
+            }
         }
     }
 }

@@ -40,14 +40,6 @@ func denyEffect(delegatedOnly bool) apigen.AuthzEffect {
 	return apigen.AuthzEffect{Value: apigen.AuthzEffectValueOneof{Deny: &apigen.AuthzDeny{DelegatedOnly: delegatedOnly}}}
 }
 
-func allVerbsExcluding(vs ...apigen.AuthzVerb) apigen.AuthzPermissionSelector {
-	return apigen.AuthzPermissionSelector{AllVerbsExcluding: apigen.Some(apigen.AuthzVerbList{Values: vs})}
-}
-
-func exactVerbs(vs ...apigen.AuthzVerb) apigen.AuthzPermissionSelector {
-	return apigen.AuthzPermissionSelector{ExactVerbs: apigen.Some(apigen.AuthzVerbList{Values: vs})}
-}
-
 func allSpacesExcluding(ids ...uint64) apigen.AuthzSpaceSelector {
 	return apigen.AuthzSpaceSelector{AllSpacesExcluding: apigen.Some(apigen.SpaceIdList{Values: ids})}
 }
@@ -56,41 +48,53 @@ func exactSpaces(ids ...uint64) apigen.AuthzSpaceSelector {
 	return apigen.AuthzSpaceSelector{ExactSpaces: apigen.Some(apigen.SpaceIdList{Values: ids})}
 }
 
-func allEntityTypesExcluding(ks ...apigen.AuthzEntityKind) apigen.AuthzEntityTypeSelector {
-	return apigen.AuthzEntityTypeSelector{AllEntityTypesExcluding: apigen.Some(apigen.AuthzEntityKindList{Values: ks})}
-}
-
-func exactEntityTypes(ks ...apigen.AuthzEntityKind) apigen.AuthzEntityTypeSelector {
-	return apigen.AuthzEntityTypeSelector{ExactEntityTypes: apigen.Some(apigen.AuthzEntityKindList{Values: ks})}
-}
-
-func allEntityRefs() apigen.AuthzEntityRefSelector {
-	return apigen.AuthzEntityRefSelector{AllEntityRefsExcluding: apigen.Some(apigen.AuthzEntityRefList{})}
-}
-
-func exactRefs(refs ...apigen.AuthzEntityRef) apigen.AuthzEntityRefSelector {
-	return apigen.AuthzEntityRefSelector{ExactEntityRefs: apigen.Some(apigen.AuthzEntityRefList{Values: refs})}
-}
-
-func anySelector() apigen.AuthzSelector {
-	return apigen.AuthzSelector{
-		Permissions: allVerbsExcluding(),
-		Spaces:      allSpacesExcluding(),
-		EntityTypes: allEntityTypesExcluding(),
-		EntityRefs:  allEntityRefs(),
+func scoped(space uint64) apigen.AuthzSpaceScope {
+	if space == 0 {
+		return apigen.AuthzSpaceScope{AllSpaces: true}
 	}
+	return apigen.AuthzSpaceScope{ExactSpaces: apigen.Some(apigen.SpaceIdList{Values: []uint64{space}})}
 }
-
-func allowRule(sel apigen.AuthzSelector) *apigen.AuthzRule {
-	return &apigen.AuthzRule{Effect: allowEffect(true), Selector: sel}
+func deploymentAccess(space, id uint64, effect apigen.AuthzEffect, verbs ...apigen.AuthzVerb) *apigen.AuthzRule {
+	r := &apigen.AuthzRule{Effect: effect}
+	d := &apigen.AuthzDeploymentRule{}
+	if id != 0 {
+		d.Scope.Value.Deployments = &apigen.AuthzDeploymentValues{Values: []uint64{id}}
+	} else {
+		s := scoped(space)
+		d.Scope.Value.Spaces = &s
+	}
+	for _, v := range verbs {
+		switch v {
+		case vView:
+			d.Permissions = append(d.Permissions, apigen.AuthzDeploymentPermission_AUTHZ_DEPLOYMENT_PERMISSION_VIEW)
+		case vViewLogs:
+			d.Permissions = append(d.Permissions, apigen.AuthzDeploymentPermission_AUTHZ_DEPLOYMENT_PERMISSION_VIEW_LOGS)
+		case vUpdate, vCreate:
+			d.Permissions = append(d.Permissions, apigen.AuthzDeploymentPermission_AUTHZ_DEPLOYMENT_PERMISSION_WRITE)
+		case hostMountPermission:
+			d.Permissions = append(d.Permissions, apigen.AuthzDeploymentPermission_AUTHZ_DEPLOYMENT_PERMISSION_USE_HOST_MOUNTS)
+		case hostNetworkPermission:
+			d.Permissions = append(d.Permissions, apigen.AuthzDeploymentPermission_AUTHZ_DEPLOYMENT_PERMISSION_USE_HOST_NETWORK)
+		case privilegedPortsPermission:
+			d.Permissions = append(d.Permissions, apigen.AuthzDeploymentPermission_AUTHZ_DEPLOYMENT_PERMISSION_USE_PRIVILEGED_PORTS)
+		}
+	}
+	r.Kind.Value.Deployment = d
+	return r
 }
-
-func denyRule(sel apigen.AuthzSelector) *apigen.AuthzRule {
-	return &apigen.AuthzRule{Effect: denyEffect(false), Selector: sel}
+func plainViewer(space uint64) *apigen.AuthzRule {
+	r := &apigen.AuthzRule{Effect: allowEffect(true)}
+	r.Kind.Value.PlainValue = &apigen.AuthzPlainValueRule{Permissions: []apigen.AuthzPlainValuePermission{apigen.AuthzPlainValuePermission_AUTHZ_PLAIN_VALUE_PERMISSION_VIEW}, Spaces: scoped(space)}
+	return r
 }
-
-func deploymentRef(id uint64) apigen.AuthzEntityRef { return authz.DeploymentRef(id) }
-
+func nodeViewer(logs bool) *apigen.AuthzRule {
+	r := &apigen.AuthzRule{Effect: allowEffect(true)}
+	r.Kind.Value.Node = &apigen.AuthzNodeRule{Permissions: []apigen.AuthzNodePermission{apigen.AuthzNodePermission_AUTHZ_NODE_PERMISSION_VIEW}}
+	if logs {
+		r.Kind.Value.Node.Permissions = append(r.Kind.Value.Node.Permissions, apigen.AuthzNodePermission_AUTHZ_NODE_PERMISSION_VIEW_LOGS)
+	}
+	return r
+}
 func spaceBinding(argID uint32, ids ...uint64) apigen.AuthzArgumentBinding {
 	return apigen.AuthzArgumentBinding{
 		ArgumentID: argID,
@@ -115,7 +119,7 @@ func ruleGrant(userID uint64, rule *apigen.AuthzRule) *apigen.AuthzGrant {
 }
 
 func ruleSource(rule *apigen.AuthzRule) apigen.AuthzGrantSource {
-	return apigen.AuthzGrantSource{Value: apigen.AuthzGrantSourceValueOneof{Rule: rule}}
+	return authz.Direct(*rule)
 }
 
 func grantForAll(name string, rule *apigen.AuthzRule) *apigen.AuthzGrant {

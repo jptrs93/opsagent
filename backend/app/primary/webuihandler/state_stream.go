@@ -19,10 +19,9 @@ type treeFollower struct {
 	h     *Handler
 	ctx   apigen.Context
 	scope *statetree.Scope
-	// admin is whether the viewer is a cluster admin, who is sent the block
-	// frame of every block.
-	admin      bool
-	nodeAccess []byte
+	// A cluster viewer receives the frame of every block.
+	clusterVisible bool
+	nodeAccess     []byte
 	// An empty list encodes to no bytes, so whether a list was sent is held
 	// apart from the bytes of the last one.
 	sentNodeAccess bool
@@ -54,7 +53,7 @@ func (f *treeFollower) open() *apigen.EventStreamMsg {
 	}
 	trees := f.h.Store.Trees()
 	viewer := f.h.viewerLocked(f.ctx, trees)
-	f.scope, f.admin = viewscope.Compute(trees, viewer), viewer.Admin()
+	f.scope, f.clusterVisible = viewscope.Compute(trees, viewer), viewer.ClusterVisible()
 	head := f.h.Store.Head()
 	msg := &apigen.EventStreamMsg{BlockSeq: head.Block.BlockSeq}
 	sent := &statetree.Sent{}
@@ -64,7 +63,7 @@ func (f *treeFollower) open() *apigen.EventStreamMsg {
 		Core:     apigen.Some(apigen.CoreFrame{Changes: sent.Core}),
 		Reported: apigen.Some(apigen.ReportedFrame{Changes: sent.Reported}),
 	})
-	if f.admin {
+	if f.clusterVisible {
 		msg.Block.Value.LogSizeBytes = uint64(head.LogBytes)
 	}
 	f.attachNodeAccess(trees, viewer, msg)
@@ -74,7 +73,7 @@ func (f *treeFollower) open() *apigen.EventStreamMsg {
 // step is the message of a block: its block frame, with a frame for each
 // tree the block changed within the scope, and the change of scope before
 // the changes when the block wrote something a scope is computed from. A block that changes nothing the viewer holds sends
-// nothing. A cluster admin is sent the block frame of every block with both
+// nothing. A cluster viewer is sent the block frame of every block with both
 // frames, whatever they hold.
 func (f *treeFollower) step(c *state.Commit) (*apigen.EventStreamMsg, bool) {
 	trees := f.h.Store.Trees()
@@ -84,22 +83,22 @@ func (f *treeFollower) step(c *state.Commit) (*apigen.EventStreamMsg, bool) {
 		viewer := f.h.viewerLocked(f.ctx, trees)
 		next := viewscope.Compute(trees, viewer)
 		trees.Forest.Step(c.Changes, f.scope, next, sent)
-		f.scope, f.admin = next, viewer.Admin()
+		f.scope, f.clusterVisible = next, viewer.ClusterVisible()
 		f.attachNodeAccess(trees, viewer, msg)
 	} else {
 		statetree.Within(c.Changes, f.scope, sent)
 	}
-	if !f.admin && sent.Len() == 0 {
+	if !f.clusterVisible && sent.Len() == 0 {
 		return msg, msg.NodeAccess.Present
 	}
 	frame := apigen.BlockFrame{Block: c.Block.Meta()}
-	if f.admin {
+	if f.clusterVisible {
 		frame.LogSizeBytes = uint64(c.LogBytes)
 	}
-	if f.admin || len(sent.Core) > 0 {
+	if f.clusterVisible || len(sent.Core) > 0 {
 		frame.Core = apigen.Some(apigen.CoreFrame{Changes: sent.Core})
 	}
-	if f.admin || len(sent.Reported) > 0 {
+	if f.clusterVisible || len(sent.Reported) > 0 {
 		frame.Reported = apigen.Some(apigen.ReportedFrame{Changes: sent.Reported})
 	}
 	msg.Block = apigen.Some(frame)

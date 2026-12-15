@@ -22,4 +22,9 @@ type NixStoreReset@R20 {
             unique (repo)
         }
     }
+    laws access {
+        permissions@1 {
+            prose "Viewing a NixStoreReset requires cluster.view. Only the ResetNixStore operation creates one, and it requires cluster.configure."
+        }
+    }
 }

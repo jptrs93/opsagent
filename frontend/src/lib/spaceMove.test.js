@@ -215,15 +215,6 @@ test("deployment refusals name the deployment and the destination", () => {
         "The deployment is not stopped. Stop it and wait until every instance has stopped.");
     assert.equal(refusalView({code: "duplicate_deployment"}, context).text,
         "A deployment named postgres already exists in staging.");
-    assert.equal(refusalView({code: "move_create_denied"}, context).text,
-        "You need the create permission for deployments in staging. A move creates a new one there.");
-    assert.equal(refusalView({code: "move_host_access_denied", message: "Missing permission use_host_network"}, context).text,
-        "The deployment needs a host permission you do not hold in staging. Missing permission use_host_network.");
-    assert.deepEqual(refusalView({code: "move_referrer_update_denied", entities: [{entityType: NETWORK_POLICY, entityId: 4}, {entityType: DEPLOYMENT, entityId: 10}]}, context), {
-        code: "move_referrer_update_denied",
-        text: "You need the update permission on everything the move rewrites. You may not update:",
-        entities: ["network policy 4: space staging → api", "api (prod)"],
-    });
 });
 
 test("a refusal without a sentence of its own shows the server's message", () => {

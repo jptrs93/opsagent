@@ -1,6 +1,8 @@
 import {DATASETS as ACCESS} from "/fixtures/users-redesign/mock.js";
 import {allDomainsExcluding, allowEffect, denyEffect, exactDomains} from "/src/lib/domainPolicies.js";
-import {allExcludingSelector, allowEffect as allowRule, entityRef, exactSelector, exactServiceAccountsSelector, exactUsersSelector, ruleGrantSource, templateGrantSource} from "/src/lib/authz.js";
+import {exactServiceAccountsSelector, exactUsersSelector, templateGrantSource} from "/src/lib/authz.js";
+import {exact, rule} from "/src/access/model.js";
+import {writeGrant, writeSource, writeTemplate} from "/src/access/records.js";
 import {exactNodes, runPermission} from "/src/lib/nodeAccessPolicies.js";
 import {builtinPolicies, runSpaces} from "/fixtures/nodeAccess.js";
 
@@ -161,23 +163,20 @@ export function buildDataset(now = Date.now()) {
     // sam followed a recovery link and nina an invite; both wait for approval.
     put(T.USER, 7, {id: 7, name: "nina", status: 2, invite: 1}, {author: 0, at: ago(3 * HOUR)});
     put(T.USER_INVITE, 1, {id: 1, label: "platform team", maxUses: 5, uses: 1, linkKey: FIXTURE_LINK_KEY, expiresAt: new Date(now + 5 * DAY),
-        grants: [templateGrantSource(4, [])]},
+        grants: [templateGrantSource(5, [])]},
     {author: SIGNED_IN_USER, at: ago(2 * DAY)});
     put(T.USER_INVITE, 2, {id: 2, label: "contractors", uses: 3, expiresAt: new Date(ago(10 * DAY)), grants: []}, {author: SIGNED_IN_USER, at: ago(40 * DAY)});
     put(T.USER_RECOVERY, 1, {id: 1, userId: 6, expiresAt: new Date(now + 6 * DAY), redeemedAt: new Date(ago(5 * HOUR))}, {author: SIGNED_IN_USER, at: ago(DAY)});
     put(T.USER_RECOVERY, 2, {id: 2, userId: 3, linkKey: FIXTURE_LINK_KEY, expiresAt: new Date(now + 7 * DAY - HOUR)}, {author: SIGNED_IN_USER, at: ago(HOUR)});
-    for (const t of access.templates) put(T.AUTHZ_GRANT_TEMPLATE, t.id, {id: t.id, name: t.name, builtin: t.builtin, spec: t.spec}, {author: t.author.user, at: t.createdAt});
+    for (const t of access.templates) put(T.AUTHZ_GRANT_TEMPLATE, t.id, writeTemplate(t), {author: 1, at: ago(22 * DAY)});
     for (const g of access.grants) {
-        put(T.AUTHZ_GRANT, g.id, {id: g.id, name: g.name, disabled: g.disabled, builtin: g.builtin, users: g.users, grant: g.grant}, {author: g.author.user, at: g.createdAt});
+        put(T.AUTHZ_GRANT, g.id, writeGrant(g, access.templates), {author: 1, at: ago(18 * DAY)});
     }
     // A grant that names the stopped "reports" deployment by id, and two more
     // the signed-in user is not shown: the move dialog lists both kinds.
     put(T.AUTHZ_GRANT, 13, {
         id: 13, name: "reports_readers", disabled: false, builtin: 0, users: exactUsersSelector([2, 3]),
-        grant: ruleGrantSource({effect: allowRule(true), selector: {
-            permissions: exactSelector("permissions", [4, 5]), spaces: exactSelector("spaces", [SPACE.staging]),
-            entityTypes: exactSelector("entityTypes", [2]), entityRefs: exactSelector("entityRefs", [entityRef("deployment", 17)]),
-        }}),
+        grant: writeSource({rules: [rule("deployment", ["View", "ViewLogs"], {deployments: exact(17), delegated: true})]}),
     }, {author: 1, at: ago(12 * DAY)});
     // The service accounts: billing-cron runs as "billing", which may view
     // and update the deployments of prod, and "ci" has no grant yet.
@@ -185,10 +184,7 @@ export function buildDataset(now = Date.now()) {
     put(T.SERVICE_ACCOUNT, 2, {id: 2, name: "ci"}, {author: 1, at: ago(2 * DAY)});
     put(T.AUTHZ_GRANT, 14, {
         id: 14, name: "billing_rollouts", disabled: false, builtin: 0, users: exactServiceAccountsSelector([1]),
-        grant: ruleGrantSource({effect: allowRule(false), selector: {
-            permissions: exactSelector("permissions", [2, 4]), spaces: exactSelector("spaces", [SPACE.prod]),
-            entityTypes: exactSelector("entityTypes", [2]), entityRefs: allExcludingSelector("entityRefs"),
-        }}),
+        grant: writeSource({rules: [rule("deployment", ["View", "Write"], {spaces: exact(SPACE.prod)})]}),
     }, {author: 1, at: ago(9 * DAY)});
     const hiddenGrants = [{type: T.DEPLOYMENT, id: 17, count: 2}];
 

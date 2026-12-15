@@ -36,9 +36,14 @@ type Access interface {
 // root key, an invite and a recovery write none.
 var ErrAuthor = fmt.Errorf("%w: this author does not write this operation group", ErrDenied)
 
-// HeldBy is the templates and grants of the state trees. The caller holds
-// the state lock, and what it gets is the trees' own: it does not keep it
-// past the lock.
+// RulesFor resolves exact deployment scopes while the state lock is held.
+func RulesFor(trees *Trees, held authz.Held) *authz.Rules {
+	rules := held.Rules()
+	rules.LocateDeployments(func(id uint64) uint64 { return trees.Deployments[id].Space })
+	return rules
+}
+
+// HeldBy shares the trees' maps. The caller holds the state lock.
 func HeldBy(trees *Trees) authz.Held {
 	return authz.Held{Templates: trees.Templates, Grants: trees.Grants, Approved: trees.Approved}
 }
@@ -66,7 +71,7 @@ func (s *Engine) accessOf(v *View, author apigen.Author) (Access, error) {
 		}
 	case apigen.AuthorKind_AUTHOR_KIND_USER, apigen.AuthorKind_AUTHOR_KIND_SERVICE_ACCOUNT:
 		if s.rules == nil || s.rulesGen != v.trees.AccessGen {
-			s.rules, s.rulesGen = HeldBy(v.trees).With(nil, nil).Rules(), v.trees.AccessGen
+			s.rules, s.rulesGen = RulesFor(v.trees, HeldBy(v.trees).With(nil, nil)), v.trees.AccessGen
 		}
 		who := authz.User(author.ID)
 		if author.Kind == apigen.AuthorKind_AUTHOR_KIND_SERVICE_ACCOUNT {
@@ -96,7 +101,7 @@ type grantedAccess struct {
 
 func (a *grantedAccess) Can(verb apigen.AuthzVerb, kind apigen.AuthzEntityKind, spaceID, entityID uint64) bool {
 	req := authz.RequestedAccess{Verb: verb, SpaceID: spaceID, EntityType: kind, EntityID: entityID, Delegated: a.delegated}
-	return authz.SystemSpaceAllows(req) && a.rules.HasAccess(a.who, req)
+	return a.rules.HasAccess(a.who, req)
 }
 
 func (a *grantedAccess) SpaceVisible(spaceID uint64) bool {
@@ -165,6 +170,9 @@ func accessEntity(_ *View, a Access, c *Change) error {
 	id := c.ID
 	if c.Kind == pq.Create {
 		id = 0
+	}
+	if c.Type == grantT && c.Kind != pq.Create && !a.Can(view, kAccess, 0, id) {
+		return apigen.NoAccess(view, kAccess, authz.ErrNotFound)
 	}
 	if !a.Can(verbOf(c.Kind), kAccess, 0, id) {
 		return apigen.NoAccess(verbOf(c.Kind), kAccess, ErrDenied)
@@ -265,4 +273,33 @@ func adminRemains(v *View, _ []laws.Key) error {
 		c = v.first(grantTemplateT)
 	}
 	return c.refuse(apigen.Breaks(apigen.LawAccessAdminRemains, authz.ErrLastAdmin))
+}
+
+// ValidateGrantSources runs inside the write that offers grants on an invite
+// or grants them during approval. An offer checks its targets once and
+// does not keep them alive.
+func ValidateGrantSources(ctx context.Context, q *pq.Queries, trees *Trees, sources []apigen.AuthzGrantSource) error {
+	held := HeldBy(trees)
+	for i := range sources {
+		source := &sources[i]
+		if err := held.ValidateSource(source); err != nil {
+			return err
+		}
+		for _, ref := range source.References() {
+			if ref.Type == grantTemplateT {
+				continue // ValidateSource already checked the template and bindings.
+			}
+			if ref.Type == apigen.CoreEntityType_CORE_ENTITY_SPACE && ref.ID == 0 {
+				return authz.Invalidf("a grant cannot name the system space")
+			}
+			md, err := q.MetadataOf(ctx, ref.Type, ref.ID)
+			if err != nil {
+				return err
+			}
+			if md == nil {
+				return fmt.Errorf("%v %d: %w", ref.Type, ref.ID, authz.ErrNotFound)
+			}
+		}
+	}
+	return nil
 }

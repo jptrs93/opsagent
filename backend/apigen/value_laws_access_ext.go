@@ -75,54 +75,14 @@ func checkCases[E ~int32](c *ValueCheck, at At, values []E, first, last E) {
 	}
 }
 
-func checkVerbs(c *ValueCheck, at At, values []AuthzVerb) {
-	checkCases(c, at, values, AuthzVerb_AUTHZ_VERB_CREATE, AuthzVerb_AUTHZ_VERB_RUN_AS)
-}
-
-func checkEntityKinds(c *ValueCheck, at At, values []AuthzEntityKind) {
-	checkCases(c, at, values, AuthzEntityKind_AUTHZ_ENTITY_KIND_SPACE, AuthzEntityKind_AUTHZ_ENTITY_KIND_SERVICE_ACCOUNT)
-}
-
-func checkEntityRefs(c *ValueCheck, at At, values []AuthzEntityRef) {
-	for i := range values {
-		if t := values[i].Target.Value; !t.Present || t.Value.Deployment == nil && t.Value.ServiceAccount == nil {
-			c.notOfType(at.I(i).F(1))
-		}
-	}
-}
-
-func (s *AuthzPermissionSelector) checkValue(c *ValueCheck, at At) {
-	checkSelector(c, at, selectorLaws{LawAuthzPermissionSelectorOneOrTheOther, LawAuthzPermissionSelectorExactVerbsNotEmpty},
-		s.ExactVerbs, s.AllVerbsExcluding, len(s.ExactVerbs.Value.Values))
-	checkVerbs(c, at.F(1), s.ExactVerbs.Value.Values)
-	checkVerbs(c, at.F(2), s.AllVerbsExcluding.Value.Values)
-}
-
 func (s *AuthzSpaceSelector) checkValue(c *ValueCheck, at At) {
-	checkSelector(c, at, selectorLaws{LawAuthzSpaceSelectorOneOrTheOther, LawAuthzSpaceSelectorExactSpacesNotEmpty},
-		s.ExactSpaces, s.AllSpacesExcluding, len(s.ExactSpaces.Value.Values))
-}
-
-func (s *AuthzEntityTypeSelector) checkValue(c *ValueCheck, at At) {
-	checkSelector(c, at, selectorLaws{LawAuthzEntityTypeSelectorOneOrTheOther, LawAuthzEntityTypeSelectorExactEntityTypesNotEmpty},
-		s.ExactEntityTypes, s.AllEntityTypesExcluding, len(s.ExactEntityTypes.Value.Values))
-	checkEntityKinds(c, at.F(1), s.ExactEntityTypes.Value.Values)
-	checkEntityKinds(c, at.F(2), s.AllEntityTypesExcluding.Value.Values)
-}
-
-func (s *AuthzEntityRefSelector) checkValue(c *ValueCheck, at At) {
-	checkSelector(c, at, selectorLaws{LawAuthzEntityRefSelectorOneOrTheOther, LawAuthzEntityRefSelectorExactEntityRefsNotEmpty},
-		s.ExactEntityRefs, s.AllEntityRefsExcluding, len(s.ExactEntityRefs.Value.Values))
-	checkEntityRefs(c, at.F(1), s.ExactEntityRefs.Value.Values)
-	checkEntityRefs(c, at.F(2), s.AllEntityRefsExcluding.Value.Values)
-}
-
-// deniesAccess reports whether a deny with these entity types reaches the
-// access kind: by naming it, or by a list of exclusions that leaves it in.
-func (s *AuthzEntityTypeSelector) deniesAccess() bool {
-	access := AuthzEntityKind_AUTHZ_ENTITY_KIND_ACCESS
-	return s.AllEntityTypesExcluding.Present && !slices.Contains(s.AllEntityTypesExcluding.Value.Values, access) ||
-		slices.Contains(s.ExactEntityTypes.Value.Values, access)
+	// The old policy encoding represents all spaces with an empty exclusion
+	// list. Replay still evaluates existing exclusions, new writes cannot add them.
+	if len(s.AllSpacesExcluding.Value.Values) != 0 {
+		c.notOfType(at.F(2))
+	}
+	scope := AuthzSpaceScope{ExactSpaces: s.ExactSpaces, AllSpaces: s.AllSpacesExcluding.Present}
+	scope.checkValue(c, at)
 }
 
 func (e *AuthzEffect) checkValue(c *ValueCheck, at At) {
@@ -131,83 +91,243 @@ func (e *AuthzEffect) checkValue(c *ValueCheck, at At) {
 	}
 }
 
-func (r *AuthzRule) checkValue(c *ValueCheck, at At) {
-	r.Effect.checkValue(c, at.F(1))
-	sel := at.F(2)
-	r.Selector.Permissions.checkValue(c, sel.F(1))
-	r.Selector.Spaces.checkValue(c, sel.F(2))
-	r.Selector.EntityTypes.checkValue(c, sel.F(3))
-	r.Selector.EntityRefs.checkValue(c, sel.F(4))
-	if r.Effect.Value.Deny != nil && r.Selector.EntityTypes.deniesAccess() {
-		c.law(LawAuthzRuleCannotDenyAccess, sel.F(3))
+// Go stores system values under ID zero. Only named spaces can be selected.
+func checkNamedSpaces(c *ValueCheck, at At, ids []uint64, empty Law) {
+	if len(ids) == 0 {
+		c.law(empty, at)
+	}
+	for i, id := range ids {
+		if id == 0 {
+			c.law(LawReferencesNamedExistsWhenWritten, at.I(i))
+		}
 	}
 }
 
-func (a *AuthzArgument) checkValue(c *ValueCheck, at At) { lawPositiveU32(c, at.F(1), a.ArgumentID) }
+func (s *AuthzSpaceScope) checkValue(c *ValueCheck, at At) {
+	if s.AllSpaces == s.ExactSpaces.Present {
+		c.law(LawAuthzSpaceSelectorOneOrTheOther, at)
+	}
+	if s.ExactSpaces.Present {
+		checkNamedSpaces(c, at.F(1), s.ExactSpaces.Value.Values, LawAuthzSpaceSelectorExactSpacesNotEmpty)
+	}
+}
+
+func permissions[E ~int32](c *ValueCheck, at At, law Law, values []E, last E, reserved ...E) {
+	if len(values) == 0 {
+		c.law(law, at)
+	}
+	for i, v := range values {
+		if v < 1 || v > last || slices.Contains(reserved, v) {
+			c.notOfType(at.I(i))
+		}
+		if slices.Contains(values[:i], v) {
+			c.law(law, at.I(i))
+		}
+	}
+}
+
+func checkDeployments(c *ValueCheck, at At, values *AuthzDeploymentValues) {
+	if len(values.Values) == 0 {
+		c.law(LawAuthzDeploymentValuesValuesNotEmpty, at.F(1))
+	}
+}
+
+func (s *AuthzTemplateSpaceScope) checkValue(c *ValueCheck, at At) {
+	switch v := s.Value; {
+	case v.Argument != nil:
+		lawPositiveU32(c, at.Alt(1).F(1), v.Argument.ArgumentID)
+	case v.Spaces != nil:
+		v.Spaces.checkValue(c, at.Alt(2))
+	default:
+		c.notOfType(at)
+	}
+}
+
+func (r *AuthzRule) checkValue(c *ValueCheck, at At) {
+	r.Effect.checkValue(c, at.F(1))
+	k := r.Kind.Value
+	if r.Effect.Value.Deny != nil && k.Access != nil {
+		c.law(LawAuthzRuleCannotDenyAccess, at.F(2))
+	}
+	law := LawAuthzRulePermissionsStatedOnce
+	switch {
+	case k.Deployment != nil:
+		item := k.Deployment
+		path := at.F(2).Alt(1)
+		permissions(c, path.F(1), law, item.Permissions, AuthzDeploymentPermission_AUTHZ_DEPLOYMENT_PERMISSION_USE_PRIVILEGED_PORTS)
+		scope := path.F(2)
+		switch v := item.Scope.Value; {
+		case v.Spaces != nil:
+			v.Spaces.checkValue(c, scope.Alt(1))
+		case v.Deployments != nil:
+			checkDeployments(c, scope.Alt(2), v.Deployments)
+		default:
+			c.notOfType(scope)
+		}
+	case k.Secret != nil:
+		item := k.Secret
+		path := at.F(2).Alt(2)
+		permissions(c, path.F(1), law, item.Permissions, AuthzSecretPermission_AUTHZ_SECRET_PERMISSION_DELETE, 3, 5)
+		item.Spaces.checkValue(c, path.F(2))
+	case k.PlainValue != nil:
+		item := k.PlainValue
+		path := at.F(2).Alt(3)
+		permissions(c, path.F(1), law, item.Permissions, AuthzPlainValuePermission_AUTHZ_PLAIN_VALUE_PERMISSION_DELETE)
+		item.Spaces.checkValue(c, path.F(2))
+	case k.Asset != nil:
+		item := k.Asset
+		path := at.F(2).Alt(4)
+		permissions(c, path.F(1), law, item.Permissions, AuthzAssetPermission_AUTHZ_ASSET_PERMISSION_DELETE)
+		item.Spaces.checkValue(c, path.F(2))
+	case k.NetworkPolicy != nil:
+		item := k.NetworkPolicy
+		path := at.F(2).Alt(5)
+		permissions(c, path.F(1), law, item.Permissions, AuthzNetworkPolicyPermission_AUTHZ_NETWORK_POLICY_PERMISSION_MANAGE)
+	case k.ServiceAccount != nil:
+		item := k.ServiceAccount
+		path := at.F(2).Alt(6)
+		permissions(c, path.F(1), law, item.Permissions, AuthzServiceAccountPermission_AUTHZ_SERVICE_ACCOUNT_PERMISSION_RUN_AS)
+		if item.ServiceAccounts.Present && len(item.ServiceAccounts.Value.Values) == 0 {
+			c.law(LawAuthzServiceAccountRuleServiceAccountsNotEmpty, path.F(2))
+		}
+	case k.Node != nil:
+		item := k.Node
+		path := at.F(2).Alt(7)
+		permissions(c, path.F(1), law, item.Permissions, AuthzNodePermission_AUTHZ_NODE_PERMISSION_UPGRADE)
+	case k.Space != nil:
+		item := k.Space
+		path := at.F(2).Alt(8)
+		permissions(c, path.F(1), law, item.Permissions, AuthzSpacePermission_AUTHZ_SPACE_PERMISSION_MANAGE)
+	case k.NodeAccessPolicy != nil:
+		item := k.NodeAccessPolicy
+		path := at.F(2).Alt(9)
+		permissions(c, path.F(1), law, item.Permissions, AuthzNodeAccessPolicyPermission_AUTHZ_NODE_ACCESS_POLICY_PERMISSION_MANAGE)
+	case k.SpaceDomainPolicy != nil:
+		item := k.SpaceDomainPolicy
+		path := at.F(2).Alt(10)
+		permissions(c, path.F(1), law, item.Permissions, AuthzSpaceDomainPolicyPermission_AUTHZ_SPACE_DOMAIN_POLICY_PERMISSION_MANAGE)
+	case k.Cluster != nil:
+		item := k.Cluster
+		path := at.F(2).Alt(11)
+		permissions(c, path.F(1), law, item.Permissions, AuthzClusterPermission_AUTHZ_CLUSTER_PERMISSION_CONFIGURE)
+	case k.User != nil:
+		item := k.User
+		path := at.F(2).Alt(12)
+		permissions(c, path.F(1), law, item.Permissions, AuthzUserPermission_AUTHZ_USER_PERMISSION_VIEW)
+	case k.Access != nil:
+		item := k.Access
+		path := at.F(2).Alt(13)
+		permissions(c, path.F(1), law, item.Permissions, AuthzAccessPermission_AUTHZ_ACCESS_PERMISSION_WRITE)
+	default:
+		c.notOfType(at.F(2))
+	}
+}
 
 func (r *AuthzTemplateRule) checkValue(c *ValueCheck, at At) {
 	r.Effect.checkValue(c, at.F(1))
-	sel := at.F(2)
-	switch v := r.Selector.Permissions.Value; {
-	case v.Argument != nil:
-		v.Argument.checkValue(c, sel.F(1).Alt(1))
-	case v.Selector != nil:
-		v.Selector.checkValue(c, sel.F(1).Alt(2))
-	default:
-		c.notOfType(sel.F(1))
+	k := r.Kind.Value
+	if r.Effect.Value.Deny != nil && k.Access != nil {
+		c.law(LawAuthzTemplateRuleCannotDenyAccess, at.F(2))
 	}
-	switch v := r.Selector.Spaces.Value; {
-	case v.Argument != nil:
-		v.Argument.checkValue(c, sel.F(2).Alt(1))
-	case v.Selector != nil:
-		v.Selector.checkValue(c, sel.F(2).Alt(2))
-	default:
-		c.notOfType(sel.F(2))
-	}
-	switch v := r.Selector.EntityTypes.Value; {
-	case v.Argument != nil:
-		v.Argument.checkValue(c, sel.F(3).Alt(1))
-	case v.Selector != nil:
-		v.Selector.checkValue(c, sel.F(3).Alt(2))
-		if r.Effect.Value.Deny != nil && v.Selector.deniesAccess() {
-			c.law(LawAuthzTemplateRuleCannotDenyAccess, sel.F(3).Alt(2))
+	law := LawAuthzTemplateRulePermissionsStatedOnce
+	switch {
+	case k.Deployment != nil:
+		item := k.Deployment
+		path := at.F(2).Alt(1)
+		permissions(c, path.F(1), law, item.Permissions, AuthzDeploymentPermission_AUTHZ_DEPLOYMENT_PERMISSION_USE_PRIVILEGED_PORTS)
+		scope := path.F(2)
+		switch v := item.Scope.Value; {
+		case v.Argument != nil:
+			lawPositiveU32(c, scope.Alt(1).F(1), v.Argument.ArgumentID)
+		case v.Spaces != nil:
+			v.Spaces.checkValue(c, scope.Alt(2))
+		case v.Deployments != nil:
+			checkDeployments(c, scope.Alt(3), v.Deployments)
+		default:
+			c.notOfType(scope)
 		}
+	case k.Secret != nil:
+		item := k.Secret
+		path := at.F(2).Alt(2)
+		permissions(c, path.F(1), law, item.Permissions, AuthzSecretPermission_AUTHZ_SECRET_PERMISSION_DELETE, 3, 5)
+		item.Spaces.checkValue(c, path.F(2))
+	case k.PlainValue != nil:
+		item := k.PlainValue
+		path := at.F(2).Alt(3)
+		permissions(c, path.F(1), law, item.Permissions, AuthzPlainValuePermission_AUTHZ_PLAIN_VALUE_PERMISSION_DELETE)
+		item.Spaces.checkValue(c, path.F(2))
+	case k.Asset != nil:
+		item := k.Asset
+		path := at.F(2).Alt(4)
+		permissions(c, path.F(1), law, item.Permissions, AuthzAssetPermission_AUTHZ_ASSET_PERMISSION_DELETE)
+		item.Spaces.checkValue(c, path.F(2))
+	case k.NetworkPolicy != nil:
+		item := k.NetworkPolicy
+		path := at.F(2).Alt(5)
+		permissions(c, path.F(1), law, item.Permissions, AuthzNetworkPolicyPermission_AUTHZ_NETWORK_POLICY_PERMISSION_MANAGE)
+	case k.ServiceAccount != nil:
+		item := k.ServiceAccount
+		path := at.F(2).Alt(6)
+		permissions(c, path.F(1), law, item.Permissions, AuthzServiceAccountPermission_AUTHZ_SERVICE_ACCOUNT_PERMISSION_RUN_AS)
+		if item.ServiceAccounts.Present {
+			switch v := item.ServiceAccounts.Value.Value; {
+			case v.Argument != nil:
+				lawPositiveU32(c, path.F(2).Alt(1).F(1), v.Argument.ArgumentID)
+			case v.ServiceAccounts != nil:
+				if len(v.ServiceAccounts.Values) == 0 {
+					c.law(LawAuthzServiceAccountValuesValuesNotEmpty, path.F(2).Alt(2).F(1))
+				}
+			default:
+				c.notOfType(path.F(2))
+			}
+		}
+	case k.Node != nil:
+		item := k.Node
+		path := at.F(2).Alt(7)
+		permissions(c, path.F(1), law, item.Permissions, AuthzNodePermission_AUTHZ_NODE_PERMISSION_UPGRADE)
+	case k.Space != nil:
+		item := k.Space
+		path := at.F(2).Alt(8)
+		permissions(c, path.F(1), law, item.Permissions, AuthzSpacePermission_AUTHZ_SPACE_PERMISSION_MANAGE)
+	case k.NodeAccessPolicy != nil:
+		item := k.NodeAccessPolicy
+		path := at.F(2).Alt(9)
+		permissions(c, path.F(1), law, item.Permissions, AuthzNodeAccessPolicyPermission_AUTHZ_NODE_ACCESS_POLICY_PERMISSION_MANAGE)
+	case k.SpaceDomainPolicy != nil:
+		item := k.SpaceDomainPolicy
+		path := at.F(2).Alt(10)
+		permissions(c, path.F(1), law, item.Permissions, AuthzSpaceDomainPolicyPermission_AUTHZ_SPACE_DOMAIN_POLICY_PERMISSION_MANAGE)
+	case k.Cluster != nil:
+		item := k.Cluster
+		path := at.F(2).Alt(11)
+		permissions(c, path.F(1), law, item.Permissions, AuthzClusterPermission_AUTHZ_CLUSTER_PERMISSION_CONFIGURE)
+	case k.User != nil:
+		item := k.User
+		path := at.F(2).Alt(12)
+		permissions(c, path.F(1), law, item.Permissions, AuthzUserPermission_AUTHZ_USER_PERMISSION_VIEW)
+	case k.Access != nil:
+		item := k.Access
+		path := at.F(2).Alt(13)
+		permissions(c, path.F(1), law, item.Permissions, AuthzAccessPermission_AUTHZ_ACCESS_PERMISSION_WRITE)
 	default:
-		c.notOfType(sel.F(3))
-	}
-	switch v := r.Selector.EntityRefs.Value; {
-	case v.Argument != nil:
-		v.Argument.checkValue(c, sel.F(4).Alt(1))
-	case v.Selector != nil:
-		v.Selector.checkValue(c, sel.F(4).Alt(2))
-	default:
-		c.notOfType(sel.F(4))
+		c.notOfType(at.F(2))
 	}
 }
 
-// uses is the arguments a rule of a template uses, each with the kind of
-// the position that uses it and the tag of the position.
-func (r *AuthzTemplateRule) uses() []templateUse {
-	var out []templateUse
-	if a := r.Selector.Permissions.Value.Argument; a != nil {
-		out = append(out, templateUse{a.ArgumentID, AuthzArgumentKind_AUTHZ_ARGUMENT_KIND_PERMISSION, 1})
+func (r *AuthzTemplateRule) argument() (*AuthzArgument, uint64) {
+	switch k := r.Kind.Value; {
+	case k.Deployment != nil:
+		return k.Deployment.Scope.Value.Argument, 1
+	case k.Secret != nil:
+		return k.Secret.Spaces.Value.Argument, 2
+	case k.PlainValue != nil:
+		return k.PlainValue.Spaces.Value.Argument, 3
+	case k.Asset != nil:
+		return k.Asset.Spaces.Value.Argument, 4
+	case k.ServiceAccount != nil:
+		return k.ServiceAccount.ServiceAccounts.Value.Value.Argument, 6
 	}
-	if a := r.Selector.Spaces.Value.Argument; a != nil {
-		out = append(out, templateUse{a.ArgumentID, AuthzArgumentKind_AUTHZ_ARGUMENT_KIND_SPACE, 2})
-	}
-	if a := r.Selector.EntityTypes.Value.Argument; a != nil {
-		out = append(out, templateUse{a.ArgumentID, AuthzArgumentKind_AUTHZ_ARGUMENT_KIND_ENTITY_TYPE, 3})
-	}
-	if a := r.Selector.EntityRefs.Value.Argument; a != nil {
-		out = append(out, templateUse{a.ArgumentID, AuthzArgumentKind_AUTHZ_ARGUMENT_KIND_ENTITY_REF, 4})
-	}
-	return out
-}
-
-type templateUse struct {
-	id       uint32
-	kind     AuthzArgumentKind
-	position uint64
+	return nil, 0
 }
 
 func (s *AuthzGrantTemplateSpec) checkValue(c *ValueCheck, at At) {
@@ -220,19 +340,34 @@ func (s *AuthzGrantTemplateSpec) checkValue(c *ValueCheck, at At) {
 	}
 	used := map[uint32]bool{}
 	for i := range s.Rules {
-		for _, u := range s.Rules[i].uses() {
-			used[u.id] = true
-			declared := slices.ContainsFunc(s.Arguments, func(a AuthzTemplateArgument) bool { return a.ID == u.id && a.Kind == u.kind })
-			if !declared {
-				c.law(LawAuthzGrantTemplateSpecArgumentsDeclared, rules.I(i).F(2).F(u.position).Alt(1))
+		a, tag := s.Rules[i].argument()
+		if a == nil {
+			continue
+		}
+		used[a.ArgumentID] = true
+		declared := slices.ContainsFunc(s.Arguments, func(input AuthzTemplateArgument) bool {
+			if input.ID != a.ArgumentID {
+				return false
 			}
+			switch input.Kind {
+			case AuthzArgumentKind_AUTHZ_ARGUMENT_KIND_SPACE:
+				return tag != 6
+			case AuthzArgumentKind_AUTHZ_ARGUMENT_KIND_DEPLOYMENT:
+				return tag == 1
+			case AuthzArgumentKind_AUTHZ_ARGUMENT_KIND_SERVICE_ACCOUNT:
+				return tag == 6
+			}
+			return false
+		})
+		if !declared {
+			c.law(LawAuthzGrantTemplateSpecArgumentsDeclared, rules.I(i).F(2).Alt(tag).F(2).Alt(1))
 		}
 	}
 	for i := range s.Arguments {
 		a, arg := &s.Arguments[i], arguments.I(i)
 		lawPositiveU32(c, arg.F(1), a.ID)
 		lawIdentifier(c, arg.F(2), a.Name)
-		if !caseOf(a.Kind, AuthzArgumentKind_AUTHZ_ARGUMENT_KIND_PERMISSION, AuthzArgumentKind_AUTHZ_ARGUMENT_KIND_ENTITY_REF) {
+		if !caseOf(a.Kind, AuthzArgumentKind_AUTHZ_ARGUMENT_KIND_SPACE, AuthzArgumentKind_AUTHZ_ARGUMENT_KIND_SERVICE_ACCOUNT) {
 			c.notOfType(arg.F(3))
 		}
 		if ids[a.ID] != 1 {
@@ -262,25 +397,14 @@ func (b *AuthzArgumentBinding) checkValue(c *ValueCheck, at At) {
 	lawPositiveU32(c, at.F(1), b.ArgumentID)
 	values := at.F(2)
 	switch v := b.Values.Value; {
-	case v.Permissions != nil:
-		if len(v.Permissions.Values) == 0 {
-			c.law(LawAuthzPermissionValuesValuesNotEmpty, values.Alt(1).F(1))
-		}
-		checkVerbs(c, values.Alt(1).F(1), v.Permissions.Values)
 	case v.Spaces != nil:
-		if len(v.Spaces.Values) == 0 {
-			c.law(LawAuthzSpaceValuesValuesNotEmpty, values.Alt(2).F(1))
+		checkNamedSpaces(c, values.Alt(1).F(1), v.Spaces.Values, LawAuthzSpaceValuesValuesNotEmpty)
+	case v.Deployments != nil:
+		checkDeployments(c, values.Alt(2), v.Deployments)
+	case v.ServiceAccounts != nil:
+		if len(v.ServiceAccounts.Values) == 0 {
+			c.law(LawAuthzServiceAccountValuesValuesNotEmpty, values.Alt(3).F(1))
 		}
-	case v.EntityTypes != nil:
-		if len(v.EntityTypes.Values) == 0 {
-			c.law(LawAuthzEntityValuesValuesNotEmpty, values.Alt(3).F(1))
-		}
-		checkEntityKinds(c, values.Alt(3).F(1), v.EntityTypes.Values)
-	case v.EntityRefs != nil:
-		if len(v.EntityRefs.Values) == 0 {
-			c.law(LawAuthzReferenceValuesValuesNotEmpty, values.Alt(4).F(1))
-		}
-		checkEntityRefs(c, values.Alt(4).F(1), v.EntityRefs.Values)
 	default:
 		c.notOfType(values)
 	}
@@ -332,8 +456,14 @@ func (g *AuthzGrant) checkValue(c *ValueCheck, at At) {
 	}
 	g.Users.checkValue(c, at.F(5))
 	switch v := g.Grant.Value; {
-	case v.Rule != nil:
-		v.Rule.checkValue(c, at.F(6).Alt(1))
+	case v.Rules != nil:
+		path := at.F(6).Alt(1).F(1)
+		if len(v.Rules.Rules) == 0 {
+			c.law(LawAuthzRulesRulesNotEmpty, path)
+		}
+		for i := range v.Rules.Rules {
+			v.Rules.Rules[i].checkValue(c, path.I(i))
+		}
 	case v.Template != nil:
 		for i := range v.Template.Args {
 			v.Template.Args[i].checkValue(c, at.F(6).Alt(2).F(2).I(i))
@@ -389,7 +519,6 @@ func (p *SpaceDomainPolicy) checkValue(c *ValueCheck, at At) {
 	sel, spaces := rule.F(2), &p.Rule.Selector.Spaces
 	spaces.checkValue(c, sel.F(1))
 	checkListForm(c, sel.F(1).F(1), LawSpaceDomainSelectorSpacesMax256Values, LawSpaceDomainSelectorSpacesSortedUnique, spaces.ExactSpaces.Value.Values)
-	checkListForm(c, sel.F(1).F(2), LawSpaceDomainSelectorSpacesMax256Values, LawSpaceDomainSelectorSpacesSortedUnique, spaces.AllSpacesExcluding.Value.Values)
 	p.Rule.Selector.Domains.checkValue(c, sel.F(2))
 }
 
@@ -424,7 +553,6 @@ func (p *NodeAccessPolicy) checkValue(c *ValueCheck, at At) {
 	p.Rule.Selector.Permissions.checkValue(c, sel.F(1))
 	spaces.checkValue(c, sel.F(2))
 	checkListForm(c, sel.F(2).F(1), LawNodeAccessSelectorSpacesMax256Values, LawNodeAccessSelectorSpacesSortedUnique, spaces.ExactSpaces.Value.Values)
-	checkListForm(c, sel.F(2).F(2), LawNodeAccessSelectorSpacesMax256Values, LawNodeAccessSelectorSpacesSortedUnique, spaces.AllSpacesExcluding.Value.Values)
 }
 
 func (s *StringSetting) checkValue(c *ValueCheck, at At) {

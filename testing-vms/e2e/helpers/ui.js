@@ -807,23 +807,6 @@ export function withHttpsRoutes(text, routes) {
   return lines.join('\n');
 }
 
-export function issuedTLSMountLine({containerPath, extraNames = [], caOnly = false} = {}) {
-  const options = [];
-  if (extraNames.length) options.push(`extra_names = [${extraNames.map(name => JSON.stringify(name)).join(', ')}]`);
-  if (caOnly) options.push('ca_only = true');
-  const source = options.length ? `issued_tls({ ${options.join(', ')} })` : 'issued_tls()';
-  return `mount(${source}, ${JSON.stringify(containerPath)})`;
-}
-
-export function withIssuedTLSMounts(text, mountLines) {
-  const lines = text.split('\n').filter(line => !/^\s*mount\(issued_tls/.test(line));
-  if (!mountLines.length) return lines.join('\n');
-  const openIndex = lines.findIndex(line => line.trim() === 'mounts = [');
-  if (openIndex < 0) throw new Error('mounts block not found in deployment HCL');
-  lines.splice(openIndex + 1, 0, ...mountLines.map(line => `      ${line},`));
-  return lines.join('\n');
-}
-
 async function openDeploymentHclEditor(page, {name, machine}) {
   await step(`open update dialog ${name}`, async () => {
     await byTestId(page, 'nav-status', page.getByText('Deployments')).click();
@@ -1031,68 +1014,6 @@ export async function runContainerAsNonRootUser(page, {name = 'nixdockercrasher'
   await setDeploymentProcessUser(page, {name, machine, user: owner});
   await step(`wait for deployment running as ${owner} ${name}`, () => expectDeploymentRunning(page, {name, machine}));
   writeVolumeOwnerState({processPattern: 'nixdockercrasher', owner});
-}
-
-export async function setDeploymentIssuedTLSMount(page, {name, machine = 'worker-1', mount, expectError} = {}) {
-  const {dialog, editor} = await openDeploymentHclEditor(page, {name, machine});
-
-  await step(`set issued TLS mount ${name}`, async () => {
-    const text = await readDeploymentHcl(editor);
-    await writeDeploymentHcl(editor, withIssuedTLSMounts(text, mount ? [issuedTLSMountLine(mount)] : []));
-    // The code widget reports no syntax or schema diagnostics once the
-    // written text is accepted.
-    await expect(dialog.getByText('0 diagnostics', {exact: true})).toBeVisible({timeout: LONG_UI_TIMEOUT});
-  });
-
-  const submit = dialog.getByRole('button', {name: 'Update deployment'});
-  if (expectError) {
-    await step(`expect rejected update ${name}`, async () => {
-      await expect(submit).toBeEnabled({timeout: LONG_UI_TIMEOUT});
-      const updateResponse = page.waitForResponse(response => {
-        const request = response.request();
-        return request.method() === 'POST' && DEPLOYMENT_UPDATE_PATHS.has(new URL(request.url()).pathname);
-      }, {timeout: LONG_UI_TIMEOUT});
-      await submit.click();
-      expect((await updateResponse).status(), 'a refused write is answered with 200 and a refusal').toBe(200);
-      await expect(dialog).toBeVisible();
-      await expect(dialog.getByText(expectError).first()).toBeVisible({timeout: LONG_UI_TIMEOUT});
-      await dialog.getByRole('button', {name: 'Cancel'}).click();
-      await expect(dialog).toBeHidden({timeout: LONG_UI_TIMEOUT});
-    });
-    return;
-  }
-
-  await step(`submit issued TLS mount ${name}`, async () => {
-    await expect(submit).toBeEnabled({timeout: LONG_UI_TIMEOUT});
-    const updateResponse = page.waitForResponse(response => {
-      const request = response.request();
-      return request.method() === 'POST' && DEPLOYMENT_UPDATE_PATHS.has(new URL(request.url()).pathname);
-    }, {timeout: LONG_UI_TIMEOUT});
-    await submit.click();
-    expect((await updateResponse).ok()).toBe(true);
-    await expect(dialog).toBeHidden({timeout: LONG_UI_TIMEOUT});
-  });
-}
-
-export async function expectIssuedTLSHclDiagnostics(page, {name, machine = 'worker-1', checks = []} = {}) {
-  const {dialog, editor} = await openDeploymentHclEditor(page, {name, machine});
-  const original = await readDeploymentHcl(editor);
-
-  for (const {mounts, diagnostic} of checks) {
-    await step(`expect diagnostic: ${diagnostic}`, async () => {
-      await writeDeploymentHcl(editor, withIssuedTLSMounts(original, mounts));
-      // The message renders both in the diagnostics list and as the submit
-      // blocker paragraph, so assert on the first match.
-      await expect(dialog.getByText(diagnostic).first()).toBeVisible({timeout: LONG_UI_TIMEOUT});
-      await writeDeploymentHcl(editor, original);
-      await expect(dialog.getByText(diagnostic)).toHaveCount(0, {timeout: LONG_UI_TIMEOUT});
-    });
-  }
-
-  await step(`cancel update dialog ${name}`, async () => {
-    await dialog.getByRole('button', {name: 'Cancel'}).click();
-    await expect(dialog).toBeHidden({timeout: LONG_UI_TIMEOUT});
-  });
 }
 
 export function withPortForwardAllow(text, allow) {

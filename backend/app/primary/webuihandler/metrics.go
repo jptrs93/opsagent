@@ -43,7 +43,7 @@ func (h *Handler) metricsQueryNodes(ctx apigen.Context, req *apigen.MetricsQuery
 		if req.NodeComponent != apigen.NodeComponent_NODE_COMPONENT_NET || req.TargetNodeID == 0 || req.DeploymentID != 0 {
 			return nil, MissingKeyErr
 		}
-		if err := h.requireEntityAccess(ctx, vViewLogs, eNode, 0, req.TargetNodeID, deployrules.NotFoundErr); err != nil {
+		if err := h.nodeLogs(ctx, req.TargetNodeID); err != nil {
 			return nil, err
 		}
 		req.DeploymentID = nodesoftware.NetproxyDeploymentID

@@ -1,7 +1,7 @@
 import "wire"
 
 /// Return the scoped receipt only after commit.
-/// Cross-space moves are single writes authored by a human cluster admin.
+/// Cross-space moves are single writes authored by a cluster admin.
 /// The client previews locally. State a clone with ID zero, exact updates
 /// of all referring deployments and policies, then delete the source.
 /// Refer to the clone by 2^52 + its zero-based mutation position. Pins
@@ -22,6 +22,12 @@ protocol Client@1 {
             Processing on server.Written -> end
             Processing on server.Refused -> end
         }
+
+        laws access {
+            mutations@2 {
+                prose "Each mutation passes the access laws of its root."
+            }
+        }
     }
 
     /// Move a deployment and update its references.
@@ -36,6 +42,12 @@ protocol Client@1 {
             start on client.Request -> Processing
             Processing on server.Written -> end
             Processing on server.Refused -> end
+        }
+
+        laws access {
+            cluster_admin@1 {
+                prose "The author is a cluster admin."
+            }
         }
     }
 
@@ -52,6 +64,12 @@ protocol Client@1 {
             Processing on server.Written -> end
             Processing on server.Refused -> end
         }
+
+        laws access {
+            cluster_admin@1 {
+                prose "The author is a cluster admin."
+            }
+        }
     }
 
     /// Move an asset and update its references.
@@ -66,6 +84,12 @@ protocol Client@1 {
             start on client.Request -> Processing
             Processing on server.Written -> end
             Processing on server.Refused -> end
+        }
+
+        laws access {
+            cluster_admin@1 {
+                prose "The author is a cluster admin."
+            }
         }
     }
 
@@ -82,6 +106,12 @@ protocol Client@1 {
             Processing on server.Written -> end
             Processing on server.Refused -> end
         }
+
+        laws access {
+            mutations@2 {
+                prose "The secret and each deployment updated with it pass the access laws of their roots."
+            }
+        }
     }
 
     /// Change a secret’s key or directory while retaining its value.
@@ -96,6 +126,12 @@ protocol Client@1 {
             start on client.Request -> Processing
             Processing on server.Written -> end
             Processing on server.Refused -> end
+        }
+
+        laws access {
+            mutations@2 {
+                prose "Each secret passes what the access laws of Secret require for updating."
+            }
         }
     }
 
@@ -112,6 +148,12 @@ protocol Client@1 {
             Processing on server.Written -> end
             Processing on server.Refused -> end
         }
+
+        laws access {
+            cluster_admin@1 {
+                prose "The author is a cluster admin. A system secret does not move, and no secret becomes one."
+            }
+        }
     }
 
     /// Update viewer-visible fields while preserving hidden state.
@@ -127,6 +169,12 @@ protocol Client@1 {
             Processing on server.Written -> end
             Processing on server.Refused -> end
         }
+
+        laws access {
+            mutations@2 {
+                prose "Each update passes what the access laws of its root require for it: the revocation of a link or of a session, the decision on an agent session, or the rename of the author's own user."
+            }
+        }
     }
 
     /// Approve a user with grants or reject the pending account.
@@ -141,6 +189,12 @@ protocol Client@1 {
             start on client.Request -> Processing
             Processing on server.Written -> end
             Processing on server.Refused -> end
+        }
+
+        laws access {
+            cluster_admin@1 {
+                prose "The author is a cluster admin."
+            }
         }
     }
 }

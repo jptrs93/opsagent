@@ -39,7 +39,6 @@ var ErrRestartRequired = errors.New("primary restart required")
 
 func Run(parentCtx context.Context, embeddedFS fs.FS) error {
 	parentCtx = logu.AddTag(parentCtx, "Primary")
-	runtimebin.ReconcileAtStartup(parentCtx)
 	lifecycleCtx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
 	g, ctx := errgroup.WithContext(lifecycleCtx)
@@ -51,6 +50,7 @@ func Run(parentCtx context.Context, embeddedFS fs.FS) error {
 	if err != nil {
 		return fmt.Errorf("creating primary runtime: %w", err)
 	}
+	runtimebin.ReconcileAtStartup(parentCtx)
 	clusterMaterial, err := pki.LoadPrimary(primaryRuntime.secrets)
 	if err != nil {
 		return fmt.Errorf("loading cluster TLS material: %w", err)
@@ -90,7 +90,7 @@ func Run(parentCtx context.Context, embeddedFS fs.FS) error {
 		<-backupDone
 		<-assetReconcileDone
 	}()
-	clusterHandler := clusterhandler.New(primaryRuntime.store, primaryRuntime.assets, primaryRuntime.github, primaryRuntime.secrets, primaryRuntime.configService.NetworkPrefix(), projection, primaryRuntime.nixStores, primaryRuntime.issuedTLS)
+	clusterHandler := clusterhandler.New(primaryRuntime.store, primaryRuntime.assets, primaryRuntime.github, primaryRuntime.secrets, primaryRuntime.configService.NetworkPrefix(), projection, primaryRuntime.nixStores)
 	go clusterHandler.RunEvictionWatch(ctx)
 	clusterHandler.Chunks = primaryRuntime.chunks
 	clusterHandler.API = func() apigen.ApiEndpoint {

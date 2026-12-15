@@ -71,23 +71,20 @@ func TestSpaceDeleteIsRefusedWhileInUse(t *testing.T) {
 			}
 		}},
 		{"rule grant excluding the space", "1 access grant", func(t *testing.T, space *apigen.Space) {
-			sel := anySelector()
-			sel.Spaces = allSpacesExcluding(space.ID)
-			if _, err := seedGrant(h.Store, ruleGrant(2, allowRule(sel))); err != nil {
+			sel := deploymentAccess(space.ID, 0, allowEffect(true), vView)
+			if _, err := seedGrant(h.Store, ruleGrant(2, sel)); err != nil {
 				t.Fatalf("create grant: %v", err)
 			}
 		}},
 		{"grant template", "1 access grant template", func(t *testing.T, space *apigen.Space) {
-			rule := allowRule(anySelector())
-			rule.Selector.Spaces = exactSpaces(space.ID)
+			rule := deploymentAccess(space.ID, 0, allowEffect(true), vView)
 			if _, err := seedGrantTemplate(h.Store, "scoped", literalTemplateSpec(rule)); err != nil {
 				t.Fatalf("create template: %v", err)
 			}
 		}},
 		{"grant for all users", "1 access grant", func(t *testing.T, space *apigen.Space) {
-			sel := anySelector()
-			sel.Spaces = exactSpaces(space.ID)
-			if _, err := seedGrant(h.Store, grantForAll("scoped", allowRule(sel))); err != nil {
+			sel := deploymentAccess(space.ID, 0, allowEffect(true), vView)
+			if _, err := seedGrant(h.Store, grantForAll("scoped", sel)); err != nil {
 				t.Fatalf("create grant for all users: %v", err)
 			}
 		}},
@@ -142,13 +139,7 @@ func TestSpaceDeleteRemovesAnEmptySpace(t *testing.T) {
 }
 
 func literalTemplateSpec(rule *apigen.AuthzRule) *apigen.AuthzGrantTemplateSpec {
-	return &apigen.AuthzGrantTemplateSpec{Rules: []apigen.AuthzTemplateRule{{
-		Effect: rule.Effect,
-		Selector: apigen.AuthzTemplateSelector{
-			Permissions: apigen.AuthzTemplatePermissionSelector{Value: apigen.AuthzTemplatePermissionSelectorValueOneof{Selector: &rule.Selector.Permissions}},
-			Spaces:      apigen.AuthzTemplateSpaceSelector{Value: apigen.AuthzTemplateSpaceSelectorValueOneof{Selector: &rule.Selector.Spaces}},
-			EntityTypes: apigen.AuthzTemplateEntityTypeSelector{Value: apigen.AuthzTemplateEntityTypeSelectorValueOneof{Selector: &rule.Selector.EntityTypes}},
-			EntityRefs:  apigen.AuthzTemplateEntityRefSelector{Value: apigen.AuthzTemplateEntityRefSelectorValueOneof{Selector: &rule.Selector.EntityRefs}},
-		},
-	}}}
+	r := authz.BuiltinTemplates()[0].Spec.Rules[0]
+	r.Kind.Value.Deployment.Scope.Value.Spaces = rule.Kind.Value.Deployment.Scope.Value.Spaces
+	return &apigen.AuthzGrantTemplateSpec{Rules: []apigen.AuthzTemplateRule{r}}
 }

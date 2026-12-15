@@ -96,7 +96,7 @@ func TestAWriteCreatesUpdatesAndDeletesADeployment(t *testing.T) {
 	refused(t, w, deployrules.VolumeIDNotAllowedErr, 0, createDeployment(withVolume))
 	inSystemSpace := stopped("web", node.ID)
 	inSystemSpace.SpaceID = 0
-	breaksValue(t, w, breaks(apigen.LawDeploymentNotInSpaceZero, ".3"), createDeployment(inSystemSpace))
+	breaksValue(t, w, breaks(apigen.LawReferencesNamedExistsWhenWritten, ".3"), createDeployment(inSystemSpace))
 	refusedWith(t, w, "node is not registered", createDeployment(stopped("web", 999)))
 	unclean := stopped("web", node.ID)
 	unclean.Spec.Container().Runtime.OverrideCommand = []string{" nginx "}
@@ -134,13 +134,14 @@ func TestAWriteCreatesUpdatesAndDeletesADeployment(t *testing.T) {
 		t.Fatalf("the restarted deployment = version %d, generation %d, workload %q", restarted.Version(), restarted.Deployment.Scheduling.RestartGeneration, restarted.WorkloadVersion())
 	}
 
-	// A stopped deployment whose image changes states no version.
-	refused(t, w, deployrules.NotNormalErr, 0, updateDeployment(t, w, id, func(r *apigen.DeploymentRecord) {
+	refusedWith(t, w, "must be stopped before deletion", deleteDeployment(w, id))
+	mustRun(t, w, updateDeployment(t, w, id, func(r *apigen.DeploymentRecord) {
 		r.Deployment.Scheduling.Running = false
 		r.Deployment.Spec.Container().Source.Value.RemoteImage.Image = "caddy"
 	}))
-	refusedWith(t, w, "must be stopped before deletion", deleteDeployment(w, id))
-	mustRun(t, w, updateDeployment(t, w, id, func(r *apigen.DeploymentRecord) { r.Deployment.Scheduling.Running = false }))
+	if got := deploymentOf(t, store, id).WorkloadVersion(); got != "1.29" {
+		t.Fatalf("version after source change = %q", got)
+	}
 	// The node of the primary runs the deployment, so its delete waits for
 	// the instance to report that it stopped.
 	refusedWith(t, w, "must be stopped before deletion", deleteDeployment(w, id))

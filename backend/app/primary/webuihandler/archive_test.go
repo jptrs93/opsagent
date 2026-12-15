@@ -14,7 +14,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 )
 
-func TestArchiveStatusIsForUsersWhoCanViewNodes(t *testing.T) {
+func TestArchiveStatusRequiresClusterView(t *testing.T) {
 	h, _ := newEnforcementTestHandler(t)
 	h.Chunks = &chunks.Service{DB: h.Store, Loader: h.SystemConfig, Config: func() *apigen.ClusterSettings {
 		snapshot := h.SystemConfig.Snapshot()
@@ -33,10 +33,21 @@ func TestArchiveStatusIsForUsersWhoCanViewNodes(t *testing.T) {
 	if resp.Enabled || len(resp.Nodes) != 1 || resp.Nodes[0].NodeID != 4 || resp.Nodes[0].NodeMetrics.Pending.Chunks != 1 || resp.Nodes[0].NodeMetrics.Pending.Bytes != 4096 {
 		t.Fatalf("status for the cluster admin: %+v", resp)
 	}
+	if _, err := seedGrant(h.Store, ruleGrant(2, nodeViewer(true))); err != nil {
+		t.Fatal(err)
+	}
 	for _, user := range []uint64{2, 3} {
 		if _, err := h.PostV1ArchiveStatus(enforceCtx(user, false), &apigen.ArchiveStatusRequest{}); err == nil {
-			t.Fatalf("user %d, who cannot view every node, read the archive status", user)
+			t.Fatalf("user %d, without cluster.view, read the archive status", user)
 		}
+	}
+	rule := &apigen.AuthzRule{Effect: allowEffect(false)}
+	rule.Kind.Value.Cluster = &apigen.AuthzClusterRule{Permissions: []apigen.AuthzClusterPermission{apigen.AuthzClusterPermission_AUTHZ_CLUSTER_PERMISSION_VIEW}}
+	if _, err := seedGrant(h.Store, ruleGrant(3, rule)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.PostV1ArchiveStatus(enforceCtx(3, false), &apigen.ArchiveStatusRequest{}); err != nil {
+		t.Fatalf("cluster.view without node.view_logs: %v", err)
 	}
 }
 

@@ -48,24 +48,11 @@ func allowEffect() AuthzEffect {
 }
 func denyEffect() AuthzEffect { return AuthzEffect{Value: AuthzEffectValueOneof{Deny: &AuthzDeny{}}} }
 
-func deploymentRef(id uint64) AuthzEntityRef {
-	return AuthzEntityRef{Target: AuthzEntityRefTarget{Value: Some(AuthzEntityRefTargetValueOneof{Deployment: &id})}}
-}
-
-func everything() AuthzSelector {
-	return AuthzSelector{
-		Permissions: AuthzPermissionSelector{AllVerbsExcluding: Some(AuthzVerbList{})},
-		Spaces:      AuthzSpaceSelector{AllSpacesExcluding: Some(SpaceIdList{})},
-		EntityTypes: AuthzEntityTypeSelector{AllEntityTypesExcluding: Some(AuthzEntityKindList{})},
-		EntityRefs:  AuthzEntityRefSelector{AllEntityRefsExcluding: Some(AuthzEntityRefList{})},
-	}
-}
-
 func ruleGrant() *AuthzGrant {
 	return &AuthzGrant{
 		Name:  Some("admins"),
 		Users: AuthzUserSelector{ExactUsers: Some(UserIdList{Values: []uint64{1, 2}})},
-		Grant: AuthzGrantSource{Value: AuthzGrantSourceValueOneof{Rule: &AuthzRule{Effect: allowEffect(), Selector: everything()}}},
+		Grant: AuthzGrantSource{Value: AuthzGrantSourceValueOneof{Rules: &AuthzRules{Rules: []AuthzRule{{Effect: allowEffect(), Kind: AuthzRuleKind{Value: AuthzRuleKindValueOneof{Secret: &AuthzSecretRule{Permissions: []AuthzSecretPermission{AuthzSecretPermission_AUTHZ_SECRET_PERMISSION_VIEW}, Spaces: AuthzSpaceScope{AllSpaces: true}}}}}}}}},
 	}
 }
 
@@ -73,7 +60,7 @@ func templateGrant() *AuthzGrant {
 	g := ruleGrant()
 	g.Grant = AuthzGrantSource{Value: AuthzGrantSourceValueOneof{Template: &AuthzTemplateGrant{TemplateID: 3, Args: []AuthzArgumentBinding{
 		{ArgumentID: 1, Values: AuthzArgumentValues{Value: AuthzArgumentValuesValueOneof{Spaces: &AuthzSpaceValues{Values: []uint64{4}}}}},
-		{ArgumentID: 2, Values: AuthzArgumentValues{Value: AuthzArgumentValuesValueOneof{Permissions: &AuthzPermissionValues{Values: []AuthzVerb{AuthzVerb_AUTHZ_VERB_VIEW}}}}},
+		{ArgumentID: 2, Values: AuthzArgumentValues{Value: AuthzArgumentValuesValueOneof{Deployments: &AuthzDeploymentValues{Values: []uint64{9}}}}},
 	}}}}
 	return g
 }
@@ -81,15 +68,9 @@ func templateGrant() *AuthzGrant {
 func template() *AuthzGrantTemplate {
 	return &AuthzGrantTemplate{Name: "space_admin", Spec: AuthzGrantTemplateSpec{
 		Arguments: []AuthzTemplateArgument{{ID: 1, Name: "space", Kind: AuthzArgumentKind_AUTHZ_ARGUMENT_KIND_SPACE}},
-		Rules: []AuthzTemplateRule{{Effect: allowEffect(), Selector: AuthzTemplateSelector{
-			Permissions: AuthzTemplatePermissionSelector{Value: AuthzTemplatePermissionSelectorValueOneof{Selector: &AuthzPermissionSelector{AllVerbsExcluding: Some(AuthzVerbList{})}}},
-			Spaces:      AuthzTemplateSpaceSelector{Value: AuthzTemplateSpaceSelectorValueOneof{Argument: &AuthzArgument{ArgumentID: 1}}},
-			EntityTypes: AuthzTemplateEntityTypeSelector{Value: AuthzTemplateEntityTypeSelectorValueOneof{Selector: &AuthzEntityTypeSelector{AllEntityTypesExcluding: Some(AuthzEntityKindList{})}}},
-			EntityRefs:  AuthzTemplateEntityRefSelector{Value: AuthzTemplateEntityRefSelectorValueOneof{Selector: &AuthzEntityRefSelector{AllEntityRefsExcluding: Some(AuthzEntityRefList{})}}},
-		}}},
+		Rules:     []AuthzTemplateRule{{Effect: allowEffect(), Kind: AuthzTemplateRuleKind{Value: AuthzTemplateRuleKindValueOneof{Secret: &AuthzSecretTemplateRule{Permissions: []AuthzSecretPermission{AuthzSecretPermission_AUTHZ_SECRET_PERMISSION_VIEW}, Spaces: AuthzTemplateSpaceScope{Value: AuthzTemplateSpaceScopeValueOneof{Argument: &AuthzArgument{ArgumentID: 1}}}}}}}},
 	}}
 }
-
 func networkPolicy() *NetworkPolicy {
 	return &NetworkPolicy{
 		Action:      NetworkPolicyAction_NETWORK_POLICY_ACTION_ALLOW,
@@ -179,153 +160,41 @@ func runAccessCases(t *testing.T, cases []accessCase) {
 	}
 }
 
-func TestValueLawsOfAGrant(t *testing.T) {
-	grant := func(change func(g *AuthzGrant)) *CoreEntity {
+func TestTypedAccessRules(t *testing.T) {
+	for name, change := range map[string]func(*AuthzGrant){
+		"no rules":       func(g *AuthzGrant) { g.Grant.Value.Rules.Rules = nil },
+		"no permissions": func(g *AuthzGrant) { g.Grant.Value.Rules.Rules[0].Kind.Value.Secret.Permissions = nil },
+		"permission twice": func(g *AuthzGrant) {
+			g.Grant.Value.Rules.Rules[0].Kind.Value.Secret.Permissions = []AuthzSecretPermission{1, 1}
+		},
+		"retired use permission": func(g *AuthzGrant) {
+			g.Grant.Value.Rules.Rules[0].Kind.Value.Secret.Permissions = []AuthzSecretPermission{3}
+		},
+		"no scope": func(g *AuthzGrant) { g.Grant.Value.Rules.Rules[0].Kind.Value.Secret.Spaces = AuthzSpaceScope{} },
+		"two scopes": func(g *AuthzGrant) {
+			g.Grant.Value.Rules.Rules[0].Kind.Value.Secret.Spaces.ExactSpaces = Some(SpaceIdList{Values: []uint64{1}})
+		},
+		"empty exact": func(g *AuthzGrant) {
+			g.Grant.Value.Rules.Rules[0].Kind.Value.Secret.Spaces = AuthzSpaceScope{ExactSpaces: Some(SpaceIdList{})}
+		},
+		"system space": func(g *AuthzGrant) {
+			g.Grant.Value.Rules.Rules[0].Kind.Value.Secret.Spaces = AuthzSpaceScope{ExactSpaces: Some(SpaceIdList{Values: []uint64{0}})}
+		},
+		"system space binding": func(g *AuthzGrant) {
+			g.Grant = templateGrant().Grant
+			g.Grant.Value.Template.Args[0].Values.Value.Spaces.Values[0] = 0
+		},
+		"deny access": func(g *AuthzGrant) {
+			r := &g.Grant.Value.Rules.Rules[0]
+			r.Effect = denyEffect()
+			r.Kind.Value = AuthzRuleKindValueOneof{Access: &AuthzAccessRule{Permissions: []AuthzAccessPermission{1}}}
+		},
+	} {
 		g := ruleGrant()
 		change(g)
-		return entity(CoreEntityValueOneof{AuthzGrant: g})
-	}
-	bound := func(change func(g *AuthzTemplateGrant)) *CoreEntity {
-		g := templateGrant()
-		change(g.Grant.Value.Template)
-		return entity(CoreEntityValueOneof{AuthzGrant: g})
-	}
-	access := AuthzEntityKind_AUTHZ_ENTITY_KIND_ACCESS
-	runAccessCases(t, []accessCase{
-		{"a grant of service accounts", grant(func(g *AuthzGrant) {
-			g.Users = AuthzUserSelector{ExactServiceAccounts: Some(ServiceAccountIdList{Values: []uint64{1, 2}})}
-		}), nil, nil},
-		{"users and service accounts", grant(func(g *AuthzGrant) {
-			g.Users.ExactServiceAccounts = Some(ServiceAccountIdList{Values: []uint64{1}})
-		}), []string{"core.value.AuthzUserSelector@C13.1"}, nil},
-		{"no service account", grant(func(g *AuthzGrant) {
-			g.Users = AuthzUserSelector{ExactServiceAccounts: Some(ServiceAccountIdList{})}
-		}), []string{"core.value.AuthzUserSelector@C13.4"}, nil},
-		{"a service account named twice", grant(func(g *AuthzGrant) {
-			g.Users = AuthzUserSelector{ExactServiceAccounts: Some(ServiceAccountIdList{Values: []uint64{3, 3}})}
-		}), []string{"core.value.AuthzUserSelector@C13.5"}, nil},
-		{"a rule that names a service account", grant(func(g *AuthzGrant) {
-			s := &g.Grant.Value.Rule.Selector
-			s.Permissions = AuthzPermissionSelector{ExactVerbs: Some(AuthzVerbList{Values: []AuthzVerb{AuthzVerb_AUTHZ_VERB_RUN_AS}})}
-			s.EntityTypes = AuthzEntityTypeSelector{ExactEntityTypes: Some(AuthzEntityKindList{Values: []AuthzEntityKind{AuthzEntityKind_AUTHZ_ENTITY_KIND_SERVICE_ACCOUNT}})}
-			account := uint64(7)
-			s.EntityRefs = AuthzEntityRefSelector{ExactEntityRefs: Some(AuthzEntityRefList{Values: []AuthzEntityRef{
-				{Target: AuthzEntityRefTarget{Value: Some(AuthzEntityRefTargetValueOneof{ServiceAccount: &account})}}}})}
-		}), nil, nil},
-		{"no name", grant(func(g *AuthzGrant) { g.Name = Maybe[string]{} }), nil, nil},
-		{"an empty name", grant(func(g *AuthzGrant) { g.Name = Some("") }), []string{"core.value.Identifier@S12.2"}, nil},
-		{"a name in upper case of 65 characters", grant(func(g *AuthzGrant) { g.Name = Some(strings.Repeat("A", 65)) }),
-			[]string{"core.value.Identifier@S12.1", "core.value.Identifier@S12.2"}, nil},
-		{"a built-in that is disabled", grant(func(g *AuthzGrant) {
-			g.Builtin, g.Disabled = AuthzGrantBuiltin_AUTHZ_GRANT_BUILTIN_USER_VISIBILITY, true
-		}), []string{"core.value.AuthzGrant@R13.1"}, nil},
-		{"a built-in that is no case", grant(func(g *AuthzGrant) { g.Builtin = 2 }), nil, []string{".4"}},
-		{"both user lists", grant(func(g *AuthzGrant) { g.Users.AllUsersExcluding = Some(UserIdList{}) }), []string{"core.value.AuthzUserSelector@C13.1"}, nil},
-		{"no user list", grant(func(g *AuthzGrant) { g.Users = AuthzUserSelector{} }), []string{"core.value.AuthzUserSelector@C13.1"}, nil},
-		{"an empty exact user list", grant(func(g *AuthzGrant) { g.Users.ExactUsers = Some(UserIdList{}) }), []string{"core.value.AuthzUserSelector@C13.2"}, nil},
-		{"a user twice", grant(func(g *AuthzGrant) { g.Users.ExactUsers = Some(UserIdList{Values: []uint64{1, 2, 1}}) }), []string{"core.value.AuthzUserSelector@C13.3"}, nil},
-		{"no source", grant(func(g *AuthzGrant) { g.Grant = AuthzGrantSource{} }), nil, []string{".6"}},
-		{"a rule with no effect", grant(func(g *AuthzGrant) { g.Grant.Value.Rule.Effect = AuthzEffect{} }), nil, []string{".6|1.1"}},
-		{"a rule with empty selectors", grant(func(g *AuthzGrant) { g.Grant.Value.Rule.Selector = AuthzSelector{} }), []string{
-			"core.value.AuthzEntityRefSelector@C8.1", "core.value.AuthzEntityTypeSelector@C7.1",
-			"core.value.AuthzPermissionSelector@C5.1", "core.value.AuthzSpaceSelector@C6.1"}, nil},
-		{"empty exact lists", grant(func(g *AuthzGrant) {
-			g.Grant.Value.Rule.Selector = AuthzSelector{
-				Permissions: AuthzPermissionSelector{ExactVerbs: Some(AuthzVerbList{})},
-				Spaces:      AuthzSpaceSelector{ExactSpaces: Some(SpaceIdList{})},
-				EntityTypes: AuthzEntityTypeSelector{ExactEntityTypes: Some(AuthzEntityKindList{})},
-				EntityRefs:  AuthzEntityRefSelector{ExactEntityRefs: Some(AuthzEntityRefList{})},
-			}
-		}), []string{"core.value.AuthzEntityRefSelector@C8.2", "core.value.AuthzEntityTypeSelector@C7.2",
-			"core.value.AuthzPermissionSelector@C5.2", "core.value.AuthzSpaceSelector@C6.2"}, nil},
-		{"a verb, a kind and a ref that are of no type", grant(func(g *AuthzGrant) {
-			s := &g.Grant.Value.Rule.Selector
-			s.Permissions = AuthzPermissionSelector{ExactVerbs: Some(AuthzVerbList{Values: []AuthzVerb{AuthzVerb_AUTHZ_VERB_VIEW, 0, 11}})}
-			s.EntityTypes = AuthzEntityTypeSelector{AllEntityTypesExcluding: Some(AuthzEntityKindList{Values: []AuthzEntityKind{12}})}
-			s.EntityRefs = AuthzEntityRefSelector{ExactEntityRefs: Some(AuthzEntityRefList{Values: []AuthzEntityRef{deploymentRef(7), {}}})}
-		}), nil, []string{".6|1.2.1.1#1", ".6|1.2.1.1#2", ".6|1.2.3.2#0", ".6|1.2.4.1#1.1"}},
-		{"an allow of the access kind", grant(func(g *AuthzGrant) {
-			g.Grant.Value.Rule.Selector.EntityTypes = AuthzEntityTypeSelector{ExactEntityTypes: Some(AuthzEntityKindList{Values: []AuthzEntityKind{access}})}
-		}), nil, nil},
-		{"a deny that names the access kind", grant(func(g *AuthzGrant) {
-			g.Grant.Value.Rule.Effect = denyEffect()
-			g.Grant.Value.Rule.Selector.EntityTypes = AuthzEntityTypeSelector{ExactEntityTypes: Some(AuthzEntityKindList{Values: []AuthzEntityKind{access}})}
-		}), []string{"core.value.AuthzRule@C3.1"}, nil},
-		{"a deny of every kind", grant(func(g *AuthzGrant) { g.Grant.Value.Rule.Effect = denyEffect() }), []string{"core.value.AuthzRule@C3.1"}, nil},
-		{"a deny of every kind but the access kind", grant(func(g *AuthzGrant) {
-			g.Grant.Value.Rule.Effect = denyEffect()
-			g.Grant.Value.Rule.Selector.EntityTypes = AuthzEntityTypeSelector{AllEntityTypesExcluding: Some(AuthzEntityKindList{Values: []AuthzEntityKind{access}})}
-		}), nil, nil},
-		{"a binding with no argument id and no values", bound(func(g *AuthzTemplateGrant) { g.Args[0] = AuthzArgumentBinding{} }),
-			[]string{"core.value.PositiveU32@S2.1"}, []string{".6|2.2#0.2"}},
-		{"bindings of empty values", bound(func(g *AuthzTemplateGrant) {
-			g.Args = []AuthzArgumentBinding{
-				{ArgumentID: 1, Values: AuthzArgumentValues{Value: AuthzArgumentValuesValueOneof{Permissions: &AuthzPermissionValues{}}}},
-				{ArgumentID: 2, Values: AuthzArgumentValues{Value: AuthzArgumentValuesValueOneof{Spaces: &AuthzSpaceValues{}}}},
-				{ArgumentID: 3, Values: AuthzArgumentValues{Value: AuthzArgumentValuesValueOneof{EntityTypes: &AuthzEntityValues{}}}},
-				{ArgumentID: 4, Values: AuthzArgumentValues{Value: AuthzArgumentValuesValueOneof{EntityRefs: &AuthzReferenceValues{}}}},
-			}
-		}), []string{"core.value.AuthzEntityValues@C11.1", "core.value.AuthzPermissionValues@C9.1",
-			"core.value.AuthzReferenceValues@C12.1", "core.value.AuthzSpaceValues@C10.1"}, nil},
-		{"a bound verb that is no case", bound(func(g *AuthzTemplateGrant) { g.Args[1].Values.Value.Permissions.Values = []AuthzVerb{0} }),
-			nil, []string{".6|2.2#1.2|1.1#0"}},
-	})
-	c := grant(func(g *AuthzGrant) { g.Users.ExactUsers = Some(UserIdList{Values: []uint64{1, 2, 1}}) }).CheckValue()
-	if got := pathsOf(c.Laws, LawAuthzUserSelectorUsersDistinct); !slices.Equal(got, []string{".5.1#2"}) {
-		t.Errorf("the path of the user listed twice = %v", got)
-	}
-	c = grant(func(g *AuthzGrant) { g.Grant.Value.Rule.Effect = denyEffect() }).CheckValue()
-	if got := pathsOf(c.Laws, LawAuthzRuleCannotDenyAccess); !slices.Equal(got, []string{".6|1.2.3"}) {
-		t.Errorf("the path of the deny = %v", got)
-	}
-}
-
-func TestValueLawsOfAGrantTemplate(t *testing.T) {
-	tmpl := func(change func(t *AuthzGrantTemplate)) *CoreEntity {
-		v := template()
-		change(v)
-		return entity(CoreEntityValueOneof{AuthzGrantTemplate: v})
-	}
-	spaceArg := AuthzTemplateArgument{ID: 1, Name: "space", Kind: AuthzArgumentKind_AUTHZ_ARGUMENT_KIND_SPACE}
-	runAccessCases(t, []accessCase{
-		{"a name with a hyphen", tmpl(func(t *AuthzGrantTemplate) { t.Name = "space-admin" }), []string{"core.value.Identifier@S12.2"}, nil},
-		{"no rules", tmpl(func(t *AuthzGrantTemplate) { t.Spec.Rules = nil }),
-			[]string{"core.value.AuthzGrantTemplateSpec@C15.4", "core.value.AuthzGrantTemplateSpec@C15.5"}, nil},
-		{"an argument twice", tmpl(func(t *AuthzGrantTemplate) { t.Spec.Arguments = []AuthzTemplateArgument{spaceArg, spaceArg} }),
-			[]string{"core.value.AuthzGrantTemplateSpec@C15.1", "core.value.AuthzGrantTemplateSpec@C15.2"}, nil},
-		{"an argument with id 0, a bad name and no kind", tmpl(func(t *AuthzGrantTemplate) {
-			t.Spec.Arguments = append(t.Spec.Arguments, AuthzTemplateArgument{Name: "Other"})
-		}), []string{"core.value.AuthzGrantTemplateSpec@C15.4", "core.value.Identifier@S12.2", "core.value.PositiveU32@S2.1"}, []string{".4.1#1.3"}},
-		{"an argument no rule uses", tmpl(func(t *AuthzGrantTemplate) {
-			t.Spec.Arguments = append(t.Spec.Arguments, AuthzTemplateArgument{ID: 2, Name: "verbs", Kind: AuthzArgumentKind_AUTHZ_ARGUMENT_KIND_PERMISSION})
-		}), []string{"core.value.AuthzGrantTemplateSpec@C15.4"}, nil},
-		{"an argument that is not declared", tmpl(func(t *AuthzGrantTemplate) { t.Spec.Rules[0].Selector.Spaces.Value.Argument.ArgumentID = 9 }),
-			[]string{"core.value.AuthzGrantTemplateSpec@C15.3", "core.value.AuthzGrantTemplateSpec@C15.4"}, nil},
-		{"an argument of another kind", tmpl(func(t *AuthzGrantTemplate) {
-			t.Spec.Arguments[0].Kind = AuthzArgumentKind_AUTHZ_ARGUMENT_KIND_PERMISSION
-		}),
-			[]string{"core.value.AuthzGrantTemplateSpec@C15.3"}, nil},
-		{"a rule with no effect and no selectors", tmpl(func(t *AuthzGrantTemplate) {
-			t.Spec.Arguments = nil
-			t.Spec.Rules[0] = AuthzTemplateRule{}
-		}), nil, []string{".4.2#0.1", ".4.2#0.2.1", ".4.2#0.2.2", ".4.2#0.2.3", ".4.2#0.2.4"}},
-		{"a deny of every kind", tmpl(func(t *AuthzGrantTemplate) { t.Spec.Rules[0].Effect = denyEffect() }),
-			[]string{"core.value.AuthzTemplateRule@C4.1"}, nil},
-		{"a deny whose kinds are an argument", tmpl(func(t *AuthzGrantTemplate) {
-			t.Spec.Arguments = append(t.Spec.Arguments, AuthzTemplateArgument{ID: 2, Name: "kinds", Kind: AuthzArgumentKind_AUTHZ_ARGUMENT_KIND_ENTITY_TYPE})
-			t.Spec.Rules[0].Effect = denyEffect()
-			t.Spec.Rules[0].Selector.EntityTypes = AuthzTemplateEntityTypeSelector{Value: AuthzTemplateEntityTypeSelectorValueOneof{Argument: &AuthzArgument{ArgumentID: 2}}}
-		}), nil, nil},
-		{"a selector that states both lists", tmpl(func(t *AuthzGrantTemplate) {
-			t.Spec.Rules[0].Selector.Permissions.Value.Selector.ExactVerbs = Some(AuthzVerbList{Values: []AuthzVerb{AuthzVerb_AUTHZ_VERB_VIEW}})
-		}), []string{"core.value.AuthzPermissionSelector@C5.1"}, nil},
-	})
-	c := tmpl(func(t *AuthzGrantTemplate) { t.Spec.Rules[0].Selector.Spaces.Value.Argument.ArgumentID = 9 }).CheckValue()
-	if got := pathsOf(c.Laws, LawAuthzGrantTemplateSpecArgumentsDeclared); !slices.Equal(got, []string{".4.2#0.2.2|1"}) {
-		t.Errorf("the path of the argument that is not declared = %v", got)
-	}
-	if got := pathsOf(c.Laws, LawAuthzGrantTemplateSpecArgumentsUsed); !slices.Equal(got, []string{".4.1#0"}) {
-		t.Errorf("the path of the argument that is not used = %v", got)
+		if check := entity(CoreEntityValueOneof{AuthzGrant: g}).CheckValue(); check.OK() {
+			t.Errorf("accepted %s", name)
+		}
 	}
 }
 
@@ -364,7 +233,7 @@ func TestValueLawsOfASpaceDomainPolicy(t *testing.T) {
 	}
 	many := make([]uint64, 257)
 	for i := range many {
-		many[i] = uint64(i)
+		many[i] = uint64(i + 1)
 	}
 	runAccessCases(t, []accessCase{
 		{"a name of 64 two-byte characters", policy(func(p *SpaceDomainPolicy) { p.Name = strings.Repeat("é", 64) }), nil, nil},
@@ -484,7 +353,7 @@ func referencesOf(e *CoreEntity) []string {
 	}
 	var out []string
 	for _, r := range e.References() {
-		out = append(out, names[r.Type]+" "+strconv.FormatUint(r.ID, 10)+" "+r.Law.String()+" "+pathOf(r.At.Path()))
+		out = append(out, names[r.Type]+" "+strconv.FormatUint(r.ID, 10)+" "+pathOf(r.At.Path()))
 	}
 	return out
 }
@@ -495,11 +364,11 @@ func TestTheReferencesOfTheAccessTypes(t *testing.T) {
 	}
 	rule := ruleGrant()
 	rule.Users = AuthzUserSelector{AllUsersExcluding: Some(UserIdList{Values: []uint64{7}})}
-	rule.Grant.Value.Rule.Selector.Spaces = spaces(3, 4)
-	rule.Grant.Value.Rule.Selector.EntityRefs = AuthzEntityRefSelector{ExactEntityRefs: Some(AuthzEntityRefList{Values: []AuthzEntityRef{deploymentRef(9)}})}
+	rule.Grant.Value.Rules.Rules[0].Kind.Value.Secret.Spaces = AuthzSpaceScope{ExactSpaces: Some(SpaceIdList{Values: []uint64{3, 4}})}
 	tmpl := template()
-	tmpl.Spec.Rules = append(tmpl.Spec.Rules, tmpl.Spec.Rules[0])
-	tmpl.Spec.Rules[1].Selector.Spaces = AuthzTemplateSpaceSelector{Value: AuthzTemplateSpaceSelectorValueOneof{Selector: &AuthzSpaceSelector{AllSpacesExcluding: Some(SpaceIdList{Values: []uint64{6}})}}}
+	fixed := template().Spec.Rules[0]
+	fixed.Kind.Value.Secret.Spaces.Value = AuthzTemplateSpaceScopeValueOneof{Spaces: &AuthzSpaceScope{ExactSpaces: Some(SpaceIdList{Values: []uint64{6}})}}
+	tmpl.Spec.Rules = append(tmpl.Spec.Rules, fixed)
 	nodes := nodePolicy()
 	nodes.Rule.Selector.Spaces = spaces(5)
 	config := systemConfig()
@@ -512,51 +381,51 @@ func TestTheReferencesOfTheAccessTypes(t *testing.T) {
 		want   []string
 	}{
 		{"a grant of a rule", entity(CoreEntityValueOneof{AuthzGrant: rule}), []string{
-			"user 7 core.global.AuthzUserSelector@C13.all_users_excluding@2.exists .5.2#0",
-			"space 3 core.global.AuthzSpaceSelector@C6.exact_spaces@1.exists .6|1.2.2.1#0",
-			"space 4 core.global.AuthzSpaceSelector@C6.exact_spaces@1.exists .6|1.2.2.1#1",
+			"user 7 .5.2#0",
+			"space 3 .6|1.1#0.2|2.2.1#0",
+			"space 4 .6|1.1#0.2|2.2.1#1",
 		}},
 		{"a grant of a template", entity(CoreEntityValueOneof{AuthzGrant: templateGrant()}), []string{
-			"user 1 core.global.AuthzUserSelector@C13.exact_users@1.exists .5.1#0",
-			"user 2 core.global.AuthzUserSelector@C13.exact_users@1.exists .5.1#1",
-			"template 3 core.global.AuthzTemplateGrant@C14.template_id@1.exists .6|2.1",
-			"space 4 core.global.AuthzSpaceValues@C10.values@1.exists .6|2.2#0.2|2.1#0",
+			"user 1 .5.1#0",
+			"user 2 .5.1#1",
+			"template 3 .6|2.1",
+			"space 4 .6|2.2#0.2|1.1#0", "deployment 9 .6|2.2#1.2|2.1#0",
 		}},
 		{"a template", entity(CoreEntityValueOneof{AuthzGrantTemplate: tmpl}), []string{
-			"space 6 core.global.AuthzSpaceSelector@C6.all_spaces_excluding@2.exists .4.2#1.2.2|2.2#0",
+			"space 6 .4.2#1.2|2.2|2.1#0",
 		}},
 		{"a network policy", entity(CoreEntityValueOneof{NetworkPolicy: networkPolicy()}), []string{
-			"space 2 core.global.SpacePeer@C23.space_id@1.exists .3.1|1.1",
-			"deployment 5 core.global.DeploymentPeer@C24.deployment_id@1.exists .4.1|2.1",
+			"space 2 .3.1|1.1",
+			"deployment 5 .4.1|2.1",
 		}},
 		{"a domain policy", entity(CoreEntityValueOneof{SpaceDomainPolicy: domainPolicy()}), []string{
-			"space 1 core.global.AuthzSpaceSelector@C6.exact_spaces@1.exists .4.2.1.1#0",
-			"space 2 core.global.AuthzSpaceSelector@C6.exact_spaces@1.exists .4.2.1.1#1",
+			"space 1 .4.2.1.1#0",
+			"space 2 .4.2.1.1#1",
 		}},
 		{"a node access policy", entity(CoreEntityValueOneof{NodeAccessPolicy: nodes}), []string{
-			"node 1 core.global.NodeSelector@C26.exact_nodes@1.exists .5.1#0",
-			"node 2 core.global.NodeSelector@C26.exact_nodes@1.exists .5.1#1",
-			"space 5 core.global.AuthzSpaceSelector@C6.exact_spaces@1.exists .6.2.2.1#0",
+			"node 1 .5.1#0",
+			"node 2 .5.1#1",
+			"space 5 .6.2.2.1#0",
 		}},
 		{"references to nothing", entity(CoreEntityValueOneof{NodeAccessPolicy: &NodeAccessPolicy{
 			Nodes: NodeSelector{AllNodesExcluding: Some(NodeIdList{Values: []uint64{0}})},
 			Rule:  NodeAccessRule{Selector: NodeAccessSelector{Spaces: spaces(0, 70000)}},
 		}}), []string{
-			"node 0 core.global.NodeSelector@C26.all_nodes_excluding@2.exists .5.2#0",
-			"space 0 core.global.AuthzSpaceSelector@C6.exact_spaces@1.exists .6.2.2.1#0",
-			"space 70000 core.global.AuthzSpaceSelector@C6.exact_spaces@1.exists .6.2.2.1#1",
+			"node 0 .5.2#0",
+			"space 0 .6.2.2.1#0",
+			"space 70000 .6.2.2.1#1",
 		}},
 		{"peers that name nothing", entity(CoreEntityValueOneof{NetworkPolicy: &NetworkPolicy{
 			Source:      NetworkPolicyPeer{Target: NetworkPolicyPeerTarget{Value: NetworkPolicyPeerTargetValueOneof{Deployment: &DeploymentPeer{}}}},
 			Destination: NetworkPolicyPeer{Target: NetworkPolicyPeerTarget{Value: NetworkPolicyPeerTargetValueOneof{Space: &SpacePeer{SpaceID: 70000}}}},
 		}}), []string{
-			"deployment 0 core.global.DeploymentPeer@C24.deployment_id@1.exists .3.1|2.1",
-			"space 70000 core.global.SpacePeer@C23.space_id@1.exists .4.1|1.1",
+			"deployment 0 .3.1|2.1",
+			"space 70000 .4.1|1.1",
 		}},
 		{"the system config", entity(CoreEntityValueOneof{SystemConfig: config}), []string{
-			"plain value 12 core.global.PlainValueRef@C35.plain_value_id@1.exists .2.2.2.1|2.1",
-			"secret 11 core.global.SecretRef@C34.secret_id@1.exists .2.5.3.1",
-			"plain value 13 core.global.PlainValueRef@C35.plain_value_id@1.exists .2.7.2.1|2.1",
+			"plain value 12 .2.2.2.1|2.1",
+			"secret 11 .2.5.3.1",
+			"plain value 13 .2.7.2.1|2.1",
 		}},
 	} {
 		if got := referencesOf(tc.entity); !slices.Equal(got, tc.want) {

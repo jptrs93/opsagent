@@ -60,11 +60,6 @@ export const deploymentTypeDefinition = `type Deployment root {
                 }
                 dev_shm_size_kb: ?i32
                 file_descriptor_limit: ?i32
-                issued_tls_mount: ?type IssuedTLSMount {
-                    container_path: string
-                    extra_names: []string
-                    ca_only: bool
-                }
                 resources: ?type ContainerResources {
                     memory_bytes: ?u64
                     cpu_millis: ?u32

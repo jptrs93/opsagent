@@ -129,12 +129,11 @@ func TestDeploymentCannotBePlacedOnANodeDeniedItsSpace(t *testing.T) {
 	if _, err := h.deploymentsCreate(admin, placeRequest(staging.ID, node.ID, "web")); err != nil {
 		t.Fatalf("placing under the default: %v", err)
 	}
-	createNodeAccessPolicy(t, h, "global only", exactNodes(node.ID), nodeAccessRule(true, allSpacesBut(nodes.DefaultSpaceID, staging.ID)))
-
 	later, err := seedSpace(h.Store, "later")
 	if err != nil {
 		t.Fatal(err)
 	}
+	createNodeAccessPolicy(t, h, "global only", exactNodes(node.ID), nodeAccessRule(true, exactSpaces(later.ID)))
 	_, err = h.deploymentsCreate(admin, placeRequest(later.ID, node.ID, "web2"))
 	if err == nil || !strings.Contains(err.Error(), "node_space_not_allowed") {
 		t.Fatalf("err = %v, want node_space_not_allowed", err)
@@ -315,7 +314,7 @@ func TestNodeAccessSidecarListsTheSpacesEachVisibleNodeMayRun(t *testing.T) {
 		t.Fatalf("the space operator sees %v, want only its own space on both nodes", got)
 	}
 
-	createNodeAccessPolicy(t, h, "staging only", exactNodes(other.ID), nodeAccessRule(true, allSpacesBut(staging.ID)))
+	createNodeAccessPolicy(t, h, "staging only", exactNodes(other.ID), nodeAccessRule(true, exactSpaces(nodes.DefaultSpaceID)))
 	got = runSpacesByNode(h.nodeAccessList(admin))
 	if !slices.Equal(got[node.ID], want) || !slices.Equal(got[other.ID], []uint64{staging.ID}) {
 		t.Fatalf("after the deny the admin sees %v", got)

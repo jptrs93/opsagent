@@ -1452,28 +1452,6 @@ func (c *OpsagentClusterV1Capi) GetV1ClusterPlainValues(ctx context.Context, req
 	return DecodeClusterPlainValuesResponse(body)
 }
 
-func (c *OpsagentClusterV1Capi) GetV1ClusterIssuedTls(ctx context.Context, req *ClusterIssuedTLSRequest) (*ClusterIssuedTLSResponse, error) {
-	if req == nil {
-		return nil, fmt.Errorf("GetV1ClusterIssuedTls request is nil")
-	}
-	if err := req.Validate(); err != nil {
-		return nil, err
-	}
-	resp, err := c.do(ctx, "GET", "/v1/cluster/issued-tls", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, c.ErrorHandler(ctx, resp)
-	}
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	return DecodeClusterIssuedTLSResponse(body)
-}
-
 func (c *OpsagentClusterV1Capi) GetV1ClusterRenewCertificate(ctx context.Context) (*ClusterRenewCertificateResponse, error) {
 	resp, err := c.do(ctx, "GET", "/v1/cluster/renew-certificate", nil, "application/protobuf", "application/protobuf")
 	if err != nil {

@@ -12,9 +12,9 @@
 //   id of the entity. The genesis block is authored by the kind with id 0:
 //   it precedes the first root key.
 // - A rotation creates a root key and revokes every other one in the same
-//   write. Its author is a cluster admin, or the node of the primary for
-//   the command on the host. A root key authors neither. So a cluster admin
-//   replaces a root key that is lost.
+//   write. Its author is a cluster admin acting in person, or the node of
+//   the primary for the command on the host. A root key authors neither.
+//   A cluster admin can replace a lost root key.
 // - The first root key of a cluster is created by the node of the primary,
 //   in a block after the genesis block. The installer prints it.
 // - A revoked root key stays, and its wrap is not cleared: the write log

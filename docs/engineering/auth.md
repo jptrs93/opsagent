@@ -40,7 +40,7 @@ Locked users cannot sign in, use an existing session or manage their account. Re
 
 A rejected user is not locked: it has no way in. The lookups of a user for a token, for a sign-in and for a recovery do not find it (`users.found`), so a session it held resolves to nobody (`401`), its password and its passkeys sign nobody in, and a recovery of it is `404`. No write touches its sessions. Its name is free: the law that keeps a name unique leaves a rejected user out (`laws.Keys`, and `users.NameTaken` for the accept of an invite), so another user takes the name, and several rejected users can hold one name. A rejected user is sent to the cluster admins alone, like a locked one, and the pages list none (`state/derive.js`). No prune rule removes a rejected user yet.
 
-A **cluster admin** is a user who holds `create` on `access` in space 0 through an enabled grant, which is what the built-in `cluster_admin` template confers (`grants.Service.IsAdmin`). Cluster admins alone create and revoke invites and recoveries and approve and reject users (`requireAdmin` in `enrol.go`, `403 admin_only`), and an agent session never does (`requireHuman`). The `user` entity kind of a rule still decides who sees the user list; its `create` verb gates nothing today.
+A **cluster admin** is a user with `access.write`. An agent acts as an admin only through an explicit delegation of that permission. A service account cannot be a cluster admin. `user.view` governs visibility of the roster.
 
 There is no endpoint that creates a user directly. A user is created by an invite (authored by the invite) or by the root key (authored by the root key).
 
@@ -86,7 +86,7 @@ The root key opens no session. Each request below carries it in its body, is `NO
 
 A wrong key is `401 invalid_root_key`, and so is a key whose `RootKey` is revoked; a cluster with no `RootKey` that is not revoked is `503 no_root_key`. The page at `/root-key` holds the key in memory for the steps of one visit and is offered only to a visitor who is not signed in. The root key does nothing a signed-in cluster admin does: it creates no invite, approves nobody and recovers nobody but a cluster admin.
 
-`POST /v1/root-key/rotate` (a human session with `update` on `cluster`) creates a `RootKey`, revokes the one before it in the same write, and answers once with the new key (`secrets.Manager.RotateRootKey`). The old key stops working with that write: its `RootKey` stays as a record with `revoked_at` set, and the primary refuses it in the root key requests, in the unlock and in a restore. `RootKeyRotationDue` is true while the `RootKey` that is not revoked was not created by a user, which is the case for the installer's key, for a key made by the host command, and for a `RootKey` that the primary's node made. The secrets status sidecar carries it as `root_key_rotation_due`, and the dashboard asks a cluster admin to rotate until it is false. It also asks a cluster admin to make a root key while the cluster has no `RootKey` that is not revoked. The same key unlocks the secrets of a restored database (`POST /v1/secrets/unlock`, the installer's `--root-key`).
+`POST /v1/root-key/rotate` (a human session with `access.write`) creates a `RootKey`, revokes the one before it in the same write, and answers once with the new key (`secrets.Manager.RotateRootKey`). The old key stops working with that write: its `RootKey` stays as a record with `revoked_at` set, and the primary refuses it in the root key requests, in the unlock and in a restore. `RootKeyRotationDue` is true while the `RootKey` that is not revoked was not created by a user, which is the case for the installer's key, for a key made by the host command, and for a `RootKey` that the primary's node made. The secrets status sidecar carries it as `root_key_rotation_due`, and the dashboard asks a cluster admin to rotate until it is false. It also asks a cluster admin to make a root key while the cluster has no `RootKey` that is not revoked. The same key unlocks the secrets of a restored database (`POST /v1/secrets/unlock`, the installer's `--root-key`).
 
 With the primary stopped, `opendeploy primary new-root-key` on the primary machine rotates the root key with the machine key, as the primary's node, and prints the new one (`primary.NewRootKey`). It is the way back when the root key is lost and no cluster admin can sign in.
 
@@ -114,7 +114,7 @@ The token is a first-party credential presented only to the primary that issued 
 
 An agent session is a 6-hour bearer token for command-line, script, and agent use. The lifetime is deliberately shorter than the 2-day browser session because these tokens get pasted into shells and end up in history files and CI logs.
 
-There are no scopes. Nothing is withheld at the token layer: the only thing that narrows an agent is the authz layer, which sees any `a_` token as **delegated** and matches only rules with `delegation_allowed`. Under the builtin templates that means an agent can see and create secrets but not reveal, change, or destroy one, and cannot view logs (which can echo secret values) — see [the authz layer](#authz-layer-backendlibauthz-backendappprimarydomaingrants) — and an operator writing custom rules is free to decide otherwise. There is no separate list of things agents may not do.
+An agent token marks the request as delegated. Only allows with `delegation_allowed` apply. A deny applies in both sessions unless it specifies `delegated_only`. The built-in templates let agents add secrets and add new versions but withhold reveal, delete, host permissions and logs.
 
 All routes live under `/v1/agent-sessions/`, which is also the rate-limit prefix.
 
@@ -161,7 +161,7 @@ Each session is one row of the `agent_sessions` table (`id`, `session_id`, `user
 
 A user's sessions reach the browser and an agent through the state stream, as the leaves of the user's branch of sessions in the core tree, and no token is in them. `/v1/agent-sessions/list` and `/v1/user-sessions/list` are removed. Every session write is a write operation of the engine (`state.Write`), so each row carries the block and the author of its last write in its metadata. Approve and revoke are scoped by `ctx.User.ID`, so one operator cannot act on another's session by guessing its id. What the resulting token can *do* is decided by the authz layer, which sees any `a_` token as delegated and only matches rules with `delegation_allowed`.
 
-Rows are not garbage collected; finished sessions accumulate as a record of what was issued and from where. User sessions follow the same pattern: `user_sessions` rows are created on login and revoked once, each by a write operation, and published as `USER_SESSION` entities to their owner. No write deletes a session. The sessions of a rejected user stay as they were and resolve to nobody. The browser marks its own row by comparing the id with `LoginResponse.session_id`.
+Rows are not garbage collected; finished sessions accumulate as a record of what was issued and from where. User sessions follow the same pattern: `user_sessions` rows are created on login and revoked once, each by a write operation, and published as `USER_SESSION` entities to their owner in a direct user session. Delegated sessions cannot read the owner’s session list or agent invite keys. No write deletes a session. The sessions of a rejected user stay as they were and resolve to nobody. The browser marks its own row by comparing the id with `LoginResponse.session_id`.
 
 ## WebAuthn passkeys
 
@@ -217,6 +217,33 @@ The Web UI hostnames setting (`https_web.acme_hosts`, installer `--web-hosts`) i
 
 Self-managed Web UI TLS without an operator-supplied bundle (installer `--web-tls-self-signed true`; a bundle is `--web-tls-cert-pem-file`, and the two are mutually exclusive) serves a leaf issued by a locally generated CA (`pki.EnsureWebUILocalTLS`), not a bare self-signed leaf, so the operator trusts one thing once and the leaf can be reissued freely. The CA and leaf live in the internal secrets store; the CA certificate is also written world-readable to `<data dir>/web-ca.crt` and served unauthenticated at `GET /v1/tls/ca.crt` while the UI is actually being served under it. The leaf covers the configured hostnames, the listen host, `localhost`, and the loopback addresses, and is reissued at startup or on a settings save whenever it no longer covers those names, was not signed by the current CA, or is within 30 days of expiry. The installer prints trust instructions for the OS and browser stores after such an install, and the login page carries the same instructions behind a **Trust the CA** button on its connection panel (a three-step overlay with the PEM inlined into each command and the CA fingerprint shown for checking) so an operator who continued through the warning can install the CA and reload.
 
+## What authentication guarantees to the access laws
+
+The access laws of the data model (`datamodel/`, `laws access`) start from the author of a request. They do not say how the author is known. This section states what the primary establishes before it names an author. Each guarantee is checked by the primary and is not a law.
+
+- **A user in a user session.** The request carries the bearer token of a session that is not revoked and has not expired. A session starts only after a proof of a passkey, or of a password while `auth.require_passkey` is off. The proof is checked against one version of the user, and the session starts only if the user is still at that version.
+- **A user through an agent session.** The request carries the token of an agent session that is Approved, and the token has not expired.
+- **A service account.** The request arrives on the session socket of an instance, which the node gives to that instance alone. The instance is on its node and is not Pending or Finalized, the pinned version of its deployment names the service account, and the session was accepted less than 12 hours ago.
+- **A node.** The connection presents the current certificate of the node, issued by the cluster authority, whose key is the key of the node.
+- **A root key.** The request carries a proof of the root key. The proof opens the wrap of a `RootKey` entity.
+- **A user invite, a user recovery, a node invite, an agent session invite.** The request carries the link key of the link.
+- **The requester of an agent session.** The request carries the pickup secret that the request was made with.
+- **The machine of a node request.** The request carries a certificate request for the key that the node request states, signed with that key. The primary verifies the signature. A copy of the certificate request can be presented again by another party, which then learns the status and receives the certificate; the certificate is of no use without the private key.
+
+No access law names a session. Whether a session is valid is part of how the author is known. What the laws keep is the standing of the author: a user is an author only while Active, in person and through an agent session alike.
+
+An operation of the client protocol is for a user or a service account unless its access law names another kind of author. An operation with no access law asks no permission, so every user and every service account may use it. The commit stream (`Subscribe`), the head and the state snapshot are such operations.
+
+A cluster admin is a user who holds `access.write`. An agent session is one too when the allow of `access.write` has `delegation_allowed`. The built-in `cluster_admin` template does not delegate it, so the agent of a cluster admin is no cluster admin until a grant says so. A move between spaces, the approval of a user, user invites and recoveries, and the rotation of the root key ask for a cluster admin.
+
+For a write, the primary also checks that the header of the event states the author it established: the session and its principal. A write whose header names another author is refused.
+
+A change of credentials (a new password, a new passkey) asks for a fresh proof of the current credentials, checked against the version of the user.
+
+What a connection may send in which state is the protocol: a connection with a session does not sign in again, and `ResumeSession` binds a session to a connection that has none. Sign-in, resume and logout have no access law, since they establish or drop the author and ask nothing of one. The state they write has laws of its own: a `UserSession` is created for an Active user only.
+
+`auth.require_passkey` is a setting in the state, and what it governs is authentication: with it on, a password proof starts no session.
+
 ## Access control
 
 Authentication checks the session and requires an active owner for both user and agent tokens. The route policy identifies which principals may use the route. Authorization evaluates the grants for the requested verb, entity and space.
@@ -237,31 +264,46 @@ Labels in use:
 
 ### Authz layer (`backend/lib/authz`, `backend/app/primary/domain/grants`)
 
-The rules of the access model are functions of the grants and templates they are given (`lib/authz`). Two holders evaluate them, over the grants of the state trees:
+The [access model](../../datamodel/entities/core/authz.dm) defines permissions
+for each resource. Go evaluates grants from the state before the operation.
+Handlers use `grants.Service`. The engine checks writes under the writer lock.
+The state stream recomputes visibility from the grants at each block.
 
-- `grants.Service` answers a handler: the check of a route, the scope of a viewer, and the checks of a write that is not an operation of `Engine.Submit`. It holds the rules as of the last write.
-- The engine answers for an operation of `Engine.Submit`, which is every `POST /v1/write`. It reads the permissions from the author of the operation, inside the operation, so the check and the write read one state ([api.md](api.md#submit)). A handler does not check the permissions of such a write first. The one exception is the admission of an update of the cluster settings, which the handler makes only for a caller that may update the cluster ([api.md](api.md#admission)).
+A grant selects approved users, all approved users with optional exclusions,
+or named service accounts. A disabled grant contributes nothing. A direct
+grant supplies one or more rules. A template grant binds every argument to
+a nonempty list of spaces, deployments or service accounts of the declared
+kind. All sessions see the templates. `access.view` shows all grants and each
+principal can also see grants that select it.
 
-Access is decided by **grants** evaluated against a `RequestedAccess{verb, space, entity type, entity id, delegated}`; everything not granted is denied. A grant (`AuthzGrant`) is an entity of its own. It applies what it grants to the users its selector names: `users` is `exact_users` (the listed users, at least one) or `all_users_excluding` (every approved user but the listed ones, including users approved later; the empty list is every approved user). A grant applies to **approved** users alone: a user that is `ACTIVE` or `RECOVERING_LOCKED`. A user who followed an invite and was not approved, a rejected one among them, holds no grant. A write of a grant whose `exact_users` names such a user is refused (the law `AuthzGrant.AuthzUserSelector.exact_users_approved`, checked in the `Context` of the grant type against the users as the write leaves them, so the approval of a user states its grants in the same write). A grant for every user does not select such a user: `Rules.Selects` is the one answer to whether a grant applies to a user, read by the evaluation and by the scope of a viewer, which is sent the grants that apply to it. It reads `Trees.Approved`, the set of the approved users, and `Trees.AccessGen` moves when a user enters it. The list of `all_users_excluding` may name a user of any status. What it grants (`AuthzGrant.grant`) is either a direct `rule` or a `template{template_id, args}` reference to a **grant template** with bound arguments. A grant also has an optional `name` (unique among grants where present), a `disabled` flag (a disabled grant is stored and shown and never evaluated) and a `builtin` marker. A rule (`AuthzRule`) is an `effect` and a `selector` of four positions, `permissions`, `spaces`, `entity_types`, and `entity_refs`; each position is a record with exactly one of two lists set, `exact_…` (the values the rule covers) or `all_…_excluding` (everything but the listed values, the empty list being the plain wildcard). An entity reference names a deployment and no other entity (see [A rule names single deployments](#a-rule-names-single-deployments)). In a template rule (`AuthzTemplateRule`) each position is instead `argument{argument_id}` or `selector{…}`, and a grant binds every argument with values of the argument's kind. The effect is `allow{delegation_allowed}` or `deny{delegated_only}`: `delegation_allowed` controls whether an allow matches delegated (agent-token) requests and `delegated_only` narrows a deny to them. There are no global rules: a rule for everyone is a grant whose selector is `all_users_excluding` the empty list. `HasAccess` considers the enabled grants that select the user. It checks their denies first, then their allows, so a deny from any grant that selects the user beats every allow. Denies are skipped for the `access` entity type and the validator refuses a deny whose exact entity types name it (`400 access_invalid`, "rules cannot deny the access entity"), so an admin cannot deny themselves out of repairing a bad rule. An allow may target `access`: it only adds.
+Each rule states an effect and permissions of one resource. A matching deny
+overrides every allow. Access management cannot be denied. Creating a grant
+requires `access.write`. Changing or deleting one also requires `access.view`.
+The write must preserve an approved user with `access.write` if one existed.
+The [built-in templates](../../datamodel/entities/core/authz_grant_template.dm)
+list their permissions explicitly. The fixed `default_user_visibility` grant
+allows users and agents to see the roster.
 
-Two builtin templates are written in the genesis block of a cluster: `cluster_admin` (everything) and `space_admin(spaces)` (everything in the bound spaces except `use_host_mounts`, `use_host_network` and `use_privileged_ports`). Each then carries two delegable rules that together define what an agent session inherits:
+- Deployments take either a scope of spaces or specific deployment IDs.
+  Creation needs `deployment.write` in the destination space. An exact
+  grant only covers the deployments it names. Host mounts, host networking
+  and privileged ports have separate permissions. The saved and proposed
+  specs both count on update. Moves between spaces require a cluster admin.
+- Secrets, plain values and assets take selected spaces or all spaces.
+  Pinning a secret requires `secret.view`. Reading the value requires
+  `secret.reveal`. Go stores system secrets in space zero and checks
+  `cluster.view` and `cluster.configure` for them.
+- The other resources have cluster-wide permissions. A service account rule
+  can narrow its scope to selected accounts. Network policies, node access
+  policies and space domain policies each have their own view and manage
+  permissions. Node software changes also require `node.upgrade`.
+- A space is visible with `space.manage` or any remaining permission there
+  after denies. A node is visible with `node.view` or when placement policy
+  allows it to run a visible space. Log reads use the resource's `view_logs`
+  permission. Counts and log size use `cluster.view`.
 
-- everything **except the `secret` entity type and the `view_logs`, `use_host_mounts`, `use_host_network`, and `use_privileged_ports` verbs**, in every space except 0 (or the bound spaces) — cluster-level entities stay human-only by default, host access requires an explicit grant, and logs stay off-limits because a deployment can echo secret values into them, which would sidestep the secret rule below;
-- `view` and `create` on `secret` in the same spaces — an agent can see which secrets exist, mint a credential, and wire it into a deployment, but cannot reveal, edit, or delete one. Wiring a secret into a deployment the agent controls does place the value in that workload; see [accepted positions](#accepted-positions) for what the reveal verb does and does not bound.
-
-`use_host_mounts`, `use_host_network` and `use_privileged_ports` are additional permissions on the `deployment` entity. A create requires the normal `create` permission plus the permissions implied by the proposed spec. Every update requires normal `view` and `update` access plus the host permissions implied by either the saved or proposed spec. This includes version changes, start/stop, full spec replacement, and removing host access. A move to another space is a clone and a delete (see [Space moves](api.md#space-moves)): it requires `delete` on the deployment, `create` in the destination with the host permissions the spec implies there, checked with no deployment id as a create checks them, and `update` on every deployment and network policy the move rewrites. A grant scoped to the old deployment id does not reach the clone. A move of a secret, a plain value or an asset to another space requires `delete` on the object, `create` of its kind in the destination, and `update` on every deployment whose pin is rewritten. Custom host mounts are `workload.container.runtime.mounts`; managed default volumes, cross-deployment volumes, and asset mounts do not require `use_host_mounts`. A proposed spec with `HOST` networking requires `use_host_network`; the schema rejects an unspecified mode (`NetworkingMode` is `VIRTUAL` or `HOST`). A saved spec in any mode but `VIRTUAL` requires `use_host_network` on update. A virtual-mode spec requires `use_privileged_ports` when it claims a host port below 1024: any `portForwarding` entry with such a `hostPort`, TCP or UDP, or a `tlsPassthrough` route whose `hostPort` is set to a port below 1024 other than 443 (`claimsPrivilegedPort` in `webuihandler/deployments.go`). HTTPS routes and passthrough on 443 share the node's ingress ports and need no extra permission. The permission decides who may take a low port; whether the port is free is a separate write-time check (see [networking](networking.md)).
-
-Human cluster admins receive all three host permissions across all spaces. Space admins and agents receive none of them from the builtins. Administrators may add scoped grants; an agent receives such a grant only when `delegation_allowed` is set. A deny from any grant that selects the caller still takes precedence. A scoped host permission limits where the caller may submit changes, but the exposed host resources can affect other spaces on that node. See [host access responsibilities](../product/deployments.md#host-access-permissions).
-
-The built-in templates and the built-in grant are written once, in the genesis block of a cluster. A release that changes the definition of one brings a migration that writes the update under the existing ID. Grants refer to that ID, so existing users adopt the new policy without grant rewrites. No custom-rule migration accompanies these permissions: a custom rule or template whose permissions are `all_verbs_excluding` a list written before a permission existed conveys the new permission from the first start on the release that adds it. The same holds for an entity kind: a custom rule whose entity types are `all_entity_types_excluding` an older list conveys a new kind from the first start on the release that adds it.
-
-Two defaults replace what used to be a per-template "directory rule". First, **node visibility is derived**: a node is visible when an explicit `node:view` grant covers it *or* the [node access policies](../product/deployments.md#node-access-policies) let it run a space the caller can see (space 0 holds no deployment, so no node runs it). The default policy lets every node run every space, so a space-limited operator sees every node until an admin denies one their spaces. A node access policy write makes every open state stream compute its scope again, and a node the viewer no longer sees is removed in the frame of that block. Renaming or draining a node still requires `node:update`, and evicting one `node:delete`; a derived-visible node without the verb reads as 403, not 404. Second, a **built-in grant** `default_user_visibility` (`allow view on all users by user + agents`, for all users) makes the user roster visible to everyone so audit displays can resolve names. It is marked `builtin = USER_VISIBILITY`. The genesis block of a cluster writes it (`authz.BuiltinGrants`), enabled. A built-in grant cannot be deleted, edited or disabled: every write to it is refused with `access_builtin_grant`. An admin who wants the roster closed to some users writes a deny grant for `view` on users that selects them; a deny beats every allow, and reverse lookups then degrade to "unknown" in the UI for those users. Note the grant touches space 0, so the `_system` space row is visible to every user via `SpaceVisible`.
-
-These are defaults, not guarantees. An admin who writes a rule with `delegation_allowed` covering `secret : reveal` gets exactly that; nothing outside the rules second-guesses it. `PostV1SecretsGenerate` is what makes `secret : create` a safe verb to hand an agent: it takes a name and a specification, seals the value it produces, and returns only metadata — see [secrets.md](secrets.md#server-side-generation). `PostV1SecretsCreate`, where the caller supplies the value, additionally requires `secret : reveal` in the target space: a caller that chose the value knows it, so a value-supplying create is treated as a read.
-
-The `access` entity kind also gates the node access policies, with the ordinary `view`, `create`, `update`, and `delete` verbs checked in space 0. Deciding where a space may run is part of deciding who may reach what, so it sits with grant templates and grants for now; a separate kind for node access can be split out later. A caller without `access:view` receives no policies on the state stream and reads a write to one as 404. What that caller needs, the spaces each visible node may run, arrives as the stream's `node_access` sidecar.
-
-The `domain_policy` entity kind gates the [space domain policies](networking.md#domain-policies) with the ordinary `view`, `create`, `update`, and `delete` verbs, all checked in space 0. It is its own kind rather than part of `access` so that deciding which space owns which hostname can be granted without the right to rewrite grants. `cluster_admin` holds it because it holds everything. `space_admin` does not, since its spaces never include 0, and an agent session does not, since the delegable rules exclude space 0. A caller without `view` receives no policies on the state stream and reads a write to one as 404; the refusal a deployer meets on save names the hostname and the deny, which is all they need to act on it.
+See the [format-8 upgrade](../future-work/go-access-upgrade.md) for existing
+Go clusters.
 
 ### Link keys
 
@@ -275,57 +317,8 @@ The four links (`UserInvite`, `UserRecovery`, `NodeInvite`, `AgentSessionInvite`
 
 Stated by the user on 2026-12-07: a link is made to be shared, the write log is held by the primary alone and is not public, and the admins decide when to rotate a link and how strict to be. See AP-4.
 
-### Accepted positions
-
-These are deliberate properties of the access model, recorded so that reviews classify them as documented authority (Informational under [security-severity.md](security-severity.md)) rather than as findings. A review that disagrees with one should propose changing the position here, not file the behaviour at a higher severity.
-
-**AP-1 — Two permissions grant access to a secret value.** `secret : reveal` is the direct path and is a confidentiality boundary for it: without reveal, no API call returns a plaintext. It is not the only permission that gives access to the value. `deployment : create` or `deployment : update` in a space from which a secret can be bound (the deployment's own space and the global space, per `validateRefSpaces`) gives indirect access: the caller binds the secret into a workload they control and the workload reads its own environment. A deployment write that adds a reference to a secret requires `view` on the secret and no other secret grant, so a principal has access to a secret's value if they hold reveal on it **or** view on it with deployment create or update in its space or, for a global-space secret, in any space. To keep a value from a principal, withhold reveal and also view on the secret or those deployment permissions; withholding reveal alone withholds only the direct path. This is intentional: requiring a secret grant on every deployment write would make deployment authorship depend on secret administration, and a space admin who can run arbitrary workloads in a space is trusted with what those workloads can bind. The asymmetry with a write that states the value of a new secret, which requires reveal, is deliberate too: choosing a value is knowing it, whereas obtaining a bound value requires building a workload that exposes it.
-
-**AP-2 — The builtin agent defaults are a guard rail against accidental disclosure, not an isolation boundary.** Delegated sessions are denied reveal and `view_logs` so that no ordinary agent action, including a workload echoing its environment into logs, hands a plaintext back to the agent. An agent that holds deployment create in a space still has indirect access under AP-1 by deliberately building a workload that exports the value. Operators who need an agent kept from a secret's value must scope its deployment permissions away from the secret's space, or keep the secret out of the global space.
-
-**AP-3 — The space domain policies decide which space may publish a hostname, and so which node holds its certificate.** A deployment may declare an ingress route for any hostname the policies allow its space. The built-in policy `default_ingress_domains` allows every space every hostname, so on a cluster with no other policy two spaces may publish one hostname on different nodes or under different path prefixes. Each node that publishes a route of a hostname is given the certificate and key of that hostname and serves it for the deployments it publishes. This is the only way to the key: the certificate is an internal secret of space 0 that no user reveals and no deployment binds. An administrator who wants a hostname kept to one space writes a policy that denies it to every other space, and a route for it from another space is then refused at write time. Sharing a hostname across spaces where no policy forbids it is the administrator's configuration, not a finding, and the default is a product decision (see [security-severity.md](security-severity.md#policies-an-administrator-configures)). A policy write that would leave a deployment holding a hostname its space is no longer allowed is refused, for the current version of a deployment and for a version an instance still runs, so the policies in force describe every route a node serves.
-
-Entity-to-space mapping: deployments, secrets, plain values, assets, and folders live in their record's space (values normalize a requested space 0 to the global space (space 1) — `nodes.NormalizedUserSpaceID` — and checks gate on the effective space). Spaces are their own entity with the space's id. Nodes, users, cluster settings, the config export, enrollment, secrets-store recovery/unlock, access management itself, and space domain policies are cluster-level: checked in space 0 against the `node`, `user`, `cluster`, `access`, and `domain_policy` entity types. Space *creation* is also cluster-level (the new space has no id yet).
-
-Space 0 is fenced before any grant is consulted (`authz.SystemSpaceAllows`, called from `HasAccess` and from the handler's `canAccess` so the nil-authz test path cannot skip it): a plain value or asset request in space 0 is refused for every verb and every caller, and so is deployment *creation* in space 0 (`deployments.SystemSpaceErr`, also enforced in the domain validator and for space reassignment). A secret request in space 0 is left to the grants: space 0 is the cluster admin's space, and a user holds a secret permission there through a grant at the cluster level. OpenDeploy's own key material is in space 0 under the name prefix `internal.`; a user with `secret:view` at the cluster level sees those secrets listed, and the secret handlers refuse every other verb on them by name (`webuihandler.userSecret`, see [secrets.md](secrets.md#space-0)). The self and netproxy deployments there stay viewable, updatable, and log-readable under the usual grants. The fence is entity-typed rather than a rule about the space because the cluster-level checks above also name space 0.
-
-Handler enforcement lives in `webuihandler/access_enforce.go` (`requireAccess`, `requireEntityAccess`) and follows one convention: an entity the caller cannot `view` reads as **404** (its existence is not leaked); a viewable entity without the requested verb reads as **403** `access_denied`. Moving an entity between spaces needs `delete` on it in the source and `create` of its kind in the destination, and `update` on each referrer the move rewrites. List endpoints filter to viewable items instead of erroring. Enforcement is active whenever `Handler.Authz` is wired, which `webuihandler.New` always does; handler tests that construct a bare `Handler` without it run unenforced.
-
-The state stream (`PostV1GlobalEventStream`) sends each connection the part of the state trees in its scope. `viewscope.Compute` derives the scope from the same rules the endpoints check, and [api.md](api.md#scope) lists what each path needs. In short:
-
-- A list of a space (deployments, secrets, plain values, assets) is taken with `view` on its kind in the space. A list of deployments can leave out the deployments a deny names, or take only the deployments an allow names.
-- The cluster-scoped entities (system config, space domain policies, node access policies, every grant, every user) are all or nothing on the space-0 check.
-- Nodes and node statuses are taken for each node through the derived-visibility rule above.
-- A space leaf is taken when any enabled allow grant that selects the user touches that space (`SpaceVisible`), not only explicit `space:view`.
-- Every user receives the template catalogue, its own user and the grants that select it, disabled ones included, so the UI can describe what it holds. A viewer with `access:view` receives every grant.
-- Only cluster admins see invites, recoveries and locked users.
-
-A write of a grant, a grant template, a space, a node, a node access policy, a network policy, a deployment or a user makes every connection compute its scope again (a user, because a locked user enters and leaves the user list of a viewer who is not a cluster admin). A connection whose scope changed receives the difference in the frame of that block: a removal for what it no longer takes and the leaves of what it gained. No snapshot is sent.
-
-Lifecycle guarantees:
-- A user becomes active with the grants its approver chose, in the same block; nothing is granted automatically. A cluster admin created by the root key receives its `cluster_admin` grant in the block that creates it.
-- A write is refused (`409 access_last_admin`) when it would leave no enabled grant conferring `create` on the `access` entity: a delete, a disable, or an update that changes what the grant grants. Self-lockout needs the root key otherwise, and that is a recovery path, not a UX. The guard asks that an approved user holds such a grant, and not that the user can sign in: a user in recovery counts, and so does one who lost its credentials. A grant that names users names approved ones, by the law of a grant. A grant for every user counts while an approved user is not among the ones it leaves out (`Held.GivesAdmin`). A grant that selects service accounts does not count, since no user holds it. No write of a user takes a user out of the approved ones, so the guard runs on a write of a grant or a template alone.
-- A grant write names only users that exist (`requireUsers`, inside the write operation). User ids are sequential, so a grant for an id not yet in use would hand access to whoever is created next.
-- A grant and a grant template are written through the one write ([api.md](api.md#the-one-write)): a mutation states the version after the one the caller read, and a grant written since then is refused with `409 version_conflict`. A name another grant holds is refused with `409 access_grant_name_taken`.
-- A user approved with grants (a write of the group of user approval) receives one grant per entry, each with `exact_users` naming that user alone, in the block that makes the user active.
-- The Users page adds its own rails ahead of that error (`grantRevokeBlock` in `frontend/src/lib/authz.js`): a `cluster_admin` grant shows a padlock instead of a revoke × when it selects the signed-in user or is the last enabled `cluster_admin` grant in the cluster, and any other `cluster_admin` revoke asks for confirmation first. These are narrower than the backend guard — they watch the one grant template rather than every access-managing grant — so the 409 remains the real backstop.
-- Anyone holding `access:create` can grant any access, including more than they hold themselves. There is no attenuation; access management is full trust.
-- The Users page's rule explainer (`frontend/src/lib/authzExplain.js`) renders what a rule allows from three tables of the verb × entity pairs the handlers check: `APPLICABLE` (every pair), `SYSTEM_APPLICABLE` (the part checked in space 0: the cluster-level types, node `view_logs` among them, and space creation; no deployment is in space 0) and `SPACE_APPLICABLE` (the part checked in a real space). A handler that starts checking a new pair, or stops, must update them; `authzExplain.test.js` pins the partition. `view_logs` is a permission of a deployment and of a node. On a node it reads the logs of its agent and its proxy (`node_component` on `/v1/deployments/log-query`, `logQueryTargetNode`) and the metrics of its proxy (`node_component` on `/v1/metrics/query`, and the entries of the proxy in `/v1/metrics/latest`), checked in space 0 with the id of the node. An upgrade of the software of a node needs `node:update`, with no permission of its own ([api.md](api.md#the-software-of-a-node)).
-
-Deliberately unenforced: `PostV1ReposValidate` (a stateless validation helper touching no entity), the secrets-status field of the stream and of `/v1/global/events` (two booleans every secret-capable page needs), and the personal auth/passkey/agent-session routes, which stay scoped to `ctx.User.ID` as before.
-
-### A rule names single deployments
-
-`AuthzEntityRefTarget` has two alternatives: `deployment`, and `service_account` for a rule on the kind `service_account` ([Service accounts](#service-accounts)). This section is about the first. The targets that named a space, a secret, a plain value, an asset, a node, the system config, a user, a grant template, a grant, a space domain policy and a node access policy are removed and their field numbers are reserved.
-
-- An allow and a deny may both name deployments. A deny keeps the users of a space from one deployment. An allow shows one deployment to a user outside its space.
-- A secret, a plain value or an asset that needs other readers belongs in another space.
-- A user allowed one deployment of a space it does not otherwise see receives that deployment and the space leaf. It reads the ids of the secrets, plain values and assets the deployment names, and not their names.
-- A deployment create or update that adds a reference to a secret, a plain value or an asset requires `view` on that kind in the space of the value. A reference the saved spec already holds stays. The check is `requireViewOfAddedRefs` in `webuihandler/deployments.go`.
-- A reference with no target is refused on write (`authz` validation). A rule in the log with a removed target decodes with no target ([api.md](api.md#what-the-log-of-a-cluster-may-hold)).
-- Grant templates, grants and node access policies share the `access` kind and have ids of their own. With no target for them, a rule can no longer name grant 5 and match template 5 with it.
-
-**AP-4 — The key of a link is held in the clear and sent to whoever may see the link.** A user invite, a recovery, a node invite and an agent session invite hold the key of their link as a plain field, so the primary's database, the write log and its backup hold every open link, and a viewer who is sent the entity can follow the link: a cluster admin for a user invite and a recovery, a viewer with `node:view` and `node:create` for a node invite, and a user and its own agent sessions for an agent session invite. What a link gives is bounded by what follows it: a user made by an invite is locked until a cluster admin approves it, a recovery locks its user until an approval and ends the sessions of the owner, a node waits for a user to accept it, and a request for an agent session waits for its user to approve it. An invite states a limit of at most 1000 uses. A node invite is sent to the viewers who may make one, so a viewer reads no link of a node invite that it could not have made itself. This is a product decision the user stated on 2026-12-07, and a report that an invite or a recovery is readable from the state or the log by one of these viewers is not a finding.
+The [Users & access page](frontend.md#users--access-pagesusersjs) uses the
+same permission names for the editor and the breakdown of a grant.
 
 ## Service accounts
 
@@ -340,26 +333,13 @@ A service account is an identity a deployment runs as. A container of such a dep
 
 ### Access of an account
 
-Access is evaluated for an account as for a user (`authz.Principal`, made by `authz.User(id)` or `authz.ServiceAccount(id)`). An account holds what its grants give it.
+A grant selects service accounts by ID. A grant for all users never selects
+an account. An account has `service_account.view` and `service_account.run_as`
+on itself unless denied. Each account is visible individually.
 
-- A grant selects accounts through `exact_service_accounts`, an arm of its own in the user selector. A grant for all users selects no account, so the built-in `default_user_visibility` does not reach one.
-- An account holds `view` and `run_as` on itself with no grant (`ownAccount` in `lib/authz/rules.go`). A deny that selects the account still beats it.
-- An account is never a cluster admin, whatever its grants. It takes no invite, no recovery and no count of the trees, and it approves no user (`viewscope.Viewer.Admin` for what a viewer takes, and `View.admin` in `state/write_viewed.go` for the writes of users, invites and recoveries: both ask for a user). An account with a grant of every rule still holds each permission of that grant, `access` included, so it can write grants.
-- A grant of accounts does not count for the last-admin guard.
-- A write of a grant names only accounts that exist, as it names only users that exist.
-
-### The kind and the verb
-
-The kind `service_account` is cluster-level. A request on it is checked in space 0, and a request that states another space is refused before any grant is read (`authz.SystemSpaceAllows`).
-
-| Verb | Meaning on `service_account` |
-|---|---|
-| `view`, `create`, `update`, `delete` | As for any entity |
-| `run_as` | The author may write a deployment that names the account. The verb applies to this kind alone |
-
-- A rule names a single account through the target `service_account` of an entity reference. A rule may name an account that does not exist, as it may name a deployment that does not exist.
-- `space_admin` gives nothing on an account, since its spaces never include 0. An agent session receives nothing on an account under the built-in templates, since the delegable rules leave out space 0.
-- A viewer takes the leaf of each account it holds `view` on (`cluster / service_accounts / <id>`). The other cluster-level kinds are all or nothing; this one is taken by element, so a user who may run as one account sees that account and no other.
+`service_account.manage` across all accounts allows creation. A rule naming
+specific IDs only covers existing accounts. A deployment that names an
+account requires `service_account.run_as` on it.
 
 ### The check on a deployment
 

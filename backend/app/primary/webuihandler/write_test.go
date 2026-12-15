@@ -86,7 +86,7 @@ func TestAWriteIsRefusedWhole(t *testing.T) {
 		{"a name another space of the write takes", admin, []apigen.Mutation{create, rename(2, "team")}, SpaceNameTakenErr},
 		{"a seeded space", admin, []apigen.Mutation{create, writeMutationOf(pq.Delete, spaceEntity, nodes.DefaultSpaceID, 2, apigen.CoreEntityValueOneof{})}, InvalidSpaceErr},
 		{"an entity type a write does not take", admin, []apigen.Mutation{create, writeMutationOf(pq.Update, apigen.CoreEntityType_CORE_ENTITY_USER, 1, 2, apigen.CoreEntityValueOneof{User: &apigen.User{ID: 1}})}, WriteNotWritableErr},
-		{"a space the caller cannot view", enforceCtx(3, false), []apigen.Mutation{rename(2, "stage")}, SpaceNotFoundErr},
+		{"a space the caller cannot view", enforceCtx(3, false), []apigen.Mutation{rename(2, "stage")}, AccessDeniedErr},
 		{"a create the caller holds no permission for", enforceCtx(2, false), []apigen.Mutation{create}, AccessDeniedErr},
 	}
 	for _, tc := range cases {

@@ -1,6 +1,7 @@
 package state
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"database/sql"
@@ -60,6 +61,10 @@ func nodeType() *Type {
 			}
 			if !a.Can(verb, kNode, 0, c.ID) {
 				return apigen.NoAccess(verb, kNode, ErrDenied)
+			}
+			before, after := c.Before.Value.Node.Software, c.After.Value.Node.Software
+			if (before.Present != after.Present || !bytes.Equal(before.Value.Encode(), after.Value.Encode())) && !a.Can(apigen.AuthzVerb_AUTHZ_VERB_UPGRADE, kNode, 0, c.ID) {
+				return apigen.NoAccess(apigen.AuthzVerb_AUTHZ_VERB_UPGRADE, kNode, ErrDenied, apigen.At{}.F(8))
 			}
 			if profileChanged(c) && !a.Can(update, kCluster, 0, 0) {
 				return apigen.NoAccess(update, kCluster, ErrDenied, apigen.At{}.F(9))

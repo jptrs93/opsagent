@@ -31,6 +31,12 @@ protocol Client@1 {
             Streaming on server.Finished -> end
             Streaming on server.Failed -> end
         }
+
+        laws access {
+            view@1 {
+                prose "Downloading an Asset requires asset.view on it."
+            }
+        }
     }
 
     /// Begin declares the exact byte count. Stored acknowledges
@@ -50,6 +56,12 @@ protocol Client@1 {
             Opening on server.Refused -> end
             Storing on server.Stored -> end
             Storing on server.Refused -> end
+        }
+
+        laws access {
+            may_write_assets@1 {
+                prose "Uploading content requires asset.write in at least one live space. The content is registered by the caller that prepared the upload."
+            }
         }
     }
 }

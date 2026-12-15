@@ -8,7 +8,6 @@ import (
 	"sync"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/lib/issuedtls"
 )
 
 type SecretProvider interface {
@@ -33,13 +32,11 @@ type RuntimeInputs struct {
 	assets             AssetProvider
 	secrets            SecretProvider
 	plainValueProvider PlainValueProvider
-	issuedTLS          IssuedTLSProvider
 	persistence        Persistence
 
-	mu              sync.RWMutex
-	secretValues    map[apigen.ValueRef]string
-	plainValues     map[apigen.ValueRef]string
-	issuedTLSValues map[uint64]*issuedtls.Value
+	mu           sync.RWMutex
+	secretValues map[apigen.ValueRef]string
+	plainValues  map[apigen.ValueRef]string
 }
 
 func New(assets AssetProvider, secrets SecretProvider, plainValueProvider PlainValueProvider) *RuntimeInputs {
@@ -49,7 +46,6 @@ func New(assets AssetProvider, secrets SecretProvider, plainValueProvider PlainV
 		plainValueProvider: plainValueProvider,
 		secretValues:       make(map[apigen.ValueRef]string),
 		plainValues:        make(map[apigen.ValueRef]string),
-		issuedTLSValues:    make(map[uint64]*issuedtls.Value),
 	}
 }
 
@@ -76,17 +72,6 @@ func NewPersistent(assets AssetProvider, secrets SecretProvider, plainValueProvi
 		r.plainValues[ref] = value
 	}
 	r.mu.Unlock()
-	if tp, ok := p.(IssuedTLSPersistence); ok {
-		issued, err := tp.LoadIssuedTLS()
-		if err != nil {
-			return r, fmt.Errorf("loading persisted issued TLS: %w", err)
-		}
-		r.mu.Lock()
-		for id, value := range issued {
-			r.issuedTLSValues[id] = value
-		}
-		r.mu.Unlock()
-	}
 	return r, nil
 }
 
@@ -186,10 +171,7 @@ func (r *RuntimeInputs) EnsureReady(ctx context.Context, cfg *apigen.DeploymentR
 	if err := r.EnsureSecretsReady(ctx, cfg); err != nil {
 		return err
 	}
-	if err := r.EnsurePlainValuesReady(ctx, cfg); err != nil {
-		return err
-	}
-	return r.EnsureIssuedTLSReady(ctx, cfg)
+	return r.EnsurePlainValuesReady(ctx, cfg)
 }
 
 // EnsurePlainValuesReady is EnsureSecretsReady for plain values, which share

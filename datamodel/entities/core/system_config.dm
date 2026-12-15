@@ -41,7 +41,9 @@ type SystemConfig@R15 {
             keep_local_copy@8: BoolSetting
         }
         auth@7: type AuthSettings {
-            password_login_enabled@1: BoolSetting
+            reserve @1
+            // on: a user signs in with a passkey alone, and an invite or a
+            // recovery sets one
             require_passkey@2: BoolSetting
         }
         archive@8: type ArchiveSettings {
@@ -50,13 +52,13 @@ type SystemConfig@R15 {
         }
         laws global {
             a_web_listener_enabled@1 {
-                prose "at least one of http_web and https_web is enabled, with a setting that names a plain value read as the value it names"
+                prose "At least one of http_web and https_web is enabled, with a setting that names a plain value read as the value it names."
             }
             listen_addresses_valid@2 {
-                prose "the listen address of each enabled web listener and of the cluster listener is set and is a host and a port, with an IPv4 host in the plain form"
+                prose "The listen address of each enabled web listener and of the cluster listener is set and is a host and a port, with an IPv4 host in the plain form."
             }
             web_listeners_differ@3 {
-                prose "the two web listeners have different listen addresses when both are enabled"
+                prose "Two enabled web listeners have different listen addresses."
             }
         }
     }
@@ -74,6 +76,11 @@ type SystemConfig@R15 {
             immutable (network_ula_prefix)
         }
     }
+    laws access {
+        permissions@1 {
+            prose "Viewing the SystemConfig requires cluster.view. Updating it requires cluster.view and cluster.configure."
+        }
+    }
 }
 
 type StringSetting {
@@ -84,7 +91,7 @@ type BoolSetting@C55 {
     value@1: bool@1 | PlainValueRef@2
     laws global {
         referenced_value_is_bool@1 {
-            prose "a plain value the setting names holds true or false"
+            prose "A plain value that the setting names holds true or false."
         }
     }
 }

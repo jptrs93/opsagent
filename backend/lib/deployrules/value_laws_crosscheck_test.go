@@ -1,7 +1,6 @@
 package deployrules
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
@@ -31,7 +30,6 @@ func crossDeployment() *apigen.Deployment {
 					AssetMounts:           []apigen.AssetMount{{Asset: apigen.AssetRef{AssetID: 6, Version: 3}, ContainerPath: "/etc/web.conf", Permission: apigen.FilePermission_FILE_PERMISSION_READ_ONLY}},
 					DevShmSizeKb:          apigen.Some[uint32](64),
 					FileDescriptorLimit:   apigen.Some[uint32](1024),
-					IssuedTlsMount:        apigen.Some(apigen.IssuedTLSMount{ContainerPath: "/tls", ExtraNames: []string{"web.example.com"}}),
 				},
 				Version:         testNixCommit,
 				UpgradeStrategy: apigen.ContainerUpgradeStrategy_CONTAINER_UPGRADE_STRATEGY_ROLLOVER,
@@ -174,7 +172,7 @@ func TestTheValueCheckAgreesWithTheRulesItReplaces(t *testing.T) {
 		"a command argument to trim": func(d *apigen.Deployment) {
 			crossContainer(d).Runtime.OverrideCommand = []string{"/bin/web ", "--serve"}
 		},
-		"an empty command argument":        func(d *apigen.Deployment) { crossContainer(d).Runtime.OverrideCommand = []string{"/bin/web", ""} },
+		"an empty executable":              func(d *apigen.Deployment) { crossContainer(d).Runtime.OverrideCommand = []string{"", "--serve"} },
 		"a relative default volume":        func(d *apigen.Deployment) { crossContainer(d).Runtime.DefaultVolume.ContainerPath = "data" },
 		"a default volume to clean":        func(d *apigen.Deployment) { crossContainer(d).Runtime.DefaultVolume.ContainerPath = "/data/" },
 		"a cross mount at the root":        func(d *apigen.Deployment) { crossContainer(d).Runtime.CrossDeploymentMounts[0].ContainerPath = "/" },
@@ -199,23 +197,9 @@ func TestTheValueCheckAgreesWithTheRulesItReplaces(t *testing.T) {
 		"an asset mount that is written": func(d *apigen.Deployment) {
 			crossContainer(d).Runtime.AssetMounts[0].Permission = apigen.FilePermission_FILE_PERMISSION_READ_WRITE
 		},
-		"a dev shm size of 0":              func(d *apigen.Deployment) { crossContainer(d).Runtime.DevShmSizeKb = apigen.Some[uint32](0) },
-		"a file descriptor limit of 0":     func(d *apigen.Deployment) { crossContainer(d).Runtime.FileDescriptorLimit = apigen.Some[uint32](0) },
-		"an issued TLS mount with no path": func(d *apigen.Deployment) { crossContainer(d).Runtime.IssuedTlsMount.Value.ContainerPath = "" },
-		"extra names with the CA alone":    func(d *apigen.Deployment) { crossContainer(d).Runtime.IssuedTlsMount.Value.CaOnly = true },
-		"17 extra names": func(d *apigen.Deployment) {
-			crossContainer(d).Runtime.IssuedTlsMount.Value.ExtraNames = strings.Split(strings.Repeat("a.example.com ", 17), " ")[:17]
-		},
-		"a wildcard extra name": func(d *apigen.Deployment) {
-			crossContainer(d).Runtime.IssuedTlsMount.Value.ExtraNames[0] = "*.example.com"
-		},
-		"an extra name to trim": func(d *apigen.Deployment) {
-			crossContainer(d).Runtime.IssuedTlsMount.Value.ExtraNames[0] = "web.example.com "
-		},
-		"an extra name of 254 letters": func(d *apigen.Deployment) {
-			crossContainer(d).Runtime.IssuedTlsMount.Value.ExtraNames[0] = strings.Repeat("a", 254)
-		},
-		"no networking mode": func(d *apigen.Deployment) { d.Spec.Networking.Mode = 0 },
+		"a dev shm size of 0":          func(d *apigen.Deployment) { crossContainer(d).Runtime.DevShmSizeKb = apigen.Some[uint32](0) },
+		"a file descriptor limit of 0": func(d *apigen.Deployment) { crossContainer(d).Runtime.FileDescriptorLimit = apigen.Some[uint32](0) },
+		"no networking mode":           func(d *apigen.Deployment) { d.Spec.Networking.Mode = 0 },
 		"a port forward in host mode": func(d *apigen.Deployment) {
 			d.Spec.Networking.Mode, d.Spec.Networking.Ingress = apigen.NetworkingMode_NETWORKING_MODE_HOST, nil
 		},
@@ -336,10 +320,6 @@ func TestWhereTheValueCheckDiffersFromTheRulesOfToday(t *testing.T) {
 			crossContainer(d).Source, crossContainer(d).Version = remoteSource("ghcr.io/acme/web"), ""
 		}, true, false},
 
-		{"lengths count characters", "an extra name of 200 two-byte characters", func(d *apigen.Deployment) {
-			crossContainer(d).Runtime.IssuedTlsMount.Value.ExtraNames[0] = strings.Repeat("é", 200)
-		}, false, true},
-
 		{"a reference to nothing is access, not a law", "node 0", func(d *apigen.Deployment) { d.Scheduling = apigen.DedicatedScheduling(true, 0) }, false, true},
 		{"a reference to nothing is access, not a law", "a space above 16 bits", func(d *apigen.Deployment) { d.SpaceID = 70000 }, false, true},
 		{"a reference to nothing is access, not a law", "secret 0", func(d *apigen.Deployment) {
@@ -361,9 +341,6 @@ func TestWhereTheValueCheckDiffersFromTheRulesOfToday(t *testing.T) {
 
 		{"a value law that the engine checks today", "a listen selector of another node", func(d *apigen.Deployment) {
 			d.Spec.Networking.Ingress[0].Listen[0].Node = apigen.Some(apigen.IngressNode{Value: apigen.IngressNodeValueOneof{Specific: &apigen.SpecificNode{NodeID: 6}}})
-		}, true, false},
-		{"a value law that the engine checks today", "an internal name of another space", func(d *apigen.Deployment) {
-			crossContainer(d).Runtime.IssuedTlsMount.Value.ExtraNames[0] = "api.space-4.internal"
 		}, true, false},
 		{"a value law that the engine checks today", "two ACME challenges of one hostname", func(d *apigen.Deployment) {
 			second := d.Spec.Networking.Ingress[0]

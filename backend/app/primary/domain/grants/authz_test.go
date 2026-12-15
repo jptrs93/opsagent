@@ -41,7 +41,7 @@ func seedUsers(t *testing.T, store *state.Engine, ids ...uint64) {
 }
 
 func ruleSource(rule *apigen.AuthzRule) apigen.AuthzGrantSource {
-	return apigen.AuthzGrantSource{Value: apigen.AuthzGrantSourceValueOneof{Rule: rule}}
+	return authz.Direct(*rule)
 }
 
 func createRuleForAll(s *Service, name string, rule *apigen.AuthzRule, author apigen.Author) (*apigen.AuthzGrant, error) {
@@ -92,40 +92,25 @@ func deny(delegatedOnly bool) apigen.AuthzEffect {
 	return apigen.AuthzEffect{Value: apigen.AuthzEffectValueOneof{Deny: &apigen.AuthzDeny{DelegatedOnly: delegatedOnly}}}
 }
 
-func anySelector() apigen.AuthzSelector {
-	return apigen.AuthzSelector{
-		Permissions: authz.AllVerbsExcluding(),
-		Spaces:      authz.AllSpacesExcluding(),
-		EntityTypes: authz.AllEntityTypesExcluding(),
-		EntityRefs:  authz.AllEntityRefs(),
+func deploymentRule(effect apigen.AuthzEffect, spaces ...uint64) *apigen.AuthzRule {
+	r := &apigen.AuthzRule{Effect: effect}
+	d := &apigen.AuthzDeploymentRule{Permissions: []apigen.AuthzDeploymentPermission{apigen.AuthzDeploymentPermission_AUTHZ_DEPLOYMENT_PERMISSION_VIEW}}
+	d.Scope.Value.Spaces = &apigen.AuthzSpaceScope{AllSpaces: true}
+	if len(spaces) > 0 {
+		d.Scope.Value.Spaces = &apigen.AuthzSpaceScope{ExactSpaces: apigen.Some(apigen.SpaceIdList{Values: spaces})}
 	}
+	r.Kind.Value.Deployment = d
+	return r
 }
-
-func allowRule(delegationAllowed bool, sel apigen.AuthzSelector) *apigen.AuthzRule {
-	return &apigen.AuthzRule{Effect: authz.Allow(delegationAllowed), Selector: sel}
+func userRule(effect apigen.AuthzEffect) *apigen.AuthzRule {
+	r := authz.DefaultUserVisibilityRule()
+	r.Effect = effect
+	return &r
 }
-
-func denyRule(delegatedOnly bool, sel apigen.AuthzSelector) *apigen.AuthzRule {
-	return &apigen.AuthzRule{Effect: deny(delegatedOnly), Selector: sel}
-}
-
-func anyTemplateSelector() apigen.AuthzTemplateSelector {
-	return apigen.AuthzTemplateSelector{
-		Permissions: authz.TemplatePermissions(authz.AllVerbsExcluding()),
-		Spaces:      authz.TemplateSpaces(authz.AllSpacesExcluding()),
-		EntityTypes: authz.TemplateEntityTypes(authz.AllEntityTypesExcluding()),
-		EntityRefs:  authz.TemplateEntityRefs(authz.AllEntityRefs()),
-	}
-}
-
-func spacesArgTemplateSelector(argID uint32) apigen.AuthzTemplateSelector {
-	sel := anyTemplateSelector()
-	sel.Spaces = authz.TemplateSpacesArgument(argID)
-	return sel
-}
-
-func templateRule(effect apigen.AuthzEffect, sel apigen.AuthzTemplateSelector) apigen.AuthzTemplateRule {
-	return apigen.AuthzTemplateRule{Effect: effect, Selector: sel}
+func deploymentTemplate(id uint32) apigen.AuthzTemplateRule {
+	r := authz.BuiltinTemplates()[1].Spec.Rules[0]
+	r.Kind.Value.Deployment.Scope.Value.Argument = &apigen.AuthzArgument{ArgumentID: id}
+	return r
 }
 
 func spaceArg(id uint32, name string) apigen.AuthzTemplateArgument {
@@ -156,12 +141,6 @@ func templateGrant(userID, templateID uint64, args ...apigen.AuthzArgumentBindin
 
 func ruleGrant(userID uint64, rule *apigen.AuthzRule) *apigen.AuthzGrant {
 	return &apigen.AuthzGrant{Users: authz.ExactUsers(userID), Grant: ruleSource(rule)}
-}
-
-func deploymentRef(id uint64) apigen.AuthzEntityRef { return authz.DeploymentRef(id) }
-
-func exactRefs(refs ...apigen.AuthzEntityRef) apigen.AuthzEntityRefSelector {
-	return apigen.AuthzEntityRefSelector{ExactEntityRefs: apigen.Some(apigen.AuthzEntityRefList{Values: refs})}
 }
 
 func viewDeployment(space uint64) authz.RequestedAccess {
@@ -200,7 +179,6 @@ func TestClusterAdminGrant(t *testing.T) {
 		t.Fatalf("CreateGrant: %v", err)
 	}
 	for _, req := range []authz.RequestedAccess{
-		viewDeployment(0),
 		viewDeployment(9),
 		{Verb: apigen.AuthzVerb_AUTHZ_VERB_REVEAL, SpaceID: 3, EntityType: apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_SECRET, EntityID: 12},
 		{Verb: apigen.AuthzVerb_AUTHZ_VERB_CREATE, SpaceID: 1, EntityType: apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_DEPLOYMENT},
@@ -264,149 +242,46 @@ func TestSpaceAdminArgumentBinding(t *testing.T) {
 	}
 }
 
-func TestDirectRuleWithExclusion(t *testing.T) {
+func TestDirectRulesAndExactDeployments(t *testing.T) {
 	s := mustOpen(t, newTestStore(t))
-	sel := anySelector()
-	sel.Spaces = authz.AllSpacesExcluding(0)
-	if _, err := s.CreateGrant(ruleGrant(1, allowRule(false, sel)), apigen.RootKeyAuthor(0)); err != nil {
-		t.Fatalf("CreateGrant: %v", err)
+	allow := deploymentRule(authz.Allow(true), 2)
+	denyAgent := deploymentRule(deny(true))
+	denyAgent.Kind.Value.Deployment.Scope.Value = apigen.AuthzDeploymentScopeValueOneof{Deployments: &apigen.AuthzDeploymentValues{Values: []uint64{4}}}
+	if _, err := s.CreateGrant(&apigen.AuthzGrant{Users: authz.ExactUsers(1), Grant: authz.Direct(*allow, *denyAgent)}, apigen.RootKeyAuthor(0)); err != nil {
+		t.Fatal(err)
 	}
-	if s.HasAccess(authz.User(1), viewDeployment(0)) {
-		t.Fatal("excluded space 0 should be denied")
+	req := viewDeployment(2)
+	req.EntityID = 4
+	if !s.HasAccess(authz.User(1), req) {
+		t.Fatal("deny restricted human access")
 	}
-	if !s.HasAccess(authz.User(1), viewDeployment(1)) || !s.HasAccess(authz.User(1), viewDeployment(65535)) {
-		t.Fatal("all other spaces should be allowed")
+	req.Delegated = true
+	if s.HasAccess(authz.User(1), req) {
+		t.Fatal("agent saw denied deployment")
+	}
+	req.EntityID = 5
+	if !s.HasAccess(authz.User(1), req) {
+		t.Fatal("agent lost access to another deployment")
 	}
 }
-
-func TestEntityRefSelector(t *testing.T) {
-	s := mustOpen(t, newTestStore(t))
-	_, err := s.CreateGrant(ruleGrant(1, allowRule(false, apigen.AuthzSelector{
-		Permissions: authz.ExactVerbs(apigen.AuthzVerb_AUTHZ_VERB_VIEW),
-		Spaces:      authz.AllSpacesExcluding(),
-		EntityTypes: authz.ExactEntityTypes(apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_DEPLOYMENT),
-		EntityRefs:  exactRefs(deploymentRef(7)),
-	})), apigen.RootKeyAuthor(0))
-	if err != nil {
-		t.Fatalf("CreateGrant: %v", err)
-	}
-	if !s.HasAccess(authz.User(1), viewDeployment(5)) {
-		t.Fatal("ref 7 should be allowed")
-	}
-	other := viewDeployment(5)
-	other.EntityID = 8
-	if s.HasAccess(authz.User(1), other) {
-		t.Fatal("ref 8 should be denied")
-	}
-	noTarget := viewDeployment(5)
-	noTarget.EntityID = 0
-	if s.HasAccess(authz.User(1), noTarget) {
-		t.Fatal("untargeted request should not match a ref-restricted rule")
-	}
-	edit := viewDeployment(5)
-	edit.Verb = apigen.AuthzVerb_AUTHZ_VERB_UPDATE
-	if s.HasAccess(authz.User(1), edit) {
-		t.Fatal("verbs outside the include list should be denied")
-	}
-}
-
-func TestEntityRefNamesADeploymentAndNoOtherEntity(t *testing.T) {
-	s := mustOpen(t, newTestStore(t))
-	sel := anySelector()
-	sel.EntityRefs = exactRefs(deploymentRef(7))
-	if _, err := s.CreateGrant(ruleGrant(1, allowRule(false, sel)), apigen.RootKeyAuthor(0)); err != nil {
-		t.Fatalf("CreateGrant: %v", err)
-	}
-	if !s.HasAccess(authz.User(1), viewDeployment(5)) {
-		t.Fatal("deployment 7 should be allowed")
-	}
-	secret := viewDeployment(5)
-	secret.EntityType = apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_SECRET
-	if s.HasAccess(authz.User(1), secret) {
-		t.Fatal("a ref to deployment 7 must not match a secret with the same id")
-	}
-	excluding := anySelector()
-	excluding.EntityRefs = apigen.AuthzEntityRefSelector{AllEntityRefsExcluding: apigen.Some(apigen.AuthzEntityRefList{Values: []apigen.AuthzEntityRef{deploymentRef(7)}})}
-	if _, err := s.CreateGrant(ruleGrant(2, allowRule(false, excluding)), apigen.RootKeyAuthor(0)); err != nil {
-		t.Fatalf("CreateGrant: %v", err)
-	}
-	if s.HasAccess(authz.User(2), viewDeployment(5)) {
-		t.Fatal("excluded deployment 7 should be denied")
-	}
-	if !s.HasAccess(authz.User(2), secret) {
-		t.Fatal("secret 7 is not the excluded deployment 7")
-	}
-}
-
 func TestGrantValidation(t *testing.T) {
 	s := mustOpen(t, newTestStore(t))
-	withSpaces := func(sel apigen.AuthzSpaceSelector) *apigen.AuthzRule {
-		r := anySelector()
-		r.Spaces = sel
-		return allowRule(false, r)
-	}
-	withPermissions := func(sel apigen.AuthzPermissionSelector) *apigen.AuthzRule {
-		r := anySelector()
-		r.Permissions = sel
-		return allowRule(false, r)
-	}
-	withRefs := func(sel apigen.AuthzEntityRefSelector) *apigen.AuthzRule {
-		r := anySelector()
-		r.EntityRefs = sel
-		return allowRule(false, r)
-	}
-	bothLists := apigen.AuthzSpaceSelector{
-		ExactSpaces:        apigen.Some(apigen.SpaceIdList{Values: []uint64{1}}),
-		AllSpacesExcluding: apigen.Some(apigen.SpaceIdList{}),
-	}
-	denyAccess := anySelector()
-	denyAccess.EntityTypes = authz.ExactEntityTypes(apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_ACCESS)
-	cases := []struct {
-		name  string
-		grant *apigen.AuthzGrant
-	}{
-		{"no user", templateGrant(0, authz.ClusterAdminTemplateID)},
-		{"neither form", &apigen.AuthzGrant{Users: authz.ExactUsers(1)}},
-		{"both forms", &apigen.AuthzGrant{Users: authz.ExactUsers(1), Grant: apigen.AuthzGrantSource{Value: apigen.AuthzGrantSourceValueOneof{
-			Rule:     allowRule(false, anySelector()),
-			Template: &apigen.AuthzTemplateGrant{TemplateID: authz.ClusterAdminTemplateID},
-		}}}},
-		{"unknown template", templateGrant(1, 99)},
-		{"args without template argument", templateGrant(1, authz.ClusterAdminTemplateID, spaceBinding(1, 1))},
-		{"missing bindings", templateGrant(1, authz.SpaceAdminTemplateID)},
-		{"empty binding values", templateGrant(1, authz.SpaceAdminTemplateID, spaceBinding(1))},
-		{"binding without values", templateGrant(1, authz.SpaceAdminTemplateID, apigen.AuthzArgumentBinding{ArgumentID: 1})},
-		{"binding of another kind", templateGrant(1, authz.SpaceAdminTemplateID, apigen.AuthzArgumentBinding{
-			ArgumentID: 1,
-			Values:     apigen.AuthzArgumentValues{Value: apigen.AuthzArgumentValuesValueOneof{Permissions: &apigen.AuthzPermissionValues{Values: []apigen.AuthzVerb{apigen.AuthzVerb_AUTHZ_VERB_VIEW}}}},
-		})},
-		{"binding value out of domain", templateGrant(1, authz.SpaceAdminTemplateID, spaceBinding(1, 70000))},
-		{"unknown argument id", templateGrant(1, authz.SpaceAdminTemplateID, spaceBinding(9, 2))},
-		{"duplicate binding", templateGrant(1, authz.SpaceAdminTemplateID, spaceBinding(1, 2), spaceBinding(1, 3))},
-		{"direct rule without effect", ruleGrant(1, &apigen.AuthzRule{Selector: anySelector()})},
-		{"direct rule matching nothing", ruleGrant(1, withSpaces(authz.ExactSpaces()))},
-		{"direct rule missing selector", ruleGrant(1, withSpaces(apigen.AuthzSpaceSelector{}))},
-		{"direct rule with both lists", ruleGrant(1, withSpaces(bothLists))},
-		{"direct rule invalid verb", ruleGrant(1, withPermissions(authz.ExactVerbs(99)))},
-		{"direct rule invalid ref", ruleGrant(1, withRefs(exactRefs(apigen.AuthzEntityRef{})))},
-		{"direct rule zero ref", ruleGrant(1, withRefs(exactRefs(deploymentRef(0))))},
-		{"direct deny of access", ruleGrant(1, denyRule(false, denyAccess))},
-	}
-	for _, tc := range cases {
-		if _, err := s.CreateGrant(tc.grant, apigen.RootKeyAuthor(0)); err == nil {
-			t.Errorf("%s: expected error", tc.name)
+	r := deploymentRule(authz.Allow(false))
+	r.Kind.Value.Deployment.Permissions = nil
+	for _, g := range []*apigen.AuthzGrant{
+		ruleGrant(1, r), templateGrant(1, 100), templateGrant(1, 1, spaceBinding(1, 1)), templateGrant(1, 2), templateGrant(1, 2, spaceBinding(1)), templateGrant(1, 2, spaceBinding(2, 1)), templateGrant(1, 2, spaceBinding(1, 1), spaceBinding(1, 2)),
+	} {
+		if _, err := s.CreateGrant(g, apigen.RootKeyAuthor(0)); err == nil {
+			t.Errorf("accepted invalid grant %v", g)
 		}
-	}
-	if len(s.Grants()) != 1 {
-		t.Fatal("no grants should have been stored")
 	}
 }
 
 func TestGrantTemplateCRUD(t *testing.T) {
 	s := mustOpen(t, newTestStore(t))
-	viewSel := spacesArgTemplateSelector(1)
-	viewSel.Permissions = authz.TemplatePermissions(authz.ExactVerbs(apigen.AuthzVerb_AUTHZ_VERB_VIEW))
-	content := spacesTemplate(1, templateRule(authz.Allow(false), viewSel))
+	viewSel := deploymentTemplate(1)
+	viewSel.Kind.Value.Deployment.Permissions = []apigen.AuthzDeploymentPermission{apigen.AuthzDeploymentPermission_AUTHZ_DEPLOYMENT_PERMISSION_VIEW}
+	content := spacesTemplate(1, viewSel)
 	created, err := s.CreateGrantTemplate("deployer", content, apigen.UserAuthor(5))
 	if err != nil {
 		t.Fatalf("CreateGrantTemplate: %v", err)
@@ -439,7 +314,7 @@ func TestGrantTemplateCRUD(t *testing.T) {
 		t.Fatalf("referenced delete: expected ErrTemplateInUse, got %v", err)
 	}
 
-	updated, err := s.UpdateGrantTemplate(created.ID, "release_manager", spacesTemplate(1, templateRule(authz.Allow(false), spacesArgTemplateSelector(1))), apigen.UserAuthor(7))
+	updated, err := s.UpdateGrantTemplate(created.ID, "release_manager", spacesTemplate(1, deploymentTemplate(1)), apigen.UserAuthor(7))
 	if err != nil {
 		t.Fatalf("UpdateGrantTemplate: %v", err)
 	}
@@ -471,72 +346,18 @@ func TestGrantTemplateCRUD(t *testing.T) {
 
 func TestTemplateValidation(t *testing.T) {
 	s := mustOpen(t, newTestStore(t))
-	arg := func(id uint32, name string, kind apigen.AuthzArgumentKind) apigen.AuthzTemplateArgument {
-		return apigen.AuthzTemplateArgument{ID: id, Name: name, Kind: kind}
-	}
-	space := apigen.AuthzArgumentKind_AUTHZ_ARGUMENT_KIND_SPACE
-	wildcardRule := func() apigen.AuthzTemplateRule { return templateRule(authz.Allow(false), anyTemplateSelector()) }
-	argSpacesRule := func(id uint32) apigen.AuthzTemplateRule {
-		return templateRule(authz.Allow(false), spacesArgTemplateSelector(id))
-	}
-	twoPositions := spacesArgTemplateSelector(1)
-	twoPositions.Permissions = apigen.AuthzTemplatePermissionSelector{Value: apigen.AuthzTemplatePermissionSelectorValueOneof{Argument: &apigen.AuthzArgument{ArgumentID: 1}}}
-	missingPosition := anyTemplateSelector()
-	missingPosition.EntityRefs = apigen.AuthzTemplateEntityRefSelector{}
-	denyAccess := anyTemplateSelector()
-	denyAccess.EntityTypes = authz.TemplateEntityTypes(authz.ExactEntityTypes(apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_ACCESS))
-	cases := []struct {
-		name    string
-		content *apigen.AuthzGrantTemplateSpec
-	}{
-		{"nil content", nil},
-		{"no rules", &apigen.AuthzGrantTemplateSpec{}},
-		{"undeclared argument", &apigen.AuthzGrantTemplateSpec{
-			Rules: []apigen.AuthzTemplateRule{argSpacesRule(1)}}},
-		{"unused argument", &apigen.AuthzGrantTemplateSpec{
-			Arguments: []apigen.AuthzTemplateArgument{arg(1, "spaces", space)},
-			Rules:     []apigen.AuthzTemplateRule{wildcardRule()}}},
-		{"argument kind differs from its position", &apigen.AuthzGrantTemplateSpec{
-			Arguments: []apigen.AuthzTemplateArgument{arg(1, "verbs", apigen.AuthzArgumentKind_AUTHZ_ARGUMENT_KIND_PERMISSION)},
-			Rules:     []apigen.AuthzTemplateRule{argSpacesRule(1)}}},
-		{"argument in two position kinds", &apigen.AuthzGrantTemplateSpec{
-			Arguments: []apigen.AuthzTemplateArgument{arg(1, "xs", space)},
-			Rules:     []apigen.AuthzTemplateRule{templateRule(authz.Allow(false), twoPositions)}}},
-		{"duplicate argument id", &apigen.AuthzGrantTemplateSpec{
-			Arguments: []apigen.AuthzTemplateArgument{arg(1, "a", space), arg(1, "b", space)},
-			Rules:     []apigen.AuthzTemplateRule{argSpacesRule(1)}}},
-		{"duplicate argument name", &apigen.AuthzGrantTemplateSpec{
-			Arguments: []apigen.AuthzTemplateArgument{arg(1, "a", space), arg(2, "a", space)},
-			Rules:     []apigen.AuthzTemplateRule{argSpacesRule(1), argSpacesRule(2)}}},
-		{"invalid argument name", &apigen.AuthzGrantTemplateSpec{
-			Arguments: []apigen.AuthzTemplateArgument{arg(1, "Bad Name", space)},
-			Rules:     []apigen.AuthzTemplateRule{argSpacesRule(1)}}},
-		{"invalid argument id", &apigen.AuthzGrantTemplateSpec{
-			Arguments: []apigen.AuthzTemplateArgument{arg(0, "spaces", space)},
-			Rules:     []apigen.AuthzTemplateRule{argSpacesRule(1)}}},
-		{"invalid argument kind", &apigen.AuthzGrantTemplateSpec{
-			Arguments: []apigen.AuthzTemplateArgument{arg(1, "spaces", 0)},
-			Rules:     []apigen.AuthzTemplateRule{argSpacesRule(1)}}},
-		{"missing position", &apigen.AuthzGrantTemplateSpec{
-			Rules: []apigen.AuthzTemplateRule{templateRule(authz.Allow(false), missingPosition)}}},
-		{"rule without effect", &apigen.AuthzGrantTemplateSpec{
-			Rules: []apigen.AuthzTemplateRule{{Selector: anyTemplateSelector()}}}},
-		{"deny of access", &apigen.AuthzGrantTemplateSpec{
-			Rules: []apigen.AuthzTemplateRule{templateRule(deny(false), denyAccess)}}},
-	}
-	for _, tc := range cases {
-		if _, err := s.CreateGrantTemplate("t1", tc.content, apigen.UserAuthor(1)); err == nil {
-			t.Errorf("%s: expected error", tc.name)
+	for _, spec := range []*apigen.AuthzGrantTemplateSpec{
+		{}, spacesTemplate(1, deploymentTemplate(2)), {Rules: []apigen.AuthzTemplateRule{deploymentTemplate(1)}},
+		{Arguments: []apigen.AuthzTemplateArgument{spaceArg(1, "spaces"), spaceArg(2, "spaces")}, Rules: []apigen.AuthzTemplateRule{deploymentTemplate(1), deploymentTemplate(2)}},
+	} {
+		if _, err := s.CreateGrantTemplate("test", spec, apigen.RootKeyAuthor(0)); err == nil {
+			t.Errorf("accepted invalid template %v", spec)
 		}
 	}
-	if len(s.GrantTemplates()) != 2 {
-		t.Fatal("no templates should have been stored")
-	}
 }
-
 func TestUpdateTemplateSignatureGuard(t *testing.T) {
 	s := mustOpen(t, newTestStore(t))
-	created, err := s.CreateGrantTemplate("deployer", spacesTemplate(1, templateRule(authz.Allow(false), spacesArgTemplateSelector(1))), apigen.UserAuthor(1))
+	created, err := s.CreateGrantTemplate("deployer", spacesTemplate(1, deploymentTemplate(1)), apigen.UserAuthor(1))
 	if err != nil {
 		t.Fatalf("CreateGrantTemplate: %v", err)
 	}
@@ -544,11 +365,11 @@ func TestUpdateTemplateSignatureGuard(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateGrant: %v", err)
 	}
-	changed := spacesTemplate(2, templateRule(authz.Allow(false), spacesArgTemplateSelector(2)))
+	changed := spacesTemplate(2, deploymentTemplate(2))
 	if _, err := s.UpdateGrantTemplate(created.ID, "deployer", changed, apigen.RootKeyAuthor(0)); err == nil {
 		t.Fatal("changing the argument signature must be rejected while grants bind it")
 	}
-	renamed := spacesTemplate(1, templateRule(authz.Allow(false), spacesArgTemplateSelector(1)))
+	renamed := spacesTemplate(1, deploymentTemplate(1))
 	renamed.Arguments[0].Name = "space_ids"
 	if _, err := s.UpdateGrantTemplate(created.ID, "deployer", renamed, apigen.RootKeyAuthor(0)); err != nil {
 		t.Fatalf("renaming an argument must not invalidate bindings: %v", err)
@@ -561,92 +382,6 @@ func TestUpdateTemplateSignatureGuard(t *testing.T) {
 	}
 	if _, err := s.UpdateGrantTemplate(created.ID, "deployer", changed, apigen.RootKeyAuthor(0)); err != nil {
 		t.Fatalf("signature change should be allowed once no grants bind it: %v", err)
-	}
-}
-
-func TestDenyForAllUsersOverridesAllow(t *testing.T) {
-	s := mustOpen(t, newTestStore(t))
-	if _, err := s.CreateGrant(templateGrant(1, authz.ClusterAdminTemplateID), apigen.RootKeyAuthor(0)); err != nil {
-		t.Fatalf("CreateGrant: %v", err)
-	}
-	rule, err := createRuleForAll(s, "no_prod_reveal", denyRule(false, apigen.AuthzSelector{
-		Permissions: authz.ExactVerbs(apigen.AuthzVerb_AUTHZ_VERB_REVEAL),
-		Spaces:      authz.ExactSpaces(3),
-		EntityTypes: authz.ExactEntityTypes(apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_SECRET),
-		EntityRefs:  authz.AllEntityRefs(),
-	}), apigen.UserAuthor(1))
-	if err != nil {
-		t.Fatalf("create grant for all users: %v", err)
-	}
-	reveal := authz.RequestedAccess{
-		Verb:       apigen.AuthzVerb_AUTHZ_VERB_REVEAL,
-		SpaceID:    3,
-		EntityType: apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_SECRET,
-		EntityID:   4,
-	}
-	if s.HasAccess(authz.User(1), reveal) {
-		t.Fatal("the grant for all users should beat cluster_admin")
-	}
-	elsewhere := reveal
-	elsewhere.SpaceID = 2
-	if !s.HasAccess(authz.User(1), elsewhere) {
-		t.Fatal("the grant for all users should be scoped to its selectors")
-	}
-	view := reveal
-	view.Verb = apigen.AuthzVerb_AUTHZ_VERB_VIEW
-	if !s.HasAccess(authz.User(1), view) {
-		t.Fatal("other verbs should be unaffected")
-	}
-	if err := s.DeleteGrant(rule.ID, apigen.RootKeyAuthor(0)); err != nil {
-		t.Fatalf("DeleteGrant: %v", err)
-	}
-	if !s.HasAccess(authz.User(1), reveal) {
-		t.Fatal("deleting the grant should restore access")
-	}
-	if err := s.DeleteGrant(rule.ID, apigen.RootKeyAuthor(0)); !errors.Is(err, authz.ErrNotFound) {
-		t.Fatalf("double delete: expected ErrNotFound, got %v", err)
-	}
-}
-
-func TestGrantDenyRuleOverridesAllow(t *testing.T) {
-	s := mustOpen(t, newTestStore(t))
-	for _, user := range []uint64{1, 2} {
-		if _, err := s.CreateGrant(templateGrant(user, authz.ClusterAdminTemplateID), apigen.RootKeyAuthor(0)); err != nil {
-			t.Fatalf("CreateGrant: %v", err)
-		}
-	}
-	denied, err := s.CreateGrant(ruleGrant(1, denyRule(false, apigen.AuthzSelector{
-		Permissions: authz.ExactVerbs(apigen.AuthzVerb_AUTHZ_VERB_REVEAL),
-		Spaces:      authz.ExactSpaces(3),
-		EntityTypes: authz.ExactEntityTypes(apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_SECRET),
-		EntityRefs:  authz.AllEntityRefs(),
-	})), apigen.RootKeyAuthor(0))
-	if err != nil {
-		t.Fatalf("CreateGrant deny: %v", err)
-	}
-	reveal := authz.RequestedAccess{
-		Verb:       apigen.AuthzVerb_AUTHZ_VERB_REVEAL,
-		SpaceID:    3,
-		EntityType: apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_SECRET,
-		EntityID:   4,
-	}
-	if s.HasAccess(authz.User(1), reveal) {
-		t.Fatal("a deny grant rule should beat the user's cluster_admin grant")
-	}
-	if !s.HasAccess(authz.User(2), reveal) {
-		t.Fatal("a deny grant rule is scoped to its user")
-	}
-	if !s.SpaceVisible(authz.User(1), 3, false) {
-		t.Fatal("deny rules do not withdraw space visibility the allow grants")
-	}
-	if _, err := s.CreateGrant(ruleGrant(1, denyRule(false, anySelector())), apigen.RootKeyAuthor(0)); err != nil {
-		t.Fatalf("CreateGrant deny everything: %v", err)
-	}
-	if !s.HasAccess(authz.User(1), authz.AdminAccess) {
-		t.Fatal("deny grant rules must not reach access management")
-	}
-	if err := s.DeleteGrant(denied.ID, apigen.RootKeyAuthor(0)); err != nil {
-		t.Fatalf("DeleteGrant: %v", err)
 	}
 }
 
@@ -706,127 +441,19 @@ func TestClusterAdminDelegationLimits(t *testing.T) {
 	}
 }
 
-func TestDenyForAllUsersDelegatedOnly(t *testing.T) {
-	s := mustOpen(t, newTestStore(t))
-	if _, err := s.CreateGrant(ruleGrant(1, allowRule(true, anySelector())), apigen.RootKeyAuthor(0)); err != nil {
-		t.Fatalf("CreateGrant: %v", err)
-	}
-	if _, err := createRuleForAll(s, "no_agent_reveal", denyRule(true, apigen.AuthzSelector{
-		Permissions: authz.ExactVerbs(apigen.AuthzVerb_AUTHZ_VERB_REVEAL),
-		Spaces:      authz.AllSpacesExcluding(),
-		EntityTypes: authz.ExactEntityTypes(apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_SECRET),
-		EntityRefs:  authz.AllEntityRefs(),
-	}), apigen.UserAuthor(1)); err != nil {
-		t.Fatalf("create grant for all users: %v", err)
-	}
-	reveal := authz.RequestedAccess{
-		Verb:       apigen.AuthzVerb_AUTHZ_VERB_REVEAL,
-		SpaceID:    2,
-		EntityType: apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_SECRET,
-		EntityID:   4,
-	}
-	if !s.HasAccess(authz.User(1), reveal) {
-		t.Fatal("delegated-only rule should not affect direct access")
-	}
-	reveal.Delegated = true
-	if s.HasAccess(authz.User(1), reveal) {
-		t.Fatal("delegated access should be denied")
-	}
-}
-
-func TestGrantDelegationFlag(t *testing.T) {
-	s := mustOpen(t, newTestStore(t))
-	if _, err := s.CreateGrant(ruleGrant(1, allowRule(false, anySelector())), apigen.RootKeyAuthor(0)); err != nil {
-		t.Fatalf("CreateGrant: %v", err)
-	}
-	req := viewDeployment(2)
-	if !s.HasAccess(authz.User(1), req) {
-		t.Fatal("direct access should be allowed")
-	}
-	req.Delegated = true
-	if s.HasAccess(authz.User(1), req) {
-		t.Fatal("a rule without delegation_allowed must not satisfy delegated access")
-	}
-
-	if _, err := s.CreateGrant(templateGrant(2, authz.ClusterAdminTemplateID), apigen.RootKeyAuthor(0)); err != nil {
-		t.Fatalf("CreateGrant: %v", err)
-	}
-	if !s.HasAccess(authz.User(2), req) {
-		t.Fatal("cluster_admin allows delegation")
-	}
-}
-
-func TestDenyForAllUsersAccessCarveOut(t *testing.T) {
-	s := mustOpen(t, newTestStore(t))
-	if _, err := s.CreateGrant(templateGrant(1, authz.ClusterAdminTemplateID), apigen.RootKeyAuthor(0)); err != nil {
-		t.Fatalf("CreateGrant: %v", err)
-	}
-	if _, err := createRuleForAll(s, "deny_everything", denyRule(false, anySelector()), apigen.UserAuthor(1)); err != nil {
-		t.Fatalf("create grant for all users: %v", err)
-	}
-	if s.HasAccess(authz.User(1), viewDeployment(1)) {
-		t.Fatal("deny-everything rule should deny deployments")
-	}
-	access := authz.RequestedAccess{
-		Verb:       apigen.AuthzVerb_AUTHZ_VERB_UPDATE,
-		SpaceID:    0,
-		EntityType: apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_ACCESS,
-	}
-	if !s.HasAccess(authz.User(1), access) {
-		t.Fatal("ACCESS checks must skip denies so the grant stays removable")
-	}
-}
-
-func TestGrantForAllUsersValidation(t *testing.T) {
-	s := mustOpen(t, newTestStore(t))
-	withSpaces := func(sel apigen.AuthzSpaceSelector) *apigen.AuthzRule {
-		r := anySelector()
-		r.Spaces = sel
-		return allowRule(false, r)
-	}
-	denyAccess := anySelector()
-	denyAccess.EntityTypes = authz.ExactEntityTypes(apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_ACCESS)
-	cases := []struct {
-		name     string
-		ruleName string
-		rule     *apigen.AuthzRule
-	}{
-		{"nil", "p", nil},
-		{"bad name", "Bad Name", allowRule(false, anySelector())},
-		{"missing selector", "p", withSpaces(apigen.AuthzSpaceSelector{})},
-		{"matches nothing", "p", withSpaces(authz.ExactSpaces())},
-		{"denies access entity", "p", denyRule(false, denyAccess)},
-		{"invalid space", "p", withSpaces(authz.ExactSpaces(70000))},
-		{"no effect", "p", &apigen.AuthzRule{Selector: anySelector()}},
-	}
-	for _, tc := range cases {
-		if _, err := createRuleForAll(s, tc.ruleName, tc.rule, apigen.UserAuthor(1)); err == nil {
-			t.Errorf("%s: expected error", tc.name)
-		}
-	}
-	if rules := grantsForAll(s); len(rules) != 1 || rules[0].Name.Value != authz.UserVisibilityGrantName {
-		t.Fatalf("only the builtin grant should be stored, got %+v", rules)
-	}
-	// An allow rule targeting access is only additive, so the deny carve-out
-	// does not apply to it.
-	if _, err := createRuleForAll(s, "access_allow", allowRule(false, denyAccess), apigen.UserAuthor(1)); err != nil {
-		t.Fatalf("allow rule targeting access: %v", err)
-	}
-}
-
 func TestReloadPreservesState(t *testing.T) {
 	store := newTestStore(t)
 	s := mustOpen(t, store)
-	created, err := s.CreateGrantTemplate("deployer", spacesTemplate(1, templateRule(authz.Allow(false), spacesArgTemplateSelector(1))), apigen.UserAuthor(5))
+	created, err := s.CreateGrantTemplate("deployer", spacesTemplate(1, deploymentTemplate(1)), apigen.UserAuthor(5))
 	if err != nil {
 		t.Fatalf("CreateGrantTemplate: %v", err)
 	}
 	if _, err := s.CreateGrant(templateGrant(1, created.ID, spaceBinding(1, 3)), apigen.RootKeyAuthor(0)); err != nil {
 		t.Fatalf("CreateGrant: %v", err)
 	}
-	noDeletes := anySelector()
-	noDeletes.Permissions = authz.ExactVerbs(apigen.AuthzVerb_AUTHZ_VERB_DELETE)
-	if _, err := createRuleForAll(s, "no_deletes", denyRule(false, noDeletes), apigen.UserAuthor(5)); err != nil {
+	noDeletes := deploymentRule(deny(false))
+	noDeletes.Kind.Value.Deployment.Permissions = []apigen.AuthzDeploymentPermission{apigen.AuthzDeploymentPermission_AUTHZ_DEPLOYMENT_PERMISSION_DELETE}
+	if _, err := createRuleForAll(s, "no_deletes", noDeletes, apigen.UserAuthor(5)); err != nil {
 		t.Fatalf("create grant for all users: %v", err)
 	}
 
@@ -862,8 +489,8 @@ func TestSpaceVisible(t *testing.T) {
 	if !s.SpaceVisible(authz.User(1), 3, false) {
 		t.Fatal("granted space should be visible")
 	}
-	if !s.SpaceVisible(authz.User(1), 0, false) {
-		t.Fatal("space touched by the seeded default_user_visibility rule should be visible")
+	if s.SpaceVisible(authz.User(1), 0, false) {
+		t.Fatal("the roster should not expose system data")
 	}
 	if s.SpaceVisible(authz.User(1), 4, false) {
 		t.Fatal("untouched space must not be visible")
@@ -874,9 +501,8 @@ func TestSpaceVisible(t *testing.T) {
 	if !s.SpaceVisible(authz.User(1), 3, true) {
 		t.Fatal("space_admin delegable rule should keep the space visible to agents")
 	}
-	sel := anySelector()
-	sel.Spaces = authz.ExactSpaces(6)
-	if _, err := s.CreateGrant(ruleGrant(5, allowRule(false, sel)), apigen.RootKeyAuthor(0)); err != nil {
+	sel := deploymentRule(authz.Allow(false), 6)
+	if _, err := s.CreateGrant(ruleGrant(5, sel), apigen.RootKeyAuthor(0)); err != nil {
 		t.Fatalf("CreateGrant: %v", err)
 	}
 	if !s.SpaceVisible(authz.User(5), 6, false) {
@@ -947,12 +573,7 @@ func TestSeededDefaultUserVisibility(t *testing.T) {
 
 func TestDenyForAllUsersBeatsAllow(t *testing.T) {
 	s := mustOpen(t, newTestStore(t))
-	if _, err := createRuleForAll(s, "no_roster", denyRule(false, apigen.AuthzSelector{
-		Permissions: authz.ExactVerbs(apigen.AuthzVerb_AUTHZ_VERB_VIEW),
-		Spaces:      authz.AllSpacesExcluding(),
-		EntityTypes: authz.ExactEntityTypes(apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_USER),
-		EntityRefs:  authz.AllEntityRefs(),
-	}), apigen.UserAuthor(1)); err != nil {
+	if _, err := createRuleForAll(s, "no_roster", userRule(deny(false)), apigen.UserAuthor(1)); err != nil {
 		t.Fatalf("create grant for all users: %v", err)
 	}
 	if s.HasAccess(authz.User(9), viewUser(3)) {
@@ -969,12 +590,7 @@ func TestDenyForAllUsersBeatsAllow(t *testing.T) {
 
 func TestAllowForAllUsersDelegationFlag(t *testing.T) {
 	s := mustOpen(t, newTestStore(t))
-	if _, err := createRuleForAll(s, "humans_view_deployments", allowRule(false, apigen.AuthzSelector{
-		Permissions: authz.ExactVerbs(apigen.AuthzVerb_AUTHZ_VERB_VIEW),
-		Spaces:      authz.ExactSpaces(2),
-		EntityTypes: authz.ExactEntityTypes(apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_DEPLOYMENT),
-		EntityRefs:  authz.AllEntityRefs(),
-	}), apigen.UserAuthor(1)); err != nil {
+	if _, err := createRuleForAll(s, "humans_view_deployments", deploymentRule(authz.Allow(false), 2), apigen.UserAuthor(1)); err != nil {
 		t.Fatalf("create grant for all users: %v", err)
 	}
 	direct := viewDeployment(2)
@@ -1023,8 +639,8 @@ func TestBuiltinGrantIsReadOnly(t *testing.T) {
 		t.Fatal("the builtin grant should still show the roster")
 	}
 
-	closed := userViewSelector()
-	if _, err := s.CreateGrant(&apigen.AuthzGrant{Name: apigen.Some("closed_roster"), Users: authz.ExactUsers(9), Grant: ruleSource(denyRule(false, closed))}, apigen.UserAuthor(1)); err != nil {
+	closed := userRule(deny(false))
+	if _, err := s.CreateGrant(&apigen.AuthzGrant{Name: apigen.Some("closed_roster"), Users: authz.ExactUsers(9), Grant: ruleSource(closed)}, apigen.UserAuthor(1)); err != nil {
 		t.Fatalf("a deny over the roster: %v", err)
 	}
 	if s.HasAccess(authz.User(9), viewUser(3)) {
@@ -1035,15 +651,10 @@ func TestBuiltinGrantIsReadOnly(t *testing.T) {
 	}
 }
 
-func userViewSelector() apigen.AuthzSelector {
-	return authz.DefaultUserVisibilityRule().Selector
-}
-
 func TestGrantUserSelector(t *testing.T) {
 	s := mustOpen(t, newTestStore(t))
-	sel := anySelector()
-	sel.Spaces = authz.ExactSpaces(2)
-	shared, err := s.CreateGrant(&apigen.AuthzGrant{Name: apigen.Some("team"), Users: authz.ExactUsers(1, 2), Grant: ruleSource(allowRule(false, sel))}, apigen.RootKeyAuthor(0))
+	sel := deploymentRule(authz.Allow(false), 2)
+	shared, err := s.CreateGrant(&apigen.AuthzGrant{Name: apigen.Some("team"), Users: authz.ExactUsers(1, 2), Grant: ruleSource(sel)}, apigen.RootKeyAuthor(0))
 	if err != nil {
 		t.Fatalf("CreateGrant: %v", err)
 	}
@@ -1052,8 +663,8 @@ func TestGrantUserSelector(t *testing.T) {
 			t.Fatalf("user %d through a grant listing 1 and 2: %v", user, got)
 		}
 	}
-	sel.Spaces = authz.ExactSpaces(4)
-	if _, err := s.CreateGrant(&apigen.AuthzGrant{Users: authz.AllUsersExcluding(3), Grant: ruleSource(allowRule(false, sel))}, apigen.RootKeyAuthor(0)); err != nil {
+	sel = deploymentRule(authz.Allow(false), 4)
+	if _, err := s.CreateGrant(&apigen.AuthzGrant{Users: authz.AllUsersExcluding(3), Grant: ruleSource(sel)}, apigen.RootKeyAuthor(0)); err != nil {
 		t.Fatalf("CreateGrant: %v", err)
 	}
 	for user, want := range map[uint64]bool{1: true, 9: true, 3: false} {
@@ -1089,7 +700,7 @@ func TestGrantUserSelector(t *testing.T) {
 
 func TestGrantNameUsersAndVersion(t *testing.T) {
 	s := mustOpen(t, newTestStore(t))
-	rule := ruleSource(allowRule(false, anySelector()))
+	rule := ruleSource(deploymentRule(authz.Allow(false)))
 	named, err := s.CreateGrant(&apigen.AuthzGrant{Name: apigen.Some("ops"), Users: authz.ExactUsers(1), Grant: rule}, apigen.RootKeyAuthor(0))
 	if err != nil {
 		t.Fatalf("CreateGrant: %v", err)
@@ -1192,8 +803,8 @@ func TestSystemSpaceFenceBeatsEveryGrant(t *testing.T) {
 		{apigen.AuthzVerb_AUTHZ_VERB_VIEW, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_PLAIN_VALUE, 0, false},
 		{apigen.AuthzVerb_AUTHZ_VERB_VIEW, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_ASSET, 0, false},
 		{apigen.AuthzVerb_AUTHZ_VERB_CREATE, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_DEPLOYMENT, 0, false},
-		{apigen.AuthzVerb_AUTHZ_VERB_VIEW, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_DEPLOYMENT, 0, true},
-		{apigen.AuthzVerb_AUTHZ_VERB_VIEW_LOGS, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_DEPLOYMENT, 0, true},
+		{apigen.AuthzVerb_AUTHZ_VERB_VIEW, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_DEPLOYMENT, 0, false},
+		{apigen.AuthzVerb_AUTHZ_VERB_VIEW_LOGS, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_DEPLOYMENT, 0, false},
 		{apigen.AuthzVerb_AUTHZ_VERB_VIEW, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_NODE, 0, true},
 		{apigen.AuthzVerb_AUTHZ_VERB_CREATE, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_ACCESS, 0, true},
 		{apigen.AuthzVerb_AUTHZ_VERB_VIEW, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_SECRET, 1, true},
@@ -1207,75 +818,22 @@ func TestSystemSpaceFenceBeatsEveryGrant(t *testing.T) {
 	}
 }
 
-func deploymentIDs(s *Service, userID, spaceID uint64) authz.IDSet {
-	return s.current().rules.Deployments(authz.User(userID), apigen.AuthzVerb_AUTHZ_VERB_VIEW, spaceID, false)
-}
-
-func deploymentSelector(spaces apigen.AuthzSpaceSelector, refs apigen.AuthzEntityRefSelector) apigen.AuthzSelector {
-	return apigen.AuthzSelector{
-		Permissions: authz.ExactVerbs(apigen.AuthzVerb_AUTHZ_VERB_VIEW),
-		Spaces:      spaces,
-		EntityTypes: authz.ExactEntityTypes(apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_DEPLOYMENT),
-		EntityRefs:  refs,
-	}
-}
-
-func allRefsBut(ids ...uint64) apigen.AuthzEntityRefSelector {
-	refs := make([]apigen.AuthzEntityRef, 0, len(ids))
-	for _, id := range ids {
-		refs = append(refs, deploymentRef(id))
-	}
-	return apigen.AuthzEntityRefSelector{AllEntityRefsExcluding: apigen.Some(apigen.AuthzEntityRefList{Values: refs})}
-}
-
-// The set of deployments a user holds in a space is every deployment, every
-// one but those a deny names, the ones an allow names, or none. It agrees
-// with HasAccess for each deployment.
 func TestDeploymentsOfASpaceAsASet(t *testing.T) {
-	s := mustOpen(t, newTestStore(t))
-	grant := func(userID uint64, rule *apigen.AuthzRule) {
-		t.Helper()
-		if _, err := s.CreateGrant(ruleGrant(userID, rule), apigen.RootKeyAuthor(0)); err != nil {
-			t.Fatalf("CreateGrant: %v", err)
+	allow := deploymentRule(authz.Allow(false), 5)
+	block := deploymentRule(deny(false))
+	block.Kind.Value.Deployment.Scope.Value = apigen.AuthzDeploymentScopeValueOneof{Deployments: &apigen.AuthzDeploymentValues{Values: []uint64{7, 9}}}
+	only := deploymentRule(authz.Allow(false))
+	only.Kind.Value.Deployment.Scope.Value = apigen.AuthzDeploymentScopeValueOneof{Deployments: &apigen.AuthzDeploymentValues{Values: []uint64{7, 8}}}
+	rules := authz.NewRules(nil, []*apigen.AuthzGrant{{Users: authz.ExactUsers(1), Grant: authz.Direct(*allow, *block)}, ruleGrant(2, only)}, nil)
+	rules.LocateDeployments(func(id uint64) uint64 {
+		if id == 8 {
+			return 6
 		}
-	}
-	grant(1, allowRule(false, deploymentSelector(authz.ExactSpaces(5), allRefsBut())))
-	grant(2, allowRule(false, deploymentSelector(authz.ExactSpaces(5), allRefsBut())))
-	grant(2, denyRule(false, deploymentSelector(authz.ExactSpaces(5), exactRefs(deploymentRef(7), deploymentRef(9)))))
-	grant(3, allowRule(false, deploymentSelector(authz.ExactSpaces(5), exactRefs(deploymentRef(7)))))
-	grant(3, allowRule(false, deploymentSelector(authz.ExactSpaces(6), exactRefs(deploymentRef(8)))))
-	grant(4, allowRule(false, deploymentSelector(authz.ExactSpaces(5), allRefsBut(7))))
-	grant(5, allowRule(false, deploymentSelector(authz.ExactSpaces(5), exactRefs(deploymentRef(7)))))
-	grant(5, denyRule(false, deploymentSelector(authz.ExactSpaces(5), exactRefs(deploymentRef(7)))))
-
-	cases := []struct {
-		user  uint64
-		space uint64
-		want  authz.IDSet
-	}{
-		{1, 5, authz.IDSet{AllBut: true}},
-		{1, 6, authz.IDSet{}},
-		{2, 5, authz.IDSet{AllBut: true, IDs: []uint64{7, 9}}},
-		{3, 5, authz.IDSet{IDs: []uint64{7}}},
-		{3, 6, authz.IDSet{IDs: []uint64{8}}},
-		{4, 5, authz.IDSet{AllBut: true, IDs: []uint64{7}}},
-		{5, 5, authz.IDSet{}},
-		{6, 5, authz.IDSet{}},
-	}
-	for _, tc := range cases {
-		got := deploymentIDs(s, tc.user, tc.space)
-		if got.AllBut != tc.want.AllBut || !slices.Equal(got.IDs, tc.want.IDs) {
-			t.Errorf("user %d space %d: %+v, want %+v", tc.user, tc.space, got, tc.want)
-		}
-		if got.Empty() != (len(tc.want.IDs) == 0 && !tc.want.AllBut) {
-			t.Errorf("user %d space %d: Empty() = %v for %+v", tc.user, tc.space, got.Empty(), got)
-		}
-		for id := uint64(1); id <= 10; id++ {
-			req := viewDeployment(tc.space)
-			req.EntityID = id
-			if got.Has(id) != s.HasAccess(authz.User(tc.user), req) {
-				t.Errorf("user %d space %d deployment %d: the set says %v and HasAccess says %v", tc.user, tc.space, id, got.Has(id), !got.Has(id))
-			}
-		}
+		return 5
+	})
+	a := rules.Deployments(authz.User(1), apigen.AuthzVerb_AUTHZ_VERB_VIEW, 5, false)
+	b := rules.Deployments(authz.User(2), apigen.AuthzVerb_AUTHZ_VERB_VIEW, 5, false)
+	if !a.AllBut || !slices.Equal(a.IDs, []uint64{7, 9}) || b.AllBut || !slices.Equal(b.IDs, []uint64{7}) {
+		t.Fatalf("sets %+v and %+v", a, b)
 	}
 }

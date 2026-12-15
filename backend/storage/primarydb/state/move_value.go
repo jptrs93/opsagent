@@ -258,17 +258,17 @@ type ValueSource struct {
 func (s *Engine) moveValue(ctx context.Context, q *pq.Queries, b *Block, m ValueMove, source func(ctx context.Context, q *pq.Queries) (*ValueSource, error)) (*MovePlan, error) {
 	plan := &MovePlan{}
 	entityType := m.Type.EntityType()
-	v := &View{ctx: ctx, q: q, e: s, trees: s.trees, changes: map[laws.Holder]*Change{}}
-	access, err := s.accessOf(v, m.Author)
+	v := &View{ctx: ctx, q: q, e: s, author: m.Author, trees: s.trees, changes: map[laws.Holder]*Change{}}
+	access, err := s.accessOf(v, v.author)
 	if err != nil {
 		return nil, err
+	}
+	if !v.admin(access) {
+		return nil, apigen.NoAccess(apigen.AuthzVerb_AUTHZ_VERB_WRITE, kAccess, ErrDenied)
 	}
 	src, err := source(ctx, q)
 	if err != nil {
 		return nil, err
-	}
-	if !access.Can(view, m.Type.kind(), src.SpaceID, m.SourceID) {
-		return nil, m.Type.notFound()
 	}
 	records, err := q.ListActiveDeployments(ctx)
 	if err != nil {
@@ -276,7 +276,6 @@ func (s *Engine) moveValue(ctx context.Context, q *pq.Queries, b *Block, m Value
 	}
 	referrers := Referrers(records, m.Type, m.SourceID)
 	plan.Deployments = ExpectedSeqs(referrers)
-	plan.Refusals = moveAccessRefusals(access, moved{kind: m.Type.kind(), id: m.SourceID, spaceID: src.SpaceID, destSpace: m.DestSpace}, referrers, nil)
 	if src.SpaceID == m.DestSpace {
 		plan.Refusals = append(plan.Refusals, againstMove(apigen.GroupRule_GROUP_RULE_MOVE_SAME_SPACE, MoveSameSpaceErr))
 	}

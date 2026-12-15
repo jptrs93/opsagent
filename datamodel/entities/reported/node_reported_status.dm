@@ -56,4 +56,9 @@ type NodeReportedStatus@R32 {
     }
     // the versions of the runtimes the machine has installed
     runtime_versions@6: string
+    laws access {
+        permissions@1 {
+            prose "Viewing a NodeReportedStatus requires its node to be visible."
+        }
+    }
 }

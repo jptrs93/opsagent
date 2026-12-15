@@ -8,6 +8,7 @@ import (
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes/nodestest"
+	"github.com/jptrs93/opsagent/backend/lib/authz"
 	"github.com/jptrs93/opsagent/backend/lib/laws"
 	"github.com/jptrs93/opsagent/backend/lib/projection"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
@@ -110,12 +111,9 @@ func TestTheProfileOfANodeIsChangedWithThePermissionOfTheCluster(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	nodesOnly := apigen.AuthzGrantSource{Value: apigen.AuthzGrantSourceValueOneof{Rule: &apigen.AuthzRule{Effect: allowAll(), Selector: apigen.AuthzSelector{
-		Permissions: apigen.AuthzPermissionSelector{AllVerbsExcluding: apigen.Some(apigen.AuthzVerbList{})},
-		Spaces:      apigen.AuthzSpaceSelector{AllSpacesExcluding: apigen.Some(apigen.SpaceIdList{})},
-		EntityTypes: apigen.AuthzEntityTypeSelector{ExactEntityTypes: apigen.Some(apigen.AuthzEntityKindList{Values: []apigen.AuthzEntityKind{apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_NODE}})},
-		EntityRefs:  apigen.AuthzEntityRefSelector{AllEntityRefsExcluding: apigen.Some(apigen.AuthzEntityRefList{})},
-	}}}}
+	r := apigen.AuthzRule{Effect: allowAll()}
+	r.Kind.Value.Node = &apigen.AuthzNodeRule{Permissions: []apigen.AuthzNodePermission{apigen.AuthzNodePermission_AUTHZ_NODE_PERMISSION_VIEW, apigen.AuthzNodePermission_AUTHZ_NODE_PERMISSION_UPDATE}}
+	nodesOnly := authz.Direct(r)
 	mustRun(t, w, grant(pq.Create, 0, 1, "nodes", apigen.AuthzUserSelector{ExactUsers: apigen.Some(apigen.UserIdList{Values: []uint64{user}})}, nodesOnly))
 	id := mustRun(t, w, profile(pq.Create, 0, 1, "ops", keysOnly(keyA)))[0].Mutation.EntityID()
 

@@ -16,7 +16,6 @@ address(space: string, deployment: string) -> AddressEnv
 // Mount sources
 default_volume() -> MountSource
 host_path(path: string) -> MountSource
-issued_tls(options: ?IssuedTlsOptions) -> MountSource
 mount(source: MountSource, path: string, options: ?MountOptions) -> Mount
 
 // Ingress
@@ -108,7 +107,7 @@ ipv6() -> ListenAddress
 <table>
   <thead><tr><th>Field</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead>
   <tbody>
-    <tr><td class="mono">user</td><td>string</td><td>the image's user</td><td>The user the process runs as: a numeric <code class="inl">uid</code> or <code class="inl">uid:gid</code>, or a name from the image's own <code class="inl">/etc/passwd</code>. It never refers to an account on the node. The default volume and the issued TLS files are owned by this user. A name the image does not have stops the container from starting, and the instance shows as crashed with the note that the agent could not start it.</td></tr>
+    <tr><td class="mono">user</td><td>string</td><td>the image's user</td><td>The user the process runs as: a numeric <code class="inl">uid</code> or <code class="inl">uid:gid</code>, or a name from the image's own <code class="inl">/etc/passwd</code>. It never refers to an account on the node. This user owns the default volume. A name the image does not have stops the container from starting, and the instance shows as crashed with the note that the agent could not start it.</td></tr>
     <tr><td class="mono">command</td><td>list of strings</td><td>the image's entrypoint</td><td>Replaces the entrypoint and arguments. Empty strings are dropped.</td></tr>
     <tr><td class="mono">working_dir</td><td>string</td><td>the image's working directory</td><td>Replaces the working directory.</td></tr>
   </tbody>
@@ -148,7 +147,6 @@ ipv6() -> ListenAddress
     <tr><td class="mono">asset("space", "folder/key"[, version])</td><td>One versioned file.</td><td><code class="inl">executable = true</code></td><td>Read-only, or read-and-execute with the option. Same locality and pinning rules as asset env vars.</td></tr>
     <tr><td class="mono">deployment("space", "deployment")</td><td>Another deployment's default volume.</td><td><code class="inl">read_only = true</code></td><td>The other deployment must run on the same node and have its default volume enabled. Writable unless the option is set. A <a href="#space-move">move</a> of the other deployment rewrites the mount to the new deployment.</td></tr>
     <tr><td class="mono">host_path("/host/path")</td><td>A directory or file on the node.</td><td><code class="inl">read_only = true</code></td><td>Requires the <code class="inl">use_host_mounts</code> permission to create or update the deployment. Protected system directories, their parents, and their children are rejected. Writable unless the option is set.</td></tr>
-    <tr><td class="mono">issued_tls([options])</td><td>A directory holding a certificate issued by the cluster's internal CA for this deployment.</td><td>inside the call: <code class="inl">extra_names = [...]</code>, <code class="inl">ca_only = true</code></td><td>At most one. Writes <code class="inl">ca.crt</code>, <code class="inl">public.crt</code>, and <code class="inl">private.key</code>, or only <code class="inl">ca.crt</code> with <code class="inl">ca_only</code>. Up to 16 extra names within the deployment's own identity. Renewed in place.</td></tr>
   </tbody>
 </table>
 </section>
@@ -306,7 +304,7 @@ ipv6() -> ListenAddress
 <section id="space-move" class="page">
 <h2>Move to another space</h2>
 
-<p>A deployment keeps one space for life. Its inbound address, DNS name, and issued TLS identity are derived from the space, so no update changes it. A move to another space is one write that does three things.</p>
+<p>A deployment keeps one space for life. Its inbound address and DNS name are derived from the space, so no update changes it. A move to another space is one write that does three things.</p>
 
 <ol>
   <li>It creates a new deployment in the destination space, with a new id and the current definition.</li>
@@ -322,7 +320,6 @@ ipv6() -> ListenAddress
     <tr><td class="nw">Definition</td><td>Carried. The new deployment has the current name, node, and spec. It starts at version 1 and is stopped.</td></tr>
     <tr><td class="nw">Volume</td><td>Carried. The node keeps the directory and the new deployment mounts it. <code class="inl">volume_id</code> names the volume on the new deployment. It is absent on a deployment that was never moved, and no create or update can set it.</td></tr>
     <tr><td class="nw">Id, address, DNS name</td><td>Not carried. They are those of the new id and the new space. The old id is never used again.</td></tr>
-    <tr><td class="nw">Issued TLS certificate</td><td>Not carried. The new deployment is issued a certificate for its own identity.</td></tr>
     <tr><td class="nw">Versions and history</td><td>Not carried. They stay with the old deployment, which is a deleted deployment in the old space.</td></tr>
     <tr><td class="nw">Logs and metrics</td><td>Not carried. They stay under the old id. Open the old deployment from <strong>Deleted deployments</strong> on the Deployments page to read them.</td></tr>
     <tr><td class="nw">Grants</td><td>Not carried. A grant that names the old deployment by id does not apply to the new one.</td></tr>

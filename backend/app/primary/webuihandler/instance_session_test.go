@@ -133,9 +133,7 @@ func TestAServiceAccountReadsAndWritesWithItsGrants(t *testing.T) {
 	if !h.canAccess(ctx, vView, kAccount, 0, account) || h.canAccess(ctx, vView, kAccount, 0, account+1) {
 		t.Fatal("an account sees itself and no other account")
 	}
-	if _, err := seedGrant(h.Store, &apigen.AuthzGrant{Users: authz.ExactServiceAccounts(account), Grant: ruleSource(allowRule(apigen.AuthzSelector{
-		Permissions: authz.AllVerbsExcluding(), Spaces: exactSpaces(nodes.DefaultSpaceID), EntityTypes: exactEntityTypes(kDeployment), EntityRefs: allEntityRefs(),
-	}))}); err != nil {
+	if _, err := seedGrant(h.Store, &apigen.AuthzGrant{Users: authz.ExactServiceAccounts(account), Grant: ruleSource(deploymentAccess(nodes.DefaultSpaceID, 0, allowEffect(true), vView, vCreate))}); err != nil {
 		t.Fatalf("seeding the grant of the account: %v", err)
 	}
 	if !h.canAccess(ctx, vCreate, kDeployment, nodes.DefaultSpaceID, 0) {

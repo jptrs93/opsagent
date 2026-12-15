@@ -3,6 +3,7 @@ import "wire"
 
 type GeneratePassword {
     key@1: string
+    // SystemSpace: a system secret, which has no space
     space@2: type SystemSpace {
     }@1 | type NamedSpace {
         id@1: u64
@@ -47,6 +48,12 @@ protocol Client@1 {
             Processing on server.Result -> end
             Processing on server.Refused -> end
         }
+
+        laws access {
+            create@1 {
+                prose "Generating a Secret requires what the access laws of Secret require for creating one. A service account generates none."
+            }
+        }
     }
 
     /// Authorize reveal for the requested version before returning plaintext.
@@ -61,6 +68,12 @@ protocol Client@1 {
             start on client.Request -> Processing
             Processing on server.Result -> end
             Processing on server.Refused -> end
+        }
+
+        laws access {
+            reveal@1 {
+                prose "Revealing a Secret requires secret.reveal on it. Revealing a system secret that is not internal requires cluster.configure. An internal secret is revealed to no author."
+            }
         }
     }
 
@@ -77,6 +90,12 @@ protocol Client@1 {
             Processing on server.Result -> end
             Processing on server.Refused -> end
         }
+
+        laws access {
+            reveal@1 {
+                prose "Checking the certificate in a Secret requires secret.reveal on it. Checking that of a system secret that is not internal requires cluster.configure. An internal secret is read for no author."
+            }
+        }
     }
 
     operation UnlockSecrets@51 {
@@ -90,6 +109,12 @@ protocol Client@1 {
             start on client.Request -> Processing
             Processing on server.Result -> end
             Processing on server.Refused -> end
+        }
+
+        laws access {
+            root_key@1 {
+                prose "The author is a root key that is not revoked."
+            }
         }
     }
 }

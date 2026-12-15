@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
+	"github.com/jptrs93/opsagent/backend/lib/authz"
 )
 
 // The value check of apigen against the checks a write runs today: Shape
@@ -12,18 +13,13 @@ import (
 // named ones, where the data model states another rule than the code held.
 
 const (
+	oldSpaceSelector = "the former selector allowed exclusions and space zero"
 	// A name of a policy is at most 64 characters, where the code counted
 	// bytes.
 	lengthsCountCharacters = "lengths count characters"
-	// A deny that reaches the access kind through the list of exclusions is
-	// refused, where the code read the exact list alone.
-	denyThroughExclusions = "a deny of the access kind through all_entity_types_excluding"
 	// An id that names no entity is refused by the check of the reference in
 	// the operation, and no value law bounds it.
 	boundOfAReference = "a bound that the check of a reference makes redundant"
-	// A value law that the code checked on the change of the entity, or
-	// never reached.
-	builtinStaysEnabled = "a built-in stays enabled"
 	// The first byte of the network prefix, which no write checked.
 	locallyAssignedPrefix = "the network prefix is locally assigned"
 )
@@ -34,20 +30,8 @@ type accessCheckCase struct {
 	exception string
 }
 
-func verbList(v ...apigen.AuthzVerb) apigen.Maybe[apigen.AuthzVerbList] {
-	return apigen.Some(apigen.AuthzVerbList{Values: v})
-}
-
 func spaceList(v ...uint64) apigen.Maybe[apigen.SpaceIdList] {
 	return apigen.Some(apigen.SpaceIdList{Values: v})
-}
-
-func kindList(v ...apigen.AuthzEntityKind) apigen.Maybe[apigen.AuthzEntityKindList] {
-	return apigen.Some(apigen.AuthzEntityKindList{Values: v})
-}
-
-func refList(v ...apigen.AuthzEntityRef) apigen.Maybe[apigen.AuthzEntityRefList] {
-	return apigen.Some(apigen.AuthzEntityRefList{Values: v})
 }
 
 func userList(v ...uint64) apigen.Maybe[apigen.UserIdList] {
@@ -66,53 +50,22 @@ func permissionList(v ...apigen.NodePermission) apigen.Maybe[apigen.NodePermissi
 	return apigen.Some(apigen.NodePermissionList{Values: v})
 }
 
-func deploymentTarget(id uint64) apigen.AuthzEntityRef {
-	return apigen.AuthzEntityRef{Target: apigen.AuthzEntityRefTarget{Value: apigen.Some(apigen.AuthzEntityRefTargetValueOneof{Deployment: &id})}}
-}
-
-func allow() apigen.AuthzEffect {
-	return apigen.AuthzEffect{Value: apigen.AuthzEffectValueOneof{Allow: &apigen.AuthzAllow{}}}
-}
-
-func deny() apigen.AuthzEffect {
-	return apigen.AuthzEffect{Value: apigen.AuthzEffectValueOneof{Deny: &apigen.AuthzDeny{}}}
-}
-
 func baseGrant() *apigen.AuthzGrant {
 	return &apigen.AuthzGrant{
 		Name:  apigen.Some("admins"),
 		Users: apigen.AuthzUserSelector{ExactUsers: userList(1, 2)},
-		Grant: apigen.AuthzGrantSource{Value: apigen.AuthzGrantSourceValueOneof{Rule: &apigen.AuthzRule{Effect: allow(), Selector: apigen.AuthzSelector{
-			Permissions: apigen.AuthzPermissionSelector{AllVerbsExcluding: verbList()},
-			Spaces:      apigen.AuthzSpaceSelector{AllSpacesExcluding: spaceList()},
-			EntityTypes: apigen.AuthzEntityTypeSelector{AllEntityTypesExcluding: kindList()},
-			EntityRefs:  apigen.AuthzEntityRefSelector{AllEntityRefsExcluding: refList()},
-		}}}},
+		Grant: authz.Direct(authz.DefaultUserVisibilityRule()),
 	}
 }
-
 func baseBoundGrant() *apigen.AuthzGrant {
 	g := baseGrant()
-	g.Grant = apigen.AuthzGrantSource{Value: apigen.AuthzGrantSourceValueOneof{Template: &apigen.AuthzTemplateGrant{TemplateID: 3, Args: []apigen.AuthzArgumentBinding{
-		{ArgumentID: 1, Values: apigen.AuthzArgumentValues{Value: apigen.AuthzArgumentValuesValueOneof{Spaces: &apigen.AuthzSpaceValues{Values: []uint64{4}}}}},
-		{ArgumentID: 2, Values: apigen.AuthzArgumentValues{Value: apigen.AuthzArgumentValuesValueOneof{Permissions: &apigen.AuthzPermissionValues{Values: []apigen.AuthzVerb{apigen.AuthzVerb_AUTHZ_VERB_VIEW}}}}},
-		{ArgumentID: 3, Values: apigen.AuthzArgumentValues{Value: apigen.AuthzArgumentValuesValueOneof{EntityTypes: &apigen.AuthzEntityValues{Values: []apigen.AuthzEntityKind{apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_SECRET}}}}},
-		{ArgumentID: 4, Values: apigen.AuthzArgumentValues{Value: apigen.AuthzArgumentValuesValueOneof{EntityRefs: &apigen.AuthzReferenceValues{Values: []apigen.AuthzEntityRef{deploymentTarget(7)}}}}},
-	}}}}
+	g.Grant.Value = apigen.AuthzGrantSourceValueOneof{Template: &apigen.AuthzTemplateGrant{TemplateID: 2, Args: []apigen.AuthzArgumentBinding{
+		{ArgumentID: 1, Values: apigen.AuthzArgumentValues{Value: apigen.AuthzArgumentValuesValueOneof{Spaces: &apigen.AuthzSpaceValues{Values: []uint64{1}}}}},
+		{ArgumentID: 2, Values: apigen.AuthzArgumentValues{Value: apigen.AuthzArgumentValuesValueOneof{Deployments: &apigen.AuthzDeploymentValues{Values: []uint64{2}}}}},
+	}}}
 	return g
 }
-
-func baseTemplate() *apigen.AuthzGrantTemplate {
-	return &apigen.AuthzGrantTemplate{Name: "space_admin", Spec: apigen.AuthzGrantTemplateSpec{
-		Arguments: []apigen.AuthzTemplateArgument{{ID: 1, Name: "space", Kind: apigen.AuthzArgumentKind_AUTHZ_ARGUMENT_KIND_SPACE}},
-		Rules: []apigen.AuthzTemplateRule{{Effect: allow(), Selector: apigen.AuthzTemplateSelector{
-			Permissions: apigen.AuthzTemplatePermissionSelector{Value: apigen.AuthzTemplatePermissionSelectorValueOneof{Selector: &apigen.AuthzPermissionSelector{AllVerbsExcluding: verbList()}}},
-			Spaces:      apigen.AuthzTemplateSpaceSelector{Value: apigen.AuthzTemplateSpaceSelectorValueOneof{Argument: &apigen.AuthzArgument{ArgumentID: 1}}},
-			EntityTypes: apigen.AuthzTemplateEntityTypeSelector{Value: apigen.AuthzTemplateEntityTypeSelectorValueOneof{Selector: &apigen.AuthzEntityTypeSelector{AllEntityTypesExcluding: kindList()}}},
-			EntityRefs:  apigen.AuthzTemplateEntityRefSelector{Value: apigen.AuthzTemplateEntityRefSelectorValueOneof{Selector: &apigen.AuthzEntityRefSelector{AllEntityRefsExcluding: refList()}}},
-		}}},
-	}}
-}
+func baseTemplate() *apigen.AuthzGrantTemplate { return authz.BuiltinTemplates()[1] }
 
 func baseNetworkPolicy() *apigen.NetworkPolicy {
 	return &apigen.NetworkPolicy{
@@ -178,7 +131,7 @@ func accessCheckCases() []accessCheckCase {
 		add("grant: "+name, exception, apigen.CoreEntityValueOneof{AuthzGrant: g})
 	}
 	rule := func(name, exception string, change func(r *apigen.AuthzRule)) {
-		grant(name, exception, func(g *apigen.AuthzGrant) { change(g.Grant.Value.Rule) })
+		grant(name, exception, func(g *apigen.AuthzGrant) { change(&g.Grant.Value.Rules.Rules[0]) })
 	}
 	bound := func(name, exception string, change func(g *apigen.AuthzTemplateGrant)) {
 		g := baseBoundGrant()
@@ -210,8 +163,6 @@ func accessCheckCases() []accessCheckCase {
 		change(s)
 		add("system config: "+name, exception, apigen.CoreEntityValueOneof{SystemConfig: s})
 	}
-	access := apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_ACCESS
-	view := apigen.AuthzVerb_AUTHZ_VERB_VIEW
 	run := apigen.NodePermission_NODE_PERMISSION_RUN_DEPLOYMENTS
 
 	grant("as it is", "", func(g *apigen.AuthzGrant) {})
@@ -225,7 +176,7 @@ func accessCheckCases() []accessCheckCase {
 	grant("a name with an accent", "", func(g *apigen.AuthzGrant) { g.Name = apigen.Some("café") })
 	grant("a built-in that is no case", "", func(g *apigen.AuthzGrant) { g.Builtin = 2 })
 	grant("a built-in", "", func(g *apigen.AuthzGrant) { g.Builtin = apigen.AuthzGrantBuiltin_AUTHZ_GRANT_BUILTIN_USER_VISIBILITY })
-	grant("a built-in that is disabled", builtinStaysEnabled, func(g *apigen.AuthzGrant) {
+	grant("a built-in that is disabled", "", func(g *apigen.AuthzGrant) {
 		g.Builtin, g.Disabled = apigen.AuthzGrantBuiltin_AUTHZ_GRANT_BUILTIN_USER_VISIBILITY, true
 	})
 	grant("disabled", "", func(g *apigen.AuthzGrant) { g.Disabled = true })
@@ -236,162 +187,41 @@ func accessCheckCases() []accessCheckCase {
 	grant("every user but two", "", func(g *apigen.AuthzGrant) { g.Users = apigen.AuthzUserSelector{AllUsersExcluding: userList(9, 3)} })
 	grant("a user twice", "", func(g *apigen.AuthzGrant) { g.Users.ExactUsers = userList(1, 2, 1) })
 	grant("an excluded user twice", "", func(g *apigen.AuthzGrant) { g.Users = apigen.AuthzUserSelector{AllUsersExcluding: userList(4, 4)} })
-	grant("user 0", boundOfAReference, func(g *apigen.AuthzGrant) { g.Users.ExactUsers = userList(0, 1) })
+	grant("user 0", "", func(g *apigen.AuthzGrant) { g.Users.ExactUsers = userList(0, 1) })
 	grant("no source", "", func(g *apigen.AuthzGrant) { g.Grant = apigen.AuthzGrantSource{} })
 	rule("no effect", "", func(r *apigen.AuthzRule) { r.Effect = apigen.AuthzEffect{} })
-	rule("no selectors", "", func(r *apigen.AuthzRule) { r.Selector = apigen.AuthzSelector{} })
-	rule("no permission list", "", func(r *apigen.AuthzRule) { r.Selector.Permissions = apigen.AuthzPermissionSelector{} })
-	rule("both permission lists", "", func(r *apigen.AuthzRule) { r.Selector.Permissions.ExactVerbs = verbList(view) })
-	rule("an empty exact permission list", "", func(r *apigen.AuthzRule) {
-		r.Selector.Permissions = apigen.AuthzPermissionSelector{ExactVerbs: verbList()}
-	})
-	rule("exact permissions", "", func(r *apigen.AuthzRule) {
-		r.Selector.Permissions = apigen.AuthzPermissionSelector{ExactVerbs: verbList(view, apigen.AuthzVerb_AUTHZ_VERB_USE_PRIVILEGED_PORTS, view)}
-	})
-	rule("verb 0", "", func(r *apigen.AuthzRule) {
-		r.Selector.Permissions = apigen.AuthzPermissionSelector{ExactVerbs: verbList(0)}
-	})
-	rule("verb 10 excluded", "", func(r *apigen.AuthzRule) { r.Selector.Permissions.AllVerbsExcluding = verbList(10) })
-	rule("no space list", "", func(r *apigen.AuthzRule) { r.Selector.Spaces = apigen.AuthzSpaceSelector{} })
-	rule("both space lists", "", func(r *apigen.AuthzRule) { r.Selector.Spaces.ExactSpaces = spaceList(1) })
-	rule("an empty exact space list", "", func(r *apigen.AuthzRule) { r.Selector.Spaces = apigen.AuthzSpaceSelector{ExactSpaces: spaceList()} })
-	rule("exact spaces out of order", "", func(r *apigen.AuthzRule) {
-		r.Selector.Spaces = apigen.AuthzSpaceSelector{ExactSpaces: spaceList(3, 0, 3)}
-	})
-	rule("space 65536", boundOfAReference, func(r *apigen.AuthzRule) {
-		r.Selector.Spaces = apigen.AuthzSpaceSelector{ExactSpaces: spaceList(65536)}
-	})
-	rule("space 65536 excluded", boundOfAReference, func(r *apigen.AuthzRule) { r.Selector.Spaces.AllSpacesExcluding = spaceList(65536) })
-	rule("no kind list", "", func(r *apigen.AuthzRule) { r.Selector.EntityTypes = apigen.AuthzEntityTypeSelector{} })
-	rule("both kind lists", "", func(r *apigen.AuthzRule) { r.Selector.EntityTypes.ExactEntityTypes = kindList(access) })
-	rule("an empty exact kind list", "", func(r *apigen.AuthzRule) {
-		r.Selector.EntityTypes = apigen.AuthzEntityTypeSelector{ExactEntityTypes: kindList()}
-	})
-	rule("kind 0", "", func(r *apigen.AuthzRule) {
-		r.Selector.EntityTypes = apigen.AuthzEntityTypeSelector{ExactEntityTypes: kindList(0)}
-	})
-	rule("kind 11 excluded", "", func(r *apigen.AuthzRule) { r.Selector.EntityTypes.AllEntityTypesExcluding = kindList(11) })
-	rule("an allow of the access kind", "", func(r *apigen.AuthzRule) {
-		r.Selector.EntityTypes = apigen.AuthzEntityTypeSelector{ExactEntityTypes: kindList(access)}
-	})
-	rule("a deny that names the access kind", "", func(r *apigen.AuthzRule) {
-		r.Effect = deny()
-		r.Selector.EntityTypes = apigen.AuthzEntityTypeSelector{ExactEntityTypes: kindList(apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_SECRET, access)}
-	})
-	rule("a deny of secrets", "", func(r *apigen.AuthzRule) {
-		r.Effect = deny()
-		r.Selector.EntityTypes = apigen.AuthzEntityTypeSelector{ExactEntityTypes: kindList(apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_SECRET)}
-	})
-	rule("a deny of every kind", denyThroughExclusions, func(r *apigen.AuthzRule) { r.Effect = deny() })
-	rule("a deny of every kind but secrets", denyThroughExclusions, func(r *apigen.AuthzRule) {
-		r.Effect = deny()
-		r.Selector.EntityTypes.AllEntityTypesExcluding = kindList(apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_SECRET)
-	})
-	rule("a deny of every kind but the access kind", "", func(r *apigen.AuthzRule) {
-		r.Effect = deny()
-		r.Selector.EntityTypes.AllEntityTypesExcluding = kindList(access)
-	})
-	rule("no ref list", "", func(r *apigen.AuthzRule) { r.Selector.EntityRefs = apigen.AuthzEntityRefSelector{} })
-	rule("both ref lists", "", func(r *apigen.AuthzRule) { r.Selector.EntityRefs.ExactEntityRefs = refList(deploymentTarget(1)) })
-	rule("an empty exact ref list", "", func(r *apigen.AuthzRule) {
-		r.Selector.EntityRefs = apigen.AuthzEntityRefSelector{ExactEntityRefs: refList()}
-	})
-	rule("exact refs", "", func(r *apigen.AuthzRule) {
-		r.Selector.EntityRefs = apigen.AuthzEntityRefSelector{ExactEntityRefs: refList(deploymentTarget(7), deploymentTarget(7))}
-	})
-	rule("a ref with no target", "", func(r *apigen.AuthzRule) {
-		r.Selector.EntityRefs.AllEntityRefsExcluding = refList(apigen.AuthzEntityRef{})
-	})
-	rule("a ref to deployment 0", boundOfAReference, func(r *apigen.AuthzRule) { r.Selector.EntityRefs.AllEntityRefsExcluding = refList(deploymentTarget(0)) })
-
-	bound("as it is", "", func(g *apigen.AuthzTemplateGrant) {})
-	bound("no bindings", "", func(g *apigen.AuthzTemplateGrant) { g.Args = nil })
+	rule("unknown permission", "", func(r *apigen.AuthzRule) { r.Kind.Value.User.Permissions = []apigen.AuthzUserPermission{2} })
+	rule("no permissions", "", func(r *apigen.AuthzRule) { r.Kind.Value.User.Permissions = nil })
+	rule("no resource", "", func(r *apigen.AuthzRule) { r.Kind = apigen.AuthzRuleKind{} })
 	bound("template 0", "", func(g *apigen.AuthzTemplateGrant) { g.TemplateID = 0 })
 	bound("argument 0", "", func(g *apigen.AuthzTemplateGrant) { g.Args[0].ArgumentID = 0 })
 	bound("an argument bound twice", "", func(g *apigen.AuthzTemplateGrant) { g.Args[1].ArgumentID = 1 })
 	bound("no values", "", func(g *apigen.AuthzTemplateGrant) { g.Args[0].Values = apigen.AuthzArgumentValues{} })
 	bound("no spaces", "", func(g *apigen.AuthzTemplateGrant) { g.Args[0].Values.Value.Spaces.Values = nil })
-	bound("no verbs", "", func(g *apigen.AuthzTemplateGrant) { g.Args[1].Values.Value.Permissions.Values = nil })
-	bound("no kinds", "", func(g *apigen.AuthzTemplateGrant) { g.Args[2].Values.Value.EntityTypes.Values = nil })
-	bound("no refs", "", func(g *apigen.AuthzTemplateGrant) { g.Args[3].Values.Value.EntityRefs.Values = nil })
-	bound("verb 0", "", func(g *apigen.AuthzTemplateGrant) {
-		g.Args[1].Values.Value.Permissions.Values = []apigen.AuthzVerb{view, 0}
-	})
-	bound("kind 11", "", func(g *apigen.AuthzTemplateGrant) {
-		g.Args[2].Values.Value.EntityTypes.Values = []apigen.AuthzEntityKind{11}
-	})
-	bound("the access kind", "", func(g *apigen.AuthzTemplateGrant) {
-		g.Args[2].Values.Value.EntityTypes.Values = []apigen.AuthzEntityKind{access}
-	})
-
+	bound("no deployments", "", func(g *apigen.AuthzTemplateGrant) { g.Args[1].Values.Value.Deployments.Values = nil })
 	template("as it is", "", func(t *apigen.AuthzGrantTemplate) {})
 	template("no name", "", func(t *apigen.AuthzGrantTemplate) { t.Name = "" })
 	template("a name with a hyphen", "", func(t *apigen.AuthzGrantTemplate) { t.Name = "space-admin" })
 	template("a name of 65", "", func(t *apigen.AuthzGrantTemplate) { t.Name = strings.Repeat("a", 65) })
 	template("a built-in", "", func(t *apigen.AuthzGrantTemplate) { t.Builtin = true })
 	template("no rules", "", func(t *apigen.AuthzGrantTemplate) { t.Spec = apigen.AuthzGrantTemplateSpec{} })
-	template("no arguments", "", func(t *apigen.AuthzGrantTemplate) {
-		t.Spec.Arguments = nil
-		t.Spec.Rules[0].Selector.Spaces = apigen.AuthzTemplateSpaceSelector{Value: apigen.AuthzTemplateSpaceSelectorValueOneof{Selector: &apigen.AuthzSpaceSelector{ExactSpaces: spaceList(1)}}}
-	})
 	template("an argument that is not declared", "", func(t *apigen.AuthzGrantTemplate) { t.Spec.Arguments = nil })
 	template("an argument of another kind", "", func(t *apigen.AuthzGrantTemplate) {
-		t.Spec.Arguments[0].Kind = apigen.AuthzArgumentKind_AUTHZ_ARGUMENT_KIND_PERMISSION
+		t.Spec.Arguments[0].Kind = apigen.AuthzArgumentKind_AUTHZ_ARGUMENT_KIND_SERVICE_ACCOUNT
 	})
 	template("an argument no rule uses", "", func(t *apigen.AuthzGrantTemplate) {
-		t.Spec.Arguments = append(t.Spec.Arguments, apigen.AuthzTemplateArgument{ID: 2, Name: "verbs", Kind: apigen.AuthzArgumentKind_AUTHZ_ARGUMENT_KIND_PERMISSION})
+		t.Spec.Arguments = append(t.Spec.Arguments, apigen.AuthzTemplateArgument{ID: 2, Name: "verbs", Kind: apigen.AuthzArgumentKind_AUTHZ_ARGUMENT_KIND_SERVICE_ACCOUNT})
 	})
 	template("an argument id twice", "", func(t *apigen.AuthzGrantTemplate) {
 		t.Spec.Arguments = append(t.Spec.Arguments, apigen.AuthzTemplateArgument{ID: 1, Name: "other", Kind: apigen.AuthzArgumentKind_AUTHZ_ARGUMENT_KIND_SPACE})
 	})
 	template("an argument name twice", "", func(t *apigen.AuthzGrantTemplate) {
-		t.Spec.Arguments = append(t.Spec.Arguments, apigen.AuthzTemplateArgument{ID: 2, Name: "space", Kind: apigen.AuthzArgumentKind_AUTHZ_ARGUMENT_KIND_PERMISSION})
-		t.Spec.Rules[0].Selector.Permissions = apigen.AuthzTemplatePermissionSelector{Value: apigen.AuthzTemplatePermissionSelectorValueOneof{Argument: &apigen.AuthzArgument{ArgumentID: 2}}}
-	})
-	template("every position an argument", "", func(t *apigen.AuthzGrantTemplate) {
-		t.Spec.Arguments = []apigen.AuthzTemplateArgument{
-			{ID: 1, Name: "space", Kind: apigen.AuthzArgumentKind_AUTHZ_ARGUMENT_KIND_SPACE},
-			{ID: 2, Name: "verbs", Kind: apigen.AuthzArgumentKind_AUTHZ_ARGUMENT_KIND_PERMISSION},
-			{ID: 3, Name: "kinds", Kind: apigen.AuthzArgumentKind_AUTHZ_ARGUMENT_KIND_ENTITY_TYPE},
-			{ID: 4, Name: "refs", Kind: apigen.AuthzArgumentKind_AUTHZ_ARGUMENT_KIND_ENTITY_REF},
-		}
-		t.Spec.Rules[0].Effect = deny()
-		t.Spec.Rules[0].Selector = apigen.AuthzTemplateSelector{
-			Permissions: apigen.AuthzTemplatePermissionSelector{Value: apigen.AuthzTemplatePermissionSelectorValueOneof{Argument: &apigen.AuthzArgument{ArgumentID: 2}}},
-			Spaces:      apigen.AuthzTemplateSpaceSelector{Value: apigen.AuthzTemplateSpaceSelectorValueOneof{Argument: &apigen.AuthzArgument{ArgumentID: 1}}},
-			EntityTypes: apigen.AuthzTemplateEntityTypeSelector{Value: apigen.AuthzTemplateEntityTypeSelectorValueOneof{Argument: &apigen.AuthzArgument{ArgumentID: 3}}},
-			EntityRefs:  apigen.AuthzTemplateEntityRefSelector{Value: apigen.AuthzTemplateEntityRefSelectorValueOneof{Argument: &apigen.AuthzArgument{ArgumentID: 4}}},
-		}
-	})
-	template("argument id 0", "", func(t *apigen.AuthzGrantTemplate) {
-		t.Spec.Arguments[0].ID = 0
-		t.Spec.Rules[0].Selector.Spaces.Value.Argument.ArgumentID = 0
+		t.Spec.Arguments = append(t.Spec.Arguments, apigen.AuthzTemplateArgument{ID: 2, Name: "space", Kind: apigen.AuthzArgumentKind_AUTHZ_ARGUMENT_KIND_SERVICE_ACCOUNT})
 	})
 	template("an argument name in upper case", "", func(t *apigen.AuthzGrantTemplate) { t.Spec.Arguments[0].Name = "Space" })
 	template("an argument kind that is no case", "", func(t *apigen.AuthzGrantTemplate) { t.Spec.Arguments[0].Kind = 5 })
 	template("a rule with no effect", "", func(t *apigen.AuthzGrantTemplate) { t.Spec.Rules[0].Effect = apigen.AuthzEffect{} })
-	template("a rule with no permissions", "", func(t *apigen.AuthzGrantTemplate) {
-		t.Spec.Rules[0].Selector.Permissions = apigen.AuthzTemplatePermissionSelector{}
-	})
-	template("a rule with no refs", "", func(t *apigen.AuthzGrantTemplate) {
-		t.Spec.Rules[0].Selector.EntityRefs = apigen.AuthzTemplateEntityRefSelector{}
-	})
-	template("a selector with both lists", "", func(t *apigen.AuthzGrantTemplate) {
-		t.Spec.Rules[0].Selector.Permissions.Value.Selector.ExactVerbs = verbList(view)
-	})
-	template("a selector with verb 0", "", func(t *apigen.AuthzGrantTemplate) {
-		t.Spec.Rules[0].Selector.Permissions.Value.Selector.AllVerbsExcluding = verbList(0)
-	})
-	template("a deny that names the access kind", "", func(t *apigen.AuthzGrantTemplate) {
-		t.Spec.Rules[0].Effect = deny()
-		t.Spec.Rules[0].Selector.EntityTypes.Value.Selector = &apigen.AuthzEntityTypeSelector{ExactEntityTypes: kindList(access)}
-	})
-	template("a deny of every kind", denyThroughExclusions, func(t *apigen.AuthzGrantTemplate) { t.Spec.Rules[0].Effect = deny() })
-	template("a deny of every kind but the access kind", "", func(t *apigen.AuthzGrantTemplate) {
-		t.Spec.Rules[0].Effect = deny()
-		t.Spec.Rules[0].Selector.EntityTypes.Value.Selector.AllEntityTypesExcluding = kindList(access)
-	})
-
+	template("a rule with no permissions", "", func(t *apigen.AuthzGrantTemplate) { t.Spec.Rules[0].Kind.Value.Deployment.Permissions = nil })
 	network("as it is", "", func(p *apigen.NetworkPolicy) {})
 	network("no ports", "", func(p *apigen.NetworkPolicy) { p.Ports = nil })
 	network("no action", "", func(p *apigen.NetworkPolicy) { p.Action = 0 })
@@ -431,7 +261,7 @@ func accessCheckCases() []accessCheckCase {
 	domain("every space", "", func(p *apigen.SpaceDomainPolicy) {
 		p.Rule.Selector.Spaces = apigen.AuthzSpaceSelector{AllSpacesExcluding: spaceList()}
 	})
-	domain("every space but two", "", func(p *apigen.SpaceDomainPolicy) {
+	domain("every space but two", oldSpaceSelector, func(p *apigen.SpaceDomainPolicy) {
 		p.Rule.Selector.Spaces = apigen.AuthzSpaceSelector{AllSpacesExcluding: spaceList(3, 9)}
 	})
 	domain("spaces out of order", "", func(p *apigen.SpaceDomainPolicy) { p.Rule.Selector.Spaces.ExactSpaces = spaceList(2, 1) })
@@ -527,7 +357,7 @@ func accessCheckCases() []accessCheckCase {
 	node("an empty exact space list", "", func(p *apigen.NodeAccessPolicy) {
 		p.Rule.Selector.Spaces = apigen.AuthzSpaceSelector{ExactSpaces: spaceList()}
 	})
-	node("exact spaces", "", func(p *apigen.NodeAccessPolicy) {
+	node("exact spaces including zero", oldSpaceSelector, func(p *apigen.NodeAccessPolicy) {
 		p.Rule.Selector.Spaces = apigen.AuthzSpaceSelector{ExactSpaces: spaceList(0, 7)}
 	})
 	node("spaces out of order", "", func(p *apigen.NodeAccessPolicy) {
@@ -593,10 +423,10 @@ func TestTheValueCheckAgreesWithShapeAndValidate(t *testing.T) {
 	// What each exception answers: today's checks, and the value check.
 	exceptions := map[string][2]bool{
 		lengthsCountCharacters: {false, true},
-		denyThroughExclusions:  {true, false},
-		boundOfAReference:      {false, true},
-		builtinStaysEnabled:    {true, false},
-		locallyAssignedPrefix:  {true, false},
+		oldSpaceSelector:       {true, false},
+
+		boundOfAReference:     {false, true},
+		locallyAssignedPrefix: {true, false},
 	}
 	met := map[string]bool{}
 	accepted, refused := 0, 0

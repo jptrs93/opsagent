@@ -27,9 +27,9 @@
 // - The answer of both methods is derived from the key authorisation: the
 //   body of the HTTP-01 response, or the self-signed certificate of the
 //   TLS-ALPN-01 handshake.
-// - The certificate and its key are one secret in space 0, with a version for
+// - The certificate and its key are one system secret, with a version for
 //   each certificate. Its name has the prefix internal., which is reserved
-//   in space 0 for what the primary writes. No deployment can bind it and no
+//   among the system secrets for what the primary writes. No deployment can bind it and no
 //   user can reveal it.
 //   The primary gives it to a node that publishes the hostname and to
 //   nothing else. It is found by the reference in the issued attempt and
@@ -164,6 +164,11 @@ type AcmeIssuanceAttempt@R27 {
     laws entity {
         one_open_attempt@7 where state in [Requested, ChallengePosted, ChallengeReady] {
             unique (hostname)
+        }
+    }
+    laws access {
+        permissions@1 {
+            prose "Viewing an AcmeIssuanceAttempt requires deployment.view on a live Deployment that claims its hostname for ACME."
         }
     }
 }

@@ -49,7 +49,7 @@ func TestAWriteAnswersAReceiptOrARefusal(t *testing.T) {
 		len(r.Laws.Mutations[1].Violations) != 1 || r.Laws.Mutations[1].Violations[0].Law.Law() != apigen.LawLabelTrimmed {
 		t.Fatalf("two creates that each break a value law: %+v, want every violation, by mutation", r)
 	}
-	if r := write(viewer, entityWrites, createSpace("mine")); r.Access == nil || len(r.Access.Items) != 1 || r.Access.Items[0].Verb != vCreate {
+	if r := write(viewer, entityWrites, createSpace("mine")); r.Access == nil || len(r.Access.Items) != 1 || r.Access.Items[0].Verb != apigen.AuthzVerb_AUTHZ_VERB_MANAGE {
 		t.Fatalf("a create by a user who may not create a space: %+v, want an access rejection", r)
 	}
 	rename := func(version uint32, name string) apigen.Mutation {

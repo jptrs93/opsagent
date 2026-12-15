@@ -7,9 +7,7 @@ type PlainValue@R5 {
     space_id@3: Space.id
     value@4: string
     laws value {
-        not_in_system_space@4 {
-            prose "space_id is not the system space (0)"
-        }
+        reserve @4
     }
     laws instance {
         fixed_after_creation@1 on update {
@@ -24,6 +22,14 @@ type PlainValue@R5 {
     laws global {
         directory_in_space@3 {
             assert fs.directory_id is absent || fs.directory_id->space_id == space_id
+        }
+        delete_needs_unused@5 on delete {
+            prose "A PlainValue cannot be deleted while a Deployment version in use pins it or the SystemConfig names it."
+        }
+    }
+    laws access {
+        permissions@1 {
+            prose "Viewing a PlainValue requires plain_value.view. Creating one requires plain_value.write. Updating one requires plain_value.view and plain_value.write. Deleting one requires plain_value.view and plain_value.delete."
         }
     }
 }

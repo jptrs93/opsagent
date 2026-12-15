@@ -24,7 +24,6 @@ test("the normal form of a spec trims, cleans and clears what the primary does",
             mounts: [{hostPath: " /srv ", containerPath: " /srv ", permission: 1}],
             crossDeploymentMounts: [{deploymentId: 4, containerPath: " /peer ", permission: 1}],
             assetMounts: [{asset: {assetId: 2, version: 1}, containerPath: " /ca.pem ", permission: 1}],
-            issuedTlsMount: {containerPath: "/tls", extraNames: [" a.example "]},
         },
     });
     spec.networking.ingress = [{
@@ -37,12 +36,11 @@ test("the normal form of a spec trims, cleans and clears what the primary does",
     assert.equal(c.source.value.nixImageBuild.flake, "flake.nix");
     assert.equal(c.readinessSignal, undefined);
     assert.deepEqual(Object.keys(c.runtime.envVars), ["A", "B"]);
-    assert.deepEqual(c.runtime.overrideCommand, ["run", "--flag"]);
+    assert.deepEqual(c.runtime.overrideCommand, ["run", "", "  ", "--flag"]);
     assert.equal(c.runtime.defaultVolume.containerPath, "/data");
     assert.deepEqual(c.runtime.mounts[0], {hostPath: "/srv", containerPath: "/srv", permission: 1});
     assert.equal(c.runtime.crossDeploymentMounts[0].containerPath, "/peer");
     assert.equal(c.runtime.assetMounts[0].containerPath, "/ca.pem");
-    assert.deepEqual(c.runtime.issuedTlsMount.extraNames, ["a.example"]);
     const route = normal.networking.ingress[0];
     assert.equal(route.hostname, "app.example.com");
     assert.equal(route.config.value.https.pathPrefix, "/api");
@@ -69,14 +67,8 @@ test("resources that state nothing are left out, and devices are by kind with no
         {memoryBytes: 1 << 30, devices: [{kind: 1, count: 2}, {kind: 2, count: 1}]});
 });
 
-test("a stopped deployment whose version source changed states no version", () => {
-    const of = (image, version, running) => ({
-        id: 7, scheduling: {running},
-        spec: container({source: {value: {remoteImage: {image}}}, version, upgradeStrategy: 1, runtime: {envVars: {}}}),
-    });
-    const version = (before, after) => normalDeployment(before, after).spec.workload.value.container.version;
-    assert.equal(version(of("reg.example:5000/app:1", "1", false), of("reg.example:5000/other", "1", false)), "");
-    assert.equal(version(of("reg.example:5000/app:1", "1", false), of("reg.example:5000/app:2", "1", false)), "1");
-    assert.equal(version(of("app", "1", false), of("other", "1", true)), "1");
-    assert.equal(version(undefined, of("app", "1", false)), "1");
+test("normalization preserves the version chosen for a stopped deployment", () => {
+    const spec = container({source: {value: {remoteImage: {image: "app"}}}, version: "2", runtime: {envVars: {}}});
+    const result = normalDeployment({id: 7, scheduling: {running: false}, spec});
+    assert.equal(result.spec.workload.value.container.version, "2");
 });

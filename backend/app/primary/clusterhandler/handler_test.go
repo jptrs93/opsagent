@@ -103,7 +103,7 @@ func TestSessionSubmitsAWriteAsItsNodeAndAnswersIt(t *testing.T) {
 func TestSessionRoutingUsesNodeID(t *testing.T) {
 	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	node := nodestest.EnsureNode(store, "secondary", "secondary-cn", netip.MustParseAddr("10.0.0.2"), "")
-	handler := New(store, nil, nil, nil, network.Prefix{}, nil, nil, nil)
+	handler := New(store, nil, nil, nil, network.Prefix{}, nil, nil)
 	sess := newSession(context.Background(), func() {}, node.ID, "secondary-cn", instancePredicateForNode(node.ID), store, &sessionNetMapProvider{})
 	handler.registerSession(node.ID, "secondary-cn", sess)
 	t.Cleanup(func() { handler.unregisterSession(node.ID, "secondary-cn", sess) })

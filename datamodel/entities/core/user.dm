@@ -78,4 +78,12 @@ type User@R9 {
             forbid any x in authentication.credentials : any b in User where b.id != id : any y in b.authentication.credentials : x.id == y.id
         }
     }
+    laws access {
+        rename@1 on update {
+            prose "Only the user (themselves and not their agent) renames a User, and not while the user is Rejected. Every other change of a User is made by the UserApproval operation or an account operation, which state their own access."
+        }
+        view@2 {
+            prose "A User views itself. Viewing another User requires user.view. Viewing another User that is not Active requires a cluster admin as well."
+        }
+    }
 }

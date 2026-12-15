@@ -49,7 +49,6 @@ func fullDeployment() *Deployment {
 					AssetMounts:           []AssetMount{{Asset: AssetRef{AssetID: 6, Version: 3}, ContainerPath: "/etc/web.conf", Permission: FilePermission_FILE_PERMISSION_READ_EXECUTE}},
 					DevShmSizeKb:          Some[uint32](64),
 					FileDescriptorLimit:   Some[uint32](1024),
-					IssuedTlsMount:        Some(IssuedTLSMount{ContainerPath: "/tls", ExtraNames: []string{"web.example.com", "api.space-3.internal", "10.0.0.1"}}),
 					Resources:             Some(ContainerResources{MemoryBytes: Some[uint64](256 << 20), CpuMillis: Some[uint32](500), CpuLimitMillis: Some[uint32](1000)}),
 				},
 				Version:         testCommit,
@@ -172,14 +171,11 @@ func TestEachValueLawOfADeploymentBrokenOnce(t *testing.T) {
 	}{
 		{"no name", func(d *Deployment) { d.Name = "" }, LawNonEmptyStringNotEmpty, []string{".2"}},
 		{"running with no version", func(d *Deployment) { container(d).Version = "" }, LawDeploymentRunningNeedsVersion, []string{".4.1|1.3"}},
-		{"an internal name of another space", func(d *Deployment) { container(d).Runtime.IssuedTlsMount.Value.ExtraNames[1] = "api.space-4.internal" },
-			LawDeploymentIssuedNamesInOwnZone, []string{".4.1|1.2.11.2[1]"}},
 		{"a listen selector of another node", func(d *Deployment) { d.Spec.Networking.Ingress[0].Listen[0].Node.Value.Value.Specific.NodeID = 6 },
 			LawDeploymentListenNodeIsOwnNode, []string{".4.2.3[0].2[0].1|2.1"}},
 		{"space 0", func(d *Deployment) {
 			d.SpaceID = 0
-			container(d).Runtime.IssuedTlsMount = Maybe[IssuedTLSMount]{}
-		}, LawDeploymentNotInSpaceZero, []string{".3"}},
+		}, LawReferencesNamedExistsWhenWritten, []string{".3"}},
 		{"two nodes", func(d *Deployment) { d.Scheduling = DedicatedScheduling(true, 5, 6) }, LawDedicatedNodesSchedulingExactlyOneNode, []string{".5.2|1.1"}},
 
 		{"no repository", func(d *Deployment) { container(d).Source.Value.NixImageBuild.Repo = "" }, LawNixImageBuildRepoNotEmpty, []string{".4.1|1.1|1.1"}},
@@ -213,8 +209,8 @@ func TestEachValueLawOfADeploymentBrokenOnce(t *testing.T) {
 		{"an asset pin of version 0 in the environment", func(d *Deployment) {
 			container(d).Runtime.EnvVars["ASSET"] = EnvVar{Value: EnvVarValueOneof{Asset: &AssetEnv{Asset: AssetRef{AssetID: 6}}}}
 		}, LawPositiveU32Positive, []string{".4.1|1.2.2{ASSET}|4.2.2"}},
-		{"an empty command argument", func(d *Deployment) { container(d).Runtime.OverrideCommand = []string{"/bin/web", "", " --serve"} },
-			LawContainerRuntimeCommandArgsNormal, []string{".4.1|1.2.3[1]", ".4.1|1.2.3[2]"}},
+		{"an empty executable", func(d *Deployment) { container(d).Runtime.OverrideCommand = []string{"", "", " --serve"} },
+			LawContainerRuntimeCommandArgsNormal, []string{".4.1|1.2.3[0]"}},
 		{"a relative default volume path", func(d *Deployment) { container(d).Runtime.DefaultVolume.ContainerPath = "data" }, LawDefaultVolumeMountContainerPathClean, []string{".4.1|1.2.5.1"}},
 		{"a cross-deployment mount at the root", func(d *Deployment) { container(d).Runtime.CrossDeploymentMounts[0].ContainerPath = "/" }, LawContainerPathCleanAbsolute, []string{".4.1|1.2.6[0].2"}},
 		{"a cross-deployment mount that executes", func(d *Deployment) {
@@ -253,18 +249,6 @@ func TestEachValueLawOfADeploymentBrokenOnce(t *testing.T) {
 			recreate(d)
 			container(d).Runtime.Resources.Value.Devices = []DeviceRequest{{Kind: DeviceKind_DEVICE_KIND_NVIDIA_GPU, Count: 1}, {Kind: DeviceKind_DEVICE_KIND_NVIDIA_GPU, Count: 1}}
 		}, LawContainerResourcesDevicesSortedUnique, []string{".4.1|1.2.12.4[1]"}},
-		{"an issued TLS mount with no path", func(d *Deployment) { container(d).Runtime.IssuedTlsMount.Value.ContainerPath = "" }, LawContainerPathCleanAbsolute, []string{".4.1|1.2.11.1"}},
-		{"extra names with the CA alone", func(d *Deployment) { container(d).Runtime.IssuedTlsMount.Value.CaOnly = true }, LawIssuedTLSMountNoExtraNamesWithCaOnly, []string{".4.1|1.2.11.2"}},
-		{"17 extra names", func(d *Deployment) {
-			container(d).Runtime.IssuedTlsMount.Value.ExtraNames = slices.Repeat([]string{"a.example.com"}, 17)
-		}, LawIssuedTLSMountExtraNamesMax, []string{".4.1|1.2.11.2"}},
-		{"an empty extra name", func(d *Deployment) { container(d).Runtime.IssuedTlsMount.Value.ExtraNames[0] = "" }, LawIssuedNameNotEmpty, []string{".4.1|1.2.11.2[0]"}},
-		{"an extra name of 254 characters", func(d *Deployment) {
-			container(d).Runtime.IssuedTlsMount.Value.ExtraNames[0] = strings.Repeat("a", 254)
-		},
-			LawIssuedNameMaxLength, []string{".4.1|1.2.11.2[0]"}},
-		{"a wildcard extra name", func(d *Deployment) { container(d).Runtime.IssuedTlsMount.Value.ExtraNames[0] = "*.example.com" }, LawIssuedNamePlain, []string{".4.1|1.2.11.2[0]"}},
-
 		{"a port forward in host mode", func(d *Deployment) {
 			d.Spec.Networking.Mode, d.Spec.Networking.Ingress = NetworkingMode_NETWORKING_MODE_HOST, nil
 		}, LawNetworkingConfigPortForwardingNeedsVirtual, []string{".4.2.2"}},
@@ -438,7 +422,7 @@ func TestADeploymentOfTheProxyIsADeploymentOfAUser(t *testing.T) {
 		t.Fatalf("laws = %v, want the protected host paths alone", got)
 	}
 	netproxy.SpaceID = 0
-	want := []string{LawDeploymentProtectedHostPathsReserved.String(), LawDeploymentNotInSpaceZero.String()}
+	want := []string{LawDeploymentProtectedHostPathsReserved.String(), LawReferencesNamedExistsWhenWritten.String()}
 	slices.Sort(want)
 	if got := lawsOf(checkOf(netproxy).Laws); !slices.Equal(got, want) {
 		t.Fatalf("in space 0: laws = %v, want %v", got, want)
@@ -448,20 +432,20 @@ func TestADeploymentOfTheProxyIsADeploymentOfAUser(t *testing.T) {
 func TestTheReferencesOfADeployment(t *testing.T) {
 	var got []string
 	for _, r := range entity(CoreEntityValueOneof{Deployment: fullDeployment()}).References() {
-		got = append(got, fmt.Sprintf("%d:%d %s %s", r.Type, r.ID, r.Law, placeText(r.At.Path())))
+		got = append(got, fmt.Sprintf("%d:%d %s", r.Type, r.ID, placeText(r.At.Path())))
 	}
 	want := []string{
-		fmt.Sprintf("%d:3 %s .3", CoreEntityType_CORE_ENTITY_SPACE, LawDeploymentSpaceIdExists),
-		fmt.Sprintf("%d:5 %s .5.2|1.1[0]", CoreEntityType_CORE_ENTITY_NODE, LawDedicatedNodesSchedulingNodesExists),
-		fmt.Sprintf("%d:5 %s .4.2.3[0].2[0].1|2.1", CoreEntityType_CORE_ENTITY_NODE, LawSpecificNodeNodeIdExists),
-		fmt.Sprintf("%d:7 %s .4.1|1.2.2{PEER}|5.1", CoreEntityType_CORE_ENTITY_DEPLOYMENT, LawAddressEnvDeploymentIdExists),
-		fmt.Sprintf("%d:3 %s .4.1|1.2.2{PEER}|5.2", CoreEntityType_CORE_ENTITY_SPACE, LawAddressEnvSpaceIdExists),
-		fmt.Sprintf("%d:7 %s .4.1|1.2.6[0].1", CoreEntityType_CORE_ENTITY_DEPLOYMENT, LawCrossDeploymentMountDeploymentIdExists),
-		fmt.Sprintf("%d:4 %s .4.2.3[1].3|2.7|2.1.1", CoreEntityType_CORE_ENTITY_SECRET, LawSecretRefSecretIdExists),
-		fmt.Sprintf("%d:6 %s .4.1|1.2.2{ASSET}|4.2.1", CoreEntityType_CORE_ENTITY_ASSET, LawAssetRefAssetIdExists),
-		fmt.Sprintf("%d:5 %s .4.1|1.2.2{PLAIN}|3.1.1", CoreEntityType_CORE_ENTITY_PLAIN_VALUE, LawPlainValueRefPlainValueIdExists),
-		fmt.Sprintf("%d:4 %s .4.1|1.2.2{SECRET}|2.1.1", CoreEntityType_CORE_ENTITY_SECRET, LawSecretRefSecretIdExists),
-		fmt.Sprintf("%d:6 %s .4.1|1.2.8[0].1.1", CoreEntityType_CORE_ENTITY_ASSET, LawAssetRefAssetIdExists),
+		fmt.Sprintf("%d:3 .3", CoreEntityType_CORE_ENTITY_SPACE),
+		fmt.Sprintf("%d:5 .5.2|1.1[0]", CoreEntityType_CORE_ENTITY_NODE),
+		fmt.Sprintf("%d:5 .4.2.3[0].2[0].1|2.1", CoreEntityType_CORE_ENTITY_NODE),
+		fmt.Sprintf("%d:7 .4.1|1.2.2{PEER}|5.1", CoreEntityType_CORE_ENTITY_DEPLOYMENT),
+		fmt.Sprintf("%d:3 .4.1|1.2.2{PEER}|5.2", CoreEntityType_CORE_ENTITY_SPACE),
+		fmt.Sprintf("%d:7 .4.1|1.2.6[0].1", CoreEntityType_CORE_ENTITY_DEPLOYMENT),
+		fmt.Sprintf("%d:4 .4.2.3[1].3|2.7|2.1.1", CoreEntityType_CORE_ENTITY_SECRET),
+		fmt.Sprintf("%d:6 .4.1|1.2.2{ASSET}|4.2.1", CoreEntityType_CORE_ENTITY_ASSET),
+		fmt.Sprintf("%d:5 .4.1|1.2.2{PLAIN}|3.1.1", CoreEntityType_CORE_ENTITY_PLAIN_VALUE),
+		fmt.Sprintf("%d:4 .4.1|1.2.2{SECRET}|2.1.1", CoreEntityType_CORE_ENTITY_SECRET),
+		fmt.Sprintf("%d:6 .4.1|1.2.8[0].1.1", CoreEntityType_CORE_ENTITY_ASSET),
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("references =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

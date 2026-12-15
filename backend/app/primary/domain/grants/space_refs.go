@@ -8,18 +8,14 @@ import (
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 )
 
-// GrantsNamingDeployment lists the grants that name one deployment: through
-// an entity ref of a rule selector, through an entity ref bound to a template
-// argument, or through a template whose rule names the deployment literally.
+// GrantsNamingDeployment finds a deployment in direct rules, template
+// arguments and the literal scopes of the referenced template.
 func GrantsNamingDeployment(ctx context.Context, q *pq.Queries, id uint64) ([]apigen.AuthzGrant, error) {
-	names := func(refs []apigen.AuthzEntityRef) bool {
-		return slices.ContainsFunc(refs, func(ref apigen.AuthzEntityRef) bool {
-			target := ref.Target.Value.Value.Deployment
-			return target != nil && *target == id
+	names := func(e apigen.CoreEntityValueOneof) bool {
+		entity := apigen.CoreEntity{Value: e}
+		return slices.ContainsFunc(entity.References(), func(r apigen.Reference) bool {
+			return r.Type == apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT && r.ID == id
 		})
-	}
-	selectorNames := func(sel apigen.AuthzEntityRefSelector) bool {
-		return names(sel.ExactEntityRefs.Value.Values) || names(sel.AllEntityRefsExcluding.Value.Values)
 	}
 	templates := map[uint64]bool{}
 	templateRows, err := q.ListAuthzGrantTemplates(ctx)
@@ -31,10 +27,7 @@ func GrantsNamingDeployment(ctx context.Context, q *pq.Queries, id uint64) ([]ap
 		if err != nil {
 			return nil, err
 		}
-		templates[template.ID] = slices.ContainsFunc(template.Spec.Rules, func(r apigen.AuthzTemplateRule) bool {
-			s := r.Selector.EntityRefs.Value.Selector
-			return s != nil && selectorNames(*s)
-		})
+		templates[template.ID] = names(apigen.CoreEntityValueOneof{AuthzGrantTemplate: &template})
 	}
 	rows, err := q.ListAuthzGrants(ctx)
 	if err != nil {
@@ -46,18 +39,9 @@ func GrantsNamingDeployment(ctx context.Context, q *pq.Queries, id uint64) ([]ap
 		if err != nil {
 			return nil, err
 		}
-		source := grant.Grant.Value
-		switch {
-		case source.Rule != nil:
-			if selectorNames(source.Rule.Selector.EntityRefs) {
-				out = append(out, grant)
-			}
-		case source.Template != nil:
-			if templates[source.Template.TemplateID] || slices.ContainsFunc(source.Template.Args, func(b apigen.AuthzArgumentBinding) bool {
-				return b.Values.Value.EntityRefs != nil && names(b.Values.Value.EntityRefs.Values)
-			}) {
-				out = append(out, grant)
-			}
+		t := grant.Grant.Value.Template
+		if names(apigen.CoreEntityValueOneof{AuthzGrant: &grant}) || t != nil && templates[t.TemplateID] {
+			out = append(out, grant)
 		}
 	}
 	return out, nil

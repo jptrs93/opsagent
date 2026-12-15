@@ -57,6 +57,12 @@ protocol Client@1 {
             Processing on server.Result -> end
             Processing on server.Refused -> end
         }
+
+        laws access {
+            view@1 {
+                prose "Reading the history of a Deployment requires deployment.view on it, live or deleted."
+            }
+        }
     }
 
     /// Filter by space and deployment view access before counting and paging.
@@ -74,6 +80,12 @@ protocol Client@1 {
             Processing on server.Result -> end
             Processing on server.Refused -> end
         }
+
+        laws access {
+            scope@2 {
+                prose "Listing a deleted Deployment requires deployment.view on it."
+            }
+        }
     }
 
     /// List available source versions for a deployment.
@@ -88,6 +100,12 @@ protocol Client@1 {
             start on client.Request -> Processing
             Processing on server.Result -> end
             Processing on server.Refused -> end
+        }
+
+        laws access {
+            view@1 {
+                prose "Reading the versions of a Deployment requires deployment.view on it. The deployment is live."
+            }
         }
     }
 
@@ -104,6 +122,12 @@ protocol Client@1 {
             start on client.Request -> Processing
             Processing on server.Result -> end
             Processing on server.Refused -> end
+        }
+
+        laws access {
+            cluster_configure@1 {
+                prose "Resetting the Nix stores requires cluster.configure."
+            }
         }
     }
 }

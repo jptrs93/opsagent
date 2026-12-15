@@ -6,183 +6,311 @@ import (
 	"github.com/jptrs93/opsagent/backend/apigen"
 )
 
-// EntityRefTarget returns the kind and id an entity ref names. A ref names a
-// deployment or a service account, and no other entity.
-func EntityRefTarget(ref apigen.AuthzEntityRef) (apigen.AuthzEntityKind, uint64, bool) {
-	switch t := ref.Target.Value.Value; {
-	case t.Deployment != nil:
-		return apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_DEPLOYMENT, *t.Deployment, true
-	case t.ServiceAccount != nil:
-		return apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_SERVICE_ACCOUNT, *t.ServiceAccount, true
+// A grant is expanded once per access generation. A scoped permission
+// covers a set of spaces or exact entities, never both.
+type permission struct {
+	kind      apigen.AuthzEntityKind
+	verb      apigen.AuthzVerb
+	deny      bool
+	delegated bool
+	spaces    *apigen.AuthzSpaceScope
+	ids       []uint64
+}
+
+type binding map[uint32]apigen.AuthzArgumentValuesValueOneof
+
+func (b binding) spaces(a *apigen.AuthzArgument, fixed *apigen.AuthzSpaceScope) *apigen.AuthzSpaceScope {
+	if a == nil {
+		return fixed
 	}
-	return apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_UNSPECIFIED, 0, false
+	return &apigen.AuthzSpaceScope{ExactSpaces: apigen.Some(apigen.SpaceIdList{Values: b[a.ArgumentID].Spaces.Values})}
 }
 
-// DeploymentRef is an entity ref that names a deployment.
-func DeploymentRef(id uint64) apigen.AuthzEntityRef {
-	return apigen.AuthzEntityRef{Target: apigen.AuthzEntityRefTarget{Value: apigen.Some(apigen.AuthzEntityRefTargetValueOneof{Deployment: &id})}}
-}
-
-// ServiceAccountRef is an entity ref that names a service account.
-func ServiceAccountRef(id uint64) apigen.AuthzEntityRef {
-	return apigen.AuthzEntityRef{Target: apigen.AuthzEntityRefTarget{Value: apigen.Some(apigen.AuthzEntityRefTargetValueOneof{ServiceAccount: &id})}}
-}
-
-func refsContain(refs []apigen.AuthzEntityRef, kind apigen.AuthzEntityKind, id uint64) bool {
-	for _, ref := range refs {
-		if k, refID, ok := EntityRefTarget(ref); ok && k == kind && refID == id {
-			return true
+func expand(g *apigen.AuthzGrant, templates map[uint64]*apigen.AuthzGrantTemplate) []permission {
+	var out []permission
+	add := func(effect apigen.AuthzEffect, kind apigen.AuthzEntityKind, verb apigen.AuthzVerb, spaces *apigen.AuthzSpaceScope, ids []uint64) {
+		p := permission{kind: kind, verb: verb, spaces: spaces, ids: ids}
+		if d := effect.Value.Deny; d != nil {
+			p.deny = true
+			p.delegated = d.DelegatedOnly
+		} else {
+			p.delegated = effect.Value.Allow.DelegationAllowed
+		}
+		out = append(out, p)
+	}
+	if direct := g.Grant.Value.Rules; direct != nil {
+		for _, rule := range direct.Rules {
+			k := rule.Kind.Value
+			switch {
+			case k.Deployment != nil:
+				scope := k.Deployment.Scope.Value
+				var ids []uint64
+				spaces := scope.Spaces
+				if scope.Deployments != nil {
+					ids = scope.Deployments.Values
+				}
+				for _, v := range k.Deployment.Permissions {
+					add(rule.Effect, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_DEPLOYMENT, deploymentVerbs[v], spaces, ids)
+				}
+			case k.Secret != nil:
+				for _, v := range k.Secret.Permissions {
+					add(rule.Effect, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_SECRET, secretVerbs[v], &k.Secret.Spaces, nil)
+				}
+			case k.PlainValue != nil:
+				for _, v := range k.PlainValue.Permissions {
+					add(rule.Effect, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_PLAIN_VALUE, plainValueVerbs[v], &k.PlainValue.Spaces, nil)
+				}
+			case k.Asset != nil:
+				for _, v := range k.Asset.Permissions {
+					add(rule.Effect, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_ASSET, assetVerbs[v], &k.Asset.Spaces, nil)
+				}
+			case k.NetworkPolicy != nil:
+				for _, v := range k.NetworkPolicy.Permissions {
+					add(rule.Effect, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_NETWORK_POLICY, networkPolicyVerbs[v], nil, nil)
+				}
+			case k.ServiceAccount != nil:
+				for _, v := range k.ServiceAccount.Permissions {
+					add(rule.Effect, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_SERVICE_ACCOUNT, serviceAccountVerbs[v], nil, k.ServiceAccount.ServiceAccounts.Value.Values)
+				}
+			case k.Node != nil:
+				for _, v := range k.Node.Permissions {
+					add(rule.Effect, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_NODE, nodeVerbs[v], nil, nil)
+				}
+			case k.Space != nil:
+				for _, v := range k.Space.Permissions {
+					add(rule.Effect, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_SPACE, spaceVerbs[v], nil, nil)
+				}
+			case k.NodeAccessPolicy != nil:
+				for _, v := range k.NodeAccessPolicy.Permissions {
+					add(rule.Effect, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_NODE_ACCESS_POLICY, nodeAccessPolicyVerbs[v], nil, nil)
+				}
+			case k.SpaceDomainPolicy != nil:
+				for _, v := range k.SpaceDomainPolicy.Permissions {
+					add(rule.Effect, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_SPACE_DOMAIN_POLICY, spaceDomainPolicyVerbs[v], nil, nil)
+				}
+			case k.Cluster != nil:
+				for _, v := range k.Cluster.Permissions {
+					add(rule.Effect, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_CLUSTER, clusterVerbs[v], nil, nil)
+				}
+			case k.User != nil:
+				for _, v := range k.User.Permissions {
+					add(rule.Effect, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_USER, userVerbs[v], nil, nil)
+				}
+			case k.Access != nil:
+				for _, v := range k.Access.Permissions {
+					add(rule.Effect, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_ACCESS, accessVerbs[v], nil, nil)
+				}
+			}
+		}
+		return out
+	}
+	tg := g.Grant.Value.Template
+	b := binding{}
+	for _, arg := range tg.Args {
+		b[arg.ArgumentID] = arg.Values.Value
+	}
+	for _, rule := range templates[tg.TemplateID].Spec.Rules {
+		k := rule.Kind.Value
+		switch {
+		case k.Deployment != nil:
+			scope := k.Deployment.Scope.Value
+			var ids []uint64
+			spaces := scope.Spaces
+			if scope.Deployments != nil {
+				ids = scope.Deployments.Values
+			}
+			if a := scope.Argument; a != nil {
+				v := b[a.ArgumentID]
+				if v.Deployments != nil {
+					ids = v.Deployments.Values
+				} else {
+					spaces = b.spaces(a, nil)
+				}
+			}
+			for _, v := range k.Deployment.Permissions {
+				add(rule.Effect, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_DEPLOYMENT, deploymentVerbs[v], spaces, ids)
+			}
+		case k.Secret != nil:
+			f := k.Secret.Spaces.Value
+			spaces := b.spaces(f.Argument, f.Spaces)
+			for _, v := range k.Secret.Permissions {
+				add(rule.Effect, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_SECRET, secretVerbs[v], spaces, nil)
+			}
+		case k.PlainValue != nil:
+			f := k.PlainValue.Spaces.Value
+			spaces := b.spaces(f.Argument, f.Spaces)
+			for _, v := range k.PlainValue.Permissions {
+				add(rule.Effect, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_PLAIN_VALUE, plainValueVerbs[v], spaces, nil)
+			}
+		case k.Asset != nil:
+			f := k.Asset.Spaces.Value
+			spaces := b.spaces(f.Argument, f.Spaces)
+			for _, v := range k.Asset.Permissions {
+				add(rule.Effect, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_ASSET, assetVerbs[v], spaces, nil)
+			}
+		case k.NetworkPolicy != nil:
+			for _, v := range k.NetworkPolicy.Permissions {
+				add(rule.Effect, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_NETWORK_POLICY, networkPolicyVerbs[v], nil, nil)
+			}
+		case k.ServiceAccount != nil:
+			var ids []uint64
+			if k.ServiceAccount.ServiceAccounts.Present {
+				f := k.ServiceAccount.ServiceAccounts.Value.Value
+				if f.Argument != nil {
+					ids = b[f.Argument.ArgumentID].ServiceAccounts.Values
+				} else {
+					ids = f.ServiceAccounts.Values
+				}
+			}
+			for _, v := range k.ServiceAccount.Permissions {
+				add(rule.Effect, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_SERVICE_ACCOUNT, serviceAccountVerbs[v], nil, ids)
+			}
+		case k.Node != nil:
+			for _, v := range k.Node.Permissions {
+				add(rule.Effect, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_NODE, nodeVerbs[v], nil, nil)
+			}
+		case k.Space != nil:
+			for _, v := range k.Space.Permissions {
+				add(rule.Effect, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_SPACE, spaceVerbs[v], nil, nil)
+			}
+		case k.NodeAccessPolicy != nil:
+			for _, v := range k.NodeAccessPolicy.Permissions {
+				add(rule.Effect, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_NODE_ACCESS_POLICY, nodeAccessPolicyVerbs[v], nil, nil)
+			}
+		case k.SpaceDomainPolicy != nil:
+			for _, v := range k.SpaceDomainPolicy.Permissions {
+				add(rule.Effect, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_SPACE_DOMAIN_POLICY, spaceDomainPolicyVerbs[v], nil, nil)
+			}
+		case k.Cluster != nil:
+			for _, v := range k.Cluster.Permissions {
+				add(rule.Effect, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_CLUSTER, clusterVerbs[v], nil, nil)
+			}
+		case k.User != nil:
+			for _, v := range k.User.Permissions {
+				add(rule.Effect, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_USER, userVerbs[v], nil, nil)
+			}
+		case k.Access != nil:
+			for _, v := range k.Access.Permissions {
+				add(rule.Effect, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_ACCESS, accessVerbs[v], nil, nil)
+			}
 		}
 	}
-	return false
+	return out
 }
 
-func verbMatches(sel apigen.AuthzPermissionSelector, v apigen.AuthzVerb) bool {
-	if sel.ExactVerbs.Present {
-		return slices.Contains(sel.ExactVerbs.Value.Values, v)
-	}
-	if sel.AllVerbsExcluding.Present {
-		return !slices.Contains(sel.AllVerbsExcluding.Value.Values, v)
-	}
-	return false
+var deploymentVerbs = [...]apigen.AuthzVerb{
+	apigen.AuthzDeploymentPermission_AUTHZ_DEPLOYMENT_PERMISSION_VIEW:                 apigen.AuthzVerb_AUTHZ_VERB_VIEW,
+	apigen.AuthzDeploymentPermission_AUTHZ_DEPLOYMENT_PERMISSION_VIEW_LOGS:            apigen.AuthzVerb_AUTHZ_VERB_VIEW_LOGS,
+	apigen.AuthzDeploymentPermission_AUTHZ_DEPLOYMENT_PERMISSION_WRITE:                apigen.AuthzVerb_AUTHZ_VERB_WRITE,
+	apigen.AuthzDeploymentPermission_AUTHZ_DEPLOYMENT_PERMISSION_DELETE:               apigen.AuthzVerb_AUTHZ_VERB_DELETE,
+	apigen.AuthzDeploymentPermission_AUTHZ_DEPLOYMENT_PERMISSION_USE_HOST_MOUNTS:      apigen.AuthzVerb_AUTHZ_VERB_USE_HOST_MOUNTS,
+	apigen.AuthzDeploymentPermission_AUTHZ_DEPLOYMENT_PERMISSION_USE_HOST_NETWORK:     apigen.AuthzVerb_AUTHZ_VERB_USE_HOST_NETWORK,
+	apigen.AuthzDeploymentPermission_AUTHZ_DEPLOYMENT_PERMISSION_USE_PRIVILEGED_PORTS: apigen.AuthzVerb_AUTHZ_VERB_USE_PRIVILEGED_PORTS,
+}
+var secretVerbs = [...]apigen.AuthzVerb{
+	apigen.AuthzSecretPermission_AUTHZ_SECRET_PERMISSION_VIEW:   apigen.AuthzVerb_AUTHZ_VERB_VIEW,
+	apigen.AuthzSecretPermission_AUTHZ_SECRET_PERMISSION_REVEAL: apigen.AuthzVerb_AUTHZ_VERB_REVEAL,
+	apigen.AuthzSecretPermission_AUTHZ_SECRET_PERMISSION_WRITE:  apigen.AuthzVerb_AUTHZ_VERB_WRITE,
+	apigen.AuthzSecretPermission_AUTHZ_SECRET_PERMISSION_DELETE: apigen.AuthzVerb_AUTHZ_VERB_DELETE,
+}
+var plainValueVerbs = [...]apigen.AuthzVerb{
+	apigen.AuthzPlainValuePermission_AUTHZ_PLAIN_VALUE_PERMISSION_VIEW:   apigen.AuthzVerb_AUTHZ_VERB_VIEW,
+	apigen.AuthzPlainValuePermission_AUTHZ_PLAIN_VALUE_PERMISSION_WRITE:  apigen.AuthzVerb_AUTHZ_VERB_WRITE,
+	apigen.AuthzPlainValuePermission_AUTHZ_PLAIN_VALUE_PERMISSION_DELETE: apigen.AuthzVerb_AUTHZ_VERB_DELETE,
+}
+var assetVerbs = [...]apigen.AuthzVerb{
+	apigen.AuthzAssetPermission_AUTHZ_ASSET_PERMISSION_VIEW:   apigen.AuthzVerb_AUTHZ_VERB_VIEW,
+	apigen.AuthzAssetPermission_AUTHZ_ASSET_PERMISSION_WRITE:  apigen.AuthzVerb_AUTHZ_VERB_WRITE,
+	apigen.AuthzAssetPermission_AUTHZ_ASSET_PERMISSION_DELETE: apigen.AuthzVerb_AUTHZ_VERB_DELETE,
+}
+var networkPolicyVerbs = [...]apigen.AuthzVerb{
+	apigen.AuthzNetworkPolicyPermission_AUTHZ_NETWORK_POLICY_PERMISSION_VIEW:   apigen.AuthzVerb_AUTHZ_VERB_VIEW,
+	apigen.AuthzNetworkPolicyPermission_AUTHZ_NETWORK_POLICY_PERMISSION_MANAGE: apigen.AuthzVerb_AUTHZ_VERB_MANAGE,
+}
+var serviceAccountVerbs = [...]apigen.AuthzVerb{
+	apigen.AuthzServiceAccountPermission_AUTHZ_SERVICE_ACCOUNT_PERMISSION_VIEW:   apigen.AuthzVerb_AUTHZ_VERB_VIEW,
+	apigen.AuthzServiceAccountPermission_AUTHZ_SERVICE_ACCOUNT_PERMISSION_MANAGE: apigen.AuthzVerb_AUTHZ_VERB_MANAGE,
+	apigen.AuthzServiceAccountPermission_AUTHZ_SERVICE_ACCOUNT_PERMISSION_RUN_AS: apigen.AuthzVerb_AUTHZ_VERB_RUN_AS,
+}
+var nodeVerbs = [...]apigen.AuthzVerb{
+	apigen.AuthzNodePermission_AUTHZ_NODE_PERMISSION_VIEW:      apigen.AuthzVerb_AUTHZ_VERB_VIEW,
+	apigen.AuthzNodePermission_AUTHZ_NODE_PERMISSION_VIEW_LOGS: apigen.AuthzVerb_AUTHZ_VERB_VIEW_LOGS,
+	apigen.AuthzNodePermission_AUTHZ_NODE_PERMISSION_ENROL:     apigen.AuthzVerb_AUTHZ_VERB_ENROL,
+	apigen.AuthzNodePermission_AUTHZ_NODE_PERMISSION_UPDATE:    apigen.AuthzVerb_AUTHZ_VERB_UPDATE,
+	apigen.AuthzNodePermission_AUTHZ_NODE_PERMISSION_EVICT:     apigen.AuthzVerb_AUTHZ_VERB_EVICT,
+	apigen.AuthzNodePermission_AUTHZ_NODE_PERMISSION_UPGRADE:   apigen.AuthzVerb_AUTHZ_VERB_UPGRADE,
+}
+var spaceVerbs = [...]apigen.AuthzVerb{
+	apigen.AuthzSpacePermission_AUTHZ_SPACE_PERMISSION_MANAGE: apigen.AuthzVerb_AUTHZ_VERB_MANAGE,
+}
+var nodeAccessPolicyVerbs = [...]apigen.AuthzVerb{
+	apigen.AuthzNodeAccessPolicyPermission_AUTHZ_NODE_ACCESS_POLICY_PERMISSION_VIEW:   apigen.AuthzVerb_AUTHZ_VERB_VIEW,
+	apigen.AuthzNodeAccessPolicyPermission_AUTHZ_NODE_ACCESS_POLICY_PERMISSION_MANAGE: apigen.AuthzVerb_AUTHZ_VERB_MANAGE,
+}
+var spaceDomainPolicyVerbs = [...]apigen.AuthzVerb{
+	apigen.AuthzSpaceDomainPolicyPermission_AUTHZ_SPACE_DOMAIN_POLICY_PERMISSION_VIEW:   apigen.AuthzVerb_AUTHZ_VERB_VIEW,
+	apigen.AuthzSpaceDomainPolicyPermission_AUTHZ_SPACE_DOMAIN_POLICY_PERMISSION_MANAGE: apigen.AuthzVerb_AUTHZ_VERB_MANAGE,
+}
+var clusterVerbs = [...]apigen.AuthzVerb{
+	apigen.AuthzClusterPermission_AUTHZ_CLUSTER_PERMISSION_VIEW:      apigen.AuthzVerb_AUTHZ_VERB_VIEW,
+	apigen.AuthzClusterPermission_AUTHZ_CLUSTER_PERMISSION_CONFIGURE: apigen.AuthzVerb_AUTHZ_VERB_CONFIGURE,
+}
+var userVerbs = [...]apigen.AuthzVerb{
+	apigen.AuthzUserPermission_AUTHZ_USER_PERMISSION_VIEW: apigen.AuthzVerb_AUTHZ_VERB_VIEW,
+}
+var accessVerbs = [...]apigen.AuthzVerb{
+	apigen.AuthzAccessPermission_AUTHZ_ACCESS_PERMISSION_VIEW:  apigen.AuthzVerb_AUTHZ_VERB_VIEW,
+	apigen.AuthzAccessPermission_AUTHZ_ACCESS_PERMISSION_WRITE: apigen.AuthzVerb_AUTHZ_VERB_WRITE,
 }
 
-func spaceMatches(sel apigen.AuthzSpaceSelector, id uint64) bool {
-	if sel.ExactSpaces.Present {
-		return slices.Contains(sel.ExactSpaces.Value.Values, id)
-	}
-	if sel.AllSpacesExcluding.Present {
-		return !slices.Contains(sel.AllSpacesExcluding.Value.Values, id)
-	}
-	return false
-}
-
-func entityTypeMatches(sel apigen.AuthzEntityTypeSelector, k apigen.AuthzEntityKind) bool {
-	if sel.ExactEntityTypes.Present {
-		return slices.Contains(sel.ExactEntityTypes.Value.Values, k)
-	}
-	if sel.AllEntityTypesExcluding.Present {
-		return !slices.Contains(sel.AllEntityTypesExcluding.Value.Values, k)
-	}
-	return false
-}
-
-func entityRefMatches(sel apigen.AuthzEntityRefSelector, kind apigen.AuthzEntityKind, id uint64) bool {
-	if sel.ExactEntityRefs.Present {
-		return refsContain(sel.ExactEntityRefs.Value.Values, kind, id)
-	}
-	if sel.AllEntityRefsExcluding.Present {
-		return !refsContain(sel.AllEntityRefsExcluding.Value.Values, kind, id)
-	}
-	return false
-}
-
-func selectorMatches(sel apigen.AuthzSelector, req RequestedAccess) bool {
-	return verbMatches(sel.Permissions, req.Verb) &&
-		spaceMatches(sel.Spaces, req.SpaceID) &&
-		entityTypeMatches(sel.EntityTypes, req.EntityType) &&
-		entityRefMatches(sel.EntityRefs, req.EntityType, req.EntityID)
-}
-
-func binding(bindings []apigen.AuthzArgumentBinding, argumentID uint32) *apigen.AuthzArgumentBinding {
-	for i := range bindings {
-		if bindings[i].ArgumentID == argumentID {
-			return &bindings[i]
+// Permission maps a mutation on a resource to the permission the rule lists.
+// Operations with more specific permissions ask for those directly.
+func Permission(verb apigen.AuthzVerb, kind apigen.AuthzEntityKind) apigen.AuthzVerb {
+	switch verb {
+	case apigen.AuthzVerb_AUTHZ_VERB_CREATE, apigen.AuthzVerb_AUTHZ_VERB_UPDATE, apigen.AuthzVerb_AUTHZ_VERB_DELETE:
+		switch kind {
+		case apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_SPACE, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_SERVICE_ACCOUNT, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_NETWORK_POLICY, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_NODE_ACCESS_POLICY, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_SPACE_DOMAIN_POLICY:
+			return apigen.AuthzVerb_AUTHZ_VERB_MANAGE
+		case apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_CLUSTER:
+			return apigen.AuthzVerb_AUTHZ_VERB_CONFIGURE
+		case apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_NODE:
+			if verb == apigen.AuthzVerb_AUTHZ_VERB_CREATE {
+				return apigen.AuthzVerb_AUTHZ_VERB_ENROL
+			}
+			if verb == apigen.AuthzVerb_AUTHZ_VERB_DELETE {
+				return apigen.AuthzVerb_AUTHZ_VERB_EVICT
+			}
+			return verb
+		case apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_ACCESS:
+			return apigen.AuthzVerb_AUTHZ_VERB_WRITE
+		}
+		if verb != apigen.AuthzVerb_AUTHZ_VERB_DELETE {
+			return apigen.AuthzVerb_AUTHZ_VERB_WRITE
 		}
 	}
-	return nil
+	return verb
 }
 
-func templateVerbMatches(sel apigen.AuthzTemplatePermissionSelector, bindings []apigen.AuthzArgumentBinding, v apigen.AuthzVerb) bool {
-	if a := sel.Value.Argument; a != nil {
-		b := binding(bindings, a.ArgumentID)
-		return b != nil && b.Values.Value.Permissions != nil && slices.Contains(b.Values.Value.Permissions.Values, v)
-	}
-	if s := sel.Value.Selector; s != nil {
-		return verbMatches(*s, v)
-	}
-	return false
-}
-
-func templateSpaceMatches(sel apigen.AuthzTemplateSpaceSelector, bindings []apigen.AuthzArgumentBinding, id uint64) bool {
-	if a := sel.Value.Argument; a != nil {
-		b := binding(bindings, a.ArgumentID)
-		return b != nil && b.Values.Value.Spaces != nil && slices.Contains(b.Values.Value.Spaces.Values, id)
-	}
-	if s := sel.Value.Selector; s != nil {
-		return spaceMatches(*s, id)
-	}
-	return false
-}
-
-func templateEntityTypeMatches(sel apigen.AuthzTemplateEntityTypeSelector, bindings []apigen.AuthzArgumentBinding, k apigen.AuthzEntityKind) bool {
-	if a := sel.Value.Argument; a != nil {
-		b := binding(bindings, a.ArgumentID)
-		return b != nil && b.Values.Value.EntityTypes != nil && slices.Contains(b.Values.Value.EntityTypes.Values, k)
-	}
-	if s := sel.Value.Selector; s != nil {
-		return entityTypeMatches(*s, k)
-	}
-	return false
-}
-
-func templateEntityRefMatches(sel apigen.AuthzTemplateEntityRefSelector, bindings []apigen.AuthzArgumentBinding, kind apigen.AuthzEntityKind, id uint64) bool {
-	if a := sel.Value.Argument; a != nil {
-		b := binding(bindings, a.ArgumentID)
-		return b != nil && b.Values.Value.EntityRefs != nil && refsContain(b.Values.Value.EntityRefs.Values, kind, id)
-	}
-	if s := sel.Value.Selector; s != nil {
-		return entityRefMatches(*s, kind, id)
-	}
-	return false
-}
-
-func templateSelectorMatches(sel apigen.AuthzTemplateSelector, bindings []apigen.AuthzArgumentBinding, req RequestedAccess) bool {
-	return templateVerbMatches(sel.Permissions, bindings, req.Verb) &&
-		templateSpaceMatches(sel.Spaces, bindings, req.SpaceID) &&
-		templateEntityTypeMatches(sel.EntityTypes, bindings, req.EntityType) &&
-		templateEntityRefMatches(sel.EntityRefs, bindings, req.EntityType, req.EntityID)
-}
-
-// SystemSpaceAllows is the fence in front of every grant: space 0 holds no
-// plain value and no asset a caller may see, touch, or reference, and its
-// deployments are created by the primary alone. A secret of space 0 is left
-// to the grants: a cluster admin holds the secret permissions there, and the
-// secrets handlers refuse an internal secret by its name. Cluster-scope
-// checks for nodes, users, settings, service accounts and access management
-// also name space 0 and are unaffected. A service account is in no space, so
-// a request on one names space 0 and no other.
 func SystemSpaceAllows(req RequestedAccess) bool {
-	if req.SpaceID != 0 {
-		return req.EntityType != apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_SERVICE_ACCOUNT
-	}
 	switch req.EntityType {
-	case apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_PLAIN_VALUE, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_ASSET:
-		return false
-	case apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_DEPLOYMENT:
-		return req.Verb != apigen.AuthzVerb_AUTHZ_VERB_CREATE
+	case apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_DEPLOYMENT, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_PLAIN_VALUE, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_ASSET:
+		return req.SpaceID != 0
+	case apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_SERVICE_ACCOUNT:
+		return req.SpaceID == 0
 	}
 	return true
 }
 
-func effectMatches(e apigen.AuthzEffect, req RequestedAccess, deny bool) bool {
-	if deny {
-		d := e.Value.Deny
-		return d != nil && (req.Delegated || !d.DelegatedOnly)
+func (p permission) applies(delegated bool) bool {
+	if p.deny {
+		return delegated || !p.delegated
 	}
-	a := e.Value.Allow
-	return a != nil && (!req.Delegated || a.DelegationAllowed)
+	return !delegated || p.delegated
 }
 
-func ruleMatches(rule *apigen.AuthzRule, req RequestedAccess, deny bool) bool {
-	return rule != nil && effectMatches(rule.Effect, req, deny) && selectorMatches(rule.Selector, req)
-}
-
-func templateRuleMatches(rule *apigen.AuthzTemplateRule, bindings []apigen.AuthzArgumentBinding, req RequestedAccess, deny bool) bool {
-	return rule != nil && effectMatches(rule.Effect, req, deny) && templateSelectorMatches(rule.Selector, bindings, req)
-}
-
-func allowTouchesSpace(e apigen.AuthzEffect, delegated bool) bool {
-	a := e.Value.Allow
-	return a != nil && (!delegated || a.DelegationAllowed)
+func (p permission) covers(req RequestedAccess) bool {
+	if p.spaces != nil {
+		return p.spaces.AllSpaces || slices.Contains(p.spaces.ExactSpaces.Value.Values, req.SpaceID)
+	}
+	return p.ids == nil || (req.EntityID != 0 && slices.Contains(p.ids, req.EntityID))
 }

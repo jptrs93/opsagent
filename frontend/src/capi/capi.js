@@ -12,7 +12,6 @@ import {
   decodeClusterChunksSyncResponse,
   decodeClusterChunksUploadWorkResponse,
   decodeClusterChunksUploadedResponse,
-  decodeClusterIssuedTLSResponse,
   decodeClusterPlainValuesResponse,
   decodeClusterRenewCertificateResponse,
   decodeClusterSecretsResponse,
@@ -57,7 +56,6 @@ import {
   encodeClusterChunksSyncRequest,
   encodeClusterChunksUploadWorkRequest,
   encodeClusterChunksUploadedRequest,
-  encodeClusterIssuedTLSRequest,
   encodeClusterPlainValuesRequest,
   encodeClusterSecretsRequest,
   encodeDeploymentHistoryRequest,
@@ -1002,19 +1000,6 @@ export class Capi {
       return this.errorHandler(response);
     }
     return decodeClusterPlainValuesResponse(await response.arrayBuffer());
-  }
-
-  /**
-   * @param {ClusterIssuedTLSRequest} payload
-   * @param {{ signal?: AbortSignal }} [options={}]
-   * @returns {Promise<ClusterIssuedTLSResponse>}
-   */
-  async getV1ClusterIssuedTls(payload, options = {}) {
-    const response = await this.#request("/v1/cluster/issued-tls", { method: 'GET', body: encodeClusterIssuedTLSRequest(payload), signal: options.signal });
-    if (!response.ok) {
-      return this.errorHandler(response);
-    }
-    return decodeClusterIssuedTLSResponse(await response.arrayBuffer());
   }
 
   /**

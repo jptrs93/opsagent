@@ -52,6 +52,12 @@ protocol Cluster@2 {
             Processing on server.Result -> end
             Processing on server.Refused -> end
         }
+
+        laws access {
+            member@1 {
+                prose "The author is a member node and states its own chunks."
+            }
+        }
     }
 
     /// Assign uploads for eligible chunks excluding work already in progress.
@@ -67,6 +73,12 @@ protocol Cluster@2 {
             Processing on server.Result -> end
             Processing on server.Refused -> end
         }
+
+        laws access {
+            member@1 {
+                prose "The author is a member node and asks for its own chunks."
+            }
+        }
     }
 
     /// Record completed uploads and return the number archived.
@@ -81,6 +93,12 @@ protocol Cluster@2 {
             start on client.Request -> Processing
             Processing on server.Result -> end
             Processing on server.Refused -> end
+        }
+
+        laws access {
+            member@1 {
+                prose "The author is a member node and states its own chunks."
+            }
         }
     }
 }

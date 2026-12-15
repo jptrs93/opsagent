@@ -14,7 +14,7 @@ type IPv4Prefix@C32 {
             assert prefix_length <= 32
         }
         no_host_bits@2 {
-            prose "every bit of the address beyond prefix_length is zero"
+            prose "Every bit of the address beyond prefix_length is zero."
         }
     }
 }
@@ -27,10 +27,10 @@ type IPv6Prefix@C33 {
             assert prefix_length <= 128
         }
         no_host_bits@2 {
-            prose "every bit of the address beyond prefix_length is zero"
+            prose "Every bit of the address beyond prefix_length is zero."
         }
         not_ipv4_mapped@3 {
-            prose "the address is not an IPv4-mapped IPv6 address"
+            prose "The address is not an IPv4-mapped IPv6 address."
         }
     }
 }
@@ -40,7 +40,7 @@ type SecretRef@C34 {
     version@2: PositiveU32
     laws global {
         version_exists@1 {
-            prose "version is a version the secret holds"
+            prose "version is a version the secret holds."
         }
     }
 }
@@ -50,7 +50,7 @@ type PlainValueRef@C35 {
     version@2: PositiveU32
     laws global {
         version_exists@1 {
-            prose "version is a version the plain value holds"
+            prose "version is a version the plain value holds."
         }
     }
 }
@@ -60,7 +60,7 @@ type AssetRef@C36 {
     version@2: PositiveU32
     laws global {
         version_exists@1 {
-            prose "version is a version the asset holds"
+            prose "version is a version the asset holds."
         }
     }
 }

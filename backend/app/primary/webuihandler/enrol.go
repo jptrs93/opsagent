@@ -77,12 +77,8 @@ func (h *Handler) newPasswordHash(password apigen.Maybe[string]) (apigen.Maybe[s
 	return apigen.Some(hash), nil
 }
 
-// requireAdmin admits a cluster admin signed in as itself.
 func (h *Handler) requireAdmin(ctx apigen.Context) error {
-	if err := requireHuman(ctx); err != nil {
-		return err
-	}
-	if !h.Authz.IsAdmin(ctx.User.ID) {
+	if ctx.User == nil || !h.Authz.SessionIsAdmin(ctx.User.ID, ctx.Delegated) {
 		return AdminOnlyErr
 	}
 	return nil
@@ -314,9 +310,6 @@ func (h *Handler) PostV1UserInvitesCreate(ctx apigen.Context, req *apigen.UserIn
 	if req.MaxUses < 1 || req.MaxUses > laws.MaxLinkUses {
 		return nil, InviteMaxUsesErr
 	}
-	if err := h.Authz.ValidateGrantSources(req.Grants); err != nil {
-		return nil, mapAuthzErr(err)
-	}
 	key, err := newLinkKey()
 	if err != nil {
 		return nil, err
@@ -325,7 +318,7 @@ func (h *Handler) PostV1UserInvitesCreate(ctx apigen.Context, req *apigen.UserIn
 		ExpiresAt: time.Now().Add(time.Duration(days) * 24 * time.Hour), LinkKey: key}
 	id, err := users.CreateInvite(h.Store, ctx.Author(), invite)
 	if err != nil {
-		return nil, fmt.Errorf("storing invite: %w", err)
+		return nil, mapAuthzErr(err)
 	}
 	slog.InfoContext(ctx, "created user invite", "invite", id)
 	return &apigen.UserLinkCreated{Token: linkToken(inviteTokenKind, id, key), ID: id, ExpiresAt: invite.ExpiresAt}, nil

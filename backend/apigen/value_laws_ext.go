@@ -279,7 +279,7 @@ func (d *VaultDirectory) checkValue(c *ValueCheck, at At) {
 		c.law(LawVaultDirectoryNotOwnParent, at.F(4))
 	}
 	if d.SpaceID == 0 {
-		c.law(LawVaultDirectoryNotInSystemSpace, at.F(2))
+		c.law(LawReferencesNamedExistsWhenWritten, at.F(2))
 	}
 }
 
@@ -289,18 +289,21 @@ func (d *AssetDirectory) checkValue(c *ValueCheck, at At) {
 		c.law(LawAssetDirectoryNotOwnParent, at.F(4))
 	}
 	if d.SpaceID == 0 {
-		c.law(LawAssetDirectoryNotInSystemSpace, at.F(2))
+		c.law(LawReferencesNamedExistsWhenWritten, at.F(2))
 	}
 }
 
 func (s *Secret) checkValue(c *ValueCheck, at At) {
 	lawFileName(c, at.F(2).F(1), s.Fs.Key)
+	if s.SpaceID == 0 && s.Fs.DirectoryID.Present {
+		c.law(LawSecretSystemSecretHasNoDirectory, at.F(2).F(2))
+	}
 }
 
 func (p *PlainValue) checkValue(c *ValueCheck, at At) {
 	lawFileName(c, at.F(2).F(1), p.Fs.Key)
 	if p.SpaceID == 0 {
-		c.law(LawPlainValueNotInSystemSpace, at.F(3))
+		c.law(LawReferencesNamedExistsWhenWritten, at.F(3))
 	}
 }
 

@@ -258,7 +258,7 @@ func TestPostV2DeploymentsUpdateOfANixSource(t *testing.T) {
 		}
 	})
 
-	t.Run("stopped source kind change clears incompatible version", func(t *testing.T) {
+	t.Run("stopped source kind change keeps the supplied version", func(t *testing.T) {
 		store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 		node := ensureTestNode(store, "primary", "primary")
 		provider := &fakeGitSourceProvider{sourceErr: errors.New("must not be called")}
@@ -278,20 +278,20 @@ func TestPostV2DeploymentsUpdateOfANixSource(t *testing.T) {
 		if _, err := h.deploymentsUpdate(apigen.Context{Ctx: context.Background()}, &deploymentUpdateRequest{
 			DeploymentID: cfg.Deployment.ID,
 			Version:      cfg.Version() + 1,
-			Update:       deploymentUpdateOneof{Spec: &specUpdate{Spec: nixDeploymentSpecWithVersion("github.com/acme/app", "flake.nix", "latest")}},
+			Update:       deploymentUpdateOneof{Spec: &specUpdate{Spec: nixDeploymentSpecWithVersion("github.com/acme/app", "flake.nix", testNixCommit)}},
 		}); err != nil {
 			t.Fatal(err)
 		}
 		updated := h.findConfigByID(cfg.Deployment.ID)
-		if updated.WorkloadVersion() != "" || updated.WorkloadRunning() {
-			t.Fatalf("workload state = %+v, want stopped with empty version", updated.Deployment.Spec.Workload.Value.Container)
+		if updated.WorkloadVersion() != testNixCommit || updated.WorkloadRunning() {
+			t.Fatalf("workload state = %+v, want stopped with the supplied commit", updated.Deployment.Spec.Workload.Value.Container)
 		}
 		if len(provider.validateCalls) != 0 {
 			t.Fatalf("source calls = %+v", provider.validateCalls)
 		}
 	})
 
-	t.Run("stopped spec source change clears incompatible version", func(t *testing.T) {
+	t.Run("stopped spec source change keeps the supplied version", func(t *testing.T) {
 		h, cfg, provider := newNixDeploymentHandler(t, false)
 		provider.validateCalls = nil
 		spec := nixDeploymentSpecWithVersion("github.com/acme/other", "flake.nix", testNixCommit)
@@ -303,8 +303,8 @@ func TestPostV2DeploymentsUpdateOfANixSource(t *testing.T) {
 			t.Fatal(err)
 		}
 		updated := h.findConfigByID(cfg.Deployment.ID)
-		if updated.WorkloadVersion() != "" || updated.WorkloadRunning() {
-			t.Fatalf("workload state = %+v, want stopped with empty version", updated.Deployment.Spec.Workload.Value.Container)
+		if updated.WorkloadVersion() != testNixCommit || updated.WorkloadRunning() {
+			t.Fatalf("workload state = %+v, want stopped with the supplied commit", updated.Deployment.Spec.Workload.Value.Container)
 		}
 		if len(provider.validateCalls) != 0 {
 			t.Fatalf("source calls = %+v", provider.validateCalls)

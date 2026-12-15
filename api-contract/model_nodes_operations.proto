@@ -24,7 +24,7 @@ message NodeExposure {
   repeated NodeExposureItem deployments = 2;
   repeated NodeExposureItem secrets = 3;
   repeated NodeExposureItem plain_values = 4;
-  repeated NodeExposureItem issued_tls_deployments = 5;
+  reserved 5;
   repeated string acme_hostnames = 6;
   bool github_token = 7;
 }

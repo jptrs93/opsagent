@@ -36,4 +36,9 @@ type UserRecovery@R29 {
             immutable (user_id, link_key, expires_at)
         }
     }
+    laws access {
+        permissions@1 {
+            prose "Only a cluster admin views, creates or revokes a UserRecovery."
+        }
+    }
 }

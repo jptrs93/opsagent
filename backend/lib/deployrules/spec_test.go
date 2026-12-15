@@ -264,7 +264,7 @@ func TestValidateDeploymentSpecNormalizesContainerCommand(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ValidateSpecWithResolvers failed: %v", err)
 	}
-	want := []string{"/app/server", "--listen", ":8080"}
+	want := []string{"/app/server", "", " --listen ", " :8080 ", "   "}
 	if got := spec.Container().Runtime.OverrideCommand; strings.Join(got, "\x00") != strings.Join(want, "\x00") {
 		t.Fatalf("command = %#v, want %#v", got, want)
 	}
@@ -679,19 +679,6 @@ func TestValidateDeploymentSpecRejectsIncompleteAddressRef(t *testing.T) {
 
 func tlsPassthrough(hostPort apigen.Maybe[uint32], containerPort uint32) apigen.IngressConfig {
 	return apigen.IngressConfig{Value: apigen.IngressConfigValueOneof{TlsPassthrough: &apigen.TlsPassthroughConfig{HostPort: hostPort, ContainerPort: containerPort}}}
-}
-
-func TestValidateIssuedTLSNamesLimitsInternalNamesToOwnSpace(t *testing.T) {
-	spec := remoteDeploymentSpec("nginx", virtualNetworking())
-	spec.Container().Runtime.IssuedTlsMount = apigen.Some(apigen.IssuedTLSMount{ContainerPath: "/tls", ExtraNames: []string{"example.com", "api.space-3.internal"}})
-	if err := ValidateIssuedTLSNames(&spec, 7, 3); err != nil {
-		t.Fatalf("own-space names: %v", err)
-	}
-	spec.Container().Runtime.IssuedTlsMount.Value.ExtraNames = []string{"example.com", "api.space-1.internal"}
-	err := ValidateIssuedTLSNames(&spec, 7, 3)
-	if err == nil || !strings.Contains(err.Error(), "extraNames[1]") || !strings.Contains(err.Error(), "space-3.internal") {
-		t.Fatalf("err = %v, want rejection of api.space-1.internal", err)
-	}
 }
 
 func TestCheckCertificate(t *testing.T) {

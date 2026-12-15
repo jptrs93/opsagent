@@ -11,7 +11,6 @@ import (
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/instances"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nixstores"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/pki"
 
 	"github.com/jptrs93/opsagent/backend/ainit"
 	"github.com/jptrs93/opsagent/backend/apigen"
@@ -29,6 +28,7 @@ import (
 	repogit "github.com/jptrs93/opsagent/backend/lib/repo/git"
 	githubrepo "github.com/jptrs93/opsagent/backend/lib/repo/github"
 	"github.com/jptrs93/opsagent/backend/lib/repo/githubcredentials"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 )
 
@@ -42,7 +42,6 @@ type runtime struct {
 	gitVersions           *versionprovider.GitVersionProvider
 	githubReleaseVersions *versionprovider.GithubReleaseVersionProvider
 	secrets               *secrets.Manager
-	issuedTLS             *pki.Issuer
 	nixStores             *nixstores.Service
 	chunks                *chunks.Service
 }
@@ -58,6 +57,9 @@ func newRuntime() (*runtime, error) {
 	machineID, err := primarybootstrap.MachineID(ainit.StaticConfig.DataDir)
 	if err != nil {
 		return nil, err
+	}
+	if err := pq.UpgradeAccess(context.Background(), dbPath); err != nil {
+		return nil, fmt.Errorf("upgrading access model: %w", err)
 	}
 	store := state.Open(dbPath, machineID)
 	secretsMgr, err := secrets.Open(ainit.StaticConfig.DataDir, store)
@@ -88,7 +90,6 @@ func newRuntime() (*runtime, error) {
 		},
 	}
 
-	tlsIssuer := &pki.Issuer{Secrets: secretsMgr}
 	gitManager := repogit.NewManager(ainit.StaticConfig.GitCacheDir, githubCredentials)
 	githubClient := githubrepo.NewClient(githubrepo.WithTokenSource(func(ctx context.Context) string {
 		creds, err := githubCredentials.LoadCredentials(ctx)
@@ -111,7 +112,6 @@ func newRuntime() (*runtime, error) {
 		gitVersions:           versionprovider.NewGitVersionProvider(gitManager),
 		githubReleaseVersions: versionprovider.NewGithubReleaseVersionProvider(githubClient),
 		secrets:               secretsMgr,
-		issuedTLS:             tlsIssuer,
 		nixStores:             nixStores,
 		chunks: &chunks.Service{
 			DB:      store,

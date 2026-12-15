@@ -1,7 +1,9 @@
 package primarybootstrap
 
 import (
+	"bytes"
 	"context"
+	"crypto/tls"
 	"os"
 	"path/filepath"
 	"strings"
@@ -72,6 +74,24 @@ func TestInitializeCreatesCompletePrimaryState(t *testing.T) {
 	}
 	if got := certu.MustCertCommonNameFromPEM(clusterMaterial.PrimaryCert); got != nodes[0].Identifier {
 		t.Fatalf("primary certificate CN = %q, want node identifier %q", got, nodes[0].Identifier)
+	}
+	workloadCert, err := secretsMgr.RevealInternal("internal.workload.ca.cert")
+	if err != nil {
+		t.Fatal(err)
+	}
+	workloadKey, err := secretsMgr.RevealInternal("internal.workload.ca.key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pair, err := tls.X509KeyPair(workloadCert, workloadKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !pair.Leaf.IsCA || pair.Leaf.CheckSignatureFrom(pair.Leaf) != nil {
+		t.Fatal("expected a self-signed workload CA")
+	}
+	if bytes.Equal(workloadKey, clusterMaterial.CAKey) {
+		t.Fatal("the workload CA and the cluster CA share a key")
 	}
 	caPEM, err := pki.LoadWebUILocalCA(secretsMgr)
 	if err != nil || len(caPEM) == 0 {

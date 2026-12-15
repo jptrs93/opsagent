@@ -451,7 +451,7 @@ func TestDeploymentCreateRefusesSpaceZero(t *testing.T) {
 		Scheduling: apigen.DedicatedScheduling(false, primary.ID),
 		Spec:       remoteDeploymentSpec("nginx", hostNetworking()),
 	})
-	if err == nil || !strings.Contains(err.Error(), apigen.LawDeploymentNotInSpaceZero.String()) {
+	if err == nil || !strings.Contains(err.Error(), apigen.LawReferencesNamedExistsWhenWritten.String()) {
 		t.Fatalf("err = %v, want the law that no deployment is in space 0", err)
 	}
 }

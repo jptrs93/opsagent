@@ -107,19 +107,7 @@ For private GHCR images, configure the GitHub token in Settings with a classic p
 
 | Variant | Fields | Description |
 |---|---|---|
-| `runtime` | `user`, `envVars`, `overrideCommand`, `overrideWorkingDir`, `defaultVolume`, `crossDeploymentMounts`, `mounts`, `assetMounts`, `devShmSizeKb`, `fileDescriptorLimit`, `resources` | Runs the selected source as a container via containerd with OpenDeploy-supervised crash/backoff. Networking is controlled by `spec.networking`. `envVars` maps a name to an `EnvVar` whose `value` oneof is `literal {value}`, `secret {secret: SecretRef{secretId, version}}`, `plainValue {plainValue: PlainValueRef{plainValueId, version}}`, `asset {key, asset: AssetRef{assetId, version}}`, or `address {deploymentId, spaceId}`. A deployment may reference secrets only from its own space or the global space; creates, updates, and space moves reject other pins with `secret_reference_outside_space`, and the editor's HCL references are fully qualified as `secret("space", "folder/name"[, version])`, `plain_value(...)`, and `asset("space", "folder/key"[, version])`, where the space must be one of those two (the server enforces own-or-global locality for secret, plain value, and asset pins). `defaultVolume` controls the per-deployment data volume. `crossDeploymentMounts` references another same-node deployment by ID; `mounts` is the raw host-path escape hatch (`HostMount {hostPath, containerPath, permission}`). Mount permissions are explicit `READ_WRITE`, `READ_ONLY`, or, where supported, `READ_EXECUTE`. `user` is a numeric `uid[:gid]` or a name from the image's `/etc/passwd`, and empty means the image's own `USER`; it never refers to an account on the node. The default volume and the issued TLS files are owned by the uid and gid the container resolves it to. `upgradeStrategy` (`RECREATE` or `ROLLOVER`, never unspecified) and `readinessSignal` (`{timeoutSeconds}`, or empty for the default wait; required by ROLLOVER) are fields on `ContainerSpec`. Linux only. |
-
-`issuedTlsMount` (HCL `mount(issued_tls({ extra_names = [...] }), path)`)
-places a certificate issued by the cluster's workload CA at `path`. The
-certificate always names the deployment's own `<name>.space-<id>.internal`
-DNS name and, under virtual networking, its inbound address. `extra_names`
-can add external host names or addresses. A `.internal` name must lie in the
-deployment's own space zone and a cluster-prefix address must be the
-deployment's own; creates, updates, space moves, and issuance reject anything
-else, so a workload cannot obtain a certificate for another space's identity.
-A node fetches a certificate for each deployment version it runs, so every
-version, a restart included, starts its container with a new certificate and
-key under the same CA.
+| `runtime` | `user`, `envVars`, `overrideCommand`, `overrideWorkingDir`, `defaultVolume`, `crossDeploymentMounts`, `mounts`, `assetMounts`, `devShmSizeKb`, `fileDescriptorLimit`, `resources` | Runs the selected source as a container via containerd with OpenDeploy-supervised crash/backoff. Networking is controlled by `spec.networking`. `envVars` maps a name to an `EnvVar` whose `value` oneof is `literal {value}`, `secret {secret: SecretRef{secretId, version}}`, `plainValue {plainValue: PlainValueRef{plainValueId, version}}`, `asset {key, asset: AssetRef{assetId, version}}`, or `address {deploymentId, spaceId}`. A deployment may reference secrets only from its own space or the global space; creates, updates, and space moves reject other pins with `secret_reference_outside_space`, and the editor's HCL references are fully qualified as `secret("space", "folder/name"[, version])`, `plain_value(...)`, and `asset("space", "folder/key"[, version])`, where the space must be one of those two (the server enforces own-or-global locality for secret, plain value, and asset pins). `defaultVolume` controls the per-deployment data volume. `crossDeploymentMounts` references another same-node deployment by ID; `mounts` is the raw host-path escape hatch (`HostMount {hostPath, containerPath, permission}`). Mount permissions are explicit `READ_WRITE`, `READ_ONLY`, or, where supported, `READ_EXECUTE`. `user` is a numeric `uid[:gid]` or a name from the image's `/etc/passwd`, and empty means the image's own `USER`; it never refers to an account on the node. The default volume belongs to the uid and gid the container resolves it to. `upgradeStrategy` (`RECREATE` or `ROLLOVER`, never unspecified) and `readinessSignal` (`{timeoutSeconds}`, or empty for the default wait; required by ROLLOVER) are fields on `ContainerSpec`. Linux only. |
 
 #### Resources
 
@@ -333,7 +321,7 @@ The selected workload's `version` inside the persisted `DeploymentSpec` and
 ### Space moves
 
 A deployment keeps one space for life. The space is part of the workload's
-inbound address, DNS name and issued TLS identity, and no update kind changes
+inbound address and DNS name, and no update kind changes
 it: no update request carries a space, and the update check refuses a record
 in another space with `deployment_space_fixed`. An instance pins one deployment version and every
 version of a deployment has the same space, so the scheduler compares no

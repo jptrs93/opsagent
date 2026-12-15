@@ -94,12 +94,12 @@ test("a new draft needs a name and a node before it can be saved", () => {
     assert.deepEqual(draftProblems({...draft, name: "p", nodesMode: MODE_EXCEPT}), []);
 });
 
-test("a draft round-trips a policy into the fields a write states", () => {
+test("editing an old exclusion requires an explicit space choice", () => {
     const stored = policy("edge is prod only", denyEffect(), exactNodes([2]), allSpacesBut(2));
     const draft = draftFromPolicy(stored);
     assert.equal(draft.nodesMode, MODE_EXACT);
-    assert.equal(draft.spacesMode, MODE_EXCEPT);
-    assert.deepEqual(draftPolicy(draft), {name: "edge is prod only", disabled: false, nodes: stored.nodes, rule: stored.rule});
+    assert.equal(draft.spacesMode, MODE_EXACT);
+    assert.deepEqual(draftProblems(draft), ["Pick at least one space."]);
 });
 
 test("draftPolicy trims the name, carries the run permission and states its lists in canonical form", () => {

@@ -76,7 +76,7 @@ version mismatch on the pipe is a bug.
 |---|---|
 | The connection to the primary or a distributor, and the node's TLS identity | containerd, runc, images, Nix builds |
 | The machine key, and the space keys wrapped to it once two-key secrets exist | netns, veth, nftables, WireGuard, routes |
-| Verification of the stream, once a node verifies | Volumes, issued TLS files, mounted assets |
+| Verification of the stream, once a node verifies | Volumes, mounted assets |
 | The state and the pruned projection, persisted for running without the primary (the worker database: `projection_tree`, `local_kv`) | ACME challenge answers and certificate orders |
 | Decryption of the secrets that assigned instances pin | Observing actual state and producing statuses |
 | Signing the node's reports and sending them | Collecting container logs and metrics into the WAL |
@@ -85,7 +85,7 @@ version mismatch on the pipe is a bug.
 Since the first step the node code is in two packages,
 `backend/app/secondary/core` and `backend/app/secondary/reconciler`, wired by
 `backend/app/secondary`. The core holds the cluster session, the fetches of
-secrets, plain values, issued TLS, assets and GitHub credentials, the chunk
+secrets, plain values, assets and GitHub credentials, the chunk
 archive and the log and metrics query handlers.
 
 ## The contract
@@ -95,7 +95,7 @@ calls the other for a result.
 
 | Direction | Message | Content |
 |---|---|---|
-| Core → reconciler | `DesiredState` | The block, the projection as a snapshot or a delta, and the plaintext inputs of the assigned instances (secrets, plain values, issued TLS, credentials) |
+| Core → reconciler | `DesiredState` | The block, the projection as a snapshot or a delta, and the plaintext inputs of the assigned instances (secrets, plain values, credentials) |
 | Reconciler → core | `Status` | Instance statuses, the applied network block, ACME reports, volume usage |
 
 - After either process starts, the core sends a snapshot. Deltas follow.
@@ -370,8 +370,7 @@ Chosen by the assistant on 2026-12-07 and not confirmed by the user:
   it.
 - An eviction: the reconciler finalizes every instance, waits up to 60
   seconds for the containers to stop, removes every container, and deletes
-  the WireGuard key, the ACME account key, the netproxy files and the issued
-  TLS root. The core writes the evicted marker and deletes the database, the
+  the WireGuard key, the ACME account key and the netproxy files. The core writes the evicted marker and deletes the database, the
   machine key and the cluster certificate.
 - The seed of the primary's node holds statuses alone: the reconciler takes
   the instances from the first snapshot.

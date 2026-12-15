@@ -171,7 +171,7 @@
     disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent;
 }
 
-/* A trigger of the rule explainer (components/ruleExplainer.js): a pill, a
+/* A trigger of the rule explainer (access/overlays.js): a pill, a
    chip or a name that opens an explanation on click. Hover and keyboard focus
    colour its border; the one whose card is open also carries a ring. */
 .explain-trigger {

@@ -281,8 +281,8 @@ func TestAnAgentSessionInviteBelongsToItsUser(t *testing.T) {
 	if seen.Value.AgentSessionInvite.LinkKey != secret {
 		t.Fatalf("the user was sent its invite with the key %q, want the key of its link", seen.Value.AgentSessionInvite.LinkKey)
 	}
-	if seen := visibleOpening(t, h, agent)[agentInviteEntityT][created.ID]; seen == nil || seen.Value.AgentSessionInvite.LinkKey != secret {
-		t.Fatalf("an agent session of the user sees %+v, want the invite with its key", seen)
+	if seen := visibleOpening(t, h, agent)[agentInviteEntityT]; len(seen) != 0 {
+		t.Fatal("an agent session received its owner's agent session invites")
 	}
 	for name, ctx := range map[string]apigen.Context{"a cluster admin": admin, "another user": viewer} {
 		if seen := visibleOpening(t, h, ctx)[agentInviteEntityT]; len(seen) != 0 {

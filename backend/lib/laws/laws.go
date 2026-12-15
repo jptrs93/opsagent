@@ -76,39 +76,6 @@ func directory(id apigen.Maybe[uint64]) uint64 {
 	return 0
 }
 
-func spaceSelector(sel apigen.AuthzSpaceSelector) []uint64 {
-	return append(slices.Clone(sel.ExactSpaces.Value.Values), sel.AllSpacesExcluding.Value.Values...)
-}
-
-// GrantSpaces is the spaces a grant names: in the selector of its rule, or
-// bound to an argument of its template.
-func GrantSpaces(g *apigen.AuthzGrant) []uint64 {
-	source := g.Grant.Value
-	if source.Rule != nil {
-		return spaceSelector(source.Rule.Selector.Spaces)
-	}
-	var out []uint64
-	if source.Template != nil {
-		for _, binding := range source.Template.Args {
-			if v := binding.Values.Value.Spaces; v != nil {
-				out = append(out, v.Values...)
-			}
-		}
-	}
-	return out
-}
-
-// TemplateSpaces is the spaces the rules of a grant template name.
-func TemplateSpaces(t *apigen.AuthzGrantTemplate) []uint64 {
-	var out []uint64
-	for _, rule := range t.Spec.Rules {
-		if s := rule.Selector.Spaces.Value.Selector; s != nil {
-			out = append(out, spaceSelector(*s)...)
-		}
-	}
-	return out
-}
-
 // Entries is the entries the entity e of type t contributes. A nil entity,
 // and an entity of a type that contributes none, has no entries. The
 // references of an entity are the ones its reference walk states

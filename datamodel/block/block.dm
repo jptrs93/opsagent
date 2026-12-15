@@ -130,7 +130,7 @@ type StreamBlock@C1 {
                     forbid author_kind != User && author_kind != ServiceAccount && session is present
                 }
                 session_of_its_kind@2 {
-                    prose "a user states a user session or an agent session, and a service account the session of an instance"
+                    prose "A user states a user session or an agent session, and a service account states the session of an instance."
                 }
             }
         }

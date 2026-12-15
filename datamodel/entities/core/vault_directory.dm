@@ -7,9 +7,7 @@ type VaultDirectory@R10 {
         not_own_parent@1 {
             forbid parent_id == id
         }
-        not_in_system_space@5 {
-            prose "space_id is not the system space (0)"
-        }
+        reserve @5
     }
     laws instance {
         fixed_after_creation@2 on update {
@@ -24,7 +22,17 @@ type VaultDirectory@R10 {
             unique (space_id, parent_id, key)
         }
         no_parent_cycle@6 {
-            prose "following parent_id from a directory never reaches the directory again"
+            prose "Following parent_id from a directory never reaches the directory again."
+        }
+    }
+    laws global {
+        delete_needs_empty@7 on delete {
+            prose "Deleting a VaultDirectory requires it to be empty: no Secret, no PlainValue and no VaultDirectory is in it."
+        }
+    }
+    laws access {
+        permissions@1 {
+            prose "A VaultDirectory takes the secret permissions or the plain value permissions of its space. Viewing one requires secret.view or plain_value.view. Creating one requires secret.write or plain_value.write. Updating one requires secret.view and secret.write, or plain_value.view and plain_value.write. Deleting one requires secret.view and secret.delete, or plain_value.view and plain_value.delete."
         }
     }
 }

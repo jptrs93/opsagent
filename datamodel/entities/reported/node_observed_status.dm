@@ -22,4 +22,9 @@ type NodeObservedStatus@R17 {
     remote_address@5: string
     reserve @6
     reserve @7
+    laws access {
+        permissions@1 {
+            prose "Viewing a NodeObservedStatus requires its node to be visible."
+        }
+    }
 }

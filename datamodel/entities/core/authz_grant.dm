@@ -1,3 +1,6 @@
+// The genesis block creates one built-in grant, UserVisibility (id 1): an
+// allow of user.view with delegation, for every user.
+
 type AuthzGrant@R13 {
     id@1: u64 [key]
     name@2: ?Identifier
@@ -19,19 +22,19 @@ type AuthzGrant@R13 {
         exact_service_accounts@3: ?[]ServiceAccount.id
         laws value {
             one_or_the_other@1 {
-                prose "exactly one of exact_users, all_users_excluding and exact_service_accounts is present"
+                prose "Exactly one of exact_users, all_users_excluding and exact_service_accounts is present."
             }
             exact_users_not_empty@2 {
                 forbid exact_users == []
             }
             users_distinct@3 {
-                prose "no user is listed twice"
+                prose "No user is listed twice."
             }
             exact_service_accounts_not_empty@4 {
                 forbid exact_service_accounts == []
             }
             service_accounts_distinct@5 {
-                prose "no service account is listed twice"
+                prose "No service account is listed twice."
             }
         }
         laws global {
@@ -40,11 +43,11 @@ type AuthzGrant@R13 {
             }
         }
     }
-    grant@6: AuthzRule@1 | type AuthzTemplateGrant@C14 {
+    grant@6: AuthzRules@1 | type AuthzTemplateGrant@C14 {
         template_id@1: AuthzGrantTemplate.id
         args@2: []type AuthzArgumentBinding {
             argument_id@1: PositiveU32
-            values@2: AuthzPermissionValues@1 | AuthzSpaceValues@2 | AuthzEntityValues@3 | AuthzReferenceValues@4
+            values@2: AuthzSpaceValues@1 | AuthzDeploymentValues@2 | AuthzServiceAccountValues@3
         }
         laws global {
             every_argument_bound_once@1 {
@@ -54,10 +57,7 @@ type AuthzGrant@R13 {
                 assert all b in args : any a in template_id->spec.arguments : b.argument_id == a.id
             }
             binding_types_match@3 {
-                assert all b in args : any a in template_id->spec.arguments : b.argument_id == a.id && (a.kind == Permission && b.values is AuthzPermissionValues || a.kind == Space && b.values is AuthzSpaceValues || a.kind == EntityType && b.values is AuthzEntityValues || a.kind == EntityRef && b.values is AuthzReferenceValues)
-            }
-            cannot_deny_access@4 {
-                forbid any b in args : b.values is AuthzEntityValues v && AuthzEntityKind.Access in v.values && (any r in template_id->spec.rules : r.effect is AuthzDeny && r.selector.entity_types is AuthzArgument a && a.argument_id == b.argument_id)
+                assert all b in args : any a in template_id->spec.arguments : b.argument_id == a.id && (a.kind == Space && b.values is AuthzSpaceValues || a.kind == Deployment && b.values is AuthzDeploymentValues || a.kind == ServiceAccount && b.values is AuthzServiceAccountValues)
             }
         }
     }@2
@@ -82,10 +82,18 @@ type AuthzGrant@R13 {
             unique (name)
         }
     }
+    laws access {
+        write@1 {
+            prose "Creating an AuthzGrant requires access.write. Updating or deleting one requires access.view and access.write."
+        }
+        view@2 {
+            prose "Viewing an AuthzGrant requires access.view. A user or a service account also views each grant that selects it."
+        }
+    }
 }
 
 laws global access@G4 {
     admin_remains@1 {
-        prose "a write that finds an enabled grant that lets an approved user give grants leaves one: create on the access kind in space 0, for a user that is active or in recovery. It does not say that the user can sign in"
+        prose "A write that finds an enabled grant that lets an approved user give grants leaves one: access.write, for a user that is active or in recovery. It does not say that the user can sign in."
     }
 }

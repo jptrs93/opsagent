@@ -53,4 +53,9 @@ type NodeInvite@R30 {
             immutable (link_key, max_uses, expires_at)
         }
     }
+    laws access {
+        permissions@1 {
+            prose "Creating a NodeInvite requires node.enrol. Viewing or revoking one requires node.view and node.enrol."
+        }
+    }
 }

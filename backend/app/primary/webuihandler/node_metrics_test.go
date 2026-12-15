@@ -8,13 +8,14 @@ import (
 	"time"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"github.com/jptrs93/opsagent/backend/lib/metrics"
 	"github.com/jptrs93/opsagent/backend/lib/metrics/metricstore"
 )
 
-func newNodeMetricsHandler(t *testing.T) (*Handler, *apigen.Space, time.Time) {
+func newNodeMetricsHandler(t *testing.T) (*Handler, time.Time) {
 	t.Helper()
-	h, staging := newEnforcementTestHandler(t)
+	h, _ := newEnforcementTestHandler(t)
 	node := ensureTestNode(h.Store, "primary", "primary")
 	sessionOf(h, node.ID)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -28,20 +29,20 @@ func newNodeMetricsHandler(t *testing.T) (*Handler, *apigen.Space, time.Time) {
 			DataFS: &metrics.FSUsage{TotalBytes: 100, FreeBytes: 40, AvailBytes: 30},
 		})
 	}
-	return h, staging, now
+	return h, now
 }
 
-func hideNodeFromDefaultSpace(t *testing.T, h *Handler, staging *apigen.Space) {
+func hideNodeFromDefaultSpace(t *testing.T, h *Handler) {
 	t.Helper()
 	if _, err := createEntity(h, enforceCtx(1, false), &apigen.NodeAccessPolicy{
-		Name: "staging only", Nodes: exactNodes(h.Cluster.(*oneNode).id), Rule: nodeAccessRule(true, allSpacesBut(staging.ID)),
+		Name: "staging only", Nodes: exactNodes(h.Cluster.(*oneNode).id), Rule: nodeAccessRule(true, exactSpaces(nodes.DefaultSpaceID)),
 	}); err != nil {
 		t.Fatalf("narrow the node to staging: %v", err)
 	}
 }
 
 func TestNodeMetricsLatestCarriesThisNodeForViewersWhoSeeIt(t *testing.T) {
-	h, staging, _ := newNodeMetricsHandler(t)
+	h, _ := newNodeMetricsHandler(t)
 	admin, spaceop := enforceCtx(1, false), enforceCtx(2, false)
 
 	for name, ctx := range map[string]apigen.Context{"cluster admin": admin, "space operator": spaceop} {
@@ -67,7 +68,7 @@ func TestNodeMetricsLatestCarriesThisNodeForViewersWhoSeeIt(t *testing.T) {
 		}
 	}
 
-	hideNodeFromDefaultSpace(t, h, staging)
+	hideNodeFromDefaultSpace(t, h)
 	resp, err := h.PostV1MetricsNodesLatest(spaceop, &apigen.NodeMetricsLatestRequest{})
 	if err != nil {
 		t.Fatal(err)
@@ -81,7 +82,7 @@ func TestNodeMetricsLatestCarriesThisNodeForViewersWhoSeeIt(t *testing.T) {
 }
 
 func TestNodeMetricsQueryRollsUpThisNode(t *testing.T) {
-	h, _, now := newNodeMetricsHandler(t)
+	h, now := newNodeMetricsHandler(t)
 	resp, err := h.PostV1MetricsNodesQuery(enforceCtx(2, false), &apigen.NodeMetricsQueryRequest{
 		NodeID:    h.Cluster.(*oneNode).id,
 		TimeStart: apigen.Some(now.Add(-10 * time.Minute)),
@@ -107,7 +108,7 @@ func TestNodeMetricsQueryRollsUpThisNode(t *testing.T) {
 }
 
 func TestNodeMetricsQueryRefusesWhatItCannotAnswer(t *testing.T) {
-	h, staging, now := newNodeMetricsHandler(t)
+	h, now := newNodeMetricsHandler(t)
 	admin, spaceop := enforceCtx(1, false), enforceCtx(2, false)
 	other := ensureTestNode(h.Store, "secondary", "secondary-id")
 	valid := func(nodeID uint64) *apigen.NodeMetricsQueryRequest {
@@ -136,7 +137,7 @@ func TestNodeMetricsQueryRefusesWhatItCannotAnswer(t *testing.T) {
 		t.Fatalf("another node with no cluster session: got %v, want secondary_not_connected and never this node's own data", err)
 	}
 
-	hideNodeFromDefaultSpace(t, h, staging)
+	hideNodeFromDefaultSpace(t, h)
 	if _, err := h.PostV1MetricsNodesQuery(spaceop, valid(h.Cluster.(*oneNode).id)); !errors.Is(err, NodeNotFoundErr) {
 		t.Fatalf("hidden node: got %v, want NodeNotFoundErr", err)
 	}

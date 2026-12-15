@@ -164,9 +164,6 @@ export function grantLabel(id, {grants, userName} = {}) {
 }
 
 const REFUSAL_TEXT = {
-    move_delete_denied: ({noun}) => `You need the delete permission on this ${noun}. A move deletes it from its space.`,
-    move_create_denied: ({plural, destination}) => `You need the create permission for ${plural} in ${destination}. A move creates a new one there.`,
-    move_referrer_update_denied: () => "You need the update permission on everything the move rewrites. You may not update:",
     move_same_space: ({noun, destination}) => `This ${noun} is already in ${destination}.`,
     move_space_not_found: () => "The destination space no longer exists.",
     move_references_outside_space: ({noun, destination}) =>
@@ -189,7 +186,7 @@ const REFUSAL_TEXT = {
     asset_directory_not_found: ({destination}) => `The destination folder is not in ${destination}.`,
 };
 
-const LIST_CODES = new Set(["move_referrer_update_denied", "move_references_outside_space", "move_pins_old_version"]);
+const LIST_CODES = new Set(["move_references_outside_space", "move_pins_old_version"]);
 
 const sentence = (text) => /[.:]$/.test(text) ? text : `${text}.`;
 
@@ -205,9 +202,7 @@ export function refusalView(refusal, {kind, name = "", destination = "the destin
     const entities = (refusal?.entities || []).map((ref) => label(ref));
     const known = REFUSAL_TEXT[code];
     let text;
-    if (code === "move_host_access_denied") {
-        text = `The deployment needs a host permission you do not hold in ${destination}.${message ? ` ${sentence(message)}` : ""}`;
-    } else if (known && (entities.length === 0 || LIST_CODES.has(code))) {
+    if (known && (entities.length === 0 || LIST_CODES.has(code))) {
         text = known({noun: spec.noun, plural: spec.plural, name: name || `this ${spec.noun}`, destination});
         if (entities.length === 0) text = text.replace(/:$/, ".");
     } else if (entities.length > 0) {

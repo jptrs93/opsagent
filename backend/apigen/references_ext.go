@@ -2,13 +2,10 @@ package apigen
 
 import "slices"
 
-// Reference is one reference that an entity holds: the entity it names, the
-// law that the entity exists, and the place of the reference in the entity
-// that holds it.
+// Reference identifies a target and the field that names it.
 type Reference struct {
 	Type CoreEntityType
 	ID   uint64
-	Law  Law
 	At   At
 }
 
@@ -16,46 +13,46 @@ type Reference struct {
 // covers the entity types whose references are written here: a directory, a
 // secret, a plain value, an asset, a deployment, a network policy, a space
 // domain policy, a node access policy, a grant, a grant template, the
-// system config, a node and an agent session invite. An entity that a grant
-// or a template names as an AuthzEntityRef is not one: no law says that it
-// exists. Nor is what an instance session names: its instance, its node and
-// its account may go, which ends it.
+// system config, a node and an agent session invite. An instance session may
+// outlive its instance, node and service account.
 func (e *CoreEntity) References() []Reference {
 	var out []Reference
 	at := At{}
-	add := func(t CoreEntityType, id uint64, law Law, at At) {
-		out = append(out, Reference{Type: t, ID: id, Law: law, At: at})
+	add := func(t CoreEntityType, id uint64, at At) {
+		out = append(out, Reference{Type: t, ID: id, At: at})
 	}
-	directory := func(t CoreEntityType, id Maybe[uint64], law Law, at At) {
+	directory := func(t CoreEntityType, id Maybe[uint64], at At) {
 		if id.Present {
-			add(t, id.Value, law, at)
+			add(t, id.Value, at)
 		}
 	}
 	switch v := e.Value; {
 	case v.VaultDirectory != nil:
-		add(CoreEntityType_CORE_ENTITY_SPACE, v.VaultDirectory.SpaceID, LawVaultDirectorySpaceIdExists, at.F(2))
-		directory(CoreEntityType_CORE_ENTITY_VAULT_DIRECTORY, v.VaultDirectory.ParentID, LawVaultDirectoryParentIdExists, at.F(4))
+		add(CoreEntityType_CORE_ENTITY_SPACE, v.VaultDirectory.SpaceID, at.F(2))
+		directory(CoreEntityType_CORE_ENTITY_VAULT_DIRECTORY, v.VaultDirectory.ParentID, at.F(4))
 	case v.AssetDirectory != nil:
-		add(CoreEntityType_CORE_ENTITY_SPACE, v.AssetDirectory.SpaceID, LawAssetDirectorySpaceIdExists, at.F(2))
-		directory(CoreEntityType_CORE_ENTITY_ASSET_DIRECTORY, v.AssetDirectory.ParentID, LawAssetDirectoryParentIdExists, at.F(4))
+		add(CoreEntityType_CORE_ENTITY_SPACE, v.AssetDirectory.SpaceID, at.F(2))
+		directory(CoreEntityType_CORE_ENTITY_ASSET_DIRECTORY, v.AssetDirectory.ParentID, at.F(4))
 	case v.Secret != nil:
-		add(CoreEntityType_CORE_ENTITY_SPACE, v.Secret.SpaceID, LawSecretSpaceIdExists, at.F(3))
-		directory(CoreEntityType_CORE_ENTITY_VAULT_DIRECTORY, v.Secret.Fs.DirectoryID, LawSecretFsDirectoryIdExists, at.F(2).F(2))
+		if v.Secret.SpaceID != 0 {
+			add(CoreEntityType_CORE_ENTITY_SPACE, v.Secret.SpaceID, at.F(3))
+		}
+		directory(CoreEntityType_CORE_ENTITY_VAULT_DIRECTORY, v.Secret.Fs.DirectoryID, at.F(2).F(2))
 	case v.PlainValue != nil:
-		add(CoreEntityType_CORE_ENTITY_SPACE, v.PlainValue.SpaceID, LawPlainValueSpaceIdExists, at.F(3))
-		directory(CoreEntityType_CORE_ENTITY_VAULT_DIRECTORY, v.PlainValue.Fs.DirectoryID, LawPlainValueFsDirectoryIdExists, at.F(2).F(2))
+		add(CoreEntityType_CORE_ENTITY_SPACE, v.PlainValue.SpaceID, at.F(3))
+		directory(CoreEntityType_CORE_ENTITY_VAULT_DIRECTORY, v.PlainValue.Fs.DirectoryID, at.F(2).F(2))
 	case v.Asset != nil:
-		add(CoreEntityType_CORE_ENTITY_SPACE, v.Asset.SpaceID, LawAssetSpaceIdExists, at.F(3))
-		directory(CoreEntityType_CORE_ENTITY_ASSET_DIRECTORY, v.Asset.Fs.DirectoryID, LawAssetFsDirectoryIdExists, at.F(2).F(2))
+		add(CoreEntityType_CORE_ENTITY_SPACE, v.Asset.SpaceID, at.F(3))
+		directory(CoreEntityType_CORE_ENTITY_ASSET_DIRECTORY, v.Asset.Fs.DirectoryID, at.F(2).F(2))
 	case v.Deployment != nil:
 		out = append(out, v.Deployment.references(at)...)
 	case v.NetworkPolicy != nil:
 		peer := func(p *NetworkPolicyPeer, at At) {
 			switch t := p.Target.Value; {
 			case t.Space != nil:
-				add(CoreEntityType_CORE_ENTITY_SPACE, t.Space.SpaceID, LawSpacePeerSpaceIdExists, at.F(1).Alt(1).F(1))
+				add(CoreEntityType_CORE_ENTITY_SPACE, t.Space.SpaceID, at.F(1).Alt(1).F(1))
 			case t.Deployment != nil:
-				add(CoreEntityType_CORE_ENTITY_DEPLOYMENT, t.Deployment.DeploymentID, LawDeploymentPeerDeploymentIdExists, at.F(1).Alt(2).F(1))
+				add(CoreEntityType_CORE_ENTITY_DEPLOYMENT, t.Deployment.DeploymentID, at.F(1).Alt(2).F(1))
 			}
 		}
 		peer(&v.NetworkPolicy.Source, at.F(3))
@@ -64,58 +61,59 @@ func (e *CoreEntity) References() []Reference {
 		out = v.SpaceDomainPolicy.Rule.Selector.Spaces.references(out, at.F(4).F(2).F(1))
 	case v.NodeAccessPolicy != nil:
 		p := v.NodeAccessPolicy
-		out = listed(out, CoreEntityType_CORE_ENTITY_NODE, p.Nodes.ExactNodes.Value.Values, LawNodeSelectorExactNodesExists, at.F(5).F(1))
-		out = listed(out, CoreEntityType_CORE_ENTITY_NODE, p.Nodes.AllNodesExcluding.Value.Values, LawNodeSelectorAllNodesExcludingExists, at.F(5).F(2))
+		out = listed(out, CoreEntityType_CORE_ENTITY_NODE, p.Nodes.ExactNodes.Value.Values, at.F(5).F(1))
+		out = listed(out, CoreEntityType_CORE_ENTITY_NODE, p.Nodes.AllNodesExcluding.Value.Values, at.F(5).F(2))
 		out = p.Rule.Selector.Spaces.references(out, at.F(6).F(2).F(2))
 	case v.AuthzGrant != nil:
 		g := v.AuthzGrant
-		out = listed(out, CoreEntityType_CORE_ENTITY_USER, g.Users.ExactUsers.Value.Values, LawAuthzUserSelectorExactUsersExists, at.F(5).F(1))
-		out = listed(out, CoreEntityType_CORE_ENTITY_USER, g.Users.AllUsersExcluding.Value.Values, LawAuthzUserSelectorAllUsersExcludingExists, at.F(5).F(2))
-		out = listed(out, CoreEntityType_CORE_ENTITY_SERVICE_ACCOUNT, g.Users.ExactServiceAccounts.Value.Values, LawAuthzUserSelectorExactServiceAccountsExists, at.F(5).F(3))
-		switch source := g.Grant.Value; {
-		case source.Rule != nil:
-			out = source.Rule.Selector.Spaces.references(out, at.F(6).Alt(1).F(2).F(2))
-		case source.Template != nil:
-			template := at.F(6).Alt(2)
-			add(CoreEntityType_CORE_ENTITY_AUTHZ_GRANT_TEMPLATE, source.Template.TemplateID, LawAuthzTemplateGrantTemplateIdExists, template.F(1))
-			for i := range source.Template.Args {
-				if spaces := source.Template.Args[i].Values.Value.Spaces; spaces != nil {
-					out = listed(out, CoreEntityType_CORE_ENTITY_SPACE, spaces.Values, LawAuthzSpaceValuesValuesExists, template.F(2).I(i).F(2).Alt(2).F(1))
-				}
-			}
-		}
+		out = listed(out, CoreEntityType_CORE_ENTITY_USER, g.Users.ExactUsers.Value.Values, at.F(5).F(1))
+		out = listed(out, CoreEntityType_CORE_ENTITY_USER, g.Users.AllUsersExcluding.Value.Values, at.F(5).F(2))
+		out = listed(out, CoreEntityType_CORE_ENTITY_SERVICE_ACCOUNT, g.Users.ExactServiceAccounts.Value.Values, at.F(5).F(3))
+		out = g.Grant.references(out, at.F(6))
 	case v.AuthzGrantTemplate != nil:
-		rules := v.AuthzGrantTemplate.Spec.Rules
-		for i := range rules {
-			if spaces := rules[i].Selector.Spaces.Value.Selector; spaces != nil {
-				out = spaces.references(out, at.F(4).F(2).I(i).F(2).F(2).Alt(2))
+		for i, rule := range v.AuthzGrantTemplate.Spec.Rules {
+			k := rule.Kind.Value
+			pos := at.F(4).F(2).I(i).F(2)
+			switch {
+			case k.Deployment != nil:
+				scope := k.Deployment.Scope.Value
+				out = scope.Spaces.refs(out, pos.Alt(1).F(2).Alt(2))
+				out = scope.Deployments.refs(out, pos.Alt(1).F(2).Alt(3))
+			case k.Secret != nil:
+				out = k.Secret.Spaces.Value.Spaces.refs(out, pos.Alt(2).F(2).Alt(2))
+			case k.PlainValue != nil:
+				out = k.PlainValue.Spaces.Value.Spaces.refs(out, pos.Alt(3).F(2).Alt(2))
+			case k.Asset != nil:
+				out = k.Asset.Spaces.Value.Spaces.refs(out, pos.Alt(4).F(2).Alt(2))
+			case k.ServiceAccount != nil:
+				out = k.ServiceAccount.ServiceAccounts.Value.Value.ServiceAccounts.refs(out, pos.Alt(6).F(2).Alt(2))
 			}
 		}
 	case v.Node != nil:
 		if v.Node.Profile.Present {
-			add(CoreEntityType_CORE_ENTITY_NODE_PROFILE, v.Node.Profile.Value, LawNodeProfileExists, at.F(9))
+			add(CoreEntityType_CORE_ENTITY_NODE_PROFILE, v.Node.Profile.Value, at.F(9))
 		}
 	case v.AgentSessionInvite != nil:
-		add(CoreEntityType_CORE_ENTITY_USER, v.AgentSessionInvite.UserID, LawAgentSessionInviteUserIdExists, at.F(8))
+		add(CoreEntityType_CORE_ENTITY_USER, v.AgentSessionInvite.UserID, at.F(8))
 	case v.SystemConfig != nil:
 		for _, pin := range v.SystemConfig.Pins() {
-			add(pin.Type, pin.Ref.ID, pinExists[pin.Type], pin.At.F(1))
+			add(pin.Type, pin.Ref.ID, pin.At.F(1))
 		}
 	}
 	return out
 }
 
 // listed adds a reference for every id of the list at the place at.
-func listed(out []Reference, t CoreEntityType, ids []uint64, law Law, at At) []Reference {
+func listed(out []Reference, t CoreEntityType, ids []uint64, at At) []Reference {
 	for i, id := range ids {
-		out = append(out, Reference{Type: t, ID: id, Law: law, At: at.I(i)})
+		out = append(out, Reference{Type: t, ID: id, At: at.I(i)})
 	}
 	return out
 }
 
 func (s *AuthzSpaceSelector) references(out []Reference, at At) []Reference {
-	out = listed(out, CoreEntityType_CORE_ENTITY_SPACE, s.ExactSpaces.Value.Values, LawAuthzSpaceSelectorExactSpacesExists, at.F(1))
-	return listed(out, CoreEntityType_CORE_ENTITY_SPACE, s.AllSpacesExcluding.Value.Values, LawAuthzSpaceSelectorAllSpacesExcludingExists, at.F(2))
+	out = listed(out, CoreEntityType_CORE_ENTITY_SPACE, s.ExactSpaces.Value.Values, at.F(1))
+	return listed(out, CoreEntityType_CORE_ENTITY_SPACE, s.AllSpacesExcluding.Value.Values, at.F(2))
 }
 
 // Pins is every value version the settings of the system config pin: a
@@ -221,28 +219,21 @@ func sortedKeys[V any](m map[string]V) []string {
 	return keys
 }
 
-var pinExists = map[CoreEntityType]Law{
-	CoreEntityType_CORE_ENTITY_SECRET:      LawSecretRefSecretIdExists,
-	CoreEntityType_CORE_ENTITY_PLAIN_VALUE: LawPlainValueRefPlainValueIdExists,
-	CoreEntityType_CORE_ENTITY_ASSET:       LawAssetRefAssetIdExists,
-}
-
 func (d *Deployment) references(at At) []Reference {
-	out := []Reference{{CoreEntityType_CORE_ENTITY_SPACE, d.SpaceID, LawDeploymentSpaceIdExists, at.F(3)}}
+	out := []Reference{{CoreEntityType_CORE_ENTITY_SPACE, d.SpaceID, at.F(3)}}
 	if account := d.Spec.ServiceAccount; account.Present {
-		out = append(out, Reference{CoreEntityType_CORE_ENTITY_SERVICE_ACCOUNT, account.Value, LawDeploymentSpecServiceAccountExists, at.F(4).F(3)})
+		out = append(out, Reference{CoreEntityType_CORE_ENTITY_SERVICE_ACCOUNT, account.Value, at.F(4).F(3)})
 	}
 	if placement := d.Scheduling.Placement.Value.DedicatedNodes; placement != nil {
 		for i, node := range placement.Nodes {
-			out = append(out, Reference{CoreEntityType_CORE_ENTITY_NODE, node, LawDedicatedNodesSchedulingNodesExists, at.F(5).F(2).Alt(1).F(1).I(i)})
+			out = append(out, Reference{CoreEntityType_CORE_ENTITY_NODE, node, at.F(5).F(2).Alt(1).F(1).I(i)})
 		}
 	}
 	for i := range d.Spec.Networking.Ingress {
 		listen := d.Spec.Networking.Ingress[i].Listen
 		for j := range listen {
 			if node := listen[j].Node; node.Present && node.Value.Value.Specific != nil {
-				out = append(out, Reference{CoreEntityType_CORE_ENTITY_NODE, node.Value.Value.Specific.NodeID, LawSpecificNodeNodeIdExists,
-					at.F(4).F(2).F(3).I(i).F(2).I(j).F(1).Alt(2).F(1)})
+				out = append(out, Reference{CoreEntityType_CORE_ENTITY_NODE, node.Value.Value.Specific.NodeID, at.F(4).F(2).F(3).I(i).F(2).I(j).F(1).Alt(2).F(1)})
 			}
 		}
 	}
@@ -252,17 +243,77 @@ func (d *Deployment) references(at At) []Reference {
 			if address := container.Runtime.EnvVars[key].Value.Address; address != nil {
 				env := runtime.F(2).K(key).Alt(5)
 				out = append(out,
-					Reference{CoreEntityType_CORE_ENTITY_DEPLOYMENT, address.DeploymentID, LawAddressEnvDeploymentIdExists, env.F(1)},
-					Reference{CoreEntityType_CORE_ENTITY_SPACE, address.SpaceID, LawAddressEnvSpaceIdExists, env.F(2)})
+					Reference{CoreEntityType_CORE_ENTITY_DEPLOYMENT, address.DeploymentID, env.F(1)},
+					Reference{CoreEntityType_CORE_ENTITY_SPACE, address.SpaceID, env.F(2)})
 			}
 		}
 		for i := range container.Runtime.CrossDeploymentMounts {
-			out = append(out, Reference{CoreEntityType_CORE_ENTITY_DEPLOYMENT, container.Runtime.CrossDeploymentMounts[i].DeploymentID,
-				LawCrossDeploymentMountDeploymentIdExists, runtime.F(6).I(i).F(1)})
+			out = append(out, Reference{CoreEntityType_CORE_ENTITY_DEPLOYMENT, container.Runtime.CrossDeploymentMounts[i].DeploymentID, runtime.F(6).I(i).F(1)})
 		}
 	}
 	for _, pin := range d.Pins() {
-		out = append(out, Reference{pin.Type, pin.Ref.ID, pinExists[pin.Type], pin.At.F(1)})
+		out = append(out, Reference{pin.Type, pin.Ref.ID, pin.At.F(1)})
+	}
+	return out
+}
+
+func (s *AuthzSpaceScope) refs(out []Reference, at At) []Reference {
+	if s == nil {
+		return out
+	}
+	return listed(out, CoreEntityType_CORE_ENTITY_SPACE, s.ExactSpaces.Value.Values, at.F(1))
+}
+
+func (d *AuthzDeploymentValues) refs(out []Reference, at At) []Reference {
+	if d == nil {
+		return out
+	}
+	return listed(out, CoreEntityType_CORE_ENTITY_DEPLOYMENT, d.Values, at.F(1))
+}
+
+func (a *AuthzServiceAccountValues) refs(out []Reference, at At) []Reference {
+	if a == nil {
+		return out
+	}
+	return listed(out, CoreEntityType_CORE_ENTITY_SERVICE_ACCOUNT, a.Values, at.F(1))
+}
+
+// References lists the targets named by an invite or approval offer.
+func (g *AuthzGrantSource) References() []Reference {
+	return g.references(nil, At{})
+}
+
+func (g *AuthzGrantSource) references(out []Reference, at At) []Reference {
+	if t := g.Value.Template; t != nil {
+		out = append(out, Reference{CoreEntityType_CORE_ENTITY_AUTHZ_GRANT_TEMPLATE, t.TemplateID, at.Alt(2).F(1)})
+		for i, b := range t.Args {
+			v := b.Values.Value
+			pos := at.Alt(2).F(2).I(i).F(2)
+			if v.Spaces != nil {
+				out = listed(out, CoreEntityType_CORE_ENTITY_SPACE, v.Spaces.Values, pos.Alt(1).F(1))
+			}
+			out = v.Deployments.refs(out, pos.Alt(2))
+			out = v.ServiceAccounts.refs(out, pos.Alt(3))
+		}
+		return out
+	}
+	for i, rule := range g.Value.Rules.Rules {
+		k := rule.Kind.Value
+		pos := at.Alt(1).F(1).I(i).F(2)
+		switch {
+		case k.Deployment != nil:
+			scope := k.Deployment.Scope.Value
+			out = scope.Spaces.refs(out, pos.Alt(1).F(2).Alt(1))
+			out = scope.Deployments.refs(out, pos.Alt(1).F(2).Alt(2))
+		case k.Secret != nil:
+			out = k.Secret.Spaces.refs(out, pos.Alt(2).F(2))
+		case k.PlainValue != nil:
+			out = k.PlainValue.Spaces.refs(out, pos.Alt(3).F(2))
+		case k.Asset != nil:
+			out = k.Asset.Spaces.refs(out, pos.Alt(4).F(2))
+		case k.ServiceAccount != nil:
+			out = listed(out, CoreEntityType_CORE_ENTITY_SERVICE_ACCOUNT, k.ServiceAccount.ServiceAccounts.Value.Values, pos.Alt(6).F(2))
+		}
 	}
 	return out
 }

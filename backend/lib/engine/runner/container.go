@@ -75,7 +75,6 @@ type containerRunner struct {
 	cwd               string                   // process cwd; empty = image default
 	mounts            []ctrd.Mount
 	crossMounts       []crossMount
-	issuedTLSMount    *apigen.IssuedTLSMount
 	devShmSizeKB      int64
 	fileDescLimit     int64
 	resources         apigen.ContainerResources
@@ -283,10 +282,6 @@ func buildContainerRunner(ctx context.Context, cancel context.CancelFunc, store 
 	}
 	r.mounts, r.dataVolumeHost, r.crossMounts = containerMounts(dep)
 	r.runsAsAccount = dep.Deployment.Spec.ServiceAccount.Present
-	if cfg.IssuedTlsMount.Present {
-		mount := cfg.IssuedTlsMount.Value
-		r.issuedTLSMount = &mount
-	}
 	if cfg.DevShmSizeKb.Present {
 		r.devShmSizeKB = int64(cfg.DevShmSizeKb.Value)
 	}
@@ -658,7 +653,7 @@ func (r *containerRunner) run() {
 			Cgroup:     &cgroup,
 			CDIDevices: cdiNames(devices),
 
-			BeforeStart: r.prepareMountSources,
+			BeforeStart: r.ensureDataVolume,
 		}
 		if cn != nil {
 			spec.NetnsPath = cn.NetnsPath
@@ -1337,13 +1332,6 @@ func computeContainerBackoff(crashCount int) time.Duration {
 	return delay
 }
 
-func (r *containerRunner) prepareMountSources(uid, gid uint32) error {
-	if err := r.ensureDataVolume(uid, gid); err != nil {
-		return err
-	}
-	return r.ensureIssuedTLS(uid, gid)
-}
-
 func (r *containerRunner) ensureDataVolume(uid, gid uint32) error {
 	if r.dataVolumeHost == "" {
 		return nil
@@ -1353,63 +1341,6 @@ func (r *containerRunner) ensureDataVolume(uid, gid uint32) error {
 	}
 	if err := os.Chown(r.dataVolumeHost, int(uid), int(gid)); err != nil {
 		return fmt.Errorf("giving data volume dir %s to %d:%d: %w", r.dataVolumeHost, uid, gid, err)
-	}
-	return nil
-}
-
-func (r *containerRunner) ensureIssuedTLS(uid, gid uint32) error {
-	if r.issuedTLSMount == nil {
-		return nil
-	}
-	value, ok := r.runtimeInputs.ResolveIssuedTLS(r.deploymentID)
-	if !ok {
-		return fmt.Errorf("issued TLS for deployment %d is not resolvable on this node", r.deploymentID)
-	}
-	dir := runtimeinputs.IssuedTLSHostDir(r.deploymentID)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("creating issued TLS dir %s: %w", dir, err)
-	}
-	type tlsFile struct {
-		name string
-		data []byte
-		mode os.FileMode
-	}
-	files := []tlsFile{{"ca.crt", value.CACertPEM, 0o644}}
-	if r.issuedTLSMount.CaOnly {
-		// Downgrading from a full bundle must remove the leaf material from
-		// the mount, not just stop refreshing it.
-		for _, stale := range []string{"public.crt", "private.key"} {
-			if err := os.Remove(filepath.Join(dir, stale)); err != nil && !os.IsNotExist(err) {
-				return fmt.Errorf("removing stale issued TLS file %s: %w", stale, err)
-			}
-		}
-	} else {
-		files = append(files,
-			tlsFile{"public.crt", value.CertPEM, 0o644},
-			tlsFile{"private.key", value.KeyPEM, 0o600},
-		)
-	}
-	for _, f := range files {
-		// Write to a temp file and rename over the old one, so a running
-		// container never reads a partial file.
-		path := filepath.Join(dir, f.name)
-		tmp := path + ".tmp"
-		_ = os.Remove(tmp)
-		if err := os.WriteFile(tmp, f.data, f.mode); err != nil {
-			return fmt.Errorf("writing %s: %w", tmp, err)
-		}
-		if err := os.Chmod(tmp, f.mode); err != nil {
-			return fmt.Errorf("chmod %s: %w", tmp, err)
-		}
-		if err := os.Chown(tmp, int(uid), int(gid)); err != nil {
-			return fmt.Errorf("giving issued TLS file %s to %d:%d: %w", tmp, uid, gid, err)
-		}
-		if err := os.Rename(tmp, path); err != nil {
-			return fmt.Errorf("replacing %s: %w", path, err)
-		}
-	}
-	if err := os.Chown(dir, int(uid), int(gid)); err != nil {
-		return fmt.Errorf("giving issued TLS dir %s to %d:%d: %w", dir, uid, gid, err)
 	}
 	return nil
 }
@@ -1830,13 +1761,6 @@ func containerMounts(dep *apigen.DeploymentRecord) ([]ctrd.Mount, string, []cros
 	for _, m := range cfg.AssetMounts {
 		hostPath := runtimeinputs.AssetCachePathWithMode(m.Asset.Ref(), m.Permission == apigen.FilePermission_FILE_PERMISSION_READ_EXECUTE)
 		mounts = append(mounts, ctrd.Mount{Source: hostPath, Dest: m.ContainerPath, ReadOnly: true})
-	}
-	if cfg.IssuedTlsMount.Present {
-		mounts = append(mounts, ctrd.Mount{
-			Source:   runtimeinputs.IssuedTLSHostDir(dep.Deployment.ID),
-			Dest:     cfg.IssuedTlsMount.Value.ContainerPath,
-			ReadOnly: true,
-		})
 	}
 	implicitMounted := map[string]bool{}
 	envKeys := make([]string, 0, len(cfg.EnvVars))

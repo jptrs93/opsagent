@@ -1,7 +1,6 @@
 package nodes
 
 import (
-	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -23,13 +22,12 @@ func IsEvictedIdentifier(q *pq.Queries, identifier string) bool {
 }
 
 type Exposure struct {
-	NodeID               uint64
-	Deployments          []*apigen.DeploymentRecord
-	Secrets              []apigen.ValueRef
-	Configs              []apigen.ValueRef
-	IssuedTLSDeployments []*apigen.DeploymentRecord
-	AcmeHostnames        []string
-	GithubToken          bool
+	NodeID        uint64
+	Deployments   []*apigen.DeploymentRecord
+	Secrets       []apigen.ValueRef
+	Configs       []apigen.ValueRef
+	AcmeHostnames []string
+	GithubToken   bool
 }
 
 func NodeExposure(ctx context.Context, q *pq.Queries, nodeID uint64) (Exposure, error) {
@@ -49,7 +47,6 @@ func NodeExposure(ctx context.Context, q *pq.Queries, nodeID uint64) (Exposure, 
 	}
 	secrets := map[apigen.ValueRef]struct{}{}
 	plainValues := map[apigen.ValueRef]struct{}{}
-	issued := map[uint64]*apigen.DeploymentRecord{}
 	hostnames := map[string]struct{}{}
 	type pinnedVersion struct {
 		deploymentID uint64
@@ -70,19 +67,9 @@ func NodeExposure(ctx context.Context, q *pq.Queries, nodeID uint64) (Exposure, 
 			return out, err
 		}
 		collectSpecExposure(cfg, secrets, plainValues, hostnames, &out.GithubToken)
-		container := cfg.Deployment.Spec.Container()
-		if container != nil && container.Runtime.IssuedTlsMount.Present {
-			if existing, ok := issued[cfg.Deployment.ID]; !ok || cfg.Version() > existing.Version() {
-				issued[cfg.Deployment.ID] = cfg
-			}
-		}
 	}
 	out.Secrets = sortedRefs(secrets)
 	out.Configs = sortedRefs(plainValues)
-	for _, cfg := range issued {
-		out.IssuedTLSDeployments = append(out.IssuedTLSDeployments, cfg)
-	}
-	slices.SortFunc(out.IssuedTLSDeployments, func(a, b *apigen.DeploymentRecord) int { return cmp.Compare(a.Deployment.ID, b.Deployment.ID) })
 	attempts, err := q.ListAcmeIssuanceAttempts(ctx)
 	if err != nil {
 		return out, err

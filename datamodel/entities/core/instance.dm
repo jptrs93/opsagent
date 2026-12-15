@@ -20,6 +20,9 @@ type Instance@R2 {
             Terminate -> Finalized
         }
     }
+    // A deployment and one of its versions. A stopped deployment may be
+    // deleted while an instance of it has not ended, and the instance keeps
+    // naming it: the two global laws below say what holds of this field.
     deployment@6: type DeploymentRef@C22 {
         deployment_id@1: Deployment.id
         version@2: PositiveU32
@@ -41,10 +44,10 @@ type Instance@R2 {
     }
     laws value {
         pending_states_its_resource@3 {
-            prose "pending_resource is present exactly when state is Pending"
+            prose "pending_resource is present exactly when state is Pending."
         }
         final_states_its_ending@4 {
-            prose "ending is present exactly when state is Finalized"
+            prose "ending is present exactly when state is Finalized."
         }
     }
     laws instance {
@@ -55,6 +58,19 @@ type Instance@R2 {
     laws entity {
         serving_slot@2 where state == RunServing {
             unique (deployment.deployment_id, instance_ordinal)
+        }
+    }
+    laws global {
+        deployment_live_at_creation@5 on create {
+            prose "Creating an Instance requires its Deployment to exist and to hold the version that the instance names."
+        }
+        deployment_version_resolvable@6 {
+            prose "The version that an Instance which is not Finalized names can be read: of its deployment, or of that deployment as it was before its deletion."
+        }
+    }
+    laws access {
+        permissions@1 {
+            prose "Viewing an Instance requires deployment.view on its Deployment."
         }
     }
 }

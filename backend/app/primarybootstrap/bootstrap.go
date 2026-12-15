@@ -116,7 +116,7 @@ func (s Service) Initialize(_ context.Context, opts Options) (*Result, error) {
 	return &Result{RootKey: rootKey}, nil
 }
 
-func (s Service) Validate(_ context.Context) error {
+func (s Service) Validate(ctx context.Context) error {
 	dbPath := filepath.Join(s.DataDir, "primary.db")
 	if _, err := os.Stat(dbPath); err != nil {
 		if os.IsNotExist(err) {
@@ -128,6 +128,12 @@ func (s Service) Validate(_ context.Context) error {
 	if err != nil {
 		return err
 	}
+	return pq.ValidateAccessUpgrade(ctx, dbPath, func(path string) error {
+		return s.validateStore(path, machineID)
+	})
+}
+
+func (s Service) validateStore(dbPath, machineID string) error {
 	store := state.Open(dbPath, machineID)
 	defer store.Close()
 	secretsMgr, err := secrets.Open(s.DataDir, store)

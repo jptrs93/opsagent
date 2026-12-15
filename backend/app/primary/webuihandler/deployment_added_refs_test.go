@@ -76,12 +76,7 @@ func TestADeploymentWriteNeedsViewOfAReferenceItAdds(t *testing.T) {
 	}
 	requireHostAccessDenied(t, update(kept), "secret")
 
-	if _, err := seedGrant(h.Store, ruleGrant(holder, allowRule(apigen.AuthzSelector{
-		Permissions: exactVerbs(vView),
-		Spaces:      exactSpaces(nodes.DefaultSpaceID),
-		EntityTypes: exactEntityTypes(ePlainValue),
-		EntityRefs:  allEntityRefs(),
-	}))); err != nil {
+	if _, err := seedGrant(h.Store, ruleGrant(holder, plainViewer(nodes.DefaultSpaceID))); err != nil {
 		t.Fatal(err)
 	}
 	if err := update(withEnv(map[string]apigen.EnvVar{"LEVEL": plainValueEnv(plainRef)})); err != nil {

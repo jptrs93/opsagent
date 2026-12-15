@@ -225,11 +225,6 @@
               f('containerPath', 'string'),
               f('permission', en('FilePermission', ['READ_WRITE', 'READ_ONLY', 'READ_EXECUTE'])),
             ]), { mod: 'repeated' }),
-            f('issuedTlsMount', obj('IssuedTLSMount', [
-              f('containerPath', 'string'),
-              f('extraNames', 'string', { mod: 'repeated' }),
-              f('caOnly', 'bool'),
-            ])),
           ])),
         ]), { note: 'one workload field set' }),
       ], { versioned: true })),

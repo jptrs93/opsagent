@@ -2,12 +2,10 @@
 // static dashboard shell, over an in-memory access API. The floating panel
 // switches the dataset and the signed-in user; both persist in the URL hash.
 import van from "vanjs-core";
-import {capi} from "/src/capi/index.js";
 import {loginS} from "/src/state/login.js";
 import {usersMapS} from "/src/state/deployments.js";
-import {DATASETS, installMockApi, populate} from "./mock.js";
+import {DATASETS, mockAccess, populate} from "./mock.js";
 import {usersPage} from "/src/pages/users.js";
-import {closeExplainer} from "/src/components/ruleExplainer.js";
 import {shell} from "./shell.js";
 
 const {button, div, label, p, select, option, span} = van.tags;
@@ -39,13 +37,13 @@ van.derive(() => {
 
 // --- mock backend ------------------------------------------------------------
 
-installMockApi(capi, {author: () => Number(you.val) || 1});
+const access = mockAccess();
 
 // Setting the login state triggers the stream module's derive, which resets
 // every store a tick later; the data goes in after that has happened.
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const applyScenario = async () => {
-    closeExplainer();
+    document.querySelectorAll("dialog.access-ui[open]").forEach(dialog => dialog.close());
     const userId = Number(you.val) || 1;
     loginS.val = {token: "fixture", userId, name: "", expiry: new Date(Date.now() + 864e5), scopes: []};
     await sleep(60);
@@ -89,7 +87,7 @@ const chrome = div(
 van.add(document.body,
     () => {
         generation.val;
-        return shell(usersPage());
+        return shell(usersPage({access}));
     },
     chrome,
 );

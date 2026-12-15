@@ -28,7 +28,12 @@ type NetworkPolicy@R7 {
     }
     laws global {
         peers_in_different_spaces@1 {
-            prose "the space of the source is not the space of the destination, where the space of a deployment peer is the space of its deployment"
+            prose "The space of the source is not the space of the destination, where the space of a deployment peer is the space of its deployment."
+        }
+    }
+    laws access {
+        permissions@1 {
+            prose "Viewing a NetworkPolicy requires network_policy.view. Creating one requires network_policy.manage. Updating or deleting one requires both."
         }
     }
 }

@@ -33,19 +33,7 @@ func hostAccessSpec(mounts, network bool) apigen.DeploymentSpec {
 
 func grantDeploymentAccess(t *testing.T, h *Handler, userID, spaceID, deploymentID uint64, delegated bool, verbs ...apigen.AuthzVerb) {
 	t.Helper()
-	refs := allEntityRefs()
-	if deploymentID != 0 {
-		refs = exactRefs(deploymentRef(deploymentID))
-	}
-	_, err := seedGrant(h.Store, ruleGrant(userID, &apigen.AuthzRule{
-		Effect: allowEffect(delegated),
-		Selector: apigen.AuthzSelector{
-			Permissions: exactVerbs(verbs...),
-			Spaces:      exactSpaces(spaceID),
-			EntityTypes: exactEntityTypes(eDeployment),
-			EntityRefs:  refs,
-		},
-	}))
+	_, err := seedGrant(h.Store, ruleGrant(userID, deploymentAccess(spaceID, deploymentID, allowEffect(delegated), verbs...)))
 	if err != nil {
 		t.Fatalf("grant deployment access: %v", err)
 	}
@@ -202,7 +190,11 @@ func TestDeploymentHostAccessChecksProposedSpecAndScope(t *testing.T) {
 	requireHostAccessDenied(t, err, "use_host_mounts")
 	// A grant for another space or deployment cannot authorize this update.
 	grantDeploymentAccess(t, h, 2, staging.ID, 0, false, hostMountPermission, hostNetworkPermission)
-	grantDeploymentAccess(t, h, 2, nodes.DefaultSpaceID, created.Deployment.ID+1, false, hostMountPermission, hostNetworkPermission)
+	other, err := h.deploymentsCreate(enforceCtx(1, false), &deploymentCreateRequest{Name: "other", SpaceID: nodes.DefaultSpaceID, Scheduling: apigen.DedicatedScheduling(false, node.ID), Spec: hostAccessSpec(false, false)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	grantDeploymentAccess(t, h, 2, nodes.DefaultSpaceID, other.Deployment.ID, false, hostMountPermission, hostNetworkPermission)
 	_, err = h.deploymentsUpdate(enforceCtx(2, false), req)
 	requireHostAccessDenied(t, err, "use_host_mounts")
 	grantDeploymentAccess(t, h, 2, nodes.DefaultSpaceID, created.Deployment.ID, false, hostMountPermission)
@@ -223,7 +215,7 @@ func TestDeploymentHostAccessChecksProposedSpecAndScope(t *testing.T) {
 	}
 }
 
-func TestDeploymentHostAccessRequiredInDestinationSpace(t *testing.T) {
+func TestDeploymentMoveNeedsAdminEvenWithHostPermissions(t *testing.T) {
 	h, staging := newEnforcementTestHandler(t)
 	node := ensureTestNode(h.Store, "primary", "primary")
 	grantDeploymentAccess(t, h, 2, nodes.DefaultSpaceID, 0, false, hostMountPermission, hostNetworkPermission)
@@ -235,30 +227,15 @@ func TestDeploymentHostAccessRequiredInDestinationSpace(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := &deploymentMoveRequest{DeploymentID: created.Deployment.ID, Version: created.Version() + 1, SpaceID: staging.ID}
-	denied := func(permission string) {
-		t.Helper()
-		_, err := h.deploymentsMove(enforceCtx(2, false), req)
-		var apiErr apigen.ApiErr
-		if !errors.Is(err, state.MoveHostAccessDeniedErr) || !errors.As(err, &apiErr) || !strings.Contains(apiErr.DisplayErr, permission) {
-			t.Fatalf("move err = %v, want %v naming %s", err, state.MoveHostAccessDeniedErr, permission)
-		}
-		preview, err := h.PostV1MovesPreview(enforceCtx(2, false), &apigen.MovePreviewRequest{
-			EntityType: apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT, EntityID: created.Deployment.ID, SpaceID: staging.ID,
-		})
-		if err != nil || len(preview.Refusals) != 1 || preview.Refusals[0].Code != state.MoveHostAccessDeniedErr.InternalErr || !strings.Contains(preview.Refusals[0].Message, permission) {
-			t.Fatalf("preview = %+v, %v, want one %s refusal naming %s", preview, err, state.MoveHostAccessDeniedErr.InternalErr, permission)
-		}
+	grantDeploymentAccess(t, h, 2, staging.ID, 0, false, hostMountPermission, hostNetworkPermission)
+	if _, err := h.deploymentsMove(enforceCtx(2, false), req); !errors.Is(err, AccessDeniedErr) {
+		t.Fatalf("move as space operator: %v", err)
 	}
-	denied("use_host_mounts")
-	// A grant on the old deployment does not reach the clone, which has a new id.
-	grantDeploymentAccess(t, h, 2, staging.ID, created.Deployment.ID, false, hostMountPermission, hostNetworkPermission)
-	denied("use_host_mounts")
-	grantDeploymentAccess(t, h, 2, staging.ID, 0, false, hostMountPermission)
-	denied("use_host_network")
-	grantDeploymentAccess(t, h, 2, staging.ID, 0, false, hostNetworkPermission)
-	moved, err := h.deploymentsMove(enforceCtx(2, false), req)
+	grantAccessWrite(t, h, 2, true)
+	grantDeploymentAccess(t, h, 2, staging.ID, 0, true, vView)
+	moved, err := h.deploymentsMove(enforceCtx(2, true), req)
 	if err != nil {
-		t.Fatalf("move with both destination permissions: %v", err)
+		t.Fatal(err)
 	}
 	if moved.Deployment.ID == created.Deployment.ID || moved.Deployment.SpaceID != staging.ID {
 		t.Fatalf("moved = deployment %d in space %d, want a new id in space %d", moved.Deployment.ID, moved.Deployment.SpaceID, staging.ID)
@@ -279,15 +256,7 @@ func TestDeploymentHostAccessGlobalDenyAndVisibility(t *testing.T) {
 	if _, err := h.deploymentsUpdate(enforceCtx(2, false), req); !errors.Is(err, deployrules.NotFoundErr) {
 		t.Fatalf("hidden deployment: %v", err)
 	}
-	_, err = seedGrant(h.Store, grantForAll("deny_host_mounts", &apigen.AuthzRule{
-		Effect: denyEffect(false),
-		Selector: apigen.AuthzSelector{
-			Permissions: exactVerbs(hostMountPermission),
-			Spaces:      allSpacesExcluding(),
-			EntityTypes: exactEntityTypes(eDeployment),
-			EntityRefs:  allEntityRefs(),
-		},
-	}))
+	_, err = seedGrant(h.Store, grantForAll("deny_host_mounts", deploymentAccess(0, 0, denyEffect(false), hostMountPermission)))
 	if err != nil {
 		t.Fatal(err)
 	}

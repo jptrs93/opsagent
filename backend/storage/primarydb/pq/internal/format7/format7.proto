@@ -1,0 +1,294 @@
+// Frozen storage format 7. Only the one-time upgrade uses these messages.
+syntax = "proto3";
+
+package opsagent.format7;
+
+import "api-contract/options.proto";
+import "buf/validate/validate.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/jptrs93/opsagent/backend/storage/primarydb/pq/internal/format7";
+
+enum AuthzVerb {
+  AUTHZ_VERB_UNSPECIFIED = 0;
+  AUTHZ_VERB_CREATE = 1;
+  AUTHZ_VERB_UPDATE = 2;
+  AUTHZ_VERB_DELETE = 3;
+  AUTHZ_VERB_VIEW = 4;
+  AUTHZ_VERB_VIEW_LOGS = 5;
+  AUTHZ_VERB_REVEAL = 6;
+  AUTHZ_VERB_USE_HOST_MOUNTS = 7;   // required when a deployment spec uses host mounts
+  AUTHZ_VERB_USE_HOST_NETWORK = 8;  // required when a deployment spec uses host networking
+  AUTHZ_VERB_USE_PRIVILEGED_PORTS = 9;  // required when a deployment spec claims a host port below 1024
+  AUTHZ_VERB_RUN_AS = 10;  // on a service account: required to write a deployment whose spec names the account
+}
+
+enum AuthzEntityKind {
+  AUTHZ_ENTITY_KIND_UNSPECIFIED = 0;
+  AUTHZ_ENTITY_KIND_SPACE = 1;
+  AUTHZ_ENTITY_KIND_DEPLOYMENT = 2;
+  AUTHZ_ENTITY_KIND_SECRET = 3;
+  AUTHZ_ENTITY_KIND_PLAIN_VALUE = 4;
+  AUTHZ_ENTITY_KIND_ASSET = 5;
+  AUTHZ_ENTITY_KIND_NODE = 6;
+  AUTHZ_ENTITY_KIND_CLUSTER = 7;
+  AUTHZ_ENTITY_KIND_USER = 8;
+  AUTHZ_ENTITY_KIND_ACCESS = 9;
+  AUTHZ_ENTITY_KIND_DOMAIN_POLICY = 10;
+  AUTHZ_ENTITY_KIND_SERVICE_ACCOUNT = 11;  // cluster-level: a request on it states space 0
+}
+
+enum AuthzArgumentKind {
+  AUTHZ_ARGUMENT_KIND_UNSPECIFIED = 0;
+  AUTHZ_ARGUMENT_KIND_PERMISSION = 1;
+  AUTHZ_ARGUMENT_KIND_SPACE = 2;
+  AUTHZ_ARGUMENT_KIND_ENTITY_TYPE = 3;
+  AUTHZ_ARGUMENT_KIND_ENTITY_REF = 4;
+}
+
+// AuthzEntityRef names one deployment or one service account. A rule names
+// single entities of those two kinds and of no other.
+message AuthzEntityRef {
+  AuthzEntityRefTarget target = 1 [(cp.go_value) = true];
+}
+
+message AuthzEntityRefTarget {
+  // The oneof is not required: a logged rule may name one of the removed
+  // targets. It decodes with no target and is written back as it was read.
+  // The access service refuses a write of a ref with no target.
+  oneof value {
+    uint64 deployment = 2 [(cp.js_type) = "number"];
+    uint64 service_account = 14 [(cp.js_type) = "number"];
+  }
+  // 1 and 3 to 13 named a space, a secret, a plain value, an asset, a node,
+  // the system config, a user, a grant template, a grant, a global rule, a
+  // space domain policy and a node access policy.
+  reserved 1, 3 to 13;
+}
+
+// A selector position is a record of two optional lists: exact_ lists what
+// the rule covers, all_ _excluding covers everything but the listed values,
+// where an empty list is the plain wildcard. Exactly one of the two is set.
+message AuthzPermissionSelector {
+  AuthzVerbList exact_verbs = 1;
+  AuthzVerbList all_verbs_excluding = 2;
+}
+
+message AuthzSpaceSelector {
+  SpaceIdList exact_spaces = 1;
+  SpaceIdList all_spaces_excluding = 2;
+}
+
+message AuthzEntityTypeSelector {
+  AuthzEntityKindList exact_entity_types = 1;
+  AuthzEntityKindList all_entity_types_excluding = 2;
+}
+
+message AuthzEntityRefSelector {
+  AuthzEntityRefList exact_entity_refs = 1;
+  AuthzEntityRefList all_entity_refs_excluding = 2;
+}
+
+message AuthzVerbList {
+  repeated AuthzVerb values = 1 [(buf.validate.field).repeated.items.enum = {defined_only: true, not_in: [0]}];
+}
+
+message SpaceIdList {
+  repeated uint64 values = 1 [(cp.js_type) = "number"];
+}
+
+message AuthzEntityKindList {
+  repeated AuthzEntityKind values = 1 [(buf.validate.field).repeated.items.enum = {defined_only: true, not_in: [0]}];
+}
+
+message AuthzEntityRefList {
+  repeated AuthzEntityRef values = 1;
+}
+
+message AuthzSelector {
+  AuthzPermissionSelector permissions = 1 [(cp.go_value) = true];
+  AuthzSpaceSelector spaces = 2 [(cp.go_value) = true];
+  AuthzEntityTypeSelector entity_types = 3 [(cp.go_value) = true];
+  AuthzEntityRefSelector entity_refs = 4 [(cp.go_value) = true];
+}
+
+// AuthzArgument names the template argument that supplies a position's values.
+message AuthzArgument {
+  uint32 argument_id = 1 [(buf.validate.field).uint32.gte = 1];
+}
+
+message AuthzTemplatePermissionSelector {
+  oneof value {
+    option (buf.validate.oneof).required = true;
+    AuthzArgument argument = 1;
+    AuthzPermissionSelector selector = 2;
+  }
+}
+
+message AuthzTemplateSpaceSelector {
+  oneof value {
+    option (buf.validate.oneof).required = true;
+    AuthzArgument argument = 1;
+    AuthzSpaceSelector selector = 2;
+  }
+}
+
+message AuthzTemplateEntityTypeSelector {
+  oneof value {
+    option (buf.validate.oneof).required = true;
+    AuthzArgument argument = 1;
+    AuthzEntityTypeSelector selector = 2;
+  }
+}
+
+message AuthzTemplateEntityRefSelector {
+  oneof value {
+    option (buf.validate.oneof).required = true;
+    AuthzArgument argument = 1;
+    AuthzEntityRefSelector selector = 2;
+  }
+}
+
+message AuthzTemplateSelector {
+  AuthzTemplatePermissionSelector permissions = 1 [(cp.go_value) = true];
+  AuthzTemplateSpaceSelector spaces = 2 [(cp.go_value) = true];
+  AuthzTemplateEntityTypeSelector entity_types = 3 [(cp.go_value) = true];
+  AuthzTemplateEntityRefSelector entity_refs = 4 [(cp.go_value) = true];
+}
+
+message AuthzAllow {
+  bool delegation_allowed = 1; // whether delegated (agent) sessions also receive it
+}
+
+message AuthzDeny {
+  bool delegated_only = 1;     // fire only for delegated (agent) sessions
+}
+
+message AuthzEffect {
+  oneof value {
+    option (buf.validate.oneof).required = true;
+    AuthzAllow allow = 1;
+    AuthzDeny deny = 2;
+  }
+}
+
+message AuthzRule {
+  AuthzEffect effect = 1 [(cp.go_value) = true];
+  AuthzSelector selector = 2 [(cp.go_value) = true];
+}
+
+message AuthzTemplateRule {
+  AuthzEffect effect = 1 [(cp.go_value) = true];
+  AuthzTemplateSelector selector = 2 [(cp.go_value) = true];
+}
+
+message AuthzTemplateArgument {
+  uint32 id = 1 [(buf.validate.field).uint32.gte = 1];
+  string name = 2 [(buf.validate.field).string = {min_len: 1, max_len: 64}];
+  AuthzArgumentKind kind = 3 [(buf.validate.field).enum = {defined_only: true, not_in: [0]}];
+}
+
+message AuthzGrantTemplateSpec {
+  repeated AuthzTemplateArgument arguments = 1;
+  repeated AuthzTemplateRule rules = 2 [(buf.validate.field).repeated.min_items = 1];
+}
+
+message AuthzGrantTemplate {
+  uint64 id = 1 [(cp.js_type) = "number"];
+  string name = 2 [(buf.validate.field).string = {min_len: 1, max_len: 64}];
+  bool builtin = 3;
+  AuthzGrantTemplateSpec spec = 4 [(cp.go_value) = true];
+}
+
+message AuthzPermissionValues {
+  repeated AuthzVerb values = 1 [(buf.validate.field).repeated = {min_items: 1, items: {enum: {defined_only: true, not_in: [0]}}}];
+}
+
+message AuthzSpaceValues {
+  repeated uint64 values = 1 [(cp.js_type) = "number", (buf.validate.field).repeated.min_items = 1];
+}
+
+message AuthzEntityValues {
+  repeated AuthzEntityKind values = 1 [(buf.validate.field).repeated = {min_items: 1, items: {enum: {defined_only: true, not_in: [0]}}}];
+}
+
+message AuthzReferenceValues {
+  repeated AuthzEntityRef values = 1 [(buf.validate.field).repeated.min_items = 1];
+}
+
+message AuthzArgumentValues {
+  oneof value {
+    option (buf.validate.oneof).required = true;
+    AuthzPermissionValues permissions = 1;
+    AuthzSpaceValues spaces = 2;
+    AuthzEntityValues entity_types = 3;
+    AuthzReferenceValues entity_refs = 4;
+  }
+}
+
+message AuthzArgumentBinding {
+  uint32 argument_id = 1 [(buf.validate.field).uint32.gte = 1];
+  AuthzArgumentValues values = 2 [(cp.go_value) = true];
+}
+
+message AuthzTemplateGrant {
+  uint64 template_id = 1 [(cp.js_type) = "number"];
+  repeated AuthzArgumentBinding args = 2;
+}
+
+message AuthzGrantSource {
+  oneof value {
+    option (buf.validate.oneof).required = true;
+    AuthzRule rule = 1;
+    AuthzTemplateGrant template = 2;
+  }
+}
+
+enum AuthzGrantBuiltin {
+  AUTHZ_GRANT_BUILTIN_NONE = 0;
+  AUTHZ_GRANT_BUILTIN_USER_VISIBILITY = 1;  // every user may view every user; always enabled
+}
+
+// AuthzUserSelector names who a grant applies to. Exactly one of the three
+// is set. exact_users lists users, all_users_excluding is every user but the
+// listed ones, and an empty list there is every user.
+// exact_service_accounts lists service accounts: all_users_excluding never
+// selects one.
+message AuthzUserSelector {
+  UserIdList exact_users = 1;
+  UserIdList all_users_excluding = 2;
+  ServiceAccountIdList exact_service_accounts = 3;
+}
+
+message ServiceAccountIdList {
+  repeated uint64 values = 1 [(cp.js_type) = "number"];
+}
+
+message UserIdList {
+  repeated uint64 values = 1 [(cp.js_type) = "number"];
+}
+
+// AuthzGrant applies a rule or a template to the users it selects. A disabled
+// grant gives and denies nothing.
+message AuthzGrant {
+  uint64 id = 1 [(cp.js_type) = "number"];
+  optional string name = 2 [(buf.validate.field).string = {min_len: 1, max_len: 64}];
+  bool disabled = 3;
+  AuthzGrantBuiltin builtin = 4 [(buf.validate.field).enum.defined_only = true];
+  AuthzUserSelector users = 5 [(cp.go_value) = true];
+  AuthzGrantSource grant = 6 [(cp.go_value) = true];
+}
+
+message UserInvite {
+  uint64 id = 1 [(cp.js_type) = "number"];
+  string label = 2;
+  // An invite that holds no link_key cannot be followed.
+  reserved 3;
+  reserved "token_hash";
+  optional uint32 max_uses = 4 [(buf.validate.field).uint32.gte = 1]; // a create states 1 to 1000
+  uint32 uses = 5; // the users created with the invite
+  int64 expires_at = 6 [(cp.go_type) = "time.Time", (cp.js_type) = "Date"];
+  optional int64 revoked_at = 7 [(cp.go_type) = "time.Time", (cp.js_type) = "Date"];
+  repeated AuthzGrantSource grants = 8; // what the approver is offered for a user of the invite
+  string link_key = 9; // the key of the link, in the clear: the token is i_<id>.<link_key>
+}

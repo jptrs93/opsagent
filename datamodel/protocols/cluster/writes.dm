@@ -19,6 +19,12 @@ protocol Cluster@2 {
             Processing on server.Written -> end
             Processing on server.Refused -> end
         }
+
+        laws access {
+            own_instances@1 {
+                prose "The author is a member node. Each instance is assigned to the node and is not Pending or Finalized."
+            }
+        }
     }
 
     /// Record a failed issuance attempt from the primary node.
@@ -33,6 +39,12 @@ protocol Cluster@2 {
             start on client.Request -> Processing
             Processing on server.Written -> end
             Processing on server.Refused -> end
+        }
+
+        laws access {
+            primary_node@1 {
+                prose "The author is the node of the primary."
+            }
         }
     }
 
@@ -49,6 +61,12 @@ protocol Cluster@2 {
             Processing on server.Written -> end
             Processing on server.Refused -> end
         }
+
+        laws access {
+            answering_node@1 {
+                prose "The author is a member node among the answering nodes of the attempt. A node other than the initiator adds its own ready report alone, while the challenge is posted."
+            }
+        }
     }
 
     /// Submit an issued certificate and complete the issuance attempt.
@@ -63,6 +81,12 @@ protocol Cluster@2 {
             start on client.Request -> Processing
             Processing on server.Written -> end
             Processing on server.Refused -> end
+        }
+
+        laws access {
+            initiator@1 {
+                prose "The author is the member node that is the initiator of the attempt."
+            }
         }
     }
 
@@ -79,6 +103,12 @@ protocol Cluster@2 {
             Processing on server.Written -> end
             Processing on server.Refused -> end
         }
+
+        laws access {
+            own_node@1 {
+                prose "The author is a member node and writes about itself."
+            }
+        }
     }
 
     /// Record a version of the node’s reconciliation status.
@@ -94,6 +124,12 @@ protocol Cluster@2 {
             Processing on server.Written -> end
             Processing on server.Refused -> end
         }
+
+        laws access {
+            own_node@1 {
+                prose "The author is a member node and writes about itself."
+            }
+        }
     }
 
     /// Create a service-account session for an instance on this node.
@@ -108,6 +144,12 @@ protocol Cluster@2 {
             start on client.Request -> Processing
             Processing on server.Written -> end
             Processing on server.Refused -> end
+        }
+
+        laws access {
+            own_instance@1 {
+                prose "The author is a member node. The instance is assigned to the node and wants to run. The pinned version of its deployment names the service account of the session."
+            }
         }
     }
 }

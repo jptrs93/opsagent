@@ -1,3 +1,5 @@
+import {readGrant, readTemplate} from "/src/access/records.js";
+import {rulesOf} from "/src/access/model.js";
 import * as model from "/src/capi/model.js";
 import {Capi} from "/src/capi/capi.js";
 import {AGENT_VERSION, CURRENT_SESSION_ID, NODE, SIGNED_IN_USER, SPACE, T, buildDataset, bytesOf, commitSha} from "./data.js";
@@ -918,7 +920,7 @@ export function installServer(capi, {log = console} = {}) {
         if (type === T.SPACE && store.all(T.SPACE).some((s) => Number(s.id) !== id && s.entity.name === entity.name)) {
             throw refuse(409, `A space named ${entity.name} already exists`);
         }
-        if (type === T.AUTHZ_GRANT_TEMPLATE && current?.builtin) throw refuse(409, "Built-in roles cannot be changed");
+        if (type === T.AUTHZ_GRANT_TEMPLATE && current?.builtin) throw refuse(409, "Built-in templates cannot be changed");
         if (type === T.AUTHZ_GRANT && current?.builtin) throw refuse(409, "A built-in grant cannot be changed");
         if ((type === T.VAULT_DIRECTORY || type === T.ASSET_DIRECTORY) && current && Number(current.spaceId) !== Number(entity.spaceId)) {
             throw refuse(400, "Moving between spaces is not supported");
@@ -928,8 +930,8 @@ export function installServer(capi, {log = console} = {}) {
     const refuseDelete = (type, id) => {
         if (type === T.SPACE && store.all(T.DEPLOYMENT).some((d) => Number(d.entity.spaceId) === id)) throw refuse(409, "The space still holds deployments");
         if (type === T.AUTHZ_GRANT_TEMPLATE) {
-            if (store.get(type, id)?.builtin) throw refuse(409, "Built-in roles cannot be deleted");
-            if (store.all(T.AUTHZ_GRANT).some((g) => Number(g.entity.grant?.value?.template?.templateId) === id)) throw refuse(409, "Roles referenced by grants cannot be deleted");
+            if (store.get(type, id)?.builtin) throw refuse(409, "Built-in templates cannot be deleted");
+            if (store.all(T.AUTHZ_GRANT).some((g) => Number(g.entity.grant?.value?.template?.templateId) === id)) throw refuse(409, "Templates referenced by grants cannot be deleted");
         }
         if (type === T.AUTHZ_GRANT && store.get(type, id)?.builtin) throw refuse(409, "A built-in grant cannot be changed");
         if (type === T.NODE_ACCESS_POLICY) checkNodeAccessWrite({op: "delete", id});
@@ -961,13 +963,13 @@ export function installServer(capi, {log = console} = {}) {
     // reason the move would be refused.
 
     const MOVED = {
-        [T.DEPLOYMENT]: {refKey: "deployment", noun: "Deployment"},
-        [T.SECRET]: {refKey: "secret", noun: "Secret", dirType: T.VAULT_DIRECTORY, dirMissing: "vault_directory_not_found", taken: ["secret_name_exists", "Secret name already exists"], outside: ["secret_reference_outside_space", "Deployment references a secret outside its own or the global space"]},
-        [T.PLAIN_VALUE]: {refKey: "plainValue", noun: "Plain value", dirType: T.VAULT_DIRECTORY, dirMissing: "vault_directory_not_found", taken: ["plain_value_name_exists", "Plain value name already exists"], outside: ["plain_value_reference_outside_space", "Deployment references a plain value outside its own or the global space"]},
-        [T.ASSET]: {refKey: "asset", noun: "Asset", dirType: T.ASSET_DIRECTORY, dirMissing: "asset_directory_not_found", taken: ["asset_key_exists", "Asset key already exists"], outside: ["asset_reference_outside_space", "Deployment references an asset outside its own or the global space"]},
+        [T.DEPLOYMENT]: {noun: "Deployment"},
+        [T.SECRET]: {noun: "Secret", dirType: T.VAULT_DIRECTORY, dirMissing: "vault_directory_not_found", taken: ["secret_name_exists", "Secret name already exists"], outside: ["secret_reference_outside_space", "Deployment references a secret outside its own or the global space"]},
+        [T.PLAIN_VALUE]: {noun: "Plain value", dirType: T.VAULT_DIRECTORY, dirMissing: "vault_directory_not_found", taken: ["plain_value_name_exists", "Plain value name already exists"], outside: ["plain_value_reference_outside_space", "Deployment references a plain value outside its own or the global space"]},
+        [T.ASSET]: {noun: "Asset", dirType: T.ASSET_DIRECTORY, dirMissing: "asset_directory_not_found", taken: ["asset_key_exists", "Asset key already exists"], outside: ["asset_reference_outside_space", "Deployment references an asset outside its own or the global space"]},
     };
     const REFUSAL_STATUS = {
-        move_delete_denied: 403, move_create_denied: 403, move_space_not_found: 404, move_pins_old_version: 409,
+        move_space_not_found: 404, move_pins_old_version: 409,
         move_referenced_by_settings: 409, deployment_move_not_stopped: 409, duplicate_deployment: 409, node_space_not_allowed: 409,
         secrets_locked: 503, asset_content_missing: 409,
     };
@@ -996,11 +998,12 @@ export function installServer(capi, {log = console} = {}) {
         return found;
     };
 
-    const namesEntity = (value, refKey, id) => {
-        if (!value || typeof value !== "object" || value instanceof Date || value instanceof Uint8Array) return false;
-        if (value.target?.value && Number(value.target.value[refKey]) === Number(id)) return true;
-        return Object.values(value).some((child) => namesEntity(child, refKey, id));
-    };
+    function grantsNamingDeployment(id) {
+        const templates = store.all(T.AUTHZ_GRANT_TEMPLATE).map(({entity}) => readTemplate(entity));
+        return store.all(T.AUTHZ_GRANT).filter(({entity}) =>
+            rulesOf({templates}, readGrant(entity)).some(r => r.deployments?.ids.includes(id))
+        ).map(grant => grant.id);
+    }
 
     const settingsNaming = (type, id) => {
         const out = [];
@@ -1029,7 +1032,7 @@ export function installServer(capi, {log = console} = {}) {
         const referrers = store.all(T.DEPLOYMENT).filter((d) => (type !== T.DEPLOYMENT || d.id !== item.id) && referencesTo(d.entity, type, item.id).length > 0);
         const policies = type !== T.DEPLOYMENT ? [] : store.all(T.NETWORK_POLICY).filter((policy) =>
             [policy.entity.source, policy.entity.destination].some((peer) => Number(peer?.target?.value?.deployment?.deploymentId) === item.id));
-        const grantIds = store.all(T.AUTHZ_GRANT).filter((grant) => namesEntity(grant.entity.grant, spec.refKey, item.id)).map((grant) => grant.id);
+        const grantIds = type === T.DEPLOYMENT ? grantsNamingDeployment(item.id) : [];
         const hiddenGrants = dataset.hiddenGrants.filter((hidden) => hidden.type === type && hidden.id === item.id).reduce((sum, hidden) => sum + hidden.count, 0);
         const plan = {type, item, dest, directoryId: Number(directoryId || 0), referrers, policies, refusals, grantIds, hiddenGrants};
 

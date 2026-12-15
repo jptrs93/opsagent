@@ -466,6 +466,7 @@ const (
 	AgentSessionStatus_AGENT_SESSION_STATUS_REVOKED     AgentSessionStatus = 4
 )
 
+// The requested action in a refusal. Rules use the permission enum of their resource.
 type AuthzVerb int32
 
 const (
@@ -480,33 +481,156 @@ const (
 	AuthzVerb_AUTHZ_VERB_USE_HOST_NETWORK     AuthzVerb = 8
 	AuthzVerb_AUTHZ_VERB_USE_PRIVILEGED_PORTS AuthzVerb = 9
 	AuthzVerb_AUTHZ_VERB_RUN_AS               AuthzVerb = 10
+	AuthzVerb_AUTHZ_VERB_WRITE                AuthzVerb = 11
+	AuthzVerb_AUTHZ_VERB_MANAGE               AuthzVerb = 12
+	AuthzVerb_AUTHZ_VERB_ENROL                AuthzVerb = 13
+	AuthzVerb_AUTHZ_VERB_EVICT                AuthzVerb = 14
+	AuthzVerb_AUTHZ_VERB_UPGRADE              AuthzVerb = 15
+	AuthzVerb_AUTHZ_VERB_CONFIGURE            AuthzVerb = 16
 )
 
 type AuthzEntityKind int32
 
 const (
-	AuthzEntityKind_AUTHZ_ENTITY_KIND_UNSPECIFIED     AuthzEntityKind = 0
-	AuthzEntityKind_AUTHZ_ENTITY_KIND_SPACE           AuthzEntityKind = 1
-	AuthzEntityKind_AUTHZ_ENTITY_KIND_DEPLOYMENT      AuthzEntityKind = 2
-	AuthzEntityKind_AUTHZ_ENTITY_KIND_SECRET          AuthzEntityKind = 3
-	AuthzEntityKind_AUTHZ_ENTITY_KIND_PLAIN_VALUE     AuthzEntityKind = 4
-	AuthzEntityKind_AUTHZ_ENTITY_KIND_ASSET           AuthzEntityKind = 5
-	AuthzEntityKind_AUTHZ_ENTITY_KIND_NODE            AuthzEntityKind = 6
-	AuthzEntityKind_AUTHZ_ENTITY_KIND_CLUSTER         AuthzEntityKind = 7
-	AuthzEntityKind_AUTHZ_ENTITY_KIND_USER            AuthzEntityKind = 8
-	AuthzEntityKind_AUTHZ_ENTITY_KIND_ACCESS          AuthzEntityKind = 9
-	AuthzEntityKind_AUTHZ_ENTITY_KIND_DOMAIN_POLICY   AuthzEntityKind = 10
-	AuthzEntityKind_AUTHZ_ENTITY_KIND_SERVICE_ACCOUNT AuthzEntityKind = 11
+	AuthzEntityKind_AUTHZ_ENTITY_KIND_UNSPECIFIED         AuthzEntityKind = 0
+	AuthzEntityKind_AUTHZ_ENTITY_KIND_SPACE               AuthzEntityKind = 1
+	AuthzEntityKind_AUTHZ_ENTITY_KIND_DEPLOYMENT          AuthzEntityKind = 2
+	AuthzEntityKind_AUTHZ_ENTITY_KIND_SECRET              AuthzEntityKind = 3
+	AuthzEntityKind_AUTHZ_ENTITY_KIND_PLAIN_VALUE         AuthzEntityKind = 4
+	AuthzEntityKind_AUTHZ_ENTITY_KIND_ASSET               AuthzEntityKind = 5
+	AuthzEntityKind_AUTHZ_ENTITY_KIND_NODE                AuthzEntityKind = 6
+	AuthzEntityKind_AUTHZ_ENTITY_KIND_CLUSTER             AuthzEntityKind = 7
+	AuthzEntityKind_AUTHZ_ENTITY_KIND_USER                AuthzEntityKind = 8
+	AuthzEntityKind_AUTHZ_ENTITY_KIND_ACCESS              AuthzEntityKind = 9
+	AuthzEntityKind_AUTHZ_ENTITY_KIND_SPACE_DOMAIN_POLICY AuthzEntityKind = 10
+	AuthzEntityKind_AUTHZ_ENTITY_KIND_SERVICE_ACCOUNT     AuthzEntityKind = 11
+	AuthzEntityKind_AUTHZ_ENTITY_KIND_NETWORK_POLICY      AuthzEntityKind = 12
+	AuthzEntityKind_AUTHZ_ENTITY_KIND_NODE_ACCESS_POLICY  AuthzEntityKind = 13
 )
 
 type AuthzArgumentKind int32
 
 const (
-	AuthzArgumentKind_AUTHZ_ARGUMENT_KIND_UNSPECIFIED AuthzArgumentKind = 0
-	AuthzArgumentKind_AUTHZ_ARGUMENT_KIND_PERMISSION  AuthzArgumentKind = 1
-	AuthzArgumentKind_AUTHZ_ARGUMENT_KIND_SPACE       AuthzArgumentKind = 2
-	AuthzArgumentKind_AUTHZ_ARGUMENT_KIND_ENTITY_TYPE AuthzArgumentKind = 3
-	AuthzArgumentKind_AUTHZ_ARGUMENT_KIND_ENTITY_REF  AuthzArgumentKind = 4
+	AuthzArgumentKind_AUTHZ_ARGUMENT_KIND_UNSPECIFIED     AuthzArgumentKind = 0
+	AuthzArgumentKind_AUTHZ_ARGUMENT_KIND_SPACE           AuthzArgumentKind = 1
+	AuthzArgumentKind_AUTHZ_ARGUMENT_KIND_DEPLOYMENT      AuthzArgumentKind = 2
+	AuthzArgumentKind_AUTHZ_ARGUMENT_KIND_SERVICE_ACCOUNT AuthzArgumentKind = 3
+)
+
+type AuthzDeploymentPermission int32
+
+const (
+	AuthzDeploymentPermission_AUTHZ_DEPLOYMENT_PERMISSION_UNSPECIFIED          AuthzDeploymentPermission = 0
+	AuthzDeploymentPermission_AUTHZ_DEPLOYMENT_PERMISSION_VIEW                 AuthzDeploymentPermission = 1
+	AuthzDeploymentPermission_AUTHZ_DEPLOYMENT_PERMISSION_VIEW_LOGS            AuthzDeploymentPermission = 2
+	AuthzDeploymentPermission_AUTHZ_DEPLOYMENT_PERMISSION_WRITE                AuthzDeploymentPermission = 3
+	AuthzDeploymentPermission_AUTHZ_DEPLOYMENT_PERMISSION_DELETE               AuthzDeploymentPermission = 4
+	AuthzDeploymentPermission_AUTHZ_DEPLOYMENT_PERMISSION_USE_HOST_MOUNTS      AuthzDeploymentPermission = 5
+	AuthzDeploymentPermission_AUTHZ_DEPLOYMENT_PERMISSION_USE_HOST_NETWORK     AuthzDeploymentPermission = 6
+	AuthzDeploymentPermission_AUTHZ_DEPLOYMENT_PERMISSION_USE_PRIVILEGED_PORTS AuthzDeploymentPermission = 7
+)
+
+type AuthzSecretPermission int32
+
+const (
+	AuthzSecretPermission_AUTHZ_SECRET_PERMISSION_UNSPECIFIED AuthzSecretPermission = 0
+	AuthzSecretPermission_AUTHZ_SECRET_PERMISSION_VIEW        AuthzSecretPermission = 1
+	AuthzSecretPermission_AUTHZ_SECRET_PERMISSION_REVEAL      AuthzSecretPermission = 2
+	AuthzSecretPermission_AUTHZ_SECRET_PERMISSION_WRITE       AuthzSecretPermission = 4
+	AuthzSecretPermission_AUTHZ_SECRET_PERMISSION_DELETE      AuthzSecretPermission = 6
+)
+
+type AuthzPlainValuePermission int32
+
+const (
+	AuthzPlainValuePermission_AUTHZ_PLAIN_VALUE_PERMISSION_UNSPECIFIED AuthzPlainValuePermission = 0
+	AuthzPlainValuePermission_AUTHZ_PLAIN_VALUE_PERMISSION_VIEW        AuthzPlainValuePermission = 1
+	AuthzPlainValuePermission_AUTHZ_PLAIN_VALUE_PERMISSION_WRITE       AuthzPlainValuePermission = 2
+	AuthzPlainValuePermission_AUTHZ_PLAIN_VALUE_PERMISSION_DELETE      AuthzPlainValuePermission = 3
+)
+
+type AuthzAssetPermission int32
+
+const (
+	AuthzAssetPermission_AUTHZ_ASSET_PERMISSION_UNSPECIFIED AuthzAssetPermission = 0
+	AuthzAssetPermission_AUTHZ_ASSET_PERMISSION_VIEW        AuthzAssetPermission = 1
+	AuthzAssetPermission_AUTHZ_ASSET_PERMISSION_WRITE       AuthzAssetPermission = 2
+	AuthzAssetPermission_AUTHZ_ASSET_PERMISSION_DELETE      AuthzAssetPermission = 3
+)
+
+type AuthzNetworkPolicyPermission int32
+
+const (
+	AuthzNetworkPolicyPermission_AUTHZ_NETWORK_POLICY_PERMISSION_UNSPECIFIED AuthzNetworkPolicyPermission = 0
+	AuthzNetworkPolicyPermission_AUTHZ_NETWORK_POLICY_PERMISSION_VIEW        AuthzNetworkPolicyPermission = 1
+	AuthzNetworkPolicyPermission_AUTHZ_NETWORK_POLICY_PERMISSION_MANAGE      AuthzNetworkPolicyPermission = 2
+)
+
+type AuthzServiceAccountPermission int32
+
+const (
+	AuthzServiceAccountPermission_AUTHZ_SERVICE_ACCOUNT_PERMISSION_UNSPECIFIED AuthzServiceAccountPermission = 0
+	AuthzServiceAccountPermission_AUTHZ_SERVICE_ACCOUNT_PERMISSION_VIEW        AuthzServiceAccountPermission = 1
+	AuthzServiceAccountPermission_AUTHZ_SERVICE_ACCOUNT_PERMISSION_MANAGE      AuthzServiceAccountPermission = 2
+	AuthzServiceAccountPermission_AUTHZ_SERVICE_ACCOUNT_PERMISSION_RUN_AS      AuthzServiceAccountPermission = 3
+)
+
+type AuthzNodePermission int32
+
+const (
+	AuthzNodePermission_AUTHZ_NODE_PERMISSION_UNSPECIFIED AuthzNodePermission = 0
+	AuthzNodePermission_AUTHZ_NODE_PERMISSION_VIEW        AuthzNodePermission = 1
+	AuthzNodePermission_AUTHZ_NODE_PERMISSION_VIEW_LOGS   AuthzNodePermission = 2
+	AuthzNodePermission_AUTHZ_NODE_PERMISSION_ENROL       AuthzNodePermission = 3
+	AuthzNodePermission_AUTHZ_NODE_PERMISSION_UPDATE      AuthzNodePermission = 4
+	AuthzNodePermission_AUTHZ_NODE_PERMISSION_EVICT       AuthzNodePermission = 5
+	AuthzNodePermission_AUTHZ_NODE_PERMISSION_UPGRADE     AuthzNodePermission = 6
+)
+
+type AuthzSpacePermission int32
+
+const (
+	AuthzSpacePermission_AUTHZ_SPACE_PERMISSION_UNSPECIFIED AuthzSpacePermission = 0
+	AuthzSpacePermission_AUTHZ_SPACE_PERMISSION_MANAGE      AuthzSpacePermission = 1
+)
+
+type AuthzNodeAccessPolicyPermission int32
+
+const (
+	AuthzNodeAccessPolicyPermission_AUTHZ_NODE_ACCESS_POLICY_PERMISSION_UNSPECIFIED AuthzNodeAccessPolicyPermission = 0
+	AuthzNodeAccessPolicyPermission_AUTHZ_NODE_ACCESS_POLICY_PERMISSION_VIEW        AuthzNodeAccessPolicyPermission = 1
+	AuthzNodeAccessPolicyPermission_AUTHZ_NODE_ACCESS_POLICY_PERMISSION_MANAGE      AuthzNodeAccessPolicyPermission = 2
+)
+
+type AuthzSpaceDomainPolicyPermission int32
+
+const (
+	AuthzSpaceDomainPolicyPermission_AUTHZ_SPACE_DOMAIN_POLICY_PERMISSION_UNSPECIFIED AuthzSpaceDomainPolicyPermission = 0
+	AuthzSpaceDomainPolicyPermission_AUTHZ_SPACE_DOMAIN_POLICY_PERMISSION_VIEW        AuthzSpaceDomainPolicyPermission = 1
+	AuthzSpaceDomainPolicyPermission_AUTHZ_SPACE_DOMAIN_POLICY_PERMISSION_MANAGE      AuthzSpaceDomainPolicyPermission = 2
+)
+
+type AuthzClusterPermission int32
+
+const (
+	AuthzClusterPermission_AUTHZ_CLUSTER_PERMISSION_UNSPECIFIED AuthzClusterPermission = 0
+	AuthzClusterPermission_AUTHZ_CLUSTER_PERMISSION_VIEW        AuthzClusterPermission = 1
+	AuthzClusterPermission_AUTHZ_CLUSTER_PERMISSION_CONFIGURE   AuthzClusterPermission = 2
+)
+
+type AuthzUserPermission int32
+
+const (
+	AuthzUserPermission_AUTHZ_USER_PERMISSION_UNSPECIFIED AuthzUserPermission = 0
+	AuthzUserPermission_AUTHZ_USER_PERMISSION_VIEW        AuthzUserPermission = 1
+)
+
+type AuthzAccessPermission int32
+
+const (
+	AuthzAccessPermission_AUTHZ_ACCESS_PERMISSION_UNSPECIFIED AuthzAccessPermission = 0
+	AuthzAccessPermission_AUTHZ_ACCESS_PERMISSION_VIEW        AuthzAccessPermission = 1
+	AuthzAccessPermission_AUTHZ_ACCESS_PERMISSION_WRITE       AuthzAccessPermission = 2
 )
 
 type AuthzGrantBuiltin int32
@@ -1102,7 +1226,6 @@ type ContainerRuntime struct {
 	AssetMounts           []AssetMount              `json:"asset_mounts,omitempty"`
 	DevShmSizeKb          Maybe[uint32]             `json:"dev_shm_size_kb,omitzero"`
 	FileDescriptorLimit   Maybe[uint32]             `json:"file_descriptor_limit,omitzero"`
-	IssuedTlsMount        Maybe[IssuedTLSMount]     `json:"issued_tls_mount,omitzero"`
 	Resources             Maybe[ContainerResources] `json:"resources,omitzero"`
 }
 
@@ -1180,13 +1303,6 @@ type AssetMount struct {
 	Asset         AssetRef       `json:"asset"`
 	ContainerPath string         `json:"container_path,omitempty"`
 	Permission    FilePermission `json:"permission"`
-}
-
-type IssuedTLSMount struct {
-	unknownFields []byte
-	ContainerPath string   `json:"container_path,omitempty"`
-	ExtraNames    []string `json:"extra_names,omitempty"`
-	CaOnly        bool     `json:"ca_only"`
 }
 
 type ContainerReadinessSignal struct {
@@ -2624,110 +2740,6 @@ type AgentSessionPickup struct {
 	ExpiresAt     Maybe[time.Time]   `json:"expires_at,omitzero"`
 }
 
-// AuthzEntityRef names one deployment or one service account. A rule names
-// single entities of those two kinds and of no other.
-type AuthzEntityRef struct {
-	unknownFields []byte
-	Target        AuthzEntityRefTarget `json:"target"`
-}
-
-type AuthzEntityRefTarget struct {
-	unknownFields []byte
-	// The oneof is not required: a logged rule may name one of the removed
-	// targets. It decodes with no target and is written back as it was read.
-	// The access service refuses a write of a ref with no target.
-	Value Maybe[AuthzEntityRefTargetValueOneof] `json:"value,omitzero"`
-}
-
-// A selector position is a record of two optional lists: exact_ lists what
-// the rule covers, all_ _excluding covers everything but the listed values,
-// where an empty list is the plain wildcard. Exactly one of the two is set.
-type AuthzPermissionSelector struct {
-	unknownFields     []byte
-	ExactVerbs        Maybe[AuthzVerbList] `json:"exact_verbs,omitzero"`
-	AllVerbsExcluding Maybe[AuthzVerbList] `json:"all_verbs_excluding,omitzero"`
-}
-
-type AuthzSpaceSelector struct {
-	unknownFields      []byte
-	ExactSpaces        Maybe[SpaceIdList] `json:"exact_spaces,omitzero"`
-	AllSpacesExcluding Maybe[SpaceIdList] `json:"all_spaces_excluding,omitzero"`
-}
-
-type AuthzEntityTypeSelector struct {
-	unknownFields           []byte
-	ExactEntityTypes        Maybe[AuthzEntityKindList] `json:"exact_entity_types,omitzero"`
-	AllEntityTypesExcluding Maybe[AuthzEntityKindList] `json:"all_entity_types_excluding,omitzero"`
-}
-
-type AuthzEntityRefSelector struct {
-	unknownFields          []byte
-	ExactEntityRefs        Maybe[AuthzEntityRefList] `json:"exact_entity_refs,omitzero"`
-	AllEntityRefsExcluding Maybe[AuthzEntityRefList] `json:"all_entity_refs_excluding,omitzero"`
-}
-
-type AuthzVerbList struct {
-	unknownFields []byte
-	Values        []AuthzVerb `json:"values,omitempty"`
-}
-
-type SpaceIdList struct {
-	unknownFields []byte
-	Values        []uint64 `json:"values,omitempty"`
-}
-
-type AuthzEntityKindList struct {
-	unknownFields []byte
-	Values        []AuthzEntityKind `json:"values,omitempty"`
-}
-
-type AuthzEntityRefList struct {
-	unknownFields []byte
-	Values        []AuthzEntityRef `json:"values,omitempty"`
-}
-
-type AuthzSelector struct {
-	unknownFields []byte
-	Permissions   AuthzPermissionSelector `json:"permissions"`
-	Spaces        AuthzSpaceSelector      `json:"spaces"`
-	EntityTypes   AuthzEntityTypeSelector `json:"entity_types"`
-	EntityRefs    AuthzEntityRefSelector  `json:"entity_refs"`
-}
-
-// AuthzArgument names the template argument that supplies a position's values.
-type AuthzArgument struct {
-	unknownFields []byte
-	ArgumentID    uint32 `json:"argument_id"`
-}
-
-type AuthzTemplatePermissionSelector struct {
-	unknownFields []byte
-	Value         AuthzTemplatePermissionSelectorValueOneof `json:"value"`
-}
-
-type AuthzTemplateSpaceSelector struct {
-	unknownFields []byte
-	Value         AuthzTemplateSpaceSelectorValueOneof `json:"value"`
-}
-
-type AuthzTemplateEntityTypeSelector struct {
-	unknownFields []byte
-	Value         AuthzTemplateEntityTypeSelectorValueOneof `json:"value"`
-}
-
-type AuthzTemplateEntityRefSelector struct {
-	unknownFields []byte
-	Value         AuthzTemplateEntityRefSelectorValueOneof `json:"value"`
-}
-
-type AuthzTemplateSelector struct {
-	unknownFields []byte
-	Permissions   AuthzTemplatePermissionSelector `json:"permissions"`
-	Spaces        AuthzTemplateSpaceSelector      `json:"spaces"`
-	EntityTypes   AuthzTemplateEntityTypeSelector `json:"entity_types"`
-	EntityRefs    AuthzTemplateEntityRefSelector  `json:"entity_refs"`
-}
-
 type AuthzAllow struct {
 	unknownFields     []byte
 	DelegationAllowed bool `json:"delegation_allowed"`
@@ -2743,16 +2755,189 @@ type AuthzEffect struct {
 	Value         AuthzEffectValueOneof `json:"value"`
 }
 
+// Go policies encode all spaces as an empty exclusion list. Nonempty lists are read only for historical policies.
+type AuthzSpaceSelector struct {
+	unknownFields      []byte
+	ExactSpaces        Maybe[SpaceIdList] `json:"exact_spaces,omitzero"`
+	AllSpacesExcluding Maybe[SpaceIdList] `json:"all_spaces_excluding,omitzero"`
+}
+
+type SpaceIdList struct {
+	unknownFields []byte
+	Values        []uint64 `json:"values,omitempty"`
+}
+
+type AuthzSpaceScope struct {
+	unknownFields []byte
+	ExactSpaces   Maybe[SpaceIdList] `json:"exact_spaces,omitzero"`
+	AllSpaces     bool               `json:"all_spaces"`
+}
+
+type AuthzArgument struct {
+	unknownFields []byte
+	ArgumentID    uint32 `json:"argument_id"`
+}
+
+type AuthzSpaceValues struct {
+	unknownFields []byte
+	Values        []uint64 `json:"values,omitempty"`
+}
+
+type AuthzDeploymentValues struct {
+	unknownFields []byte
+	Values        []uint64 `json:"values,omitempty"`
+}
+
+type AuthzServiceAccountValues struct {
+	unknownFields []byte
+	Values        []uint64 `json:"values,omitempty"`
+}
+
+type AuthzDeploymentScope struct {
+	unknownFields []byte
+	Value         AuthzDeploymentScopeValueOneof `json:"value"`
+}
+
+type AuthzTemplateDeploymentScope struct {
+	unknownFields []byte
+	Value         AuthzTemplateDeploymentScopeValueOneof `json:"value"`
+}
+
+type AuthzTemplateSpaceScope struct {
+	unknownFields []byte
+	Value         AuthzTemplateSpaceScopeValueOneof `json:"value"`
+}
+
+type AuthzTemplateAccountScope struct {
+	unknownFields []byte
+	Value         AuthzTemplateAccountScopeValueOneof `json:"value"`
+}
+
+type AuthzDeploymentRule struct {
+	unknownFields []byte
+	Permissions   []AuthzDeploymentPermission `json:"permissions,omitempty"`
+	Scope         AuthzDeploymentScope        `json:"scope"`
+}
+
+type AuthzSecretRule struct {
+	unknownFields []byte
+	Permissions   []AuthzSecretPermission `json:"permissions,omitempty"`
+	Spaces        AuthzSpaceScope         `json:"spaces"`
+}
+
+type AuthzPlainValueRule struct {
+	unknownFields []byte
+	Permissions   []AuthzPlainValuePermission `json:"permissions,omitempty"`
+	Spaces        AuthzSpaceScope             `json:"spaces"`
+}
+
+type AuthzAssetRule struct {
+	unknownFields []byte
+	Permissions   []AuthzAssetPermission `json:"permissions,omitempty"`
+	Spaces        AuthzSpaceScope        `json:"spaces"`
+}
+
+type AuthzNetworkPolicyRule struct {
+	unknownFields []byte
+	Permissions   []AuthzNetworkPolicyPermission `json:"permissions,omitempty"`
+}
+
+type AuthzServiceAccountRule struct {
+	unknownFields   []byte
+	Permissions     []AuthzServiceAccountPermission  `json:"permissions,omitempty"`
+	ServiceAccounts Maybe[AuthzServiceAccountValues] `json:"service_accounts,omitzero"`
+}
+
+type AuthzNodeRule struct {
+	unknownFields []byte
+	Permissions   []AuthzNodePermission `json:"permissions,omitempty"`
+}
+
+type AuthzSpaceRule struct {
+	unknownFields []byte
+	Permissions   []AuthzSpacePermission `json:"permissions,omitempty"`
+}
+
+type AuthzNodeAccessPolicyRule struct {
+	unknownFields []byte
+	Permissions   []AuthzNodeAccessPolicyPermission `json:"permissions,omitempty"`
+}
+
+type AuthzSpaceDomainPolicyRule struct {
+	unknownFields []byte
+	Permissions   []AuthzSpaceDomainPolicyPermission `json:"permissions,omitempty"`
+}
+
+type AuthzClusterRule struct {
+	unknownFields []byte
+	Permissions   []AuthzClusterPermission `json:"permissions,omitempty"`
+}
+
+type AuthzUserRule struct {
+	unknownFields []byte
+	Permissions   []AuthzUserPermission `json:"permissions,omitempty"`
+}
+
+type AuthzAccessRule struct {
+	unknownFields []byte
+	Permissions   []AuthzAccessPermission `json:"permissions,omitempty"`
+}
+
+type AuthzRuleKind struct {
+	unknownFields []byte
+	Value         AuthzRuleKindValueOneof `json:"value"`
+}
+
 type AuthzRule struct {
 	unknownFields []byte
 	Effect        AuthzEffect   `json:"effect"`
-	Selector      AuthzSelector `json:"selector"`
+	Kind          AuthzRuleKind `json:"kind"`
+}
+
+type AuthzDeploymentTemplateRule struct {
+	unknownFields []byte
+	Permissions   []AuthzDeploymentPermission  `json:"permissions,omitempty"`
+	Scope         AuthzTemplateDeploymentScope `json:"scope"`
+}
+
+type AuthzSecretTemplateRule struct {
+	unknownFields []byte
+	Permissions   []AuthzSecretPermission `json:"permissions,omitempty"`
+	Spaces        AuthzTemplateSpaceScope `json:"spaces"`
+}
+
+type AuthzPlainValueTemplateRule struct {
+	unknownFields []byte
+	Permissions   []AuthzPlainValuePermission `json:"permissions,omitempty"`
+	Spaces        AuthzTemplateSpaceScope     `json:"spaces"`
+}
+
+type AuthzAssetTemplateRule struct {
+	unknownFields []byte
+	Permissions   []AuthzAssetPermission  `json:"permissions,omitempty"`
+	Spaces        AuthzTemplateSpaceScope `json:"spaces"`
+}
+
+type AuthzServiceAccountTemplateRule struct {
+	unknownFields   []byte
+	Permissions     []AuthzServiceAccountPermission  `json:"permissions,omitempty"`
+	ServiceAccounts Maybe[AuthzTemplateAccountScope] `json:"service_accounts,omitzero"`
+}
+
+type AuthzTemplateRuleKind struct {
+	unknownFields []byte
+	Value         AuthzTemplateRuleKindValueOneof `json:"value"`
 }
 
 type AuthzTemplateRule struct {
 	unknownFields []byte
 	Effect        AuthzEffect           `json:"effect"`
-	Selector      AuthzTemplateSelector `json:"selector"`
+	Kind          AuthzTemplateRuleKind `json:"kind"`
+}
+
+type AuthzRules struct {
+	unknownFields []byte
+	Rules         []AuthzRule `json:"rules,omitempty"`
 }
 
 type AuthzTemplateArgument struct {
@@ -2774,26 +2959,6 @@ type AuthzGrantTemplate struct {
 	Name          string                 `json:"name,omitempty"`
 	Builtin       bool                   `json:"builtin"`
 	Spec          AuthzGrantTemplateSpec `json:"spec"`
-}
-
-type AuthzPermissionValues struct {
-	unknownFields []byte
-	Values        []AuthzVerb `json:"values,omitempty"`
-}
-
-type AuthzSpaceValues struct {
-	unknownFields []byte
-	Values        []uint64 `json:"values,omitempty"`
-}
-
-type AuthzEntityValues struct {
-	unknownFields []byte
-	Values        []AuthzEntityKind `json:"values,omitempty"`
-}
-
-type AuthzReferenceValues struct {
-	unknownFields []byte
-	Values        []AuthzEntityRef `json:"values,omitempty"`
 }
 
 type AuthzArgumentValues struct {
@@ -2840,7 +3005,7 @@ type UserIdList struct {
 	Values        []uint64 `json:"values,omitempty"`
 }
 
-// AuthzGrant applies a rule or a template to the users it selects. A disabled
+// AuthzGrant applies rules or a template to the users it selects. A disabled
 // grant gives and denies nothing.
 type AuthzGrant struct {
 	unknownFields []byte
@@ -3041,14 +3206,13 @@ type NodeExposureItem struct {
 }
 
 type NodeExposure struct {
-	unknownFields        []byte
-	NodeID               uint64             `json:"node_id"`
-	Deployments          []NodeExposureItem `json:"deployments,omitempty"`
-	Secrets              []NodeExposureItem `json:"secrets,omitempty"`
-	PlainValues          []NodeExposureItem `json:"plain_values,omitempty"`
-	IssuedTlsDeployments []NodeExposureItem `json:"issued_tls_deployments,omitempty"`
-	AcmeHostnames        []string           `json:"acme_hostnames,omitempty"`
-	GithubToken          bool               `json:"github_token"`
+	unknownFields []byte
+	NodeID        uint64             `json:"node_id"`
+	Deployments   []NodeExposureItem `json:"deployments,omitempty"`
+	Secrets       []NodeExposureItem `json:"secrets,omitempty"`
+	PlainValues   []NodeExposureItem `json:"plain_values,omitempty"`
+	AcmeHostnames []string           `json:"acme_hostnames,omitempty"`
+	GithubToken   bool               `json:"github_token"`
 }
 
 type NixStoreResetRequest struct {
@@ -4047,21 +4211,6 @@ type ClusterPlainValue struct {
 type ClusterPlainValuesResponse struct {
 	unknownFields []byte
 	Items         []ClusterPlainValue `json:"items,omitempty"`
-}
-
-type ClusterIssuedTLSRequest struct {
-	unknownFields     []byte
-	DeploymentID      uint64 `json:"deployment_id"`
-	DeploymentVersion uint32 `json:"deployment_version"`
-}
-
-type ClusterIssuedTLSResponse struct {
-	unknownFields []byte
-	CertPem       []byte `json:"cert_pem"`
-	KeyPem        []byte `json:"key_pem"`
-	CaCertPem     []byte `json:"ca_cert_pem"`
-	IssuedAt      int64  `json:"issued_at"`
-	NotAfter      int64  `json:"not_after"`
 }
 
 type ClusterRenewCertificateResponse struct {
@@ -5579,179 +5728,6 @@ func (v OperationRejectionValueOneof) Validate() error {
 	return nil
 }
 
-// The oneof is not required: a logged rule may name one of the removed
-// targets. It decodes with no target and is written back as it was read.
-// The access service refuses a write of a ref with no target.
-type AuthzEntityRefTargetValueOneof struct {
-	Deployment     *uint64 `json:"deployment,omitempty"`
-	ServiceAccount *uint64 `json:"service_account,omitempty"`
-}
-
-func (v AuthzEntityRefTargetValueOneof) MarshalJSON() ([]byte, error) {
-	if err := v.Validate(); err != nil {
-		return nil, err
-	}
-	type jsonValue AuthzEntityRefTargetValueOneof
-	return json.Marshal(jsonValue(v))
-}
-func (v AuthzEntityRefTargetValueOneof) Validate() error {
-	selected := 0
-	if v.Deployment != nil {
-		selected++
-	}
-	if v.ServiceAccount != nil {
-		selected++
-	}
-	if selected != 1 {
-		return newValidationError(nil, "exactly one alternative must be selected")
-	}
-	return nil
-}
-
-type AuthzTemplatePermissionSelectorValueOneof struct {
-	Argument *AuthzArgument           `json:"argument,omitempty"`
-	Selector *AuthzPermissionSelector `json:"selector,omitempty"`
-}
-
-func (v AuthzTemplatePermissionSelectorValueOneof) MarshalJSON() ([]byte, error) {
-	if err := v.Validate(); err != nil {
-		return nil, err
-	}
-	if v.Argument != nil {
-		if err := v.Argument.Validate(); err != nil {
-			return nil, err
-		}
-	}
-	if v.Selector != nil {
-		if err := v.Selector.Validate(); err != nil {
-			return nil, err
-		}
-	}
-	type jsonValue AuthzTemplatePermissionSelectorValueOneof
-	return json.Marshal(jsonValue(v))
-}
-func (v AuthzTemplatePermissionSelectorValueOneof) Validate() error {
-	selected := 0
-	if v.Argument != nil {
-		selected++
-	}
-	if v.Selector != nil {
-		selected++
-	}
-	if selected != 1 {
-		return newValidationError(nil, "exactly one alternative must be selected")
-	}
-	return nil
-}
-
-type AuthzTemplateSpaceSelectorValueOneof struct {
-	Argument *AuthzArgument      `json:"argument,omitempty"`
-	Selector *AuthzSpaceSelector `json:"selector,omitempty"`
-}
-
-func (v AuthzTemplateSpaceSelectorValueOneof) MarshalJSON() ([]byte, error) {
-	if err := v.Validate(); err != nil {
-		return nil, err
-	}
-	if v.Argument != nil {
-		if err := v.Argument.Validate(); err != nil {
-			return nil, err
-		}
-	}
-	if v.Selector != nil {
-		if err := v.Selector.Validate(); err != nil {
-			return nil, err
-		}
-	}
-	type jsonValue AuthzTemplateSpaceSelectorValueOneof
-	return json.Marshal(jsonValue(v))
-}
-func (v AuthzTemplateSpaceSelectorValueOneof) Validate() error {
-	selected := 0
-	if v.Argument != nil {
-		selected++
-	}
-	if v.Selector != nil {
-		selected++
-	}
-	if selected != 1 {
-		return newValidationError(nil, "exactly one alternative must be selected")
-	}
-	return nil
-}
-
-type AuthzTemplateEntityTypeSelectorValueOneof struct {
-	Argument *AuthzArgument           `json:"argument,omitempty"`
-	Selector *AuthzEntityTypeSelector `json:"selector,omitempty"`
-}
-
-func (v AuthzTemplateEntityTypeSelectorValueOneof) MarshalJSON() ([]byte, error) {
-	if err := v.Validate(); err != nil {
-		return nil, err
-	}
-	if v.Argument != nil {
-		if err := v.Argument.Validate(); err != nil {
-			return nil, err
-		}
-	}
-	if v.Selector != nil {
-		if err := v.Selector.Validate(); err != nil {
-			return nil, err
-		}
-	}
-	type jsonValue AuthzTemplateEntityTypeSelectorValueOneof
-	return json.Marshal(jsonValue(v))
-}
-func (v AuthzTemplateEntityTypeSelectorValueOneof) Validate() error {
-	selected := 0
-	if v.Argument != nil {
-		selected++
-	}
-	if v.Selector != nil {
-		selected++
-	}
-	if selected != 1 {
-		return newValidationError(nil, "exactly one alternative must be selected")
-	}
-	return nil
-}
-
-type AuthzTemplateEntityRefSelectorValueOneof struct {
-	Argument *AuthzArgument          `json:"argument,omitempty"`
-	Selector *AuthzEntityRefSelector `json:"selector,omitempty"`
-}
-
-func (v AuthzTemplateEntityRefSelectorValueOneof) MarshalJSON() ([]byte, error) {
-	if err := v.Validate(); err != nil {
-		return nil, err
-	}
-	if v.Argument != nil {
-		if err := v.Argument.Validate(); err != nil {
-			return nil, err
-		}
-	}
-	if v.Selector != nil {
-		if err := v.Selector.Validate(); err != nil {
-			return nil, err
-		}
-	}
-	type jsonValue AuthzTemplateEntityRefSelectorValueOneof
-	return json.Marshal(jsonValue(v))
-}
-func (v AuthzTemplateEntityRefSelectorValueOneof) Validate() error {
-	selected := 0
-	if v.Argument != nil {
-		selected++
-	}
-	if v.Selector != nil {
-		selected++
-	}
-	if selected != 1 {
-		return newValidationError(nil, "exactly one alternative must be selected")
-	}
-	return nil
-}
-
 type AuthzEffectValueOneof struct {
 	Allow *AuthzAllow `json:"allow,omitempty"`
 	Deny  *AuthzDeny  `json:"deny,omitempty"`
@@ -5788,19 +5764,54 @@ func (v AuthzEffectValueOneof) Validate() error {
 	return nil
 }
 
-type AuthzArgumentValuesValueOneof struct {
-	Permissions *AuthzPermissionValues `json:"permissions,omitempty"`
-	Spaces      *AuthzSpaceValues      `json:"spaces,omitempty"`
-	EntityTypes *AuthzEntityValues     `json:"entity_types,omitempty"`
-	EntityRefs  *AuthzReferenceValues  `json:"entity_refs,omitempty"`
+type AuthzDeploymentScopeValueOneof struct {
+	Spaces      *AuthzSpaceScope       `json:"spaces,omitempty"`
+	Deployments *AuthzDeploymentValues `json:"deployments,omitempty"`
 }
 
-func (v AuthzArgumentValuesValueOneof) MarshalJSON() ([]byte, error) {
+func (v AuthzDeploymentScopeValueOneof) MarshalJSON() ([]byte, error) {
 	if err := v.Validate(); err != nil {
 		return nil, err
 	}
-	if v.Permissions != nil {
-		if err := v.Permissions.Validate(); err != nil {
+	if v.Spaces != nil {
+		if err := v.Spaces.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.Deployments != nil {
+		if err := v.Deployments.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	type jsonValue AuthzDeploymentScopeValueOneof
+	return json.Marshal(jsonValue(v))
+}
+func (v AuthzDeploymentScopeValueOneof) Validate() error {
+	selected := 0
+	if v.Spaces != nil {
+		selected++
+	}
+	if v.Deployments != nil {
+		selected++
+	}
+	if selected != 1 {
+		return newValidationError(nil, "exactly one alternative must be selected")
+	}
+	return nil
+}
+
+type AuthzTemplateDeploymentScopeValueOneof struct {
+	Argument    *AuthzArgument         `json:"argument,omitempty"`
+	Spaces      *AuthzSpaceScope       `json:"spaces,omitempty"`
+	Deployments *AuthzDeploymentValues `json:"deployments,omitempty"`
+}
+
+func (v AuthzTemplateDeploymentScopeValueOneof) MarshalJSON() ([]byte, error) {
+	if err := v.Validate(); err != nil {
+		return nil, err
+	}
+	if v.Argument != nil {
+		if err := v.Argument.Validate(); err != nil {
 			return nil, err
 		}
 	}
@@ -5809,13 +5820,395 @@ func (v AuthzArgumentValuesValueOneof) MarshalJSON() ([]byte, error) {
 			return nil, err
 		}
 	}
-	if v.EntityTypes != nil {
-		if err := v.EntityTypes.Validate(); err != nil {
+	if v.Deployments != nil {
+		if err := v.Deployments.Validate(); err != nil {
 			return nil, err
 		}
 	}
-	if v.EntityRefs != nil {
-		if err := v.EntityRefs.Validate(); err != nil {
+	type jsonValue AuthzTemplateDeploymentScopeValueOneof
+	return json.Marshal(jsonValue(v))
+}
+func (v AuthzTemplateDeploymentScopeValueOneof) Validate() error {
+	selected := 0
+	if v.Argument != nil {
+		selected++
+	}
+	if v.Spaces != nil {
+		selected++
+	}
+	if v.Deployments != nil {
+		selected++
+	}
+	if selected != 1 {
+		return newValidationError(nil, "exactly one alternative must be selected")
+	}
+	return nil
+}
+
+type AuthzTemplateSpaceScopeValueOneof struct {
+	Argument *AuthzArgument   `json:"argument,omitempty"`
+	Spaces   *AuthzSpaceScope `json:"spaces,omitempty"`
+}
+
+func (v AuthzTemplateSpaceScopeValueOneof) MarshalJSON() ([]byte, error) {
+	if err := v.Validate(); err != nil {
+		return nil, err
+	}
+	if v.Argument != nil {
+		if err := v.Argument.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.Spaces != nil {
+		if err := v.Spaces.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	type jsonValue AuthzTemplateSpaceScopeValueOneof
+	return json.Marshal(jsonValue(v))
+}
+func (v AuthzTemplateSpaceScopeValueOneof) Validate() error {
+	selected := 0
+	if v.Argument != nil {
+		selected++
+	}
+	if v.Spaces != nil {
+		selected++
+	}
+	if selected != 1 {
+		return newValidationError(nil, "exactly one alternative must be selected")
+	}
+	return nil
+}
+
+type AuthzTemplateAccountScopeValueOneof struct {
+	Argument        *AuthzArgument             `json:"argument,omitempty"`
+	ServiceAccounts *AuthzServiceAccountValues `json:"service_accounts,omitempty"`
+}
+
+func (v AuthzTemplateAccountScopeValueOneof) MarshalJSON() ([]byte, error) {
+	if err := v.Validate(); err != nil {
+		return nil, err
+	}
+	if v.Argument != nil {
+		if err := v.Argument.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.ServiceAccounts != nil {
+		if err := v.ServiceAccounts.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	type jsonValue AuthzTemplateAccountScopeValueOneof
+	return json.Marshal(jsonValue(v))
+}
+func (v AuthzTemplateAccountScopeValueOneof) Validate() error {
+	selected := 0
+	if v.Argument != nil {
+		selected++
+	}
+	if v.ServiceAccounts != nil {
+		selected++
+	}
+	if selected != 1 {
+		return newValidationError(nil, "exactly one alternative must be selected")
+	}
+	return nil
+}
+
+type AuthzRuleKindValueOneof struct {
+	Deployment        *AuthzDeploymentRule        `json:"deployment,omitempty"`
+	Secret            *AuthzSecretRule            `json:"secret,omitempty"`
+	PlainValue        *AuthzPlainValueRule        `json:"plain_value,omitempty"`
+	Asset             *AuthzAssetRule             `json:"asset,omitempty"`
+	NetworkPolicy     *AuthzNetworkPolicyRule     `json:"network_policy,omitempty"`
+	ServiceAccount    *AuthzServiceAccountRule    `json:"service_account,omitempty"`
+	Node              *AuthzNodeRule              `json:"node,omitempty"`
+	Space             *AuthzSpaceRule             `json:"space,omitempty"`
+	NodeAccessPolicy  *AuthzNodeAccessPolicyRule  `json:"node_access_policy,omitempty"`
+	SpaceDomainPolicy *AuthzSpaceDomainPolicyRule `json:"space_domain_policy,omitempty"`
+	Cluster           *AuthzClusterRule           `json:"cluster,omitempty"`
+	User              *AuthzUserRule              `json:"user,omitempty"`
+	Access            *AuthzAccessRule            `json:"access,omitempty"`
+}
+
+func (v AuthzRuleKindValueOneof) MarshalJSON() ([]byte, error) {
+	if err := v.Validate(); err != nil {
+		return nil, err
+	}
+	if v.Deployment != nil {
+		if err := v.Deployment.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.Secret != nil {
+		if err := v.Secret.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.PlainValue != nil {
+		if err := v.PlainValue.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.Asset != nil {
+		if err := v.Asset.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.NetworkPolicy != nil {
+		if err := v.NetworkPolicy.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.ServiceAccount != nil {
+		if err := v.ServiceAccount.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.Node != nil {
+		if err := v.Node.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.Space != nil {
+		if err := v.Space.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.NodeAccessPolicy != nil {
+		if err := v.NodeAccessPolicy.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.SpaceDomainPolicy != nil {
+		if err := v.SpaceDomainPolicy.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.Cluster != nil {
+		if err := v.Cluster.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.User != nil {
+		if err := v.User.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.Access != nil {
+		if err := v.Access.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	type jsonValue AuthzRuleKindValueOneof
+	return json.Marshal(jsonValue(v))
+}
+func (v AuthzRuleKindValueOneof) Validate() error {
+	selected := 0
+	if v.Deployment != nil {
+		selected++
+	}
+	if v.Secret != nil {
+		selected++
+	}
+	if v.PlainValue != nil {
+		selected++
+	}
+	if v.Asset != nil {
+		selected++
+	}
+	if v.NetworkPolicy != nil {
+		selected++
+	}
+	if v.ServiceAccount != nil {
+		selected++
+	}
+	if v.Node != nil {
+		selected++
+	}
+	if v.Space != nil {
+		selected++
+	}
+	if v.NodeAccessPolicy != nil {
+		selected++
+	}
+	if v.SpaceDomainPolicy != nil {
+		selected++
+	}
+	if v.Cluster != nil {
+		selected++
+	}
+	if v.User != nil {
+		selected++
+	}
+	if v.Access != nil {
+		selected++
+	}
+	if selected != 1 {
+		return newValidationError(nil, "exactly one alternative must be selected")
+	}
+	return nil
+}
+
+type AuthzTemplateRuleKindValueOneof struct {
+	Deployment        *AuthzDeploymentTemplateRule     `json:"deployment,omitempty"`
+	Secret            *AuthzSecretTemplateRule         `json:"secret,omitempty"`
+	PlainValue        *AuthzPlainValueTemplateRule     `json:"plain_value,omitempty"`
+	Asset             *AuthzAssetTemplateRule          `json:"asset,omitempty"`
+	NetworkPolicy     *AuthzNetworkPolicyRule          `json:"network_policy,omitempty"`
+	ServiceAccount    *AuthzServiceAccountTemplateRule `json:"service_account,omitempty"`
+	Node              *AuthzNodeRule                   `json:"node,omitempty"`
+	Space             *AuthzSpaceRule                  `json:"space,omitempty"`
+	NodeAccessPolicy  *AuthzNodeAccessPolicyRule       `json:"node_access_policy,omitempty"`
+	SpaceDomainPolicy *AuthzSpaceDomainPolicyRule      `json:"space_domain_policy,omitempty"`
+	Cluster           *AuthzClusterRule                `json:"cluster,omitempty"`
+	User              *AuthzUserRule                   `json:"user,omitempty"`
+	Access            *AuthzAccessRule                 `json:"access,omitempty"`
+}
+
+func (v AuthzTemplateRuleKindValueOneof) MarshalJSON() ([]byte, error) {
+	if err := v.Validate(); err != nil {
+		return nil, err
+	}
+	if v.Deployment != nil {
+		if err := v.Deployment.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.Secret != nil {
+		if err := v.Secret.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.PlainValue != nil {
+		if err := v.PlainValue.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.Asset != nil {
+		if err := v.Asset.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.NetworkPolicy != nil {
+		if err := v.NetworkPolicy.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.ServiceAccount != nil {
+		if err := v.ServiceAccount.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.Node != nil {
+		if err := v.Node.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.Space != nil {
+		if err := v.Space.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.NodeAccessPolicy != nil {
+		if err := v.NodeAccessPolicy.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.SpaceDomainPolicy != nil {
+		if err := v.SpaceDomainPolicy.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.Cluster != nil {
+		if err := v.Cluster.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.User != nil {
+		if err := v.User.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.Access != nil {
+		if err := v.Access.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	type jsonValue AuthzTemplateRuleKindValueOneof
+	return json.Marshal(jsonValue(v))
+}
+func (v AuthzTemplateRuleKindValueOneof) Validate() error {
+	selected := 0
+	if v.Deployment != nil {
+		selected++
+	}
+	if v.Secret != nil {
+		selected++
+	}
+	if v.PlainValue != nil {
+		selected++
+	}
+	if v.Asset != nil {
+		selected++
+	}
+	if v.NetworkPolicy != nil {
+		selected++
+	}
+	if v.ServiceAccount != nil {
+		selected++
+	}
+	if v.Node != nil {
+		selected++
+	}
+	if v.Space != nil {
+		selected++
+	}
+	if v.NodeAccessPolicy != nil {
+		selected++
+	}
+	if v.SpaceDomainPolicy != nil {
+		selected++
+	}
+	if v.Cluster != nil {
+		selected++
+	}
+	if v.User != nil {
+		selected++
+	}
+	if v.Access != nil {
+		selected++
+	}
+	if selected != 1 {
+		return newValidationError(nil, "exactly one alternative must be selected")
+	}
+	return nil
+}
+
+type AuthzArgumentValuesValueOneof struct {
+	Spaces          *AuthzSpaceValues          `json:"spaces,omitempty"`
+	Deployments     *AuthzDeploymentValues     `json:"deployments,omitempty"`
+	ServiceAccounts *AuthzServiceAccountValues `json:"service_accounts,omitempty"`
+}
+
+func (v AuthzArgumentValuesValueOneof) MarshalJSON() ([]byte, error) {
+	if err := v.Validate(); err != nil {
+		return nil, err
+	}
+	if v.Spaces != nil {
+		if err := v.Spaces.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.Deployments != nil {
+		if err := v.Deployments.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.ServiceAccounts != nil {
+		if err := v.ServiceAccounts.Validate(); err != nil {
 			return nil, err
 		}
 	}
@@ -5824,16 +6217,13 @@ func (v AuthzArgumentValuesValueOneof) MarshalJSON() ([]byte, error) {
 }
 func (v AuthzArgumentValuesValueOneof) Validate() error {
 	selected := 0
-	if v.Permissions != nil {
-		selected++
-	}
 	if v.Spaces != nil {
 		selected++
 	}
-	if v.EntityTypes != nil {
+	if v.Deployments != nil {
 		selected++
 	}
-	if v.EntityRefs != nil {
+	if v.ServiceAccounts != nil {
 		selected++
 	}
 	if selected != 1 {
@@ -5843,7 +6233,7 @@ func (v AuthzArgumentValuesValueOneof) Validate() error {
 }
 
 type AuthzGrantSourceValueOneof struct {
-	Rule     *AuthzRule          `json:"rule,omitempty"`
+	Rules    *AuthzRules         `json:"rules,omitempty"`
 	Template *AuthzTemplateGrant `json:"template,omitempty"`
 }
 
@@ -5851,8 +6241,8 @@ func (v AuthzGrantSourceValueOneof) MarshalJSON() ([]byte, error) {
 	if err := v.Validate(); err != nil {
 		return nil, err
 	}
-	if v.Rule != nil {
-		if err := v.Rule.Validate(); err != nil {
+	if v.Rules != nil {
+		if err := v.Rules.Validate(); err != nil {
 			return nil, err
 		}
 	}
@@ -5866,7 +6256,7 @@ func (v AuthzGrantSourceValueOneof) MarshalJSON() ([]byte, error) {
 }
 func (v AuthzGrantSourceValueOneof) Validate() error {
 	selected := 0
-	if v.Rule != nil {
+	if v.Rules != nil {
 		selected++
 	}
 	if v.Template != nil {

@@ -35,7 +35,6 @@ export const fullExample = `deployment {
       mount(asset("prod", "payments/config.toml"), "/etc/payments/config.toml"),   # read-only file
       mount(deployment("prod", "ledger"), "/mnt/ledger", { read_only = true }),    # ledger's default volume
       mount(host_path("/srv/exports"), "/exports"),                                 # needs use_host_mounts
-      mount(issued_tls(), "/etc/tls"),                                              # ca.crt, public.crt, private.key
     ]
 
     resources {
@@ -172,11 +171,6 @@ export const deploymentType = `type Deployment root {
                 }
                 dev_shm_size_kb: ?u32
                 file_descriptor_limit: ?u32
-                issued_tls_mount: ?type IssuedTLSMount {
-                    container_path: string
-                    extra_names: []string
-                    ca_only: bool
-                }
                 resources: ?type ContainerResources {
                     // the reservation, which is also the limit
                     memory_bytes: ?u64

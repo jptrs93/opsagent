@@ -805,9 +805,7 @@ allows.
 
 Managing policies is the `domain_policy` access entity kind, checked at the
 cluster level (space 0): see [auth.md](auth.md#authz-layer-backendlibauthz-backendappprimarydomaingrants).
-A policy that lists a space by id blocks deleting that space. Issued TLS
-names (`issued_tls`) are internal names under the deployment's own space and
-are not subject to domain policies.
+A policy that lists a space by id blocks deleting that space.
 
 ### HTTPS termination
 

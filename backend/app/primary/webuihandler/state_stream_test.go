@@ -216,6 +216,12 @@ func TestSessionUpdatesReachOnlyTheirOwner(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	delegated := visibleOpening(t, h, enforceCtx(1, true))
+	for _, typ := range []apigen.CoreEntityType{apigen.CoreEntityType_CORE_ENTITY_AGENT_SESSION, apigen.CoreEntityType_CORE_ENTITY_USER_SESSION} {
+		if len(delegated[typ]) != 0 {
+			t.Fatalf("an agent received the owner's %v", typ)
+		}
+	}
 	for i, f := range []*testFollower{a, b} {
 		owner := uint64(i + 1)
 		all := f.drain()
@@ -375,7 +381,7 @@ func TestACommitOutsideTheScopeSendsNothing(t *testing.T) {
 	f.assertCurrent("after both writes")
 }
 
-func TestANetworkPolicyLeavesAndEntersAScopeWithItsPeers(t *testing.T) {
+func TestNetworkPolicyVisibilityDoesNotDependOnItsPeers(t *testing.T) {
 	h, hidden := newEnforcementTestHandler(t)
 	policy := func(space uint64) *apigen.NetworkPolicy {
 		return &apigen.NetworkPolicy{Action: apigen.NetworkPolicyAction_NETWORK_POLICY_ACTION_ALLOW, Source: spacePeer(space), Destination: spacePeer(space)}
@@ -383,25 +389,19 @@ func TestANetworkPolicyLeavesAndEntersAScopeWithItsPeers(t *testing.T) {
 	created := writeNetworkPolicyForTest(t, h.Store, 0, policy(1))
 	limited, admin := followUser(t, h, 2), followUser(t, h, 1)
 	kind := apigen.CoreEntityType_CORE_ENTITY_NETWORK_POLICY
-	if !limited.holds(kind, created.NetworkPolicyID) {
-		t.Fatal("a policy between spaces the viewer sees is not in its snapshot")
+	if limited.holds(kind, created.NetworkPolicyID) || !admin.holds(kind, created.NetworkPolicyID) {
+		t.Fatal("network_policy.view must control snapshots")
 	}
-	changed := writeNetworkPolicyForTest(t, h.Store, created.NetworkPolicyID, policy(hidden.ID))
-	msgs := limited.drain()
-	if len(msgs) != 1 || !slices.Equal(limited.lost(kind), []uint64{created.NetworkPolicyID}) || len(foldMsg(msgs[0], kind)) != 0 {
-		t.Fatalf("a policy that moved to a hidden space was not removed: %s", frameText(msgs...))
+	writeNetworkPolicyForTest(t, h.Store, created.NetworkPolicyID, policy(hidden.ID))
+	if msgs := limited.drain(); len(msgs) != 0 {
+		t.Fatalf("policy leaked: %s", frameText(msgs...))
 	}
-	if msgs := admin.drain(); len(msgs) != 1 || len(foldMsg(msgs[0], kind)) != 1 || len(admin.lost(kind)) != 0 {
-		t.Fatalf("the admin did not receive the changed policy: %s", frameText(msgs...))
+	if msgs := admin.drain(); len(msgs) != 1 || len(foldMsg(msgs[0], kind)) != 1 {
+		t.Fatal("missing policy update")
 	}
-	writeNetworkPolicyForTest(t, h.Store, changed.NetworkPolicyID, policy(1))
-	if msgs := limited.drain(); len(msgs) != 1 || foldMsg(msgs[0], kind)[created.NetworkPolicyID] == nil {
-		t.Fatalf("a policy that came back into view did not arrive: %+v", msgs)
-	}
-	limited.assertCurrent("after the policy came back")
-	admin.assertCurrent("after the policy came back")
+	limited.assertCurrent("after the policy change")
+	admin.assertCurrent("after the policy change")
 }
-
 func TestAGrantDeleteIsARemovalForWhoHeldIt(t *testing.T) {
 	h, staging := newEnforcementTestHandler(t)
 	hidden, err := seedPlainValue(h.Store, "staging-only", staging.ID, 0, "value")
@@ -469,9 +469,7 @@ func writeNetworkPolicyForTest(t *testing.T, s *state.Engine, id uint64, policy 
 
 func TestGrantSelectorDecidesWhoHoldsTheGrant(t *testing.T) {
 	h, staging := newEnforcementTestHandler(t)
-	sel := anySelector()
-	sel.Permissions = exactVerbs(apigen.AuthzVerb_AUTHZ_VERB_VIEW)
-	sel.Spaces = exactSpaces(staging.ID)
+	sel := deploymentAccess(staging.ID, 0, allowEffect(true), vView)
 	admin, two, three := followUser(t, h, 1), followUser(t, h, 2), followUser(t, h, 3)
 	kind := apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT
 	check := func(step string, id uint64, adminRemoved, twoHolds, threeHolds bool) {
@@ -502,7 +500,7 @@ func TestGrantSelectorDecidesWhoHoldsTheGrant(t *testing.T) {
 		}
 	}
 
-	grant, err := seedGrant(h.Store, &apigen.AuthzGrant{Name: apigen.Some("staging_view"), Users: authz.AllUsersExcluding(1, 3), Grant: ruleSource(allowRule(sel))})
+	grant, err := seedGrant(h.Store, &apigen.AuthzGrant{Name: apigen.Some("staging_view"), Users: authz.AllUsersExcluding(1, 3), Grant: ruleSource(sel)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -526,7 +524,7 @@ func TestGrantSelectorDecidesWhoHoldsTheGrant(t *testing.T) {
 	check("delete", grant.ID, true, false, false)
 }
 
-func TestTheCountsAndEveryBlockFrameGoToAClusterAdminAlone(t *testing.T) {
+func TestCountsAndEveryBlockFrameRequireClusterView(t *testing.T) {
 	h, staging := newEnforcementTestHandler(t)
 	admin, other := followUser(t, h, 1), followUser(t, h, 2)
 	counts := func(f *testFollower) int {
@@ -584,29 +582,31 @@ func TestTheCountsAndEveryBlockFrameGoToAClusterAdminAlone(t *testing.T) {
 	if msgs := other.drain(); len(msgs) != 0 {
 		t.Fatalf("a user was sent a block that changes nothing it holds: %s", frameText(msgs...))
 	}
-	grant, err := seedGrant(h.Store, clusterAdminGrant(2))
+	r := &apigen.AuthzRule{Effect: allowEffect(false)}
+	r.Kind.Value.Cluster = &apigen.AuthzClusterRule{Permissions: []apigen.AuthzClusterPermission{apigen.AuthzClusterPermission_AUTHZ_CLUSTER_PERMISSION_VIEW}}
+	grant, err := seedGrant(h.Store, ruleGrant(2, r))
 	if err != nil {
 		t.Fatal(err)
 	}
 	admin.drain()
 	other.drain()
 	if counts(other) != types {
-		t.Fatalf("a user made a cluster admin holds %d counts, want %d", counts(other), types)
+		t.Fatalf("a user given cluster.view holds %d counts, want %d", counts(other), types)
 	}
 	hidden()
-	everyBlock(other, "the user made a cluster admin")
-	other.assertCurrent("as a cluster admin")
+	everyBlock(other, "the user given cluster.view")
+	other.assertCurrent("with cluster.view")
 	admin.drain()
 	if err := seedGrantDelete(h.Store, grant.ID); err != nil {
 		t.Fatal(err)
 	}
 	other.drain()
 	if counts(other) != 0 {
-		t.Fatalf("a user who is no longer a cluster admin holds %d counts", counts(other))
+		t.Fatalf("a user without cluster.view holds %d counts", counts(other))
 	}
 	hidden()
 	if msgs := other.drain(); len(msgs) != 0 {
-		t.Fatalf("a user who is no longer a cluster admin was sent a block that changes nothing it holds: %s", frameText(msgs...))
+		t.Fatalf("a user without cluster.view was sent a block that changes nothing it holds: %s", frameText(msgs...))
 	}
 	other.assertCurrent("after the grant was deleted")
 }

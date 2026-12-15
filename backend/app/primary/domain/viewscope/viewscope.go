@@ -22,7 +22,7 @@ const (
 	kCluster    = apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_CLUSTER
 	kUser       = apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_USER
 	kAccess     = apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_ACCESS
-	kDomain     = apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_DOMAIN_POLICY
+	kDomain     = apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_SPACE_DOMAIN_POLICY
 )
 
 // Viewer is who a scope is for. A viewer that is not checked is allowed
@@ -37,10 +37,10 @@ type Viewer struct {
 	Rules     *authz.Rules
 }
 
-// Admin reports whether the viewer is a cluster admin: the users who
-// approve a locked user, see the invites and the recoveries, and take the
-// counts of the trees and the frame of every block. A service account is
-// none, whatever its grants.
+// ClusterVisible grants the stream counts, log size and frame of each block.
+func (v Viewer) ClusterVisible() bool { return v.can(kCluster, 0) }
+
+// Admin controls approval and recovery for users with access.write.
 func (v Viewer) Admin() bool {
 	if !v.Checked {
 		return true
@@ -54,11 +54,8 @@ func (v Viewer) can(kind apigen.AuthzEntityKind, space uint64) bool {
 
 func (v Viewer) may(verb apigen.AuthzVerb, kind apigen.AuthzEntityKind, space uint64) bool {
 	req := authz.RequestedAccess{Verb: verb, SpaceID: space, EntityType: kind, Delegated: v.Delegated}
-	if !authz.SystemSpaceAllows(req) {
-		return false
-	}
 	if !v.Checked {
-		return true
+		return authz.SystemSpaceAllows(req)
 	}
 	return v.Who.ID != 0 && v.Rules.HasAccess(v.Who, req)
 }
@@ -170,33 +167,6 @@ func NodeAccess(trees *state.Trees, v Viewer) apigen.NodeAccessList {
 	return out
 }
 
-func peerSpace(ix *state.Index, peer *apigen.NetworkPolicyPeer) (uint64, bool) {
-	switch target := peer.Target.Value; {
-	case target.Space != nil:
-		_, ok := ix.Spaces[target.Space.SpaceID]
-		return target.Space.SpaceID, ok
-	case target.Deployment != nil:
-		facts, ok := ix.Deployments[target.Deployment.DeploymentID]
-		return facts.Space, ok && facts.Live
-	}
-	return 0, false
-}
-
-func (v Viewer) policyVisible(ix *state.Index, policy *apigen.NetworkPolicy) bool {
-	resolved := false
-	for _, peer := range []*apigen.NetworkPolicyPeer{&policy.Destination, &policy.Source} {
-		space, ok := peerSpace(ix, peer)
-		if !ok {
-			continue
-		}
-		resolved = true
-		if v.spaceVisible(space) {
-			return true
-		}
-	}
-	return !resolved
-}
-
 // Compute is the scope of a viewer over the trees as they are.
 func Compute(trees *state.Trees, v Viewer) *statetree.Scope {
 	ix := &trees.Index
@@ -205,10 +175,10 @@ func Compute(trees *state.Trees, v Viewer) *statetree.Scope {
 	if admin {
 		s.Take(statetree.UserInvites())
 		s.Take(statetree.UserRecoveries())
+	}
+	if v.ClusterVisible() {
 		s.Take(statetree.AllCounts(statetree.Core))
 		s.Take(statetree.AllCounts(statetree.Reported))
-	}
-	if v.can(kCluster, 0) {
 		s.Take(statetree.SystemConfig())
 		s.Take(statetree.NixStoreResets())
 		s.Take(statetree.NodeProfiles())
@@ -217,8 +187,10 @@ func Compute(trees *state.Trees, v Viewer) *statetree.Scope {
 		s.Take(statetree.SpaceDomainPolicies())
 	}
 	s.Take(statetree.GrantTemplates())
-	if v.can(kAccess, 0) {
+	if v.can(apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_NODE_ACCESS_POLICY, 0) {
 		s.Take(statetree.NodeAccessPolicies())
+	}
+	if v.can(kAccess, 0) {
 		s.Take(statetree.Grants())
 	} else {
 		for id, g := range ix.Grants {
@@ -311,12 +283,12 @@ func Compute(trees *state.Trees, v Viewer) *statetree.Scope {
 			s.Take(statetree.AcmeGroup(hostname))
 		}
 	}
-	for id, policy := range ix.NetworkPolicies {
-		if v.policyVisible(ix, policy) {
+	if v.can(apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_NETWORK_POLICY, 0) {
+		for id := range ix.NetworkPolicies {
 			s.Take(statetree.NetworkPolicy(id))
 		}
 	}
-	if v.user() != 0 {
+	if v.user() != 0 && !v.Delegated {
 		s.Take(statetree.SessionUser(v.user()))
 	}
 	return s

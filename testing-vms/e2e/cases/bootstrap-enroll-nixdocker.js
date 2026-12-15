@@ -16,7 +16,6 @@ import {ingressListenCases} from './ingress-listen.js';
 import {httpsHeaderCases} from './https-headers.js';
 import {expectProtoStreamRoutes, protoStreamCases} from './proto-stream.js';
 import {expectWebSocketRoute, websocketCases} from './websocket.js';
-import {issuedTLSCases} from './issued-tls.js';
 import {networkPolicyCases} from './network-policy.js';
 import {networkPolicyCrossNodeCases} from './network-policy-cross-node.js';
 import {networkPolicyInteractionCases} from './network-policy-interactions.js';
@@ -245,7 +244,6 @@ export const orderedCases = [
   ...httpsHeaderCases,
   ...protoStreamCases,
   ...websocketCases,
-  ...issuedTLSCases,
   ...metricsVerifyCases,
   ...containerResourceCases,
   ...networkPolicyCases,

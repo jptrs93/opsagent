@@ -48,6 +48,12 @@ protocol Client@1 {
             Processing on server.Result -> end
             Processing on server.Refused -> end
         }
+
+        laws access {
+            may_deploy@1 {
+                prose "Validating a repository requires deployment.write in at least one live space."
+            }
+        }
     }
 
     /// List available software releases for a version.

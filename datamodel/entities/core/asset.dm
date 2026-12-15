@@ -9,6 +9,9 @@ type Asset@R6 {
     /// A new or changed reference claims one fresh upload. A rename,
     /// directory change or authorized move preserves the existing content.
     content_id@7: AssetContent.id
+    laws value {
+        reserve @4
+    }
     laws instance {
         fixed_after_creation@1 on update {
             immutable (space_id)
@@ -22,6 +25,17 @@ type Asset@R6 {
     laws global {
         directory_in_space@3 {
             assert fs.directory_id is absent || fs.directory_id->space_id == space_id
+        }
+        delete_needs_unused@7 on delete {
+            prose "An Asset cannot be deleted while a Deployment version in use pins it."
+        }
+    }
+    laws access {
+        permissions@1 {
+            prose "Viewing an Asset requires asset.view. Creating one requires asset.write. Updating one requires asset.view and asset.write. Deleting one requires asset.view and asset.delete."
+        }
+        content_claim@2 {
+            prose "Content is attached to an Asset only by the session that uploaded it, before the upload expires and while no asset has claimed it."
         }
     }
 }

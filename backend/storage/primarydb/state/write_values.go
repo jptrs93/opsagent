@@ -249,10 +249,6 @@ func secretType() *Type {
 			if err := require(a, c, laws.ErrValueNotFound, space, c.ID, kSecret); err != nil {
 				return err
 			}
-			// An author that states the value of a new secret knows it.
-			if c.Kind == pq.Create && !a.Can(reveal, kSecret, space, 0) {
-				return apigen.NoAccess(reveal, kSecret, ErrDenied)
-			}
 			if v.byPrimary() {
 				return nil
 			}

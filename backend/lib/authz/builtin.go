@@ -35,7 +35,7 @@ func BuiltinGrants() []apigen.AuthzGrant {
 		Name:    apigen.Some(UserVisibilityGrantName),
 		Builtin: apigen.AuthzGrantBuiltin_AUTHZ_GRANT_BUILTIN_USER_VISIBILITY,
 		Users:   AllUsersExcluding(),
-		Grant:   apigen.AuthzGrantSource{Value: apigen.AuthzGrantSourceValueOneof{Rule: DefaultUserVisibilityRule()}},
+		Grant:   Direct(DefaultUserVisibilityRule()),
 	}}
 }
 
@@ -49,147 +49,126 @@ func Allow(delegationAllowed bool) apigen.AuthzEffect {
 	return apigen.AuthzEffect{Value: apigen.AuthzEffectValueOneof{Allow: &apigen.AuthzAllow{DelegationAllowed: delegationAllowed}}}
 }
 
-func AllVerbsExcluding(vs ...apigen.AuthzVerb) apigen.AuthzPermissionSelector {
-	return apigen.AuthzPermissionSelector{AllVerbsExcluding: apigen.Some(apigen.AuthzVerbList{Values: vs})}
+func Direct(rules ...apigen.AuthzRule) apigen.AuthzGrantSource {
+	return apigen.AuthzGrantSource{Value: apigen.AuthzGrantSourceValueOneof{Rules: &apigen.AuthzRules{Rules: rules}}}
 }
 
-func ExactVerbs(vs ...apigen.AuthzVerb) apigen.AuthzPermissionSelector {
-	return apigen.AuthzPermissionSelector{ExactVerbs: apigen.Some(apigen.AuthzVerbList{Values: vs})}
-}
-
-func AllSpacesExcluding(ids ...uint64) apigen.AuthzSpaceSelector {
-	return apigen.AuthzSpaceSelector{AllSpacesExcluding: apigen.Some(apigen.SpaceIdList{Values: ids})}
-}
-
-func ExactSpaces(ids ...uint64) apigen.AuthzSpaceSelector {
-	return apigen.AuthzSpaceSelector{ExactSpaces: apigen.Some(apigen.SpaceIdList{Values: ids})}
-}
-
-func AllEntityTypesExcluding(ks ...apigen.AuthzEntityKind) apigen.AuthzEntityTypeSelector {
-	return apigen.AuthzEntityTypeSelector{AllEntityTypesExcluding: apigen.Some(apigen.AuthzEntityKindList{Values: ks})}
-}
-
-func ExactEntityTypes(ks ...apigen.AuthzEntityKind) apigen.AuthzEntityTypeSelector {
-	return apigen.AuthzEntityTypeSelector{ExactEntityTypes: apigen.Some(apigen.AuthzEntityKindList{Values: ks})}
-}
-
-func AllEntityRefs() apigen.AuthzEntityRefSelector {
-	return apigen.AuthzEntityRefSelector{AllEntityRefsExcluding: apigen.Some(apigen.AuthzEntityRefList{})}
-}
-
-func TemplatePermissions(sel apigen.AuthzPermissionSelector) apigen.AuthzTemplatePermissionSelector {
-	return apigen.AuthzTemplatePermissionSelector{Value: apigen.AuthzTemplatePermissionSelectorValueOneof{Selector: &sel}}
-}
-
-func TemplateSpaces(sel apigen.AuthzSpaceSelector) apigen.AuthzTemplateSpaceSelector {
-	return apigen.AuthzTemplateSpaceSelector{Value: apigen.AuthzTemplateSpaceSelectorValueOneof{Selector: &sel}}
-}
-
-func TemplateSpacesArgument(id uint32) apigen.AuthzTemplateSpaceSelector {
-	return apigen.AuthzTemplateSpaceSelector{Value: apigen.AuthzTemplateSpaceSelectorValueOneof{Argument: &apigen.AuthzArgument{ArgumentID: id}}}
-}
-
-func TemplateEntityTypes(sel apigen.AuthzEntityTypeSelector) apigen.AuthzTemplateEntityTypeSelector {
-	return apigen.AuthzTemplateEntityTypeSelector{Value: apigen.AuthzTemplateEntityTypeSelectorValueOneof{Selector: &sel}}
-}
-
-func TemplateEntityRefs(sel apigen.AuthzEntityRefSelector) apigen.AuthzTemplateEntityRefSelector {
-	return apigen.AuthzTemplateEntityRefSelector{Value: apigen.AuthzTemplateEntityRefSelectorValueOneof{Selector: &sel}}
-}
-
-func DefaultUserVisibilityRule() *apigen.AuthzRule {
-	return &apigen.AuthzRule{
-		Effect: Allow(true),
-		Selector: apigen.AuthzSelector{
-			Permissions: ExactVerbs(apigen.AuthzVerb_AUTHZ_VERB_VIEW),
-			Spaces:      ExactSpaces(0),
-			EntityTypes: ExactEntityTypes(apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_USER),
-			EntityRefs:  AllEntityRefs(),
-		},
-	}
+func DefaultUserVisibilityRule() apigen.AuthzRule {
+	var r apigen.AuthzRule
+	r.Effect = Allow(true)
+	r.Kind.Value.User = &apigen.AuthzUserRule{Permissions: []apigen.AuthzUserPermission{apigen.AuthzUserPermission_AUTHZ_USER_PERMISSION_VIEW}}
+	return r
 }
 
 func BuiltinTemplates() []*apigen.AuthzGrantTemplate {
-	withoutHostAccess := func() apigen.AuthzPermissionSelector {
-		return AllVerbsExcluding(
-			apigen.AuthzVerb_AUTHZ_VERB_USE_HOST_MOUNTS,
-			apigen.AuthzVerb_AUTHZ_VERB_USE_HOST_NETWORK,
-			apigen.AuthzVerb_AUTHZ_VERB_USE_PRIVILEGED_PORTS,
-		)
-	}
-	// delegableRules is what an agent session inherits from the grant. Secrets
-	// are split out of the general rule and handed back view+create: an agent
-	// can see that a secret exists, mint one, and wire it into a deployment,
-	// but cannot read back, change, or destroy a value an operator owns —
-	// reveal, edit, and delete stay human-only. Nothing outside these rules
-	// narrows a delegated token, so this is the whole of what agents may do.
-	// Agent sessions also lose view_logs: deployment logs can echo secret
-	// values at runtime, which would sidestep the create-only secret boundary
-	// below. Host access also requires an explicit grant for agent sessions.
-	agentPerms := func() apigen.AuthzPermissionSelector {
-		return AllVerbsExcluding(
-			apigen.AuthzVerb_AUTHZ_VERB_USE_HOST_MOUNTS,
-			apigen.AuthzVerb_AUTHZ_VERB_USE_HOST_NETWORK,
-			apigen.AuthzVerb_AUTHZ_VERB_USE_PRIVILEGED_PORTS,
-			apigen.AuthzVerb_AUTHZ_VERB_VIEW_LOGS,
-		)
-	}
-	delegableRules := func(spaces func() apigen.AuthzTemplateSpaceSelector) []apigen.AuthzTemplateRule {
-		return []apigen.AuthzTemplateRule{
-			{
-				Effect: Allow(true),
-				Selector: apigen.AuthzTemplateSelector{
-					Permissions: TemplatePermissions(agentPerms()),
-					Spaces:      spaces(),
-					EntityTypes: TemplateEntityTypes(AllEntityTypesExcluding(apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_SECRET)),
-					EntityRefs:  TemplateEntityRefs(AllEntityRefs()),
-				},
-			},
-			{
-				Effect: Allow(true),
-				Selector: apigen.AuthzTemplateSelector{
-					Permissions: TemplatePermissions(ExactVerbs(apigen.AuthzVerb_AUTHZ_VERB_VIEW, apigen.AuthzVerb_AUTHZ_VERB_CREATE)),
-					Spaces:      spaces(),
-					EntityTypes: TemplateEntityTypes(ExactEntityTypes(apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_SECRET)),
-					EntityRefs:  TemplateEntityRefs(AllEntityRefs()),
-				},
-			},
+	cluster := &apigen.AuthzGrantTemplate{ID: ClusterAdminTemplateID, Name: "cluster_admin", Builtin: true}
+	space := &apigen.AuthzGrantTemplate{ID: SpaceAdminTemplateID, Name: "space_admin", Builtin: true}
+	space.Spec.Arguments = []apigen.AuthzTemplateArgument{{ID: spaceAdminSpacesArgID, Name: "spaces", Kind: apigen.AuthzArgumentKind_AUTHZ_ARGUMENT_KIND_SPACE}}
+	all := &apigen.AuthzSpaceScope{AllSpaces: true}
+	argument := &apigen.AuthzArgument{ArgumentID: spaceAdminSpacesArgID}
+	for _, t := range []*apigen.AuthzGrantTemplate{cluster, space} {
+		var spaces apigen.AuthzTemplateSpaceScope
+		var scope apigen.AuthzTemplateDeploymentScope
+		if t == cluster {
+			spaces.Value.Spaces = all
+			scope.Value.Spaces = all
+		} else {
+			spaces.Value.Argument = argument
+			scope.Value.Argument = argument
 		}
+		add := func(delegated bool, k apigen.AuthzTemplateRuleKindValueOneof) {
+			t.Spec.Rules = append(t.Spec.Rules, apigen.AuthzTemplateRule{Effect: Allow(delegated), Kind: apigen.AuthzTemplateRuleKind{Value: k}})
+		}
+		deployment := []apigen.AuthzDeploymentPermission{
+			apigen.AuthzDeploymentPermission_AUTHZ_DEPLOYMENT_PERMISSION_VIEW,
+			apigen.AuthzDeploymentPermission_AUTHZ_DEPLOYMENT_PERMISSION_VIEW_LOGS,
+			apigen.AuthzDeploymentPermission_AUTHZ_DEPLOYMENT_PERMISSION_WRITE,
+			apigen.AuthzDeploymentPermission_AUTHZ_DEPLOYMENT_PERMISSION_DELETE,
+		}
+		if t == cluster {
+			deployment = append(deployment,
+				apigen.AuthzDeploymentPermission_AUTHZ_DEPLOYMENT_PERMISSION_USE_HOST_MOUNTS,
+				apigen.AuthzDeploymentPermission_AUTHZ_DEPLOYMENT_PERMISSION_USE_HOST_NETWORK,
+				apigen.AuthzDeploymentPermission_AUTHZ_DEPLOYMENT_PERMISSION_USE_PRIVILEGED_PORTS,
+			)
+		}
+		add(false, apigen.AuthzTemplateRuleKindValueOneof{Deployment: &apigen.AuthzDeploymentTemplateRule{Permissions: deployment, Scope: scope}})
+		add(false, apigen.AuthzTemplateRuleKindValueOneof{Secret: &apigen.AuthzSecretTemplateRule{Permissions: []apigen.AuthzSecretPermission{
+			apigen.AuthzSecretPermission_AUTHZ_SECRET_PERMISSION_VIEW,
+			apigen.AuthzSecretPermission_AUTHZ_SECRET_PERMISSION_REVEAL,
+			apigen.AuthzSecretPermission_AUTHZ_SECRET_PERMISSION_WRITE,
+			apigen.AuthzSecretPermission_AUTHZ_SECRET_PERMISSION_DELETE,
+		}, Spaces: spaces}})
+		add(false, apigen.AuthzTemplateRuleKindValueOneof{PlainValue: &apigen.AuthzPlainValueTemplateRule{Permissions: []apigen.AuthzPlainValuePermission{
+			apigen.AuthzPlainValuePermission_AUTHZ_PLAIN_VALUE_PERMISSION_VIEW,
+			apigen.AuthzPlainValuePermission_AUTHZ_PLAIN_VALUE_PERMISSION_WRITE,
+			apigen.AuthzPlainValuePermission_AUTHZ_PLAIN_VALUE_PERMISSION_DELETE,
+		}, Spaces: spaces}})
+		add(false, apigen.AuthzTemplateRuleKindValueOneof{Asset: &apigen.AuthzAssetTemplateRule{Permissions: []apigen.AuthzAssetPermission{
+			apigen.AuthzAssetPermission_AUTHZ_ASSET_PERMISSION_VIEW,
+			apigen.AuthzAssetPermission_AUTHZ_ASSET_PERMISSION_WRITE,
+			apigen.AuthzAssetPermission_AUTHZ_ASSET_PERMISSION_DELETE,
+		}, Spaces: spaces}})
+		if t == cluster {
+			add(false, apigen.AuthzTemplateRuleKindValueOneof{ServiceAccount: &apigen.AuthzServiceAccountTemplateRule{Permissions: []apigen.AuthzServiceAccountPermission{
+				apigen.AuthzServiceAccountPermission_AUTHZ_SERVICE_ACCOUNT_PERMISSION_VIEW,
+				apigen.AuthzServiceAccountPermission_AUTHZ_SERVICE_ACCOUNT_PERMISSION_MANAGE,
+				apigen.AuthzServiceAccountPermission_AUTHZ_SERVICE_ACCOUNT_PERMISSION_RUN_AS,
+			}}})
+			add(false, apigen.AuthzTemplateRuleKindValueOneof{NetworkPolicy: &apigen.AuthzNetworkPolicyRule{Permissions: []apigen.AuthzNetworkPolicyPermission{
+				apigen.AuthzNetworkPolicyPermission_AUTHZ_NETWORK_POLICY_PERMISSION_VIEW,
+				apigen.AuthzNetworkPolicyPermission_AUTHZ_NETWORK_POLICY_PERMISSION_MANAGE,
+			}}})
+			add(false, apigen.AuthzTemplateRuleKindValueOneof{Node: &apigen.AuthzNodeRule{Permissions: []apigen.AuthzNodePermission{
+				apigen.AuthzNodePermission_AUTHZ_NODE_PERMISSION_VIEW,
+				apigen.AuthzNodePermission_AUTHZ_NODE_PERMISSION_VIEW_LOGS,
+				apigen.AuthzNodePermission_AUTHZ_NODE_PERMISSION_ENROL,
+				apigen.AuthzNodePermission_AUTHZ_NODE_PERMISSION_UPDATE,
+				apigen.AuthzNodePermission_AUTHZ_NODE_PERMISSION_EVICT,
+				apigen.AuthzNodePermission_AUTHZ_NODE_PERMISSION_UPGRADE,
+			}}})
+			add(false, apigen.AuthzTemplateRuleKindValueOneof{Space: &apigen.AuthzSpaceRule{Permissions: []apigen.AuthzSpacePermission{
+				apigen.AuthzSpacePermission_AUTHZ_SPACE_PERMISSION_MANAGE,
+			}}})
+			add(false, apigen.AuthzTemplateRuleKindValueOneof{NodeAccessPolicy: &apigen.AuthzNodeAccessPolicyRule{Permissions: []apigen.AuthzNodeAccessPolicyPermission{
+				apigen.AuthzNodeAccessPolicyPermission_AUTHZ_NODE_ACCESS_POLICY_PERMISSION_VIEW,
+				apigen.AuthzNodeAccessPolicyPermission_AUTHZ_NODE_ACCESS_POLICY_PERMISSION_MANAGE,
+			}}})
+			add(false, apigen.AuthzTemplateRuleKindValueOneof{SpaceDomainPolicy: &apigen.AuthzSpaceDomainPolicyRule{Permissions: []apigen.AuthzSpaceDomainPolicyPermission{
+				apigen.AuthzSpaceDomainPolicyPermission_AUTHZ_SPACE_DOMAIN_POLICY_PERMISSION_VIEW,
+				apigen.AuthzSpaceDomainPolicyPermission_AUTHZ_SPACE_DOMAIN_POLICY_PERMISSION_MANAGE,
+			}}})
+			add(false, apigen.AuthzTemplateRuleKindValueOneof{Cluster: &apigen.AuthzClusterRule{Permissions: []apigen.AuthzClusterPermission{
+				apigen.AuthzClusterPermission_AUTHZ_CLUSTER_PERMISSION_VIEW,
+				apigen.AuthzClusterPermission_AUTHZ_CLUSTER_PERMISSION_CONFIGURE,
+			}}})
+			add(false, apigen.AuthzTemplateRuleKindValueOneof{User: &apigen.AuthzUserRule{Permissions: []apigen.AuthzUserPermission{
+				apigen.AuthzUserPermission_AUTHZ_USER_PERMISSION_VIEW,
+			}}})
+			add(false, apigen.AuthzTemplateRuleKindValueOneof{Access: &apigen.AuthzAccessRule{Permissions: []apigen.AuthzAccessPermission{
+				apigen.AuthzAccessPermission_AUTHZ_ACCESS_PERMISSION_VIEW,
+				apigen.AuthzAccessPermission_AUTHZ_ACCESS_PERMISSION_WRITE,
+			}}})
+		}
+		add(true, apigen.AuthzTemplateRuleKindValueOneof{Deployment: &apigen.AuthzDeploymentTemplateRule{Permissions: []apigen.AuthzDeploymentPermission{
+			apigen.AuthzDeploymentPermission_AUTHZ_DEPLOYMENT_PERMISSION_VIEW,
+			apigen.AuthzDeploymentPermission_AUTHZ_DEPLOYMENT_PERMISSION_WRITE,
+			apigen.AuthzDeploymentPermission_AUTHZ_DEPLOYMENT_PERMISSION_DELETE,
+		}, Scope: scope}})
+		add(true, apigen.AuthzTemplateRuleKindValueOneof{Secret: &apigen.AuthzSecretTemplateRule{Permissions: []apigen.AuthzSecretPermission{
+			apigen.AuthzSecretPermission_AUTHZ_SECRET_PERMISSION_VIEW,
+			apigen.AuthzSecretPermission_AUTHZ_SECRET_PERMISSION_WRITE,
+		}, Spaces: spaces}})
+		add(true, apigen.AuthzTemplateRuleKindValueOneof{PlainValue: &apigen.AuthzPlainValueTemplateRule{Permissions: []apigen.AuthzPlainValuePermission{
+			apigen.AuthzPlainValuePermission_AUTHZ_PLAIN_VALUE_PERMISSION_VIEW,
+			apigen.AuthzPlainValuePermission_AUTHZ_PLAIN_VALUE_PERMISSION_WRITE,
+			apigen.AuthzPlainValuePermission_AUTHZ_PLAIN_VALUE_PERMISSION_DELETE,
+		}, Spaces: spaces}})
+		add(true, apigen.AuthzTemplateRuleKindValueOneof{Asset: &apigen.AuthzAssetTemplateRule{Permissions: []apigen.AuthzAssetPermission{
+			apigen.AuthzAssetPermission_AUTHZ_ASSET_PERMISSION_VIEW,
+			apigen.AuthzAssetPermission_AUTHZ_ASSET_PERMISSION_WRITE,
+			apigen.AuthzAssetPermission_AUTHZ_ASSET_PERMISSION_DELETE,
+		}, Spaces: spaces}})
 	}
-	allSpaces := func() apigen.AuthzTemplateSpaceSelector { return TemplateSpaces(AllSpacesExcluding()) }
-	// clusterAdminSpaces is every space but 0: cluster-level entities stay
-	// human-only even for a fully privileged agent.
-	clusterAdminSpaces := func() apigen.AuthzTemplateSpaceSelector { return TemplateSpaces(AllSpacesExcluding(0)) }
-	spaceAdminSpaces := func() apigen.AuthzTemplateSpaceSelector { return TemplateSpacesArgument(spaceAdminSpacesArgID) }
-	// Human cluster admins have host access everywhere. Space admins and both
-	// roles' agent sessions require an additional grant for host access.
-	templateRules := func(operatorPermissions apigen.AuthzPermissionSelector, operatorSpaces, delegableSpaces func() apigen.AuthzTemplateSpaceSelector) []apigen.AuthzTemplateRule {
-		rules := []apigen.AuthzTemplateRule{{
-			Effect: Allow(false),
-			Selector: apigen.AuthzTemplateSelector{
-				Permissions: TemplatePermissions(operatorPermissions),
-				Spaces:      operatorSpaces(),
-				EntityTypes: TemplateEntityTypes(AllEntityTypesExcluding()),
-				EntityRefs:  TemplateEntityRefs(AllEntityRefs()),
-			},
-		}}
-		return append(rules, delegableRules(delegableSpaces)...)
-	}
-	return []*apigen.AuthzGrantTemplate{
-		{
-			ID:      ClusterAdminTemplateID,
-			Name:    "cluster_admin",
-			Builtin: true,
-			Spec:    apigen.AuthzGrantTemplateSpec{Rules: templateRules(AllVerbsExcluding(), allSpaces, clusterAdminSpaces)},
-		},
-		{
-			ID:      SpaceAdminTemplateID,
-			Name:    "space_admin",
-			Builtin: true,
-			Spec: apigen.AuthzGrantTemplateSpec{
-				Arguments: []apigen.AuthzTemplateArgument{{ID: spaceAdminSpacesArgID, Name: "spaces", Kind: apigen.AuthzArgumentKind_AUTHZ_ARGUMENT_KIND_SPACE}},
-				Rules:     templateRules(withoutHostAccess(), spaceAdminSpaces, spaceAdminSpaces),
-			},
-		},
-	}
+	return []*apigen.AuthzGrantTemplate{cluster, space}
 }

@@ -27,7 +27,7 @@ type AgentSession@R18 {
         transitions {
             start -> Pending | Approved
             Pending -> Approved | Rejected
-            Approved -> Rejected | Revoked
+            Approved -> Revoked
         }
     }
     approved_at@5: ?i64
@@ -65,5 +65,10 @@ type AgentSession@R18 {
             unique (session_id)
         }
         reserve @7
+    }
+    laws access {
+        owner@1 {
+            prose "An AgentSession is owned by its user. Only that user (themselves and not their agent) views, approves, rejects or revokes it. The one exception is revocation: an agent session also revokes itself."
+        }
     }
 }

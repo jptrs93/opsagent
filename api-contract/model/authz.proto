@@ -8,6 +8,7 @@ import "google/protobuf/timestamp.proto";
 
 option go_package = "github.com/jptrs93/opsagent/backend/apigen";
 
+// The requested action in a refusal. Rules use the permission enum of their resource.
 enum AuthzVerb {
   AUTHZ_VERB_UNSPECIFIED = 0;
   AUTHZ_VERB_CREATE = 1;
@@ -19,7 +20,13 @@ enum AuthzVerb {
   AUTHZ_VERB_USE_HOST_MOUNTS = 7;   // required when a deployment spec uses host mounts
   AUTHZ_VERB_USE_HOST_NETWORK = 8;  // required when a deployment spec uses host networking
   AUTHZ_VERB_USE_PRIVILEGED_PORTS = 9;  // required when a deployment spec claims a host port below 1024
-  AUTHZ_VERB_RUN_AS = 10;  // on a service account: required to write a deployment whose spec names the account
+  AUTHZ_VERB_RUN_AS = 10;
+  AUTHZ_VERB_WRITE = 11;
+  AUTHZ_VERB_MANAGE = 12;
+  AUTHZ_VERB_ENROL = 13;
+  AUTHZ_VERB_EVICT = 14;
+  AUTHZ_VERB_UPGRADE = 15;
+  AUTHZ_VERB_CONFIGURE = 16;
 }
 
 enum AuthzEntityKind {
@@ -33,126 +40,108 @@ enum AuthzEntityKind {
   AUTHZ_ENTITY_KIND_CLUSTER = 7;
   AUTHZ_ENTITY_KIND_USER = 8;
   AUTHZ_ENTITY_KIND_ACCESS = 9;
-  AUTHZ_ENTITY_KIND_DOMAIN_POLICY = 10;
-  AUTHZ_ENTITY_KIND_SERVICE_ACCOUNT = 11;  // cluster-level: a request on it states space 0
+  AUTHZ_ENTITY_KIND_SPACE_DOMAIN_POLICY = 10;
+  AUTHZ_ENTITY_KIND_SERVICE_ACCOUNT = 11;
+  AUTHZ_ENTITY_KIND_NETWORK_POLICY = 12;
+  AUTHZ_ENTITY_KIND_NODE_ACCESS_POLICY = 13;
 }
 
 enum AuthzArgumentKind {
   AUTHZ_ARGUMENT_KIND_UNSPECIFIED = 0;
-  AUTHZ_ARGUMENT_KIND_PERMISSION = 1;
-  AUTHZ_ARGUMENT_KIND_SPACE = 2;
-  AUTHZ_ARGUMENT_KIND_ENTITY_TYPE = 3;
-  AUTHZ_ARGUMENT_KIND_ENTITY_REF = 4;
+  AUTHZ_ARGUMENT_KIND_SPACE = 1;
+  AUTHZ_ARGUMENT_KIND_DEPLOYMENT = 2;
+  AUTHZ_ARGUMENT_KIND_SERVICE_ACCOUNT = 3;
 }
 
-// AuthzEntityRef names one deployment or one service account. A rule names
-// single entities of those two kinds and of no other.
-message AuthzEntityRef {
-  AuthzEntityRefTarget target = 1 [(cp.go_value) = true];
+enum AuthzDeploymentPermission {
+  AUTHZ_DEPLOYMENT_PERMISSION_UNSPECIFIED = 0;
+  AUTHZ_DEPLOYMENT_PERMISSION_VIEW = 1;
+  AUTHZ_DEPLOYMENT_PERMISSION_VIEW_LOGS = 2;
+  AUTHZ_DEPLOYMENT_PERMISSION_WRITE = 3;
+  AUTHZ_DEPLOYMENT_PERMISSION_DELETE = 4;
+  AUTHZ_DEPLOYMENT_PERMISSION_USE_HOST_MOUNTS = 5;
+  AUTHZ_DEPLOYMENT_PERMISSION_USE_HOST_NETWORK = 6;
+  AUTHZ_DEPLOYMENT_PERMISSION_USE_PRIVILEGED_PORTS = 7;
 }
 
-message AuthzEntityRefTarget {
-  // The oneof is not required: a logged rule may name one of the removed
-  // targets. It decodes with no target and is written back as it was read.
-  // The access service refuses a write of a ref with no target.
-  oneof value {
-    uint64 deployment = 2 [(cp.js_type) = "number"];
-    uint64 service_account = 14 [(cp.js_type) = "number"];
-  }
-  // 1 and 3 to 13 named a space, a secret, a plain value, an asset, a node,
-  // the system config, a user, a grant template, a grant, a global rule, a
-  // space domain policy and a node access policy.
-  reserved 1, 3 to 13;
+enum AuthzSecretPermission {
+  reserved 3, 5;
+  AUTHZ_SECRET_PERMISSION_UNSPECIFIED = 0;
+  AUTHZ_SECRET_PERMISSION_VIEW = 1;
+  AUTHZ_SECRET_PERMISSION_REVEAL = 2;
+  AUTHZ_SECRET_PERMISSION_WRITE = 4;
+  AUTHZ_SECRET_PERMISSION_DELETE = 6;
 }
 
-// A selector position is a record of two optional lists: exact_ lists what
-// the rule covers, all_ _excluding covers everything but the listed values,
-// where an empty list is the plain wildcard. Exactly one of the two is set.
-message AuthzPermissionSelector {
-  AuthzVerbList exact_verbs = 1;
-  AuthzVerbList all_verbs_excluding = 2;
+enum AuthzPlainValuePermission {
+  AUTHZ_PLAIN_VALUE_PERMISSION_UNSPECIFIED = 0;
+  AUTHZ_PLAIN_VALUE_PERMISSION_VIEW = 1;
+  AUTHZ_PLAIN_VALUE_PERMISSION_WRITE = 2;
+  AUTHZ_PLAIN_VALUE_PERMISSION_DELETE = 3;
 }
 
-message AuthzSpaceSelector {
-  SpaceIdList exact_spaces = 1;
-  SpaceIdList all_spaces_excluding = 2;
+enum AuthzAssetPermission {
+  AUTHZ_ASSET_PERMISSION_UNSPECIFIED = 0;
+  AUTHZ_ASSET_PERMISSION_VIEW = 1;
+  AUTHZ_ASSET_PERMISSION_WRITE = 2;
+  AUTHZ_ASSET_PERMISSION_DELETE = 3;
 }
 
-message AuthzEntityTypeSelector {
-  AuthzEntityKindList exact_entity_types = 1;
-  AuthzEntityKindList all_entity_types_excluding = 2;
+enum AuthzNetworkPolicyPermission {
+  AUTHZ_NETWORK_POLICY_PERMISSION_UNSPECIFIED = 0;
+  AUTHZ_NETWORK_POLICY_PERMISSION_VIEW = 1;
+  AUTHZ_NETWORK_POLICY_PERMISSION_MANAGE = 2;
 }
 
-message AuthzEntityRefSelector {
-  AuthzEntityRefList exact_entity_refs = 1;
-  AuthzEntityRefList all_entity_refs_excluding = 2;
+enum AuthzServiceAccountPermission {
+  AUTHZ_SERVICE_ACCOUNT_PERMISSION_UNSPECIFIED = 0;
+  AUTHZ_SERVICE_ACCOUNT_PERMISSION_VIEW = 1;
+  AUTHZ_SERVICE_ACCOUNT_PERMISSION_MANAGE = 2;
+  AUTHZ_SERVICE_ACCOUNT_PERMISSION_RUN_AS = 3;
 }
 
-message AuthzVerbList {
-  repeated AuthzVerb values = 1 [(buf.validate.field).repeated.items.enum = {defined_only: true, not_in: [0]}];
+enum AuthzNodePermission {
+  AUTHZ_NODE_PERMISSION_UNSPECIFIED = 0;
+  AUTHZ_NODE_PERMISSION_VIEW = 1;
+  AUTHZ_NODE_PERMISSION_VIEW_LOGS = 2;
+  AUTHZ_NODE_PERMISSION_ENROL = 3;
+  AUTHZ_NODE_PERMISSION_UPDATE = 4;
+  AUTHZ_NODE_PERMISSION_EVICT = 5;
+  AUTHZ_NODE_PERMISSION_UPGRADE = 6;
 }
 
-message SpaceIdList {
-  repeated uint64 values = 1 [(cp.js_type) = "number"];
+enum AuthzSpacePermission {
+  AUTHZ_SPACE_PERMISSION_UNSPECIFIED = 0;
+  AUTHZ_SPACE_PERMISSION_MANAGE = 1;
 }
 
-message AuthzEntityKindList {
-  repeated AuthzEntityKind values = 1 [(buf.validate.field).repeated.items.enum = {defined_only: true, not_in: [0]}];
+enum AuthzNodeAccessPolicyPermission {
+  AUTHZ_NODE_ACCESS_POLICY_PERMISSION_UNSPECIFIED = 0;
+  AUTHZ_NODE_ACCESS_POLICY_PERMISSION_VIEW = 1;
+  AUTHZ_NODE_ACCESS_POLICY_PERMISSION_MANAGE = 2;
 }
 
-message AuthzEntityRefList {
-  repeated AuthzEntityRef values = 1;
+enum AuthzSpaceDomainPolicyPermission {
+  AUTHZ_SPACE_DOMAIN_POLICY_PERMISSION_UNSPECIFIED = 0;
+  AUTHZ_SPACE_DOMAIN_POLICY_PERMISSION_VIEW = 1;
+  AUTHZ_SPACE_DOMAIN_POLICY_PERMISSION_MANAGE = 2;
 }
 
-message AuthzSelector {
-  AuthzPermissionSelector permissions = 1 [(cp.go_value) = true];
-  AuthzSpaceSelector spaces = 2 [(cp.go_value) = true];
-  AuthzEntityTypeSelector entity_types = 3 [(cp.go_value) = true];
-  AuthzEntityRefSelector entity_refs = 4 [(cp.go_value) = true];
+enum AuthzClusterPermission {
+  AUTHZ_CLUSTER_PERMISSION_UNSPECIFIED = 0;
+  AUTHZ_CLUSTER_PERMISSION_VIEW = 1;
+  AUTHZ_CLUSTER_PERMISSION_CONFIGURE = 2;
 }
 
-// AuthzArgument names the template argument that supplies a position's values.
-message AuthzArgument {
-  uint32 argument_id = 1 [(buf.validate.field).uint32.gte = 1];
+enum AuthzUserPermission {
+  AUTHZ_USER_PERMISSION_UNSPECIFIED = 0;
+  AUTHZ_USER_PERMISSION_VIEW = 1;
 }
 
-message AuthzTemplatePermissionSelector {
-  oneof value {
-    option (buf.validate.oneof).required = true;
-    AuthzArgument argument = 1;
-    AuthzPermissionSelector selector = 2;
-  }
-}
-
-message AuthzTemplateSpaceSelector {
-  oneof value {
-    option (buf.validate.oneof).required = true;
-    AuthzArgument argument = 1;
-    AuthzSpaceSelector selector = 2;
-  }
-}
-
-message AuthzTemplateEntityTypeSelector {
-  oneof value {
-    option (buf.validate.oneof).required = true;
-    AuthzArgument argument = 1;
-    AuthzEntityTypeSelector selector = 2;
-  }
-}
-
-message AuthzTemplateEntityRefSelector {
-  oneof value {
-    option (buf.validate.oneof).required = true;
-    AuthzArgument argument = 1;
-    AuthzEntityRefSelector selector = 2;
-  }
-}
-
-message AuthzTemplateSelector {
-  AuthzTemplatePermissionSelector permissions = 1 [(cp.go_value) = true];
-  AuthzTemplateSpaceSelector spaces = 2 [(cp.go_value) = true];
-  AuthzTemplateEntityTypeSelector entity_types = 3 [(cp.go_value) = true];
-  AuthzTemplateEntityRefSelector entity_refs = 4 [(cp.go_value) = true];
+enum AuthzAccessPermission {
+  AUTHZ_ACCESS_PERMISSION_UNSPECIFIED = 0;
+  AUTHZ_ACCESS_PERMISSION_VIEW = 1;
+  AUTHZ_ACCESS_PERMISSION_WRITE = 2;
 }
 
 message AuthzAllow {
@@ -171,14 +160,203 @@ message AuthzEffect {
   }
 }
 
+// Go policies encode all spaces as an empty exclusion list. Nonempty lists are read only for historical policies.
+message AuthzSpaceSelector {
+  SpaceIdList exact_spaces = 1;
+  SpaceIdList all_spaces_excluding = 2;
+}
+
+message SpaceIdList {
+  repeated uint64 values = 1 [(cp.js_type) = "number"];
+}
+
+message AuthzSpaceScope {
+  SpaceIdList exact_spaces = 1;
+  reserved 2;
+  bool all_spaces = 3;
+}
+
+message AuthzArgument {
+  uint32 argument_id = 1 [(buf.validate.field).uint32.gte = 1];
+}
+
+message AuthzSpaceValues {
+  repeated uint64 values = 1 [(cp.js_type) = "number", (buf.validate.field).repeated.min_items = 1];
+}
+
+message AuthzDeploymentValues {
+  repeated uint64 values = 1 [(cp.js_type) = "number", (buf.validate.field).repeated.min_items = 1];
+}
+
+message AuthzServiceAccountValues {
+  repeated uint64 values = 1 [(cp.js_type) = "number", (buf.validate.field).repeated.min_items = 1];
+}
+
+message AuthzDeploymentScope {
+  oneof value {
+    option (buf.validate.oneof).required = true;
+    AuthzSpaceScope spaces = 1;
+    AuthzDeploymentValues deployments = 2;
+  }
+}
+
+message AuthzTemplateDeploymentScope {
+  oneof value {
+    option (buf.validate.oneof).required = true;
+    AuthzArgument argument = 1;
+    AuthzSpaceScope spaces = 2;
+    AuthzDeploymentValues deployments = 3;
+  }
+}
+
+message AuthzTemplateSpaceScope {
+  oneof value {
+    option (buf.validate.oneof).required = true;
+    AuthzArgument argument = 1;
+    AuthzSpaceScope spaces = 2;
+  }
+}
+
+message AuthzTemplateAccountScope {
+  oneof value {
+    option (buf.validate.oneof).required = true;
+    AuthzArgument argument = 1;
+    AuthzServiceAccountValues service_accounts = 2;
+  }
+}
+
+message AuthzDeploymentRule {
+  repeated AuthzDeploymentPermission permissions = 1 [(buf.validate.field).repeated = {min_items: 1, items: {enum: {defined_only: true, not_in: [0]}}}];
+  AuthzDeploymentScope scope = 2 [(cp.go_value) = true];
+}
+
+message AuthzSecretRule {
+  repeated AuthzSecretPermission permissions = 1 [(buf.validate.field).repeated = {min_items: 1, items: {enum: {defined_only: true, not_in: [0]}}}];
+  AuthzSpaceScope spaces = 2 [(cp.go_value) = true];
+}
+
+message AuthzPlainValueRule {
+  repeated AuthzPlainValuePermission permissions = 1 [(buf.validate.field).repeated = {min_items: 1, items: {enum: {defined_only: true, not_in: [0]}}}];
+  AuthzSpaceScope spaces = 2 [(cp.go_value) = true];
+}
+
+message AuthzAssetRule {
+  repeated AuthzAssetPermission permissions = 1 [(buf.validate.field).repeated = {min_items: 1, items: {enum: {defined_only: true, not_in: [0]}}}];
+  AuthzSpaceScope spaces = 2 [(cp.go_value) = true];
+}
+
+message AuthzNetworkPolicyRule {
+  repeated AuthzNetworkPolicyPermission permissions = 1 [(buf.validate.field).repeated = {min_items: 1, items: {enum: {defined_only: true, not_in: [0]}}}];
+}
+
+message AuthzServiceAccountRule {
+  repeated AuthzServiceAccountPermission permissions = 1 [(buf.validate.field).repeated = {min_items: 1, items: {enum: {defined_only: true, not_in: [0]}}}];
+  AuthzServiceAccountValues service_accounts = 2;
+}
+
+message AuthzNodeRule {
+  repeated AuthzNodePermission permissions = 1 [(buf.validate.field).repeated = {min_items: 1, items: {enum: {defined_only: true, not_in: [0]}}}];
+}
+
+message AuthzSpaceRule {
+  repeated AuthzSpacePermission permissions = 1 [(buf.validate.field).repeated = {min_items: 1, items: {enum: {defined_only: true, not_in: [0]}}}];
+}
+
+message AuthzNodeAccessPolicyRule {
+  repeated AuthzNodeAccessPolicyPermission permissions = 1 [(buf.validate.field).repeated = {min_items: 1, items: {enum: {defined_only: true, not_in: [0]}}}];
+}
+
+message AuthzSpaceDomainPolicyRule {
+  repeated AuthzSpaceDomainPolicyPermission permissions = 1 [(buf.validate.field).repeated = {min_items: 1, items: {enum: {defined_only: true, not_in: [0]}}}];
+}
+
+message AuthzClusterRule {
+  repeated AuthzClusterPermission permissions = 1 [(buf.validate.field).repeated = {min_items: 1, items: {enum: {defined_only: true, not_in: [0]}}}];
+}
+
+message AuthzUserRule {
+  repeated AuthzUserPermission permissions = 1 [(buf.validate.field).repeated = {min_items: 1, items: {enum: {defined_only: true, not_in: [0]}}}];
+}
+
+message AuthzAccessRule {
+  repeated AuthzAccessPermission permissions = 1 [(buf.validate.field).repeated = {min_items: 1, items: {enum: {defined_only: true, not_in: [0]}}}];
+}
+
+message AuthzRuleKind {
+  oneof value {
+    option (buf.validate.oneof).required = true;
+    AuthzDeploymentRule deployment = 1;
+    AuthzSecretRule secret = 2;
+    AuthzPlainValueRule plain_value = 3;
+    AuthzAssetRule asset = 4;
+    AuthzNetworkPolicyRule network_policy = 5;
+    AuthzServiceAccountRule service_account = 6;
+    AuthzNodeRule node = 7;
+    AuthzSpaceRule space = 8;
+    AuthzNodeAccessPolicyRule node_access_policy = 9;
+    AuthzSpaceDomainPolicyRule space_domain_policy = 10;
+    AuthzClusterRule cluster = 11;
+    AuthzUserRule user = 12;
+    AuthzAccessRule access = 13;
+  }
+}
+
 message AuthzRule {
   AuthzEffect effect = 1 [(cp.go_value) = true];
-  AuthzSelector selector = 2 [(cp.go_value) = true];
+  AuthzRuleKind kind = 2 [(cp.go_value) = true];
+}
+
+message AuthzDeploymentTemplateRule {
+  repeated AuthzDeploymentPermission permissions = 1 [(buf.validate.field).repeated = {min_items: 1, items: {enum: {defined_only: true, not_in: [0]}}}];
+  AuthzTemplateDeploymentScope scope = 2 [(cp.go_value) = true];
+}
+
+message AuthzSecretTemplateRule {
+  repeated AuthzSecretPermission permissions = 1 [(buf.validate.field).repeated = {min_items: 1, items: {enum: {defined_only: true, not_in: [0]}}}];
+  AuthzTemplateSpaceScope spaces = 2 [(cp.go_value) = true];
+}
+
+message AuthzPlainValueTemplateRule {
+  repeated AuthzPlainValuePermission permissions = 1 [(buf.validate.field).repeated = {min_items: 1, items: {enum: {defined_only: true, not_in: [0]}}}];
+  AuthzTemplateSpaceScope spaces = 2 [(cp.go_value) = true];
+}
+
+message AuthzAssetTemplateRule {
+  repeated AuthzAssetPermission permissions = 1 [(buf.validate.field).repeated = {min_items: 1, items: {enum: {defined_only: true, not_in: [0]}}}];
+  AuthzTemplateSpaceScope spaces = 2 [(cp.go_value) = true];
+}
+
+message AuthzServiceAccountTemplateRule {
+  repeated AuthzServiceAccountPermission permissions = 1 [(buf.validate.field).repeated = {min_items: 1, items: {enum: {defined_only: true, not_in: [0]}}}];
+  AuthzTemplateAccountScope service_accounts = 2;
+}
+
+message AuthzTemplateRuleKind {
+  oneof value {
+    option (buf.validate.oneof).required = true;
+    AuthzDeploymentTemplateRule deployment = 1;
+    AuthzSecretTemplateRule secret = 2;
+    AuthzPlainValueTemplateRule plain_value = 3;
+    AuthzAssetTemplateRule asset = 4;
+    AuthzNetworkPolicyRule network_policy = 5;
+    AuthzServiceAccountTemplateRule service_account = 6;
+    AuthzNodeRule node = 7;
+    AuthzSpaceRule space = 8;
+    AuthzNodeAccessPolicyRule node_access_policy = 9;
+    AuthzSpaceDomainPolicyRule space_domain_policy = 10;
+    AuthzClusterRule cluster = 11;
+    AuthzUserRule user = 12;
+    AuthzAccessRule access = 13;
+  }
 }
 
 message AuthzTemplateRule {
   AuthzEffect effect = 1 [(cp.go_value) = true];
-  AuthzTemplateSelector selector = 2 [(cp.go_value) = true];
+  AuthzTemplateRuleKind kind = 2 [(cp.go_value) = true];
+}
+
+message AuthzRules {
+  repeated AuthzRule rules = 1 [(buf.validate.field).repeated.min_items = 1];
 }
 
 message AuthzTemplateArgument {
@@ -199,29 +377,12 @@ message AuthzGrantTemplate {
   AuthzGrantTemplateSpec spec = 4 [(cp.go_value) = true];
 }
 
-message AuthzPermissionValues {
-  repeated AuthzVerb values = 1 [(buf.validate.field).repeated = {min_items: 1, items: {enum: {defined_only: true, not_in: [0]}}}];
-}
-
-message AuthzSpaceValues {
-  repeated uint64 values = 1 [(cp.js_type) = "number", (buf.validate.field).repeated.min_items = 1];
-}
-
-message AuthzEntityValues {
-  repeated AuthzEntityKind values = 1 [(buf.validate.field).repeated = {min_items: 1, items: {enum: {defined_only: true, not_in: [0]}}}];
-}
-
-message AuthzReferenceValues {
-  repeated AuthzEntityRef values = 1 [(buf.validate.field).repeated.min_items = 1];
-}
-
 message AuthzArgumentValues {
   oneof value {
     option (buf.validate.oneof).required = true;
-    AuthzPermissionValues permissions = 1;
-    AuthzSpaceValues spaces = 2;
-    AuthzEntityValues entity_types = 3;
-    AuthzReferenceValues entity_refs = 4;
+    AuthzSpaceValues spaces = 1;
+    AuthzDeploymentValues deployments = 2;
+    AuthzServiceAccountValues service_accounts = 3;
   }
 }
 
@@ -238,7 +399,7 @@ message AuthzTemplateGrant {
 message AuthzGrantSource {
   oneof value {
     option (buf.validate.oneof).required = true;
-    AuthzRule rule = 1;
+    AuthzRules rules = 1;
     AuthzTemplateGrant template = 2;
   }
 }
@@ -267,7 +428,7 @@ message UserIdList {
   repeated uint64 values = 1 [(cp.js_type) = "number"];
 }
 
-// AuthzGrant applies a rule or a template to the users it selects. A disabled
+// AuthzGrant applies rules or a template to the users it selects. A disabled
 // grant gives and denies nothing.
 message AuthzGrant {
   uint64 id = 1 [(cp.js_type) = "number"];

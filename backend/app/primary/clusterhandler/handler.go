@@ -129,7 +129,6 @@ type Handler struct {
 	networkPrefix     network.Prefix
 	projection        nodeProjectionProvider
 	nixStores         nixStoreResetProvider
-	issuedTLS         *pki.Issuer
 
 	Chunks ChunkRegistry
 	// API is where a workload reaches the API of the primary, which a
@@ -166,7 +165,7 @@ type routeBarrier interface {
 	ForgetNode(nodeID uint64)
 }
 
-func New(store *state.Engine, assets assetProvider, githubCredentials githubcredentials.Provider, secretsMgr *secrets.Manager, networkPrefix network.Prefix, projection nodeProjectionProvider, nixStores nixStoreResetProvider, issuedTLS *pki.Issuer) *Handler {
+func New(store *state.Engine, assets assetProvider, githubCredentials githubcredentials.Provider, secretsMgr *secrets.Manager, networkPrefix network.Prefix, projection nodeProjectionProvider, nixStores nixStoreResetProvider) *Handler {
 	return &Handler{
 		store:             store,
 		assets:            assets,
@@ -175,7 +174,6 @@ func New(store *state.Engine, assets assetProvider, githubCredentials githubcred
 		networkPrefix:     networkPrefix,
 		projection:        projection,
 		nixStores:         nixStores,
-		issuedTLS:         issuedTLS,
 		sessions:          make(map[uint64]*Session),
 		connectedAt:       make(map[uint64]time.Time),
 	}
@@ -392,29 +390,6 @@ func (p *Handler) GetV1ClusterPlainValues(authCtx apigen.Context, req *apigen.Cl
 		items = append(items, apigen.ClusterPlainValue{Ref: ref.PlainValue(), Value: value})
 	}
 	return &apigen.ClusterPlainValuesResponse{Items: items}, nil
-}
-
-func (p *Handler) GetV1ClusterIssuedTls(authCtx apigen.Context, req *apigen.ClusterIssuedTLSRequest) (*apigen.ClusterIssuedTLSResponse, error) {
-	if p.issuedTLS == nil {
-		return nil, fmt.Errorf("issued TLS is not configured")
-	}
-	if req == nil || req.DeploymentID == 0 {
-		return nil, fmt.Errorf("deployment_id is required")
-	}
-	predicate, err := p.requireInstancePredicate(authCtx)
-	if err != nil {
-		return nil, err
-	}
-	for _, instance := range p.store.FetchScheduledSnapshot(predicate) {
-		if instance.Instance.Deployment.DeploymentID != req.DeploymentID || instance.Instance.Deployment.Version != req.DeploymentVersion {
-			continue
-		}
-		if container := instance.Config.Deployment.Spec.Container(); container == nil || !container.Runtime.IssuedTlsMount.Present {
-			return nil, clusterForbiddenErr
-		}
-		return p.issuedTLS.Issue(&instance.Config)
-	}
-	return nil, clusterForbiddenErr
 }
 
 func (p *Handler) GetV1ClusterRenewCertificate(authCtx apigen.Context) (*apigen.ClusterRenewCertificateResponse, error) {

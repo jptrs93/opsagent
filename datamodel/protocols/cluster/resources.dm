@@ -25,14 +25,6 @@ type RuntimeInputValues {
     plain_values@2: []PlainValue
 }
 
-type IssuedTls {
-    certificate_pem@1: bytes
-    key_pem@2: bytes
-    ca_pem@3: bytes
-    issued_at@4: i64
-    not_after@5: i64
-}
-
 type RenewedCertificate {
     certificate_pem@1: bytes
     ca_pem@2: bytes
@@ -55,6 +47,12 @@ protocol Cluster@2 {
             Processing on server.Result -> end
             Processing on server.Refused -> end
         }
+
+        laws access {
+            needs_token@1 {
+                prose "The author is a member node. An instance on the node that wants to run has a Nix source or an image of ghcr.io."
+            }
+        }
     }
 
     /// Deliver the version the node is entitled to read.
@@ -73,6 +71,12 @@ protocol Cluster@2 {
             Streaming on server.Finished -> end
             Streaming on server.Failed -> end
         }
+
+        laws access {
+            pinned@1 {
+                prose "The author is a member node. The deployment version of an instance on the node that wants to run pins the asset version."
+            }
+        }
     }
 
     /// Resolve the batch at one committed head. Refuse the entire batch
@@ -89,20 +93,11 @@ protocol Cluster@2 {
             Processing on server.Result -> end
             Processing on server.Refused -> end
         }
-    }
 
-    /// Return issued material for a deployment served by the node.
-    operation IssuedTls@5 {
-        messages {
-            Request@1: DeploymentVersion
-            Result@2: IssuedTls
-            Refused@3: Failure
-        }
-
-        transitions {
-            start on client.Request -> Processing
-            Processing on server.Result -> end
-            Processing on server.Refused -> end
+        laws access {
+            pinned@1 {
+                prose "The author is a member node. Each secret and plain value version is pinned by the deployment version of an instance on the node that wants to run, or is a certificate published to the node."
+            }
         }
     }
 
@@ -119,6 +114,12 @@ protocol Cluster@2 {
             start on client.Request -> Processing
             Processing on server.Result -> end
             Processing on server.Refused -> end
+        }
+
+        laws access {
+            certificate@1 {
+                prose "The author is a member node."
+            }
         }
     }
 }

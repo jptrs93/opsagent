@@ -2,7 +2,7 @@
 // selector positions, the summary text, domain parsing, the editor draft and
 // its request payloads, and the decision the server makes for a hostname.
 // No van or capi imports, for the reason given in authz.js.
-import {allExcludingSelector, exactSelector, readSelector} from "./authz.js";
+import {allSpaces, exactSpaces, readSpaceSelector} from "./authz.js";
 
 const SYSTEM_SPACE_ID = 0;
 const WILDCARD = "*.";
@@ -14,7 +14,7 @@ export const isDeny = (rule) => Boolean(rule?.effect?.value?.deny);
 export const exactDomains = (values) => ({exactDomains: {values: [...values]}});
 export const allDomainsExcluding = (values = []) => ({allDomainsExcluding: {values: [...values]}});
 
-// readDomains reads the domains position the way readSelector reads the
+// readDomains reads the domains position the way readSpaceSelector reads the
 // authz ones: mode "all", "allExcept" (values are the exclusions), "list"
 // or "none".
 export function readDomains(sel) {
@@ -24,7 +24,7 @@ export function readDomains(sel) {
     return {mode: exact.length ? "list" : "none", values: [...exact]};
 }
 
-export const readSpaces = (sel) => readSelector(sel, "spaces");
+export const readSpaces = (sel) => readSpaceSelector(sel);
 
 // The spaces a policy can name: every space but _system.
 export const userSpaces = (spaces) => (spaces || []).filter((s) => Number(s.id) !== SYSTEM_SPACE_ID);
@@ -117,15 +117,16 @@ export function openToEverySpace(policies, spaces) {
 
 // --- editor draft -----------------------------------------------------------------
 
+export const MODE_ALL = "all";
 export const MODE_EXACT = "exact";
 export const MODE_EXCEPT = "except";
 
 // A draft is the editor's form as plain values. A new one is the common
 // addition to a cluster that still has its allow-everything default: a deny
-// for some domains, in every space but the ones picked.
+// for some domains, in every space.
 export const newDraft = () => ({
     name: "", deny: true, enabled: true,
-    spacesMode: MODE_EXCEPT, spaceIds: [],
+    spacesMode: MODE_ALL, spaceIds: [],
     domainsMode: MODE_EXACT, domainsText: "",
 });
 
@@ -136,7 +137,9 @@ export function draftFromPolicy(policy) {
     const domains = readDomains(policy.rule?.selector?.domains);
     return {
         name: policy.name, deny: isDeny(policy.rule), enabled: !policy.disabled,
-        spacesMode: draftMode(spaces), spaceIds: spaces.values.map(Number),
+        // An old exclusion list requires a fresh selection before saving.
+        spacesMode: spaces.mode === "all" ? MODE_ALL : MODE_EXACT,
+        spaceIds: spaces.mode === "list" ? spaces.values.map(Number) : [],
         domainsMode: draftMode(domains), domainsText: domains.values.join("\n"),
     };
 }
@@ -161,7 +164,7 @@ export function draftRule(draft) {
     return {
         effect: draft.deny ? denyEffect() : allowEffect(),
         selector: {
-            spaces: draft.spacesMode === MODE_EXACT ? exactSelector("spaces", spaceIds) : allExcludingSelector("spaces", spaceIds),
+            spaces: draft.spacesMode === MODE_EXACT ? exactSpaces(spaceIds) : allSpaces(),
             domains: draft.domainsMode === MODE_EXACT ? exactDomains(domains) : allDomainsExcluding(domains),
         },
     };

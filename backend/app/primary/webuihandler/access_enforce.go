@@ -1,12 +1,16 @@
 package webuihandler
 
 import (
+	"database/sql"
+	"errors"
 	"net/http"
 
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/lib/authz"
+	"github.com/jptrs93/opsagent/backend/lib/deployrules"
+	"github.com/jptrs93/opsagent/backend/lib/laws"
 )
 
 var AccessDeniedErr = apigen.NewApiErr("Access denied", "access_denied", http.StatusForbidden)
@@ -58,16 +62,13 @@ const (
 	eCluster    = apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_CLUSTER
 	eUser       = apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_USER
 	eAccess     = apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_ACCESS
-	eDomain     = apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_DOMAIN_POLICY
+	eDomain     = apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_SPACE_DOMAIN_POLICY
 )
 
 func (h *Handler) canAccess(ctx apigen.Context, verb apigen.AuthzVerb, entity apigen.AuthzEntityKind, spaceID, entityID uint64) bool {
 	req := authz.RequestedAccess{Verb: verb, SpaceID: spaceID, EntityType: entity, EntityID: entityID}
-	if !authz.SystemSpaceAllows(req) {
-		return false
-	}
 	if h.Authz == nil {
-		return true
+		return authz.SystemSpaceAllows(req)
 	}
 	who, ok := principalOf(ctx)
 	if !ok {
@@ -85,11 +86,28 @@ func (h *Handler) requireAccess(ctx apigen.Context, verb apigen.AuthzVerb, entit
 }
 
 func (h *Handler) requireEntityAccess(ctx apigen.Context, verb apigen.AuthzVerb, entity apigen.AuthzEntityKind, spaceID, entityID uint64, notFound error) error {
-	if !h.canAccess(ctx, apigen.AuthzVerb_AUTHZ_VERB_VIEW, entity, spaceID, entityID) {
-		return notFound
+	if h.canAccess(ctx, verb, entity, spaceID, entityID) {
+		return nil
 	}
-	if verb != apigen.AuthzVerb_AUTHZ_VERB_VIEW {
-		return h.requireAccess(ctx, verb, entity, spaceID, entityID)
+	if verb != vView && h.canAccess(ctx, vView, entity, spaceID, entityID) {
+		return AccessDeniedErr
+	}
+	return notFound
+}
+
+func (h *Handler) nodeLogs(ctx apigen.Context, id uint64) error {
+	if err := h.requireEntityAccess(ctx, vViewLogs, eNode, 0, id, deployrules.NotFoundErr); err != nil {
+		return err
+	}
+	row, err := h.Store.Queries().GetNodeRowByID(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return deployrules.NotFoundErr
+	}
+	if err != nil {
+		return err
+	}
+	if !laws.NodeIsMember(&row.Event.Value) {
+		return deployrules.NotFoundErr
 	}
 	return nil
 }

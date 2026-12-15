@@ -1,9 +1,7 @@
 import van from "vanjs-core";
 import {spinnerButton} from "./spinnerbutton.js";
 import {inlineEditableInput} from "./inlineEditableInput.js";
-import {explainable, explainerWidth, renderExplainer} from "./ruleExplainer.js";
-import {describeGrant, grantsHeldBy} from "../lib/authz.js";
-import {grantSubject} from "../lib/authzExplain.js";
+import {grantsHeldBy} from "../lib/authz.js";
 import {formatDate} from "../lib/date.js";
 import {browserSupportsPasskeys} from "../util/webauthn.js";
 import {closeIcon, eyeOffIcon, eyeOpenIcon, fingerprintIcon, keyRoundIcon, plusIcon} from "../lib/icons.js";
@@ -63,12 +61,11 @@ const passwordField = (state, placeholder, testid, autocomplete) => {
 // self() is the signed-in user with hasPassword and passkeys; actions:
 // rename({name}), changePassword({current, next}), addPasskey() → passkey,
 // removePasskey({id}).
-export function accountPanel({self, users, grants, templates, spaces, spaceNames, actions, onManageSessions}) {
+export function accountPanel({self, users, grants, actions, onManageSessions, access}) {
     const error = van.state("");
     const done = van.state("");
     const dialog = van.state(null);
 
-    const templatesById = () => new Map((templates() || []).map((t) => [Number(t.id), t]));
     const me = () => self() || {id: 0, name: "", passkeys: []};
     const displayName = (user) => user?.name || `user ${user?.id}`;
 
@@ -176,17 +173,11 @@ export function accountPanel({self, users, grants, templates, spaces, spaceNames
     // --- access --------------------------------------------------------------------
 
     const accessChip = (grant) => {
-        const chip = describeGrant(grant, templatesById(), spaceNames());
-        const el = span(
-            {class: `access-chip ${chip.template ? "access-chip-role" : "access-chip-direct"}`},
-            span({class: "access-chip-label"}, chip.label),
-            chip.detail ? span({class: "access-chip-detail"}, chip.template ? `(${chip.detail})` : chip.detail) : "");
-        const subject = () => grantSubject(grant, {templatesById: templatesById(), spaceNames: spaceNames(), spaces: spaces()});
-        return explainable(el, (open) => renderExplainer(subject(), open), {width: () => explainerWidth(subject()), label: `Explain ${chip.label}`});
+        return access.summary("grants", grant);
     };
 
     const accessSection = () => div({class: "flex flex-col gap-2"},
-        heading("Your access", "hover a grant to see exactly what it allows"),
+        heading("Your access", "select a grant to see exactly what it allows"),
         block(row("Grants",
             () => {
                 const own = grantsHeldBy(grants(), me().id);

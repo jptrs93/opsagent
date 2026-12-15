@@ -28,6 +28,9 @@ func CreateInvite(store *state.Engine, author apigen.Author, invite apigen.UserI
 	ctx := context.Background()
 	var id uint64
 	err := state.Write(store, author, func(q *pq.Queries, b *state.Block) error {
+		if err := state.ValidateGrantSources(ctx, q, b.Trees(), invite.Grants); err != nil {
+			return err
+		}
 		var err error
 		if id, err = q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_USER_INVITE); err != nil {
 			return err

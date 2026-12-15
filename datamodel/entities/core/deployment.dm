@@ -1,3 +1,7 @@
+// A version of a Deployment is in use when it is the current version of the
+// deployment, or an Instance that is not Finalized runs it. A deleted
+// deployment has no current version, and a version of it stays in use until
+// its instances are Finalized.
 type Deployment@R1 {
     id@1: u64 [key]
     name@2: NonEmptyString
@@ -13,10 +17,10 @@ type Deployment@R1 {
                         assert repo.len() >= 1
                     }
                     flake_path@2 {
-                        prose "flake is a clean path relative to the repository, with no NUL and no line break, whose last component is flake.nix"
+                        prose "flake is a clean path relative to the repository, with no NUL and no line break, whose last component is flake.nix."
                     }
                     target_is_local_selector@3 {
-                        prose "target is empty, or starts with .# and has no surrounding white space"
+                        prose "target is empty, or starts with .# and has no surrounding white space."
                     }
                 }
             }@1 | type RemoteImage@C40 {
@@ -48,7 +52,7 @@ type Deployment@R1 {
                     disabled@2: bool
                     laws value {
                         container_path_clean@1 {
-                            prose "container_path is empty, which is the default path, or a path as ContainerPath states it"
+                            prose "container_path is empty, which is the default path, or a path as ContainerPath states it."
                         }
                     }
                 }
@@ -84,19 +88,6 @@ type Deployment@R1 {
                 }
                 dev_shm_size_kb@9: ?PositiveU32
                 file_descriptor_limit@10: ?PositiveU32
-                issued_tls_mount@11: ?type IssuedTLSMount@C45 {
-                    container_path@1: ContainerPath
-                    extra_names@2: []IssuedName
-                    ca_only@3: bool
-                    laws value {
-                        no_extra_names_with_ca_only@1 {
-                            forbid ca_only && !extra_names.is_empty()
-                        }
-                        extra_names_max@2 {
-                            assert extra_names.len() <= 16
-                        }
-                    }
-                }
                 // What an instance reserves and is limited to. A runtime
                 // that states none of it states no resources.
                 resources@12: ?type ContainerResources@C60 {
@@ -112,22 +103,22 @@ type Deployment@R1 {
                     }
                     laws value {
                         states_a_resource@1 {
-                            prose "memory_bytes, cpu_millis or cpu_limit_millis is present, or devices is not empty"
+                            prose "memory_bytes, cpu_millis or cpu_limit_millis is present, or devices is not empty."
                         }
                         memory_at_least_4_mib@2 {
-                            prose "memory_bytes, when present, is at least 4194304"
+                            prose "memory_bytes is absent or at least 4194304."
                         }
                         cpu_limit_at_least_reservation@3 {
-                            prose "cpu_limit_millis, when cpu_millis is present too, is at least cpu_millis"
+                            prose "A cpu_limit_millis stated together with cpu_millis is at least cpu_millis."
                         }
                         devices_sorted_unique@4 {
-                            prose "devices are in ascending order of kind, and no kind is there twice"
+                            prose "devices are in ascending order of kind, and no kind is there twice."
                         }
                     }
                 }
                 laws value {
                     command_args_normal@1 {
-                        prose "no element of override_command is empty or has surrounding white space"
+                        prose "The first element of override_command, the executable, is not empty and has no surrounding white space. Every later element is an argument and is taken as it is."
                     }
                 }
             }
@@ -152,7 +143,7 @@ type Deployment@R1 {
                 // A rollover runs two instances at once, and a device is held
                 // by one.
                 devices_need_recreate@5 {
-                    prose "a spec whose runtime states a device states the upgrade strategy Recreate"
+                    prose "A spec whose runtime states a device states the upgrade strategy Recreate."
                 }
             }
         }@1
@@ -182,7 +173,7 @@ type Deployment@R1 {
                 }
                 laws value {
                     ip_filter_distinct@1 {
-                        prose "no entry of ip_filter is there twice"
+                        prose "No entry of ip_filter is there twice."
                     }
                 }
             }
@@ -196,7 +187,7 @@ type Deployment@R1 {
                     addresses@2: [](IPv4Prefix@1 | IPv6Prefix@2)
                     laws value {
                         addresses_distinct@1 {
-                            prose "no entry of addresses is there twice"
+                            prose "No entry of addresses is there twice."
                         }
                     }
                 }
@@ -228,7 +219,7 @@ type Deployment@R1 {
                     }@2)
                     laws value {
                         path_prefix_normal@1 {
-                            prose "path_prefix is /, or a clean absolute path with no trailing slash, query, fragment, backslash, white space or control character"
+                            prose "path_prefix is /, or a clean absolute path with no trailing slash, query, fragment, backslash, white space or control character."
                         }
                     }
                 }@2
@@ -241,19 +232,19 @@ type Deployment@R1 {
                     forbid mode == Host && !ingress.is_empty()
                 }
                 port_forwards_distinct@3 {
-                    prose "no two entries of port_forwarding have the same protocol and host_port"
+                    prose "No two entries of port_forwarding have the same protocol and host_port."
                 }
                 passthrough_routes_distinct@4 {
-                    prose "no two passthrough routes have the same hostname and host port"
+                    prose "No two passthrough routes have the same hostname and host port."
                 }
                 https_routes_distinct@5 {
-                    prose "no two HTTPS routes have the same hostname and path prefix"
+                    prose "No two HTTPS routes have the same hostname and path prefix."
                 }
                 one_kind_per_hostname@6 {
-                    prose "a hostname is not an HTTPS route and a passthrough route on port 443"
+                    prose "No hostname is both an HTTPS route and a passthrough route on port 443."
                 }
                 acme_method_per_hostname@7 {
-                    prose "the HTTPS routes of a hostname that obtain a certificate by ACME state the same challenge"
+                    prose "The HTTPS routes of a hostname that obtain a certificate by ACME state the same challenge."
                 }
             }
         }
@@ -293,28 +284,23 @@ type Deployment@R1 {
         running_needs_version@5 {
             forbid scheduling.running && spec.workload is ContainerSpec c && c.version == ""
         }
-        issued_names_in_own_zone@6 {
-            prose "an extra name of the issued TLS mount that is internal or ends in .internal ends in .space-<space_id>.internal"
-        }
         listen_node_is_own_node@7 {
-            prose "an ingress listen selector that names a node names the node of the placement"
+            prose "Every ingress listen selector that names a node names the node of the placement."
         }
         protected_host_paths_reserved@24 {
-            prose "no host mount is of a protected path of a node, of a path under one or of a parent of one"
+            prose "No host mount is of a protected path of a node, of a path under one or of a parent of one."
         }
-        // Space 0 is the space of the cluster admin, which holds the internal
-        // secrets. The software of a node is no deployment.
-        not_in_space_zero@25 {
-            prose "space_id is not 0"
-        }
+        reserve @25
     }
     laws instance {
         fixed_after_creation@1 on update {
             immutable (name, space_id, volume_id)
         }
-        version_cleared_on_source_change@10 on update {
-            prose "an update that leaves the deployment stopped and changes the repository and flake of a Nix source, or the repository of an image, leaves the version empty"
+        // The instances of the deployment need not have ended.
+        delete_needs_stopped@27 on delete {
+            forbid before.scheduling.running
         }
+        reserve @10
     }
     laws entity {
         address_refs_resolve@2 where spec.workload is ContainerSpec c {
@@ -324,45 +310,42 @@ type Deployment@R1 {
             assert all m in c.runtime.cross_deployment_mounts : m.deployment_id != id && m.deployment_id->scheduling.placement is DedicatedNodesScheduling q && q.nodes.first() == p.nodes.first() && m.deployment_id->spec.workload is ContainerSpec s && !s.runtime.default_volume.disabled
         }
         address_refs_in_reach@11 {
-            prose "an address reference names a deployment in the space of this deployment or in the default space"
+            prose "Every address reference names a deployment in the space of this deployment or in the default space."
         }
         mount_sources_in_reach@12 {
-            prose "a cross-deployment mount names a deployment in the space of this deployment or in the default space"
+            prose "Every cross-deployment mount names a deployment in the space of this deployment or in the default space."
         }
         volume_held_once@13 {
-            prose "no two deployments have the same volume: volume_id when it is present, the id otherwise"
+            prose "No two deployments have the same volume: volume_id when it is present, the id otherwise."
         }
         host_port_forwarded_once@14 {
-            prose "no two deployments on a node forward the same host port of a protocol"
+            prose "No two deployments on a node forward the same host port of a protocol."
         }
         forward_and_ingress_ports_disjoint@15 {
-            prose "a TCP port forward and an ingress route do not claim the same port on a node"
+            prose "No port on a node is claimed by both a TCP port forward and an ingress route."
         }
         route_claimed_once@16 {
-            prose "no two deployments on a node state an HTTPS route with the same hostname and path prefix, or a passthrough route with the same hostname and host port"
+            prose "No two deployments on a node state an HTTPS route with the same hostname and path prefix, or a passthrough route with the same hostname and host port."
         }
         one_kind_per_hostname_on_node@17 {
-            prose "a hostname is not an HTTPS route of one deployment and a passthrough route of another on the same port of a node"
+            prose "No hostname is an HTTPS route of one deployment and a passthrough route of another on the same port of a node."
         }
         cert_source_per_hostname@18 {
-            prose "the HTTPS routes of a hostname on a node state the same certificate source"
+            prose "The HTTPS routes of a hostname on a node state the same certificate source."
         }
         acme_method_per_hostname_in_cluster@19 {
-            prose "every route of a hostname that obtains a certificate by ACME states the same challenge, in every deployment"
+            prose "Every route of a hostname that obtains a certificate by ACME states the same challenge, in every deployment."
         }
     }
     laws global {
         placement_nodes_are_members@4 where scheduling.placement is DedicatedNodesScheduling p {
             assert all n in p.nodes : n->status in [MemberNormal, MemberUnhealthy, MemberDraining, MemberMissing]
         }
-        issued_addresses_are_own@20 {
-            prose "an extra name of the issued TLS mount that is an address inside the network prefix of the cluster is an address of this deployment"
-        }
         stopped_after_write_on_draining_node@21 on change {
-            prose "a create or an update of a deployment whose node is draining leaves the deployment stopped"
+            prose "Creating or updating a Deployment whose node is draining requires the written deployment to be stopped."
         }
         pinned_values_in_reach@22 {
-            prose "every secret, plain value and asset the spec pins is in the space of this deployment or in the default space"
+            prose "Every secret, plain value and asset the spec pins is in the space of this deployment or in the default space."
         }
         // The total capacity the node states at the time of the write. What
         // runs on the node is not read, and an instance that does not fit
@@ -370,7 +353,24 @@ type Deployment@R1 {
         // resources as they were is not checked, so a deployment on a node
         // whose capacity fell can be stopped.
         resources_within_node_capacity@26 on change {
-            prose "a create of a deployment that states resources, or an update that changes them, leaves each no greater than the capacity its node states: memory_bytes its memory, cpu_millis 1000 times its CPUs, and the count of a kind its devices of the kind; a node that states no capacity takes no deployment that states resources"
+            prose "Creating a Deployment that states resources, or updating one so that they change, requires each to be no greater than the capacity its node states: memory_bytes its memory, cpu_millis 1000 times its CPUs, and the count of a kind its devices of the kind. A node that states no capacity takes no deployment that states resources."
+        }
+        delete_needs_unnamed@28 on delete {
+            prose "A Deployment cannot be deleted while another Deployment names it in an address reference or in a cross-deployment mount, or while a NetworkPolicy, an AuthzGrant or an AuthzGrantTemplate names it. An Instance of it that has not ended does not stop the delete."
+        }
+    }
+    laws access {
+        permissions@1 {
+            prose "Viewing a Deployment requires deployment.view. Creating one requires deployment.write. Updating one requires deployment.view and deployment.write. Deleting one requires deployment.view and deployment.delete."
+        }
+        host_features@2 {
+            prose "Creating or updating a Deployment requires the permission of each host feature it uses: deployment.use_host_mounts for a host mount, deployment.use_host_network for the Host networking mode, and outside that mode deployment.use_privileged_ports for a host port below 1024 in a port forward or in a TLS passthrough route other than 443. An update requires them for the features of the stored deployment as well."
+        }
+        runs_as@3 {
+            prose "Creating or updating a Deployment that names a ServiceAccount requires service_account.run_as on that account. An update requires it for the account of the stored deployment as well."
+        }
+        new_pins@4 {
+            prose "Pinning a file in a Deployment requires the view permission of its kind: secret.view for a Secret, plain_value.view for a PlainValue and asset.view for an Asset. A file that the stored deployment pins, at any version, requires nothing."
         }
     }
 }
@@ -380,12 +380,12 @@ laws global deployment_and_scheduling@G2 {
         forbid a.name == b.name
     }
     placements_allowed@2 {
-        prose "the node access policies allow the node of each deployment to run the space of the deployment"
+        prose "The node access policies allow the node of each deployment to run the space of the deployment."
     }
     published_hostnames_allowed@3 {
-        prose "the space domain policies allow the space of each deployment every hostname its ingress states, in its current version and in each version an instance that is not final runs"
+        prose "The space domain policies allow the space of each deployment every hostname its ingress states, in each version in use."
     }
     listeners_not_reserved@4 {
-        prose "no port forward and no ingress route of a deployment claims a listener that the cluster settings hold on its node"
+        prose "No port forward and no ingress route of a deployment claims a listener that the cluster settings hold on its node."
     }
 }

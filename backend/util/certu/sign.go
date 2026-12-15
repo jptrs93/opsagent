@@ -57,40 +57,6 @@ const (
 	secondaryCertValidity = 365 * 24 * time.Hour
 )
 
-func GenerateWorkloadCA(name string) (certPEM, keyPEM []byte, err error) {
-	if name == "" {
-		return nil, nil, fmt.Errorf("CA name is empty")
-	}
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		return nil, nil, fmt.Errorf("generating CA key: %w", err)
-	}
-	serial, err := randomSerial()
-	if err != nil {
-		return nil, nil, err
-	}
-	tmpl := &x509.Certificate{
-		SerialNumber: serial,
-		Subject: pkix.Name{
-			CommonName: name,
-		},
-		NotBefore:             time.Now().Add(-time.Minute),
-		NotAfter:              time.Now().Add(caValidity),
-		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
-		BasicConstraintsValid: true,
-		IsCA:                  true,
-	}
-	certDER, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, pub, priv)
-	if err != nil {
-		return nil, nil, fmt.Errorf("signing CA certificate: %w", err)
-	}
-	keyPEM, err = marshalPrivateKey(priv)
-	if err != nil {
-		return nil, nil, err
-	}
-	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certDER}), keyPEM, nil
-}
-
 func GenerateNodeCertificate(caCertPEM, caKeyPEM []byte, nodeName string) (certPEM, keyPEM []byte, err error) {
 	return GenerateNodeCertificateWithServerName(caCertPEM, caKeyPEM, nodeName, nodeName)
 }
@@ -140,50 +106,6 @@ func GenerateNodeCertificateWithServerName(caCertPEM, caKeyPEM []byte, commonNam
 	certDER, err := x509.CreateCertificate(rand.Reader, tmpl, caCert, pub, caKey)
 	if err != nil {
 		return nil, nil, fmt.Errorf("signing node certificate: %w", err)
-	}
-	keyPEM, err = marshalPrivateKey(priv)
-	if err != nil {
-		return nil, nil, err
-	}
-	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certDER}), keyPEM, nil
-}
-
-func SignWorkloadCertificate(caCertPEM, caKeyPEM []byte, commonName string, names []string, validity time.Duration) (certPEM, keyPEM []byte, err error) {
-	if commonName == "" {
-		return nil, nil, fmt.Errorf("workload certificate common name is empty")
-	}
-	_, caCert, err := ParseCertificate(caCertPEM, "workload CA cert")
-	if err != nil {
-		return nil, nil, err
-	}
-	caKey, err := parsePrivateKey(caKeyPEM, "workload CA key")
-	if err != nil {
-		return nil, nil, err
-	}
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		return nil, nil, fmt.Errorf("generating workload key: %w", err)
-	}
-	serial, err := randomSerial()
-	if err != nil {
-		return nil, nil, err
-	}
-	dnsNames, ipAddresses := ServerCertificateNames(names)
-	tmpl := &x509.Certificate{
-		SerialNumber: serial,
-		Subject: pkix.Name{
-			CommonName: commonName,
-		},
-		DNSNames:    dnsNames,
-		IPAddresses: ipAddresses,
-		NotBefore:   time.Now().Add(-time.Minute),
-		NotAfter:    time.Now().Add(validity),
-		KeyUsage:    x509.KeyUsageDigitalSignature,
-		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-	}
-	certDER, err := x509.CreateCertificate(rand.Reader, tmpl, caCert, pub, caKey)
-	if err != nil {
-		return nil, nil, fmt.Errorf("signing workload certificate: %w", err)
 	}
 	keyPEM, err = marshalPrivateKey(priv)
 	if err != nil {
@@ -512,14 +434,6 @@ func signSecondaryCertificate(caCert *x509.Certificate, caKey any, identifier st
 		return nil, time.Time{}, fmt.Errorf("signing secondary certificate: %w", err)
 	}
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certDER}), tmpl.NotAfter, nil
-}
-
-func CertificateNotAfter(certPEM []byte) (time.Time, error) {
-	_, cert, err := ParseCertificate(certPEM, "certificate")
-	if err != nil {
-		return time.Time{}, err
-	}
-	return cert.NotAfter, nil
 }
 
 func ParseCertificate(certPEM []byte, label string) ([]byte, *x509.Certificate, error) {

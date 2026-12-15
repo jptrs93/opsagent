@@ -2,11 +2,11 @@
 // the whole deployment in normal form.
 import {normalDeployment} from '../lib/deploymentNormal.js';
 import {DEPLOYMENT} from './tree.js';
-import {create, held, remove, update, write} from './write.js';
+import {create, remove, update, write} from './write.js';
 
 // createDeployment creates the deployment request states: its name, its
 // space, its spec and its scheduling.
-export const createDeployment = request => write(create(DEPLOYMENT, normalDeployment(undefined, {
+export const createDeployment = request => write(create(DEPLOYMENT, normalDeployment({
     id: 0, spaceId: Number(request.spaceId || 0), name: request.name, spec: request.spec, scheduling: request.scheduling,
 })));
 
@@ -15,11 +15,10 @@ export const createDeployment = request => write(create(DEPLOYMENT, normalDeploy
 // It returns undefined, and writes nothing, when the change changes nothing.
 export async function updateDeployment(request) {
     const change = request.update || {};
-    const before = held(DEPLOYMENT, request.deploymentId)?.entity;
     return write(update(DEPLOYMENT, request.deploymentId, deployment => {
         if (change.spec) {
             deployment.spec = change.spec.spec;
-            return normalDeployment(before, deployment);
+            return normalDeployment(deployment);
         }
         if (change.versionOnly) {
             deployment.spec.workload.value.container.version = change.versionOnly.targetVersion;

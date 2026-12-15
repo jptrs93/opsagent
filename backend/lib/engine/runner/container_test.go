@@ -884,13 +884,13 @@ func otherOwnerForTest(t *testing.T, path string) (uid, gid uint32) {
 	return uint32(os.Getuid()), current
 }
 
-func TestPrepareMountSourcesGivesTheVolumeToTheContainerUser(t *testing.T) {
+func TestEnsureDataVolumeGivesTheVolumeToTheContainerUser(t *testing.T) {
 	root := t.TempDir()
 	r := &containerRunner{ctx: context.Background(), dataVolumeHost: filepath.Join(root, "7", "default")}
 	uid, gid := otherOwnerForTest(t, root)
 
-	if err := r.prepareMountSources(uid, gid); err != nil {
-		t.Fatalf("prepareMountSources: %v", err)
+	if err := r.ensureDataVolume(uid, gid); err != nil {
+		t.Fatalf("ensureDataVolume: %v", err)
 	}
 	info, err := os.Stat(r.dataVolumeHost)
 	if err != nil {
@@ -904,27 +904,27 @@ func TestPrepareMountSourcesGivesTheVolumeToTheContainerUser(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(r.dataVolumeHost, "kept"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.prepareMountSources(uid, gid); err != nil {
-		t.Fatalf("second prepareMountSources: %v", err)
+	if err := r.ensureDataVolume(uid, gid); err != nil {
+		t.Fatalf("second ensureDataVolume: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(r.dataVolumeHost, "kept")); err != nil {
 		t.Fatalf("a restart must keep the volume's content: %v", err)
 	}
 }
 
-func TestPrepareMountSourcesFailsWhenTheOwnerCannotBeSet(t *testing.T) {
+func TestEnsureDataVolumeFailsWhenTheOwnerCannotBeSet(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root can give a directory to any owner")
 	}
 	r := &containerRunner{ctx: context.Background(), dataVolumeHost: filepath.Join(t.TempDir(), "7", "default")}
-	if err := r.prepareMountSources(0, 0); err == nil {
+	if err := r.ensureDataVolume(0, 0); err == nil {
 		t.Fatal("a volume that could not be given to the container user must stop the start")
 	}
 }
 
-func TestPrepareMountSourcesWithoutVolumeOrIssuedTLSDoesNothing(t *testing.T) {
+func TestEnsureDataVolumeWithoutVolumeDoesNothing(t *testing.T) {
 	r := &containerRunner{ctx: context.Background()}
-	if err := r.prepareMountSources(1000, 1000); err != nil {
-		t.Fatalf("prepareMountSources: %v", err)
+	if err := r.ensureDataVolume(1000, 1000); err != nil {
+		t.Fatalf("ensureDataVolume: %v", err)
 	}
 }
