@@ -1,5 +1,7 @@
 use super::*;
 use datamodel::{operation_id::client, wire::CoreStateLeafValue};
+use engine::cluster::Slot;
+use openssl::{pkey::PKey, x509::X509};
 use runtime::{
     Application,
     enrollment::{self, CertificateRequest, Enrollment, PROTOCOL_VERSION, Status},
@@ -46,7 +48,7 @@ fn primary() -> Node {
     n.id = 1;
     n.invite = None;
     n.status = NodeLifecycleStatus::MemberNormal;
-    n.operator.roles = vec![NodeRole::Primary];
+    n.operator.roles = vec![NodeRole::Primary, NodeRole::Secondary];
     n.operator.enrolled_time = Some(0);
     n
 }
@@ -212,30 +214,9 @@ fn start_for(
                     let engine::Entity::AuthzGrant(grant) = access.last_mut().unwrap() else {
                         panic!()
                     };
-                    let AuthzGrantGrant::AuthzRule(rule) = &mut grant.grant else {
-                        panic!()
-                    };
-                    rule.selector
-                        .entity_types
-                        .exact_entity_types
-                        .as_mut()
-                        .unwrap()
-                        .extend([
-                            AuthzEntityKind::Node,
-                            AuthzEntityKind::ServiceAccount,
-                            AuthzEntityKind::PlainValue,
-                        ]);
-                    rule.selector
-                        .permissions
-                        .exact_verbs
-                        .as_mut()
-                        .unwrap()
-                        .extend([
-                            AuthzVerb::Delete,
-                            AuthzVerb::ViewLogs,
-                            AuthzVerb::UseHostNetwork,
-                            AuthzVerb::RunAs,
-                        ]);
+                    grant.grant = AuthzGrantGrant::AuthzRules(AuthzRules {
+                        rules: access_rules(true),
+                    });
                     engine.bootstrap_access(0, access)?;
                     if let Some(config) = &host.settings {
                         engine.provision_settings(0, config.clone())?;
@@ -246,7 +227,18 @@ fn start_for(
             )?;
             committer.wait()?.unwrap();
             let mut e = committer.detach(&id);
-            assert!(enrollment::load(&e, id, &host)?.valid(host.time.load(Ordering::Relaxed)));
+            let material = enrollment::load(&e, id, &host)?;
+            assert!(material.valid(host.time.load(Ordering::Relaxed)));
+            let open = |slot| {
+                let (secret_id, sealed) = e.cluster_secret(slot)?;
+                host.unseal(id, secret_id, &sealed)
+            };
+            let cert = X509::from_pem(&open(Slot::WorkloadCaCert)?).unwrap();
+            let key = PKey::private_key_from_pem(&open(Slot::WorkloadCaKey)?).unwrap();
+            assert!(cert.public_key().unwrap().public_eq(&key));
+            assert!(cert.verify(&key).unwrap());
+            let cluster_ca = X509::from_pem(&material.ca.certificate).unwrap();
+            assert!(!cluster_ca.public_key().unwrap().public_eq(&key));
             for secret_id in 1..=6 {
                 let s = e.latest::<Secret>(secret_id)?.unwrap().value.unwrap();
                 assert!(s.value.is_none() && s.sealed.is_some());
@@ -591,8 +583,8 @@ fn failed_bootstrap_leaves_no_partial_identity() -> Result<()> {
         enrollment::load(&e, A, &host),
         Err(Error::Unavailable)
     ));
-    let result = e.bootstrap_cluster(1, primary(), |_, id| {
-        if id == 6 {
+    let result = e.bootstrap_cluster(1, primary(), |slot, id| {
+        if matches!(slot, Slot::WorkloadCaKey) {
             return Err(Error::Unavailable);
         }
         host.seal(A, id, b"secret")

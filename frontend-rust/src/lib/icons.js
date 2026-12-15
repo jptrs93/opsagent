@@ -28,6 +28,15 @@ export const checkIcon = (attrs) => svg(iconAttrs(attrs),
     polyline({points: "20 6 9 17 4 12"}),
 );
 
+export const banIcon = (attrs) => svg(iconAttrs(attrs),
+    circle({cx: 12, cy: 12, r: 9}),
+    path({d: "M5.64 5.64 18.36 18.36"}),
+);
+
+export const robotIcon = (attrs) => svg(iconAttrs(attrs),
+    path({d: "M12 8V4H8"}), rect({width: 16, height: 12, x: 4, y: 8, rx: 2}),
+    path({d: "M2 14h2"}), path({d: "M20 14h2"}), path({d: "M15 13v2"}), path({d: "M9 13v2"}));
+
 export const eyeOpenIcon = (attrs) => svg(iconAttrs(attrs),
     path({d: "M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"}),
     circle({cx: "12", cy: "12", r: "3"}),

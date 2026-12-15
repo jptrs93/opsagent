@@ -172,13 +172,6 @@ const parsedBoolValue = (value) => {
     return undefined;
 };
 
-const effectiveBoolSettingValue = (setting, fallback = false) => {
-    if (!setting) return fallback;
-    const value = settingValue(setting);
-    if (value.plainValueRef) return parsedBoolValue(resolvedPlainValue(plainValueRefKeyOf(value.plainValueRef))) ?? fallback;
-    return Boolean(value.literal);
-};
-
 const effectiveDraftBoolValue = (item, fallback = false) => {
     if (!item) return fallback;
     if (item.mode === "plainValue") {
@@ -497,42 +490,29 @@ export function settingsPage() {
 
     const recoveryInstallExample = () => {
         const cfg = currentSettings() || {};
-        const httpWeb = cfg.httpWeb || {};
-        const httpsWeb = cfg.httpsWeb || {};
         const backup = cfg.backup || {};
-        const httpOnly = effectiveBoolSettingValue(httpWeb.enabled, false) && !effectiveBoolSettingValue(httpsWeb.enabled, true);
-        const webListen = httpOnly
-            ? effectiveStringSettingValue(httpWeb.listen, ":8080")
-            : effectiveStringSettingValue(httpsWeb.listen, ":443");
-        const args = [
-            ["--http-only", boolValue(httpOnly)],
-            ["--require-passkey", boolValue(effectiveBoolSettingValue(cfg.auth?.requirePasskey, false))],
-            ["--web-listen", webListen || ":443"],
-            ["--cluster-listen", effectiveStringSettingValue(cfg.cluster?.listen, ":9443")],
-            ["--restore-blocks", RESTORE_BLOCKS_DIR],
-        ];
-        const acmeHosts = effectiveStringSettingValue(httpsWeb.acmeHosts, "");
-        if (acmeHosts) args.push(["--web-hosts", acmeHosts]);
-        const bucket = effectiveStringSettingValue(backup.s3Bucket, "");
-        const path = effectiveStringSettingValue(backup.s3Path, "opendeploy/primary").replace(/^\/+|\/+$/g, "");
-        const copyArgs = [
-            ["--exclude", "*"],
-            ["--include", "format*/*"],
-            ["--region", effectiveStringSettingValue(backup.s3Region, "us-east-1")],
-        ];
-        const s3Endpoint = effectiveStringSettingValue(backup.s3Endpoint, "");
-        if (s3Endpoint) copyArgs.push(["--endpoint-url", s3Endpoint]);
-        const lines = (first, pairs) => [first, ...pairs.map(([flag, value]) => `  ${flag} ${shellQuote(value)}`)].join(" \\\n");
+        const bucket = effectiveStringSettingValue(backup.s3Bucket) || "$S3_BUCKET";
+        const path = effectiveStringSettingValue(backup.s3Path).replace(/^\/+|\/+$/g, "");
+        const prefix = path ? path + "/physical-v1" : "physical-v1";
+        const endpoint = effectiveStringSettingValue(backup.s3Endpoint);
+        const region = effectiveStringSettingValue(backup.s3Region);
+        const options = [
+            endpoint && "--endpoint-url " + shellQuote(endpoint),
+            region && "--region " + shellQuote(region),
+        ].filter(Boolean).join(" ");
         return [
-            "# 1. Copy the block files of the backup to the new node. Any S3 tool that keeps the",
-            "#    format<N>/ directories does it; this is the AWS CLI. Set AWS_SECRET_ACCESS_KEY first.",
-            `export AWS_ACCESS_KEY_ID=${shellQuote(effectiveStringSettingValue(backup.s3AccessKeyId, "$S3_ACCESS_KEY_ID"))}`,
-            lines(`aws s3 sync ${bucket ? shellQuote(`s3://${bucket}/${path}`) : `"s3://$S3_BUCKET/${path}"`} ${RESTORE_BLOCKS_DIR}`, copyArgs),
+            "# Run from the extracted Linux bundle on an isolated replacement host.",
+            "# Configure the AWS CLI first. Choose one physical history, including compacted files.",
+            "base=s3://" + shellQuote(bucket) + "/" + shellQuote(prefix),
+            'aws s3 ls "$base/" ' + options,
+            'aws s3 sync "$base/${LOG_ID:?Set LOG_ID to the chosen directory name}/" ' + RESTORE_BLOCKS_DIR + " " + options,
             "",
-            "# 2. Restore the primary from the copy. It asks for the root key at the terminal;",
-            "#    --root-key-file <file> reads it from a file.",
-            "#    OPENDEPLOY_VERSION defaults to the latest GitHub release; set it to vX.Y.Z to pin a version.",
-            lines("curl -fsSL https://raw.githubusercontent.com/jptrs93/opsagent/main/scripts/restore_primary.sh | bash -s --", args),
+            "# Use a new data directory. Save the current root key in a private file.",
+            "sudo ./opendeploy-node restore " + RESTORE_BLOCKS_DIR + " /var/lib/opendeploy --single",
+            "# Restore local asset files separately and supply the original host and TLS settings.",
+            "sudo ./opendeploy-node install primary --root-key-file /run/private/root-key " +
+                "--origin " + shellQuote(window.location.origin) + " --underlay-address \"$NODE_IP\"" +
+                (window.location.protocol === "https:" ? " --cert /etc/tls/web-chain.pem --key /etc/tls/web-key.pem" : ""),
         ].join("\n");
     };
 
@@ -750,9 +730,9 @@ export function settingsPage() {
     };
 
     const restoreCommandRow = div({class: "flex max-w-4xl flex-col gap-1.5 py-1"},
-        p({class: mutedClass}, "Restores this primary on a new node in two steps, with the current settings filled in: copy the block files of the backup to the node, then run the installer on the copy. The installer reaches no bucket and asks for the root key."),
+        p({class: mutedClass}, "To recover from S3, copy one complete history into an empty directory. Set LOG_ID and NODE_IP for the replacement host. Verify the paths and settings before running each step."),
         codeBlock({
-            title: "restore_primary.sh",
+            title: "Restore the Rust primary",
             value: recoveryInstallExample,
             wrap: true,
             lineNumbers: false,

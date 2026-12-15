@@ -1,6 +1,4 @@
 use super::*;
-use AuthzEntityKind as Kind;
-use AuthzVerb as Verb;
 
 fn allow() -> AuthzRuleEffect {
     AuthzRuleEffect::AuthzAllow(AuthzAllow {
@@ -8,58 +6,74 @@ fn allow() -> AuthzRuleEffect {
     })
 }
 
-fn selector() -> AuthzSelector {
-    AuthzSelector {
-        permissions: AuthzPermissionSelector {
-            exact_verbs: None,
-            all_verbs_excluding: Some(vec![]),
-        },
-        spaces: AuthzSpaceSelector {
-            exact_spaces: None,
-            all_spaces_excluding: Some(vec![]),
-        },
-        entity_types: AuthzEntityTypeSelector {
-            exact_entity_types: None,
-            all_entity_types_excluding: Some(vec![]),
-        },
-        entity_refs: AuthzEntityRefSelector {
-            exact_entity_refs: None,
-            all_entity_refs_excluding: Some(vec![]),
-        },
-    }
+pub(super) fn every_rule() -> Vec<AuthzRule> {
+    let [cluster_admin, _] = crate::builtin::templates();
+    let binding = AuthzTemplateGrant {
+        template_id: cluster_admin.id,
+        args: vec![],
+    };
+    crate::permissions::grants::expand(&cluster_admin, &binding)
+        .unwrap()
+        .into_iter()
+        .filter(|rule| rule.effect == allow())
+        .collect()
 }
 
 pub(super) fn template_rule() -> AuthzTemplateRule {
-    let s = selector();
     AuthzTemplateRule {
         effect: AuthzTemplateRuleEffect::AuthzAllow(AuthzAllow {
             delegation_allowed: false,
         }),
-        selector: AuthzTemplateSelector {
-            permissions: AuthzTemplateSelectorPermissions::AuthzPermissionSelector(s.permissions),
-            spaces: AuthzTemplateSelectorSpaces::AuthzSpaceSelector(s.spaces),
-            entity_types: AuthzTemplateSelectorEntityTypes::AuthzEntityTypeSelector(s.entity_types),
-            entity_refs: AuthzTemplateSelectorEntityRefs::AuthzEntityRefSelector(s.entity_refs),
-        },
+        kind: AuthzTemplateRuleKind::AuthzAccessRule(AuthzAccessRule {
+            permissions: vec![AuthzAccessPermission::View, AuthzAccessPermission::Write],
+        }),
     }
 }
 
-pub(super) fn admin_grant(id: u64, user: u64) -> AuthzGrant {
+pub(super) fn grant_of(id: u64, user: u64, rules: Vec<AuthzRule>) -> AuthzGrant {
     AuthzGrant {
         id,
         name: None,
         disabled: false,
         builtin: AuthzGrantBuiltin::None,
-        users: AuthzUserSelector {
-            exact_users: Some(vec![user]),
-            all_users_excluding: None,
-            exact_service_accounts: None,
-        },
-        grant: AuthzGrantGrant::AuthzRule(AuthzRule {
-            effect: allow(),
-            selector: selector(),
-        }),
+        users: AuthzGrantUsers::AuthzExactUsers(AuthzExactUsers { users: vec![user] }),
+        grant: AuthzGrantGrant::AuthzRules(AuthzRules { rules }),
     }
+}
+
+pub(super) fn admin_grant(id: u64, user: u64) -> AuthzGrant {
+    grant_of(id, user, every_rule())
+}
+
+pub(super) fn rules_mut(grant: &mut AuthzGrant) -> &mut Vec<AuthzRule> {
+    let AuthzGrantGrant::AuthzRules(r) = &mut grant.grant else {
+        unreachable!()
+    };
+    &mut r.rules
+}
+
+fn exact_spaces(spaces: &[u64]) -> AuthzSpaceValues {
+    AuthzSpaceValues {
+        values: spaces.iter().copied().map(SpaceNumber).collect(),
+    }
+}
+
+fn all_users(excluding: Vec<u64>) -> AuthzGrantUsers {
+    AuthzGrantUsers::AuthzAllUsers(AuthzAllUsers { excluding })
+}
+
+fn secret_grant(user: u64, permissions: Vec<AuthzSecretPermission>) -> AuthzGrant {
+    grant_of(
+        0,
+        user,
+        vec![AuthzRule {
+            effect: allow(),
+            kind: AuthzRuleKind::AuthzSecretRule(AuthzSecretRule {
+                permissions,
+                spaces: AuthzSecretRuleSpaces::AuthzSpaceValues(exact_spaces(&[1])),
+            }),
+        }],
+    )
 }
 
 const ALICE: Caller = Caller::UserSession(7);
@@ -110,19 +124,16 @@ fn bob(changes: Vec<Mutation>) -> Operation {
 }
 
 fn space_grant(user: u64) -> AuthzGrant {
-    let mut grant = admin_grant(0, user);
-    let AuthzGrantGrant::AuthzRule(rule) = &mut grant.grant else {
-        unreachable!()
-    };
-    rule.selector.entity_types = AuthzEntityTypeSelector {
-        exact_entity_types: Some(vec![Kind::Space]),
-        all_entity_types_excluding: None,
-    };
-    rule.selector.permissions = AuthzPermissionSelector {
-        exact_verbs: Some(vec![Verb::Create]),
-        all_verbs_excluding: None,
-    };
-    grant
+    grant_of(
+        0,
+        user,
+        vec![AuthzRule {
+            effect: allow(),
+            kind: AuthzRuleKind::AuthzSpaceRule(AuthzSpaceRule {
+                permissions: vec![AuthzSpacePermission::Manage],
+            }),
+        }],
+    )
 }
 
 fn update(v: impl Into<Entity>, version: u32) -> Mutation {
@@ -182,7 +193,7 @@ fn grants_follow_the_operation_block_and_rebuilt_index() -> Result<()> {
     e.start_primary(1, 1, 3)?;
     e.submit(3, BOB, attempt())?;
     assert!(matches!(
-        e.submit(3, BOB, bob(vec![rename(1, "renamed", 2)])),
+        e.submit(3, BOB, bob(vec![Mutation::Create(space_grant(10).into())])),
         Err(Error::Denied)
     ));
     let mut disabled = space_grant(10);
@@ -229,22 +240,18 @@ fn broad_grants_exclude_named_users_and_denies_override_allows() -> Result<()> {
     let (_file, mut e) = File::create("auth-broad");
     bootstrap(&mut e)?;
     let mut broad = space_grant(10);
-    broad.users.exact_users = None;
-    broad.users.all_users_excluding = Some(vec![10]);
+    broad.users = all_users(vec![10]);
     e.submit(1, ALICE, op(vec![Mutation::Create(broad.clone().into())]))?;
     assert!(matches!(
         e.submit(1, BOB, bob(vec![create("web")])),
         Err(Error::Denied)
     ));
     broad.id = 2;
-    broad.users.all_users_excluding = Some(vec![]);
+    broad.users = all_users(vec![]);
     e.submit(1, ALICE, op(vec![update(broad, 2)]))?;
     e.submit(1, BOB, bob(vec![create("web")]))?;
     let mut deny = space_grant(10);
-    let AuthzGrantGrant::AuthzRule(rule) = &mut deny.grant else {
-        unreachable!()
-    };
-    rule.effect = AuthzRuleEffect::AuthzDeny(AuthzDeny {
+    rules_mut(&mut deny)[0].effect = AuthzRuleEffect::AuthzDeny(AuthzDeny {
         delegated_only: false,
     });
     e.submit(1, ALICE, op(vec![Mutation::Create(deny.into())]))?;
@@ -259,20 +266,36 @@ fn broad_grants_exclude_named_users_and_denies_override_allows() -> Result<()> {
 fn template_changes_revalidate_users_and_cannot_remove_the_last_admin() -> Result<()> {
     let (_file, mut e) = File::create("auth-template");
     bootstrap(&mut e)?;
-    let mut rule = template_rule();
-    rule.selector.permissions = AuthzTemplateSelectorPermissions::AuthzArgument(AuthzArgument {
-        argument_id: PositiveU32(1),
-    });
+    let scoped = |scope| AuthzTemplateRule {
+        kind: AuthzTemplateRuleKind::AuthzDeploymentTemplateRule(AuthzDeploymentTemplateRule {
+            permissions: vec![AuthzDeploymentPermission::View],
+            scope,
+        }),
+        ..template_rule()
+    };
     let mut template = AuthzGrantTemplate {
         id: 0,
         name: Identifier("delegate".into()),
         builtin: false,
         spec: AuthzGrantTemplateSpec {
-            rules: vec![rule],
+            rules: vec![
+                template_rule(),
+                AuthzTemplateRule {
+                    kind: AuthzTemplateRuleKind::AuthzSpaceRule(AuthzSpaceRule {
+                        permissions: vec![AuthzSpacePermission::Manage],
+                    }),
+                    ..template_rule()
+                },
+                scoped(AuthzDeploymentTemplateRuleScope::AuthzArgument(
+                    AuthzArgument {
+                        argument_id: PositiveU32(1),
+                    },
+                )),
+            ],
             arguments: vec![AuthzTemplateArgument {
                 id: PositiveU32(1),
-                name: Identifier("verbs".into()),
-                kind: AuthzArgumentKind::Permission,
+                name: Identifier("spaces".into()),
+                kind: AuthzArgumentKind::Space,
             }],
         },
     };
@@ -281,8 +304,8 @@ fn template_changes_revalidate_users_and_cannot_remove_the_last_admin() -> Resul
         template_id: 1,
         args: vec![AuthzArgumentBinding {
             argument_id: PositiveU32(1),
-            values: AuthzArgumentBindingValues::AuthzPermissionValues(AuthzPermissionValues {
-                values: vec![Verb::Create, Verb::Update],
+            values: AuthzArgumentBindingValues::AuthzSpaceValues(AuthzSpaceValues {
+                values: vec![SpaceNumber(1)],
             }),
         }],
     });
@@ -290,23 +313,22 @@ fn template_changes_revalidate_users_and_cannot_remove_the_last_admin() -> Resul
         1,
         ALICE,
         op(vec![
+            create("default"),
             Mutation::Create(template.clone().into()),
             update(grant, 2),
         ]),
     )?;
     template.id = 1;
     let mut invalid = template.clone();
-    invalid.spec.rules[0] = template_rule();
+    invalid.spec.rules[2] = scoped(AuthzDeploymentTemplateRuleScope::AuthzSpaceValues(
+        exact_spaces(&[1]),
+    ));
     invalid.spec.arguments.clear();
     assert!(matches!(
         e.submit(1, BOB, bob(vec![update(invalid, 2)])),
         Err(Error::Invalid("wrong number of template bindings"))
     ));
-    template.spec.rules[0].selector.entity_types =
-        AuthzTemplateSelectorEntityTypes::AuthzEntityTypeSelector(AuthzEntityTypeSelector {
-            exact_entity_types: Some(vec![Kind::Space]),
-            all_entity_types_excluding: None,
-        });
+    template.spec.rules.remove(0);
     assert!(matches!(
         e.submit(1, BOB, bob(vec![update(template, 2)])),
         Err(Error::Invalid(
@@ -348,18 +370,12 @@ fn delegation_requires_an_explicit_allow_and_honours_agent_only_denies() -> Resu
         Err(Error::Denied)
     ));
     let mut grant = space_grant(9);
-    let AuthzGrantGrant::AuthzRule(rule) = &mut grant.grant else {
-        unreachable!()
-    };
-    rule.effect = AuthzRuleEffect::AuthzAllow(AuthzAllow {
+    rules_mut(&mut grant)[0].effect = AuthzRuleEffect::AuthzAllow(AuthzAllow {
         delegation_allowed: true,
     });
     e.submit(2, ALICE, op(vec![Mutation::Create(grant.clone().into())]))?;
     e.submit(2, caller, agent_create("web"))?;
-    let AuthzGrantGrant::AuthzRule(rule) = &mut grant.grant else {
-        unreachable!()
-    };
-    rule.effect = AuthzRuleEffect::AuthzDeny(AuthzDeny {
+    rules_mut(&mut grant)[0].effect = AuthzRuleEffect::AuthzDeny(AuthzDeny {
         delegated_only: true,
     });
     e.submit(2, ALICE, op(vec![Mutation::Create(grant.into())]))?;
@@ -396,8 +412,7 @@ fn instance_uses_its_pinned_service_account_and_never_inherits_user_grants() -> 
     let mut d = crate::tests::deployment(0, 1, 1);
     d.spec.service_account = Some(1);
     let mut all = space_grant(9);
-    all.users.exact_users = None;
-    all.users.all_users_excluding = Some(vec![]);
+    all.users = all_users(vec![]);
     e.submit(
         1,
         ALICE,
@@ -447,8 +462,9 @@ fn instance_uses_its_pinned_service_account_and_never_inherits_user_grants() -> 
     };
     assert!(matches!(e.submit(2, caller, request()), Err(Error::Denied)));
     let mut grant = space_grant(9);
-    grant.users.exact_users = None;
-    grant.users.exact_service_accounts = Some(vec![1]);
+    grant.users = AuthzGrantUsers::AuthzExactServiceAccounts(AuthzExactServiceAccounts {
+        service_accounts: vec![1],
+    });
     e.submit(2, ALICE, op(vec![Mutation::Create(grant.into())]))?;
     e.submit(2, caller, request())?;
     e.commit(&mut Log::default())?;
@@ -473,26 +489,22 @@ fn instance_uses_its_pinned_service_account_and_never_inherits_user_grants() -> 
 }
 
 #[test]
-fn secret_creation_requires_reveal_before_the_sealer_runs() -> Result<()> {
+fn secret_creation_is_authorized_before_the_sealer_runs() -> Result<()> {
+    use AuthzSecretPermission::*;
     let (_file, mut e) = File::create("auth-secret");
     bootstrap(&mut e)?;
-    let mut grant = space_grant(10);
-    let AuthzGrantGrant::AuthzRule(rule) = &mut grant.grant else {
-        unreachable!()
-    };
-    rule.selector.entity_types.exact_entity_types = Some(vec![Kind::Secret]);
     e.submit(
         1,
         ALICE,
         op(vec![
             create("default"),
-            Mutation::Create(grant.clone().into()),
+            Mutation::Create(secret_grant(10, vec![View, Reveal, Delete]).into()),
         ]),
     )?;
     let request = || {
         let secret = Secret {
             id: 0,
-            space_id: SpaceNumber(1),
+            space_id: Some(SpaceNumber(1)),
             fs: SecretFs {
                 key: FileName("key".into()),
                 directory_id: None,
@@ -508,11 +520,11 @@ fn secret_creation_requires_reveal_before_the_sealer_runs() -> Result<()> {
         e.submit_secret(2, BOB, request(), |_, _| unreachable!()),
         Err(Error::Denied)
     ));
-    let AuthzGrantGrant::AuthzRule(rule) = &mut grant.grant else {
-        unreachable!()
-    };
-    rule.selector.permissions.exact_verbs = Some(vec![Verb::Reveal]);
-    e.submit(2, ALICE, op(vec![Mutation::Create(grant.into())]))?;
+    e.submit(
+        2,
+        ALICE,
+        op(vec![Mutation::Create(secret_grant(10, vec![Write]).into())]),
+    )?;
     e.submit_secret(2, BOB, request(), |id, bytes| {
         assert_eq!(id, 1);
         assert_eq!(bytes, &[4]);
@@ -564,7 +576,10 @@ fn the_admin_approves_the_invited_user_and_issues_their_grant_together() -> Resu
         .unwrap()
         .value
         .unwrap();
-    assert_eq!(grant.users.exact_users, Some(vec![id]));
+    assert_eq!(
+        grant.users,
+        AuthzGrantUsers::AuthzExactUsers(AuthzExactUsers { users: vec![id] })
+    );
     Ok(())
 }
 
@@ -607,7 +622,7 @@ fn github_query_uses_committed_access_and_the_configured_secret_version() -> Res
     ));
     let secret = Secret {
         id: 0,
-        space_id: SpaceNumber(1),
+        space_id: Some(SpaceNumber(1)),
         fs: SecretFs {
             key: FileName("repo".into()),
             directory_id: None,
@@ -687,7 +702,7 @@ fn deployment_discovery_authorizes_and_resolves_the_saved_source() -> Result<()>
     let id = e.submit(1, ALICE, op(vec![Mutation::Create(deployment.into())]))?[0].entity_id;
     e.commit(&mut Log::default())?;
     assert!(
-        matches!(e.deployment_source(ALICE,2,id)?,ContainerSpecSource::RemoteImage(i) if i.image=="nginx")
+        matches!(e.deployment_source(ALICE,2,id)?,ContainerSpecSource::RemoteImage(i) if i.image.0=="nginx")
     );
     assert!(matches!(
         e.deployment_source(BOB, 2, id),
@@ -725,18 +740,146 @@ fn a_verified_password_cannot_issue_a_session_against_an_edited_account() -> Res
 }
 
 #[test]
+fn a_required_passkey_closes_password_sign_in_and_decides_the_credentials_of_a_link() -> Result<()>
+{
+    let (_file, mut e) = File::create("auth-require-passkey");
+    bootstrap(&mut e)?;
+    let mut log = Log::default();
+    let mut link = invites::user_link();
+    link.id = 1;
+    link.max_uses = Some(PositiveU32(4));
+    let recovery = |id| {
+        Mutation::Create(
+            UserRecovery {
+                id,
+                user_id: 10,
+                link_key: "r".repeat(32),
+                expires_at: 90,
+                redeemed_at: None,
+                revoked_at: None,
+            }
+            .into(),
+        )
+    };
+    let required = |on, version| {
+        let mut c = config();
+        c.settings.auth.require_passkey.value = BoolSettingValue::Bool(on);
+        update(c, version)
+    };
+    let key = |id: u8| WebAuthnCredential {
+        id: NonEmptyBytes(vec![id]),
+        data: NonEmptyBytes(vec![1]),
+        label: String::new(),
+        created_at: 2,
+        last_used_at: None,
+    };
+    let joining = |name: &str, password: bool, passkey: Option<u8>| {
+        let mut user = invites::invited(name);
+        if !password {
+            user.password_hash = None;
+        }
+        user.authentication.web_authn_id = name.as_bytes().to_vec();
+        user.authentication.credentials = passkey.map(key).into_iter().collect();
+        user
+    };
+    let hash = || Some(NonEmptyString("hash".into()));
+    e.write(1, |w| {
+        fixture(
+            w,
+            vec![
+                Mutation::Create(config().into()),
+                Mutation::Create(link.into()),
+                recovery(1),
+            ],
+        )
+    })?;
+    let own = e.own_record(ALICE, 1)?;
+    e.change_account(
+        1,
+        ALICE,
+        account::Change::Password(own.revision, Some("hash".into())),
+    )?;
+    e.commit(&mut log)?;
+    let own = e.own_record(ALICE, 1)?;
+    e.change_account(
+        1,
+        ALICE,
+        account::Change::Register(own.revision, vec![20], vec![1]),
+    )?;
+    e.commit(&mut log)?;
+
+    assert!(!e.auth_policy()?.passkey_required);
+    let record = e.password_record("alice".into())?.unwrap();
+    assert!(matches!(
+        e.accept_credentials(2, 1, joining("key", false, Some(21))),
+        Err(Error::Denied)
+    ));
+    e.accept_credentials(2, 1, joining("word", true, None))?;
+    assert!(matches!(
+        e.replace_link_credentials(2, 1, None, Some(key(22)), |_| Ok(())),
+        Err(Error::Denied)
+    ));
+    e.replace_link_credentials(2, 1, hash(), None, |_| Ok(()))?;
+
+    e.write(3, |w| fixture(w, vec![required(true, 2), recovery(2)]))?;
+    e.commit(&mut log)?;
+    assert!(e.auth_policy()?.passkey_required);
+    assert!(matches!(
+        e.password_record("alice".into()),
+        Err(Error::Denied)
+    ));
+    assert!(matches!(
+        e.issue_session(3, record.revision, "late".into(), [0; 32], None),
+        Err(Error::Denied)
+    ));
+    assert!(matches!(
+        e.accept_credentials(3, 1, joining("late", true, None)),
+        Err(Error::Denied)
+    ));
+    e.accept_credentials(3, 1, joining("key", false, Some(21)))?;
+    e.accept_credentials(3, 1, joining("both", true, Some(23)))?;
+    assert!(matches!(
+        e.replace_link_credentials(3, 2, hash(), None, |_| Ok(())),
+        Err(Error::Denied)
+    ));
+    e.replace_link_credentials(3, 2, None, Some(key(22)), |_| Ok(()))?;
+    assert!(matches!(
+        e.change_account(3, ALICE, account::Change::DeleteKey(vec![20])),
+        Err(Error::Denied)
+    ));
+
+    e.write(4, |w| fixture(w, vec![required(false, 3)]))?;
+    e.commit(&mut log)?;
+    e.password_record("alice".into())?.unwrap();
+    e.issue_session(4, record.revision, "late".into(), [0; 32], None)?;
+    e.change_account(4, ALICE, account::Change::DeleteKey(vec![20]))?;
+    Ok(())
+}
+
+#[test]
 fn deployment_history_and_deleted_pages_observe_committed_scope() -> Result<()> {
     use DeploymentChange::{Status, Version};
     let (file, mut e) = File::create("deployment-history");
     bootstrap(&mut e)?;
     let mut grant = admin_grant(2, 10);
-    let AuthzGrantGrant::AuthzRule(rule) = &mut grant.grant else {
-        unreachable!()
-    };
-    rule.selector.spaces = AuthzSpaceSelector {
-        exact_spaces: Some(vec![SpaceNumber(1)]),
-        all_spaces_excluding: None,
-    };
+    for rule in rules_mut(&mut grant) {
+        use AuthzRuleKind::*;
+        match &mut rule.kind {
+            AuthzDeploymentRule(r) => {
+                r.scope = AuthzDeploymentRuleScope::AuthzSpaceValues(exact_spaces(&[1]))
+            }
+            AuthzSecretRule(r) => {
+                r.spaces = AuthzSecretRuleSpaces::AuthzSpaceValues(exact_spaces(&[1]))
+            }
+            AuthzPlainValueRule(r) => {
+                r.spaces = AuthzPlainValueRuleSpaces::AuthzSpaceValues(exact_spaces(&[1]))
+            }
+            AuthzAssetRule(r) => {
+                r.spaces = AuthzAssetRuleSpaces::AuthzSpaceValues(exact_spaces(&[1]))
+            }
+            _ => {}
+        }
+    }
     let mut deployment = crate::tests::deployment(2, 1, 1);
     let mut instance = Instance {
         id: 2,
@@ -1023,7 +1166,8 @@ fn member_inputs_follow_running_pins_while_reports_keep_their_history() -> Resul
     let mut d = crate::tests::deployment(2, 1, 1);
     let DeploymentSpecWorkload::ContainerSpec(c) = &mut d.spec.workload;
     c.source = ContainerSpecSource::RemoteImage(RemoteImage {
-        image: "ghcr.io/org/pkg".into(),
+        image: NonEmptyString("ghcr.io/org/pkg".into()),
+        version: Some(NonEmptyString("1".into())),
     });
     c.runtime.env_vars = std::collections::BTreeMap::from([
         (
@@ -1066,7 +1210,7 @@ fn member_inputs_follow_running_pins_while_reports_keep_their_history() -> Resul
     };
     let s = Secret {
         id: 1,
-        space_id: SpaceNumber(1),
+        space_id: Some(SpaceNumber(1)),
         fs: SecretFs {
             key: FileName("token".into()),
             directory_id: None,
@@ -1182,5 +1326,863 @@ fn member_inputs_follow_running_pins_while_reports_keep_their_history() -> Resul
         e.workload_nodes(&p, scope, false),
         Err(Error::Denied)
     ));
+    Ok(())
+}
+
+fn deployment_rule(
+    permissions: Vec<AuthzDeploymentPermission>,
+    deployments: Option<Vec<u64>>,
+) -> AuthzRule {
+    AuthzRule {
+        effect: allow(),
+        kind: AuthzRuleKind::AuthzDeploymentRule(AuthzDeploymentRule {
+            permissions,
+            scope: match deployments {
+                Some(values) => {
+                    AuthzDeploymentRuleScope::AuthzDeploymentValues(AuthzDeploymentValues {
+                        values,
+                    })
+                }
+                None => AuthzDeploymentRuleScope::AuthzAllSpaces(AuthzAllSpaces {}),
+            },
+        }),
+    }
+}
+
+#[test]
+fn an_invite_holds_nothing_that_its_suggested_grants_name() -> Result<()> {
+    use AuthzDeploymentPermission::*;
+    let (_file, mut e) = File::create("auth-invite-suggestions");
+    bootstrap(&mut e)?;
+    let mut web = crate::tests::deployment(2, 1, 1);
+    web.scheduling.running = false;
+    e.write(1, |w| {
+        fixture(
+            w,
+            vec![
+                Mutation::Create(space(1, "default").into()),
+                Mutation::Create(node().into()),
+                Mutation::Create(allow_nodes().into()),
+                Mutation::Create(web.into()),
+            ],
+        )
+    })?;
+    let suggesting = |deployment| {
+        let mut invite = super::invites::user_link();
+        invite.grants = vec![UserInviteGrants::AuthzRules(AuthzRules {
+            rules: vec![deployment_rule(vec![View], Some(vec![deployment]))],
+        })];
+        invite
+    };
+    assert!(
+        e.submit(1, ALICE, op(vec![Mutation::Create(suggesting(3).into())]))
+            .is_err()
+    );
+    e.submit(1, ALICE, op(vec![Mutation::Create(suggesting(2).into())]))?;
+    e.submit(
+        1,
+        ALICE,
+        op(vec![Mutation::Delete {
+            entity_type: EntityType::Deployment,
+            id: 2,
+            version: 2,
+        }]),
+    )?;
+    e.commit(&mut Log::default())?;
+    let id = e.live(USER_INVITE).next().unwrap();
+    let mut revoked = e.latest::<UserInvite>(id)?.unwrap().value.unwrap();
+    revoked.revoked_at = Some(1);
+    let mut revoke = op(vec![update(revoked, 2)]);
+    revoke.header.operation_id = crate::submission::VIEWED_UPDATES;
+    e.submit(1, ALICE, revoke)?;
+    Ok(())
+}
+
+#[test]
+fn a_pin_of_a_secret_asks_the_view_permission_of_a_secret() -> Result<()> {
+    let (_file, mut e) = File::create("auth-pin");
+    bootstrap(&mut e)?;
+    let token = Secret {
+        id: 1,
+        space_id: Some(SpaceNumber(1)),
+        fs: SecretFs {
+            key: FileName("token".into()),
+            directory_id: None,
+        },
+        value: None,
+        sealed: Some(SealedSecret {
+            smk_version: PositiveU32(1),
+            ciphertext: NonEmptyBytes(vec![8]),
+            nonce: NonEmptyBytes(vec![2]),
+        }),
+    };
+    e.write(1, |w| {
+        fixture(
+            w,
+            vec![
+                Mutation::Create(space(1, "default").into()),
+                Mutation::Create(node().into()),
+                Mutation::Create(allow_nodes().into()),
+                Mutation::Create(token.into()),
+            ],
+        )
+    })?;
+    let give = |rules| op(vec![Mutation::Create(grant_of(0, 10, rules).into())]);
+    let write = vec![
+        AuthzDeploymentPermission::View,
+        AuthzDeploymentPermission::Write,
+    ];
+    e.submit(1, ALICE, give(vec![deployment_rule(write, None)]))?;
+    let pinning = || {
+        let mut d = crate::tests::deployment(0, 1, 1);
+        d.scheduling.running = false;
+        let DeploymentSpecWorkload::ContainerSpec(c) = &mut d.spec.workload;
+        c.runtime.env_vars.insert(
+            EnvKey("TOKEN".into()),
+            ContainerRuntimeEnvVars::SecretEnv(SecretEnv {
+                secret: SecretRef {
+                    secret_id: 1,
+                    version: PositiveU32(1),
+                },
+            }),
+        );
+        bob(vec![Mutation::Create(d.into())])
+    };
+    assert!(matches!(e.submit(1, BOB, pinning()), Err(Error::Denied)));
+    e.submit(
+        1,
+        ALICE,
+        op(vec![Mutation::Create(
+            secret_grant(10, vec![AuthzSecretPermission::View]).into(),
+        )]),
+    )?;
+    e.submit(1, BOB, pinning())?;
+    Ok(())
+}
+
+#[test]
+fn a_rule_of_exact_deployments_covers_those_and_no_create() -> Result<()> {
+    use AuthzDeploymentPermission::*;
+    let (_file, mut e) = File::create("auth-exact");
+    bootstrap(&mut e)?;
+    let stopped = |id, name: &str, version: &str| {
+        let mut d = crate::tests::deployment(id, 1, 1);
+        d.scheduling.running = false;
+        d.name = NonEmptyString(name.into());
+        let DeploymentSpecWorkload::ContainerSpec(c) = &mut d.spec.workload;
+        let ContainerSpecSource::RemoteImage(image) = &mut c.source else {
+            unreachable!()
+        };
+        image.version = Some(NonEmptyString(version.into()));
+        d
+    };
+    e.write(1, |w| {
+        fixture(
+            w,
+            vec![
+                Mutation::Create(space(1, "default").into()),
+                Mutation::Create(node().into()),
+                Mutation::Create(allow_nodes().into()),
+                Mutation::Create(stopped(2, "web", "1").into()),
+                Mutation::Create(stopped(3, "api", "1").into()),
+            ],
+        )
+    })?;
+    let give = |rules| op(vec![Mutation::Create(grant_of(0, 10, rules).into())]);
+    e.submit(
+        1,
+        ALICE,
+        give(vec![deployment_rule(vec![View, Write], Some(vec![2]))]),
+    )?;
+    e.submit(1, BOB, bob(vec![update(stopped(2, "web", "2"), 2)]))?;
+    assert!(matches!(
+        e.submit(1, BOB, bob(vec![update(stopped(3, "api", "2"), 2)])),
+        Err(Error::Denied)
+    ));
+    let create = || bob(vec![Mutation::Create(stopped(0, "new", "1").into())]);
+    assert!(matches!(e.submit(1, BOB, create()), Err(Error::Denied)));
+    let remove = || {
+        bob(vec![Mutation::Delete {
+            entity_type: EntityType::Deployment,
+            id: 2,
+            version: 3,
+        }])
+    };
+    assert!(matches!(e.submit(1, BOB, remove()), Err(Error::Denied)));
+    e.submit(
+        1,
+        ALICE,
+        give(vec![deployment_rule(vec![View, Write], None)]),
+    )?;
+    e.submit(1, BOB, create())?;
+    let mut deny = deployment_rule(vec![Write], Some(vec![2]));
+    deny.effect = AuthzRuleEffect::AuthzDeny(AuthzDeny {
+        delegated_only: false,
+    });
+    e.submit(1, ALICE, give(vec![deny]))?;
+    assert!(matches!(
+        e.submit(1, BOB, bob(vec![update(stopped(2, "web", "3"), 3)])),
+        Err(Error::Denied)
+    ));
+    e.submit(1, BOB, bob(vec![update(stopped(3, "api", "2"), 2)]))?;
+    Ok(())
+}
+
+#[test]
+fn a_space_is_visible_through_what_is_held_in_it_after_the_denies() -> Result<()> {
+    use AuthzDeploymentPermission as D;
+    use AuthzSecretPermission as S;
+    let (_file, mut e) = File::create("auth-space-visible");
+    bootstrap(&mut e)?;
+    let mut web = crate::tests::deployment(2, 2, 1);
+    web.scheduling.running = false;
+    e.write(1, |w| {
+        fixture(
+            w,
+            vec![
+                Mutation::Create(space(1, "default").into()),
+                Mutation::Create(space(2, "prod").into()),
+                Mutation::Create(space(3, "test").into()),
+                Mutation::Create(node().into()),
+                Mutation::Create(allow_nodes().into()),
+                Mutation::Create(web.into()),
+            ],
+        )
+    })?;
+    let deny = |mut rule: AuthzRule| {
+        rule.effect = AuthzRuleEffect::AuthzDeny(AuthzDeny {
+            delegated_only: false,
+        });
+        rule
+    };
+    let secrets = |spaces| AuthzRule {
+        effect: allow(),
+        kind: AuthzRuleKind::AuthzSecretRule(AuthzSecretRule {
+            permissions: vec![S::View],
+            spaces,
+        }),
+    };
+    let manage = || AuthzRule {
+        effect: allow(),
+        kind: AuthzRuleKind::AuthzSpaceRule(AuthzSpaceRule {
+            permissions: vec![AuthzSpacePermission::Manage],
+        }),
+    };
+    use AuthzSecretRuleSpaces as Spaces;
+    let all_spaces = Spaces::AuthzAllSpaces(AuthzAllSpaces {});
+    let listed = |spaces| Spaces::AuthzSpaceValues(exact_spaces(spaces));
+    let on_web = || deployment_rule(vec![D::View], Some(vec![2]));
+    for (rule, visible) in [
+        (on_web(), vec![2]),
+        (secrets(all_spaces), vec![1, 2, 3]),
+        (deny(secrets(listed(&[3]))), vec![1, 2]),
+        (deny(on_web()), vec![1, 2]),
+        (deny(secrets(listed(&[2]))), vec![1]),
+        (manage(), vec![1, 2, 3]),
+        (deny(manage()), vec![1]),
+    ] {
+        e.submit(
+            1,
+            ALICE,
+            op(vec![Mutation::Create(grant_of(0, 10, vec![rule]).into())]),
+        )?;
+        e.commit(&mut Log::default())?;
+        let held = e.permissions(BOB, 1)?;
+        let seen: Vec<u64> = (1..=3).filter(|&s| held.space_visible(s)).collect();
+        assert_eq!(seen, visible);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_grant_states_each_permission_once_and_cannot_deny_access() -> Result<()> {
+    use AuthzDeploymentPermission::*;
+    let (_file, mut e) = File::create("auth-shape");
+    bootstrap(&mut e)?;
+    let give = |rules| op(vec![Mutation::Create(grant_of(0, 10, rules).into())]);
+    assert!(matches!(
+        e.submit(1, ALICE, give(vec![])),
+        Err(Error::Invalid("empty grant"))
+    ));
+    for rule in [
+        deployment_rule(vec![View, View], None),
+        deployment_rule(vec![], None),
+    ] {
+        assert!(matches!(
+            e.submit(1, ALICE, give(vec![rule])),
+            Err(Error::Invalid("expected distinct values, at least one"))
+        ));
+    }
+    let access = |effect| AuthzRule {
+        effect,
+        kind: AuthzRuleKind::AuthzAccessRule(AuthzAccessRule {
+            permissions: vec![AuthzAccessPermission::View],
+        }),
+    };
+    assert!(matches!(
+        e.submit(
+            1,
+            ALICE,
+            give(vec![access(AuthzRuleEffect::AuthzDeny(AuthzDeny {
+                delegated_only: true,
+            }))])
+        ),
+        Err(Error::Invalid("cannot deny access management"))
+    ));
+    e.submit(1, ALICE, give(vec![access(allow())]))?;
+    Ok(())
+}
+
+#[test]
+fn a_rule_a_template_and_a_binding_list_existing_deployments_and_service_accounts() -> Result<()> {
+    use AuthzArgumentBindingValues as Values;
+    use AuthzDeploymentPermission::View;
+    use AuthzDeploymentTemplateRuleScope as Deployments;
+    use AuthzServiceAccountTemplateRuleServiceAccounts as Accounts;
+    const LISTED: &str = "expected at least one value";
+    const ONCE: &str = "expected distinct values, at least one";
+    let (_file, mut e) = File::create("auth-lists");
+    bootstrap(&mut e)?;
+    let mut stopped = crate::tests::deployment(2, 1, 1);
+    stopped.scheduling.running = false;
+    e.write(1, |w| {
+        fixture(
+            w,
+            vec![
+                Mutation::Create(space(1, "default").into()),
+                Mutation::Create(node().into()),
+                Mutation::Create(allow_nodes().into()),
+                Mutation::Create(stopped.into()),
+                Mutation::Create(
+                    ServiceAccount {
+                        id: 1,
+                        name: Label("worker".into()),
+                    }
+                    .into(),
+                ),
+            ],
+        )
+    })?;
+    let invalid = |e: &mut Engine, request, reason: &str| match e.submit(1, ALICE, request) {
+        Err(Error::Invalid(found)) if found == reason => {}
+        other => panic!("expected the refusal {reason:?}, found {other:?}"),
+    };
+    let missing = |e: &mut Engine, request, series| match e.submit(1, ALICE, request) {
+        Err(Error::Missing { series: s, id: 99 }) if s == series => {}
+        other => panic!("expected a missing reference, found {other:?}"),
+    };
+
+    let account_rule = |service_accounts: Option<Vec<u64>>| AuthzRule {
+        effect: allow(),
+        kind: AuthzRuleKind::AuthzServiceAccountRule(AuthzServiceAccountRule {
+            permissions: vec![AuthzServiceAccountPermission::View],
+            service_accounts: match service_accounts {
+                Some(values) => AuthzServiceAccountRuleServiceAccounts::AuthzServiceAccountValues(
+                    AuthzServiceAccountValues { values },
+                ),
+                None => AuthzServiceAccountRuleServiceAccounts::AuthzAllServiceAccounts(
+                    AuthzAllServiceAccounts {},
+                ),
+            },
+        }),
+    };
+    let give = |rule| op(vec![Mutation::Create(grant_of(0, 10, vec![rule]).into())]);
+    invalid(
+        &mut e,
+        give(deployment_rule(vec![View], Some(vec![]))),
+        LISTED,
+    );
+    invalid(&mut e, give(account_rule(Some(vec![]))), LISTED);
+    missing(
+        &mut e,
+        give(deployment_rule(vec![View], Some(vec![2, 99]))),
+        DEPLOYMENT,
+    );
+    missing(
+        &mut e,
+        give(account_rule(Some(vec![1, 99]))),
+        SERVICE_ACCOUNT,
+    );
+    e.submit(
+        1,
+        ALICE,
+        give(deployment_rule(vec![View], Some(vec![2, 2]))),
+    )?;
+    e.submit(1, ALICE, give(account_rule(Some(vec![1]))))?;
+    e.submit(1, ALICE, give(account_rule(None)))?;
+
+    let template = |name: &str, kind, argument: Option<AuthzArgumentKind>| {
+        op(vec![Mutation::Create(
+            AuthzGrantTemplate {
+                id: 0,
+                name: Identifier(name.into()),
+                builtin: false,
+                spec: AuthzGrantTemplateSpec {
+                    arguments: argument
+                        .map(|kind| AuthzTemplateArgument {
+                            id: PositiveU32(1),
+                            name: Identifier("target".into()),
+                            kind,
+                        })
+                        .into_iter()
+                        .collect(),
+                    rules: vec![AuthzTemplateRule {
+                        kind,
+                        ..template_rule()
+                    }],
+                },
+            }
+            .into(),
+        )])
+    };
+    let on_deployments = |permissions, deployments| {
+        AuthzTemplateRuleKind::AuthzDeploymentTemplateRule(AuthzDeploymentTemplateRule {
+            permissions,
+            scope: deployments,
+        })
+    };
+    let on_accounts = |service_accounts| {
+        AuthzTemplateRuleKind::AuthzServiceAccountTemplateRule(AuthzServiceAccountTemplateRule {
+            permissions: vec![AuthzServiceAccountPermission::View],
+            service_accounts,
+        })
+    };
+    let deployments = |values| Deployments::AuthzDeploymentValues(AuthzDeploymentValues { values });
+    let accounts =
+        |values| Accounts::AuthzServiceAccountValues(AuthzServiceAccountValues { values });
+    let argument = || AuthzArgument {
+        argument_id: PositiveU32(1),
+    };
+    for permissions in [vec![], vec![View, View]] {
+        invalid(
+            &mut e,
+            template(
+                "fixed",
+                on_deployments(permissions, deployments(vec![2])),
+                None,
+            ),
+            ONCE,
+        );
+    }
+    invalid(
+        &mut e,
+        template(
+            "fixed",
+            on_deployments(vec![View], deployments(vec![])),
+            None,
+        ),
+        LISTED,
+    );
+    invalid(
+        &mut e,
+        template("fixed", on_accounts(accounts(vec![])), None),
+        LISTED,
+    );
+    missing(
+        &mut e,
+        template(
+            "fixed",
+            on_deployments(vec![View], deployments(vec![99])),
+            None,
+        ),
+        DEPLOYMENT,
+    );
+    missing(
+        &mut e,
+        template("fixed", on_accounts(accounts(vec![99])), None),
+        SERVICE_ACCOUNT,
+    );
+    e.submit(
+        1,
+        ALICE,
+        template(
+            "fixed_deployments",
+            on_deployments(vec![View], deployments(vec![2, 2])),
+            None,
+        ),
+    )?;
+    e.submit(
+        1,
+        ALICE,
+        template("fixed_accounts", on_accounts(accounts(vec![1])), None),
+    )?;
+
+    let by_deployment = e.submit(
+        1,
+        ALICE,
+        template(
+            "by_deployment",
+            on_deployments(vec![View], Deployments::AuthzArgument(argument())),
+            Some(AuthzArgumentKind::Deployment),
+        ),
+    )?[0]
+        .entity_id;
+    let by_account = e.submit(
+        1,
+        ALICE,
+        template(
+            "by_account",
+            on_accounts(Accounts::AuthzArgument(argument())),
+            Some(AuthzArgumentKind::ServiceAccount),
+        ),
+    )?[0]
+        .entity_id;
+    let bound = |template_id, values| {
+        let mut grant = grant_of(0, 10, vec![]);
+        grant.grant = AuthzGrantGrant::AuthzTemplateGrant(AuthzTemplateGrant {
+            template_id,
+            args: vec![AuthzArgumentBinding {
+                argument_id: PositiveU32(1),
+                values,
+            }],
+        });
+        op(vec![Mutation::Create(grant.into())])
+    };
+    let to_deployments = |values| Values::AuthzDeploymentValues(AuthzDeploymentValues { values });
+    let to_accounts =
+        |values| Values::AuthzServiceAccountValues(AuthzServiceAccountValues { values });
+    invalid(&mut e, bound(by_deployment, to_deployments(vec![])), LISTED);
+    invalid(&mut e, bound(by_account, to_accounts(vec![])), LISTED);
+    missing(
+        &mut e,
+        bound(by_deployment, to_deployments(vec![99])),
+        DEPLOYMENT,
+    );
+    missing(
+        &mut e,
+        bound(by_account, to_accounts(vec![99])),
+        SERVICE_ACCOUNT,
+    );
+    e.submit(1, ALICE, bound(by_deployment, to_deployments(vec![2, 2])))?;
+    e.submit(1, ALICE, bound(by_account, to_accounts(vec![1])))?;
+    Ok(())
+}
+
+#[test]
+fn a_template_argument_scopes_rules_of_its_kind_alone() -> Result<()> {
+    let (_file, mut e) = File::create("auth-arguments");
+    bootstrap(&mut e)?;
+    let argument = || AuthzArgument {
+        argument_id: PositiveU32(1),
+    };
+    let template = |kind, rules| AuthzGrantTemplate {
+        id: 0,
+        name: Identifier("scoped".into()),
+        builtin: false,
+        spec: AuthzGrantTemplateSpec {
+            arguments: vec![AuthzTemplateArgument {
+                id: PositiveU32(1),
+                name: Identifier("target".into()),
+                kind,
+            }],
+            rules,
+        },
+    };
+    let in_space = || AuthzTemplateRule {
+        kind: AuthzTemplateRuleKind::AuthzSecretTemplateRule(AuthzSecretTemplateRule {
+            permissions: vec![AuthzSecretPermission::View],
+            spaces: AuthzSecretTemplateRuleSpaces::AuthzArgument(argument()),
+        }),
+        ..template_rule()
+    };
+    let on_deployments = || AuthzTemplateRule {
+        kind: AuthzTemplateRuleKind::AuthzDeploymentTemplateRule(AuthzDeploymentTemplateRule {
+            permissions: vec![AuthzDeploymentPermission::View],
+            scope: AuthzDeploymentTemplateRuleScope::AuthzArgument(argument()),
+        }),
+        ..template_rule()
+    };
+    let submit = |e: &mut Engine, t: AuthzGrantTemplate| {
+        e.submit(
+            1,
+            ALICE,
+            op(vec![create("default"), Mutation::Create(t.into())]),
+        )
+    };
+    for (kind, rules) in [
+        (AuthzArgumentKind::Deployment, vec![in_space()]),
+        (AuthzArgumentKind::ServiceAccount, vec![on_deployments()]),
+        (
+            AuthzArgumentKind::Deployment,
+            vec![in_space(), on_deployments()],
+        ),
+    ] {
+        assert!(matches!(
+            submit(&mut e, template(kind, rules)),
+            Err(Error::Invalid("undeclared or mistyped template argument"))
+        ));
+    }
+    assert!(matches!(
+        submit(
+            &mut e,
+            template(AuthzArgumentKind::Space, vec![template_rule()])
+        ),
+        Err(Error::Invalid("unused template argument"))
+    ));
+    submit(
+        &mut e,
+        template(AuthzArgumentKind::Space, vec![in_space(), on_deployments()]),
+    )?;
+    let mut by_deployment = template(AuthzArgumentKind::Deployment, vec![on_deployments()]);
+    by_deployment.name = Identifier("by_deployment".into());
+    e.submit(1, ALICE, op(vec![Mutation::Create(by_deployment.into())]))
+        .map(|_| ())
+}
+
+#[test]
+fn network_policies_are_held_for_the_cluster_with_view_and_manage() -> Result<()> {
+    use AuthzNetworkPolicyPermission::*;
+    let (_file, mut e) = File::create("auth-network-policy");
+    bootstrap(&mut e)?;
+    e.write(1, |w| {
+        fixture(
+            w,
+            vec![
+                Mutation::Create(space(1, "default").into()),
+                Mutation::Create(space(2, "apps").into()),
+                Mutation::Create(space(3, "other").into()),
+            ],
+        )
+    })?;
+    let policy = |id, source| NetworkPolicy {
+        id,
+        action: NetworkPolicyAction::Allow,
+        source: NetworkPolicyPeer {
+            target: NetworkPolicyPeerTarget::SpacePeer(SpacePeer {
+                space_id: SpaceNumber(source),
+            }),
+        },
+        destination: NetworkPolicyPeer {
+            target: NetworkPolicyPeerTarget::SpacePeer(SpacePeer {
+                space_id: SpaceNumber(2),
+            }),
+        },
+        ports: vec![],
+    };
+    let give = |permissions| {
+        op(vec![Mutation::Create(
+            grant_of(
+                0,
+                10,
+                vec![AuthzRule {
+                    effect: allow(),
+                    kind: AuthzRuleKind::AuthzNetworkPolicyRule(AuthzNetworkPolicyRule {
+                        permissions,
+                    }),
+                }],
+            )
+            .into(),
+        )])
+    };
+    let create = || bob(vec![Mutation::Create(policy(0, 1).into())]);
+    e.submit(1, ALICE, give(vec![View]))?;
+    assert!(matches!(e.submit(1, BOB, create()), Err(Error::Denied)));
+    let mut only_manage = give(vec![Manage]);
+    only_manage.changes.insert(
+        0,
+        Mutation::Delete {
+            entity_type: EntityType::AuthzGrant,
+            id: 2,
+            version: 2,
+        },
+    );
+    e.submit(1, ALICE, only_manage)?;
+    let id = e.submit(1, BOB, create())?[0].entity_id;
+    let edited = || bob(vec![update(policy(id, 3), 2)]);
+    assert!(matches!(e.submit(1, BOB, edited()), Err(Error::Denied)));
+    e.submit(1, ALICE, give(vec![View]))?;
+    e.submit(1, BOB, edited())?;
+    Ok(())
+}
+
+#[test]
+fn a_system_secret_is_under_the_permissions_of_the_cluster() -> Result<()> {
+    use AuthzSecretPermission::*;
+    let (_file, mut e) = File::create("auth-system-secret");
+    bootstrap(&mut e)?;
+    let internal = Secret {
+        id: 1,
+        space_id: None,
+        fs: SecretFs {
+            key: FileName("internal.cluster.ca.key".into()),
+            directory_id: None,
+        },
+        value: None,
+        sealed: Some(SealedSecret {
+            smk_version: PositiveU32(1),
+            ciphertext: NonEmptyBytes(vec![9]),
+            nonce: NonEmptyBytes(vec![3]),
+        }),
+    };
+    e.write(1, |w| {
+        fixture(
+            w,
+            vec![
+                Mutation::Create(space(1, "default").into()),
+                Mutation::Create(internal.into()),
+            ],
+        )
+    })?;
+    let internal = 1;
+    let secrets = |spaces| {
+        op(vec![Mutation::Create(
+            grant_of(
+                0,
+                10,
+                vec![AuthzRule {
+                    effect: allow(),
+                    kind: AuthzRuleKind::AuthzSecretRule(AuthzSecretRule {
+                        permissions: vec![View, Reveal, Write, Delete],
+                        spaces,
+                    }),
+                }],
+            )
+            .into(),
+        )])
+    };
+    assert!(matches!(
+        e.submit(
+            1,
+            ALICE,
+            secrets(AuthzSecretRuleSpaces::AuthzSpaceValues(exact_spaces(&[])))
+        ),
+        Err(Error::Invalid("expected at least one value"))
+    ));
+    e.submit(
+        1,
+        ALICE,
+        secrets(AuthzSecretRuleSpaces::AuthzAllSpaces(AuthzAllSpaces {})),
+    )?;
+    let request = |space: Option<u64>, directory_id| {
+        let secret = Secret {
+            id: 0,
+            space_id: space.map(SpaceNumber),
+            fs: SecretFs {
+                key: FileName("key".into()),
+                directory_id,
+            },
+            value: Some(NonEmptyBytes(vec![4])),
+            sealed: None,
+        };
+        let mut request = bob(vec![Mutation::Create(secret.into())]);
+        request.header.operation_id = submission::SECRET_VALUE;
+        request
+    };
+    let seal = |_: u64, _: &[u8]| {
+        Ok(SealedSecret {
+            smk_version: PositiveU32(1),
+            ciphertext: NonEmptyBytes(vec![9]),
+            nonce: NonEmptyBytes(vec![3]),
+        })
+    };
+    assert!(matches!(
+        e.submit_secret(2, BOB, request(None, None), |_, _| unreachable!()),
+        Err(Error::Denied)
+    ));
+    let ordinary = e.submit_secret(2, BOB, request(Some(1), None), seal)?[0].entity_id;
+    let cluster = |permissions| {
+        op(vec![Mutation::Create(
+            grant_of(
+                0,
+                10,
+                vec![AuthzRule {
+                    effect: allow(),
+                    kind: AuthzRuleKind::AuthzClusterRule(AuthzClusterRule { permissions }),
+                }],
+            )
+            .into(),
+        )])
+    };
+    e.submit(2, ALICE, cluster(vec![AuthzClusterPermission::Configure]))?;
+    assert!(matches!(
+        e.submit_secret(2, BOB, request(None, Some(1)), seal),
+        Err(Error::Invalid("a system secret has no directory"))
+    ));
+    let system = e.submit_secret(2, BOB, request(None, None), seal)?[0].entity_id;
+    let removed = |id, version| {
+        bob(vec![Mutation::Delete {
+            entity_type: EntityType::Secret,
+            id,
+            version,
+        }])
+    };
+    assert!(matches!(
+        e.submit(2, BOB, removed(system, 2)),
+        Err(Error::Denied)
+    ));
+    let version = |secret_id| SecretRef {
+        secret_id,
+        version: PositiveU32(1),
+    };
+    e.commit(&mut Log::default())?;
+    e.reveal_secret(BOB, 3, version(ordinary))?;
+    e.reveal_secret(BOB, 3, version(system))?;
+    for caller in [ALICE, BOB] {
+        assert!(matches!(
+            e.reveal_secret(caller, 3, version(internal)),
+            Err(Error::Denied)
+        ));
+    }
+    e.submit(3, ALICE, cluster(vec![AuthzClusterPermission::View]))?;
+    assert!(matches!(
+        e.submit(3, BOB, removed(internal, 2)),
+        Err(Error::Denied)
+    ));
+    e.submit(3, BOB, removed(system, 2))?;
+    Ok(())
+}
+
+#[test]
+fn an_update_and_a_delete_ask_the_view_permission_as_well() -> Result<()> {
+    use AuthzAccessPermission as A;
+    use AuthzClusterPermission as C;
+    let (_file, mut e) = File::create("auth-view-with-write");
+    bootstrap(&mut e)?;
+    e.write(1, |w| fixture(w, vec![Mutation::Create(config().into())]))?;
+    let access = |permissions| AuthzRule {
+        effect: allow(),
+        kind: AuthzRuleKind::AuthzAccessRule(AuthzAccessRule { permissions }),
+    };
+    let cluster = |permissions| AuthzRule {
+        effect: allow(),
+        kind: AuthzRuleKind::AuthzClusterRule(AuthzClusterRule { permissions }),
+    };
+    let give = |rules| op(vec![Mutation::Create(grant_of(0, 10, rules).into())]);
+    e.submit(
+        1,
+        ALICE,
+        give(vec![access(vec![A::Write]), cluster(vec![C::Configure])]),
+    )?;
+    let viewer = |id, permissions| grant_of(id, 9, vec![cluster(permissions)]);
+    let made = e.submit(
+        1,
+        BOB,
+        bob(vec![Mutation::Create(viewer(0, vec![C::View]).into())]),
+    )?[0]
+        .entity_id;
+    let edited = || bob(vec![update(viewer(made, vec![C::View, C::Configure]), 2)]);
+    let removed = |version| {
+        bob(vec![Mutation::Delete {
+            entity_type: EntityType::AuthzGrant,
+            id: made,
+            version,
+        }])
+    };
+    let settings = || {
+        let mut changed = config();
+        changed.settings.large_assets.keep_local_copy.value = BoolSettingValue::Bool(true);
+        bob(vec![update(changed, 2)])
+    };
+    for request in [edited(), removed(2), settings()] {
+        assert!(matches!(e.submit(1, BOB, request), Err(Error::Denied)));
+    }
+    e.submit(
+        1,
+        ALICE,
+        give(vec![access(vec![A::View]), cluster(vec![C::View])]),
+    )?;
+    e.submit(1, BOB, settings())?;
+    e.submit(1, BOB, edited())?;
+    e.submit(1, BOB, removed(3))?;
     Ok(())
 }

@@ -311,15 +311,6 @@ pub(crate) async fn send_facts(
     let mut node = own.node;
     let prev = node.reported.clone();
     facts(&mut node.reported, v, release)?;
-    // The local member reaches its primary over loopback. Other nodes
-    // reach it at the underlay address the host provisioned at genesis.
-    if node.operator.roles.contains(&NodeRole::Primary)
-        && std::env::var_os("OPENDEPLOY_UNDERLAY_ADDRESS").is_none()
-    {
-        node.reported
-            .underlay_address
-            .clone_from(&prev.underlay_address);
-    }
     if prev != node.reported {
         let change = Mutation::Update {
             entity: node.into(),
@@ -421,7 +412,7 @@ pub(crate) async fn acme(client: &ClusterClient, node: u64, input: &Value) -> Re
         let v = &payload(s)["secret"];
         let secret = Secret {
             id: number(&v["id"])?,
-            space_id: SpaceNumber(number(&v["space_id"])?),
+            space_id: None,
             fs: SecretFs {
                 key: FileName(text(&v["fs"]["key"])),
                 directory_id: None,

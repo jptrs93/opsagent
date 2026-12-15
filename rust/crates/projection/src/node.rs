@@ -164,7 +164,7 @@ fn store_resets(f: &Forest) -> Arc<[StoreReset]> {
                 unreachable!()
             };
             StoreReset {
-                repo: w.value.repo.clone(),
+                repo: w.value.repo.0.clone(),
                 requested_at: w.metadata.acceptance.time,
                 version: w.metadata.authorship.version.0,
             }

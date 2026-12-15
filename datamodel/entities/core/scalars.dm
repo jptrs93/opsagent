@@ -1,4 +1,4 @@
-// A TCP or UDP port.
+/// A TCP or UDP port.
 scalar Port@S1 = u32 {
     laws value {
         in_range@1 {
@@ -7,7 +7,7 @@ scalar Port@S1 = u32 {
     }
 }
 
-// A count, version or sequence number, which starts at 1.
+/// A count, version or sequence number, which starts at 1.
 scalar PositiveU32@S2 = u32 {
     laws value {
         positive@1 {
@@ -16,7 +16,7 @@ scalar PositiveU32@S2 = u32 {
     }
 }
 
-// A count, version or sequence number, which starts at 1.
+/// A count, version or sequence number, which starts at 1.
 scalar PositiveU64@S3 = u64 {
     laws value {
         positive@1 {
@@ -25,7 +25,7 @@ scalar PositiveU64@S3 = u64 {
     }
 }
 
-// The number of a space, which fits 16 bits.
+/// The number of a space, which fits 16 bits.
 scalar SpaceNumber@S4 = u64 {
     laws value {
         fits_16_bits@1 {
@@ -34,7 +34,7 @@ scalar SpaceNumber@S4 = u64 {
     }
 }
 
-// The id of a root that has one instance.
+/// The id of a root that has one instance.
 scalar SingletonId@S5 = u8 {
     laws value {
         one@1 {
@@ -43,7 +43,7 @@ scalar SingletonId@S5 = u8 {
     }
 }
 
-// The name an operator gives an entity.
+/// The name an operator gives an entity.
 scalar Name@S6 = string {
     laws value {
         not_empty@1 {
@@ -58,8 +58,8 @@ scalar Name@S6 = string {
     }
 }
 
-// One component of a path: the key of a secret, a plain value, an asset or
-// a directory.
+/// One component of a path: the key of a secret, a plain value, an asset or
+/// a directory.
 scalar FileName@S7 = string {
     laws value {
         not_empty@1 {
@@ -80,7 +80,7 @@ scalar FileName@S7 = string {
     }
 }
 
-// A DNS name.
+/// A DNS name.
 scalar Hostname@S8 = string {
     laws value {
         not_empty@1 {
@@ -111,7 +111,7 @@ scalar NonEmptyBytes@S10 = bytes {
     }
 }
 
-// A name with no limit on its length: of a space, of a node.
+/// A name with no limit on its length: of a space, of a node.
 scalar Label@S11 = string {
     laws value {
         not_empty@1 {
@@ -123,7 +123,7 @@ scalar Label@S11 = string {
     }
 }
 
-// The name of a grant, a grant template or an argument of a template.
+/// The name of a grant, a grant template or an argument of a template.
 scalar Identifier@S12 = string {
     laws value {
         max_length@1 {
@@ -135,7 +135,7 @@ scalar Identifier@S12 = string {
     }
 }
 
-// The key of an environment variable.
+/// The key of an environment variable.
 scalar EnvKey@S13 = string {
     laws value {
         not_empty@1 {
@@ -147,7 +147,7 @@ scalar EnvKey@S13 = string {
     }
 }
 
-// A path inside a container.
+/// A path inside a container.
 scalar ContainerPath@S14 = string {
     laws value {
         clean_absolute@1 {
@@ -156,7 +156,7 @@ scalar ContainerPath@S14 = string {
     }
 }
 
-// A path on a node.
+/// A path on a node.
 scalar HostPath@S15 = string {
     laws value {
         clean_absolute@1 {
@@ -165,11 +165,29 @@ scalar HostPath@S15 = string {
     }
 }
 
-// A hostname, or *. followed by one.
+/// A hostname, or *. followed by one.
 scalar DomainPattern@S17 = string {
     laws value {
         hostname_or_wildcard@1 {
             prose "The value is a hostname as Hostname states it, or *. followed by one."
+        }
+    }
+}
+
+/// The output of a flake to build, as a selector within the flake.
+scalar NixTarget@S18 = string {
+    laws value {
+        local_selector@1 {
+            prose "The value starts with .# and has no surrounding white space."
+        }
+    }
+}
+
+/// A full Git commit hash.
+scalar NixCommit@S19 = string {
+    laws value {
+        full_hash@1 {
+            assert self.matches("^[0-9a-fA-F]{40}$")
         }
     }
 }

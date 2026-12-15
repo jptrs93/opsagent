@@ -91,11 +91,13 @@ impl Engine {
             let DeploymentSpecWorkload::ContainerSpec(c) = d.spec.workload;
             result.github |= match c.source {
                 ContainerSpecSource::NixImageBuild(_) => true,
-                ContainerSpecSource::RemoteImage(image) => {
-                    image.image.split_once('/').is_some_and(|(registry, path)| {
+                ContainerSpecSource::RemoteImage(image) => image
+                    .image
+                    .0
+                    .split_once('/')
+                    .is_some_and(|(registry, path)| {
                         registry.eq_ignore_ascii_case("ghcr.io") && !path.is_empty()
-                    })
-                }
+                    }),
             };
         }
         Ok(result)

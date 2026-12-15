@@ -12,21 +12,21 @@ type AssetContent@R37 {
         keep_local_copy@2: bool
     }
     /// Only Unclaimed -> Attached is implemented. Deleting is reserved.
-    state@6: type Unclaimed {
-        /// A binding, not a live reference. Session expiry or removal can
-        /// leave an unclaimed upload behind.
-        session_kind@1: enum UploadSessionKind {
-            User@1
-            Agent@2
-            Instance@3
-        }
-        session_id@2: u64
-        /// Unix milliseconds, the earlier of session expiry and 24 hours
-        /// after registration. Expiry prevents attachment and retains bytes.
-        expires_at@3: i64
-    }@1 | type Attached {
-    }@2 | type Deleting {
-    }@3
+    state@6: oneof {
+        type Unclaimed {
+            /// A binding, not a live reference. Session expiry or removal can
+            /// leave an unclaimed upload behind.
+            session_kind@1: enum UploadSessionKind { User@1 | Agent@2 | Instance@3 }
+            session_id@2: u64
+            /// Unix milliseconds, the earlier of session expiry and 24 hours
+            /// after registration. Expiry prevents attachment and retains bytes.
+            expires_at@3: i64
+        }@1
+        type Attached {
+        }@2
+        type Deleting {
+        }@3
+    }
     laws instance {
         fixed_content@1 on update {
             immutable (storage_key, sha256, size_bytes)

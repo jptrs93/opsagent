@@ -22,6 +22,12 @@ before queueing a message. Successful authentication raises it to 8 MiB
 and logout restores it. A reverse request on this tunnel is a protocol
 error.
 
+For the live workload overview, snapshot the targets with
+`viewer.metric_targets()` and pass them to `client.overview_metrics(targets)`.
+The client runs up to eight independently authorized requests at a time.
+The result includes live samples, volumes and warnings for inaccessible
+or unavailable targets. Range queries still use `client.metrics` directly.
+
 For a caller with a running driver, a typical session looks like this.
 
 ```rust
@@ -56,6 +62,11 @@ On native hosts enable `http2`. Build the mutual TLS configuration with
 returned driver alongside the `Member`. The TCP address can differ from
 the authenticated server name. The built-in primary certificate uses
 `primary`. TLS must negotiate `h2`.
+
+If opening the tunnel fails, `http2::is_evicted(&error)` distinguishes
+an explicit eviction from a connection failure or an unknown identity.
+This lets a worker evicted while offline perform the same cleanup as a
+connected worker receiving `Connect.Evicted`.
 
 The member tunnel uses both bodies of `POST /tunnel`. A byte count
 precedes each message. HTTP/2 DATA boundaries can fall anywhere in that

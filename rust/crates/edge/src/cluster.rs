@@ -141,13 +141,11 @@ pub async fn serve(
                 let (gateway, directory, leaf) = (gateway.clone(), directory.clone(), leaf.clone());
                 async move {
                     let peer = match (req.method(), req.uri().path()) {
-                        (&Method::POST, "/tunnel") => {
-                            match directory.member(tenant, &leaf) {
-                                Some(Membership::Active(id)) => Some(Peer::Member(id)),
-                                Some(Membership::Evicted) => return Ok(status(StatusCode::GONE)),
-                                None => None,
-                            }
-                        }
+                        (&Method::POST, "/tunnel") => match directory.member(tenant, &leaf) {
+                            Some(Membership::Active(id)) => Some(Peer::Member(id)),
+                            Some(Membership::Evicted) => return Ok(status(StatusCode::GONE)),
+                            None => None,
+                        },
                         (&Method::POST, "/renewal") => {
                             pki::pem(&leaf).map(|pem| Peer::Renewal(pem.into()))
                         }

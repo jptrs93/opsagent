@@ -1,17 +1,20 @@
 import "entities/core"
 
 type SourceCheck {
-    source@1: type Repository {
-        url@1: string
-        branch@2: ?string
-        commit@3: ?string
-        flake_path@4: ?string
-        list_branches@5: bool
-        list_commits@6: bool
-    }@1 | type Image {
-        image@1: string
-        list_tags@2: bool
-    }@2
+    source@1: oneof {
+        type Repository {
+            url@1: string
+            branch@2: ?string
+            commit@3: ?string
+            flake_path@4: ?string
+            list_branches@5: bool
+            list_commits@6: bool
+        }@1
+        type Image {
+            image@1: string
+            list_tags@2: bool
+        }@2
+    }
 }
 
 type SourceFindings {

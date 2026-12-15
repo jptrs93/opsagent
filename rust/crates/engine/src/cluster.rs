@@ -55,15 +55,6 @@ impl Engine {
                 return Err(Error::Invalid("expected the configured primary member"));
             }
             let mut changes = Vec::new();
-            if !w.exists(SPACE, 0) {
-                changes.push(Mutation::Create(
-                    Space {
-                        id: SpaceNumber(0),
-                        name: Label("system".into()),
-                    }
-                    .into(),
-                ));
-            }
             if let Some(saved) = w.view().latest::<Node>(primary.id)? {
                 if saved.reported.identifier != primary.reported.identifier
                     || !saved.operator.roles.contains(&NodeRole::Primary)
@@ -85,10 +76,7 @@ impl Engine {
             .into_iter()
             .enumerate()
             {
-                if w.view()
-                    .vault_entry(&(SpaceNumber(0), None, slot.name()))
-                    .is_some()
-                {
+                if w.view().vault_entry(&(None, None, slot.name())).is_some() {
                     return Err(Error::Invalid("cluster material already exists"));
                 }
                 let id = first
@@ -97,7 +85,7 @@ impl Engine {
                 changes.push(Mutation::Create(
                     Secret {
                         id,
-                        space_id: SpaceNumber(0),
+                        space_id: None,
                         fs: SecretFs {
                             key: slot.name(),
                             directory_id: None,
@@ -115,39 +103,28 @@ impl Engine {
     }
 
     /// Give a new installation a workspace separate from the internal secrets.
-    pub fn provision_defaults(
-        &mut self,
-        now: i64,
-        templates: [AuthzGrantTemplate; 2],
-        roster: AuthzGrant,
-    ) -> Result<()> {
+    pub fn provision_defaults(&mut self, now: i64) -> Result<()> {
         self.write(now, |w| {
             let header = w.primary_header(system::BOOTSTRAP_CLUSTER);
             let space = Space {
                 id: SpaceNumber(1),
                 name: Label("global".into()),
             };
-            let all_spaces = AuthzSpaceSelector {
-                exact_spaces: None,
-                all_spaces_excluding: Some(vec![]),
-            };
             let placement = NodeAccessPolicy {
                 id: 1,
                 name: Name("all_spaces_everywhere".into()),
                 disabled: false,
                 builtin: NodeAccessBuiltin::Default,
-                nodes: NodeSelector {
-                    exact_nodes: None,
-                    all_nodes_excluding: Some(vec![]),
-                },
+                nodes: NodeAccessPolicyNodes::AllNodes(AllNodes { excluding: vec![] }),
                 rule: NodeAccessRule {
-                    effect: NodeAccessRuleEffect::NodeAccessAllow(NodeAccessAllow {}),
+                    effect: NodeAccessEffect::Allow,
                     selector: NodeAccessSelector {
-                        permissions: NodePermissionSelector {
-                            exact_permissions: Some(vec![NodePermission::RunDeployments]),
-                            all_permissions_excluding: None,
-                        },
-                        spaces: all_spaces.clone(),
+                        permissions: NodeAccessSelectorPermissions::ExactNodePermissions(
+                            ExactNodePermissions {
+                                permissions: vec![NodePermission::RunDeployments],
+                            },
+                        ),
+                        spaces: NodeAccessSelectorSpaces::AuthzAllSpaces(AuthzAllSpaces {}),
                     },
                 },
             };
@@ -156,21 +133,20 @@ impl Engine {
                 name: Name("default_ingress_domains".into()),
                 disabled: false,
                 rule: SpaceDomainRule {
-                    effect: SpaceDomainRuleEffect::SpaceDomainAllow(SpaceDomainAllow {}),
+                    effect: SpaceDomainEffect::Allow,
                     selector: SpaceDomainSelector {
-                        spaces: all_spaces,
-                        domains: DomainSelector {
-                            exact_domains: None,
-                            all_domains_excluding: Some(vec![]),
-                        },
+                        spaces: SpaceDomainSelectorSpaces::AuthzAllSpaces(AuthzAllSpaces {}),
+                        domains: SpaceDomainSelectorDomains::AllDomains(AllDomains {
+                            excluding: vec![],
+                        }),
                     },
                 },
             };
-            let [cluster, space_admin] = templates;
+            let [cluster, space_admin] = crate::builtin::templates();
             let delta = w.prepare_changes([
                 Mutation::Create(cluster.into()),
                 Mutation::Create(space_admin.into()),
-                Mutation::Create(roster.into()),
+                Mutation::Create(crate::builtin::user_visibility().into()),
                 Mutation::Create(space.into()),
                 Mutation::Create(placement.into()),
                 Mutation::Create(ingress.into()),
@@ -191,7 +167,7 @@ impl Engine {
             let view = w.view();
             let primary = view.require::<Node>(header.author)?;
             let Some(VaultEntry::Secret(id)) =
-                view.vault_entry(&(SpaceNumber(0), None, Slot::PrimaryCert.name()))
+                view.vault_entry(&(None, None, Slot::PrimaryCert.name()))
             else {
                 return Err(Error::Unavailable);
             };
@@ -209,7 +185,7 @@ impl Engine {
                 .laws
                 .files
                 .vault
-                .get(&(SpaceNumber(0), None, slot.name()))
+                .get(&(None, None, slot.name()))
         else {
             return Err(Error::Unavailable);
         };

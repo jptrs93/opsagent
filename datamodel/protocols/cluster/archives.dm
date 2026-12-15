@@ -15,11 +15,7 @@ type SyncCounts {
 }
 
 type ChunkRef {
-    kind@1: enum Kind {
-        Log@1
-        DeploymentMetrics@2
-        NodeMetrics@3
-    }
+    kind@1: enum Kind { Log@1 | DeploymentMetrics@2 | NodeMetrics@3 }
     id@2: u64
 }
 
@@ -30,7 +26,11 @@ type WorkRequest {
 
 type UploadWork {
     uploads@1: []type Upload {
-        chunk@1: reported.LogChunk@1 | reported.DeploymentMetricsChunk@2 | reported.NodeMetricsChunk@3
+        chunk@1: oneof {
+            reported.LogChunk@1
+            reported.DeploymentMetricsChunk@2
+            reported.NodeMetricsChunk@3
+        }
         url@2: string
         headers@3: map<string, string>
     }

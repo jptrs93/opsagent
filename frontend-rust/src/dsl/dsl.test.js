@@ -58,11 +58,6 @@ const example = `deployment {
           container_path = "/etc/sa.json"
           permission     = "ReadExecute"
         }
-
-        issued_tls_mount {
-          container_path = "/etc/tls"
-          ca_only        = true
-        }
       }
 
       upgrade_strategy = "Rollover"
@@ -130,7 +125,6 @@ const expectedInstance = {
                 cross_deployment_mounts: [],
                 mounts: [],
                 asset_mounts: [{asset: {asset_id: 31, version: 1}, container_path: "/etc/sa.json", permission: "ReadExecute"}],
-                issued_tls_mount: {container_path: "/etc/tls", extra_names: [], ca_only: true},
             },
             version: "1.4.2",
             upgrade_strategy: "Rollover",
@@ -167,7 +161,7 @@ const errorAt = (text, result) => result.diagnostics.map(item => text.slice(item
 
 test("snakeCase follows the type names of the model", () => {
     assert.equal(snakeCase("IPv4Prefix"), "ipv4_prefix");
-    assert.equal(snakeCase("IssuedTLSMount"), "issued_tls_mount");
+    assert.equal(snakeCase("TLSConfig"), "tls_config");
     assert.equal(snakeCase("HttpsConfig"), "https_config");
     assert.equal(snakeCase("AnyNode"), "any_node");
 });

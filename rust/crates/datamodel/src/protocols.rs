@@ -87,7 +87,6 @@ pub struct LoginMethods {
     pub passkey_enabled: bool,
     pub passkey_required: bool,
     pub local_ca_available: bool,
-    pub password_enabled: bool,
 }
 #[derive(Clone, PartialEq)]
 pub struct PasswordCredentials {
@@ -274,7 +273,7 @@ pub struct RecoveryRedemption {
 }
 #[derive(Clone, PartialEq, Debug)]
 pub enum InvitationGrants {
-    AuthzRule(core::AuthzRule),
+    AuthzRules(core::AuthzRules),
     AuthzTemplateGrant(core::AuthzTemplateGrant),
 }
 #[derive(Clone, PartialEq, Debug)]
@@ -739,19 +738,6 @@ pub struct RuntimeInputRefs {
 pub struct RuntimeInputValues {
     pub secrets: Vec<SecretValue>,
     pub plain_values: Vec<PlainValue>,
-}
-#[derive(Clone, PartialEq)]
-pub struct IssuedTls {
-    pub certificate_pem: Vec<u8>,
-    pub key_pem: Vec<u8>,
-    pub ca_pem: Vec<u8>,
-    pub issued_at: i64,
-    pub not_after: i64,
-}
-impl std::fmt::Debug for IssuedTls {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("IssuedTls([redacted])")
-    }
 }
 #[derive(Clone, PartialEq, Debug)]
 pub struct RenewedCertificate {
@@ -1750,21 +1736,6 @@ pub mod messages {
     pub enum RuntimeInputs {
         Request(RuntimeInputRefs),
         Result(RuntimeInputValues),
-        Refused(Failure),
-    }
-    impl std::fmt::Debug for IssuedTls {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            match self {
-                Self::Request(_) => f.write_str("Request"),
-                Self::Result(_) => f.write_str("Result"),
-                Self::Refused(_) => f.write_str("Refused"),
-            }
-        }
-    }
-    #[derive(Clone, PartialEq)]
-    pub enum IssuedTls {
-        Request(DeploymentVersion),
-        Result(super::IssuedTls),
         Refused(Failure),
     }
     impl std::fmt::Debug for RenewCertificate {

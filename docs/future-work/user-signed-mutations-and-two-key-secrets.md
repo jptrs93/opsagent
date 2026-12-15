@@ -1786,7 +1786,7 @@ that the signing key belongs to a known user.
 
 ### What stays trusted
 
-Placement among eligible nodes, ACME state, and issued workload TLS remain the
+Placement among eligible nodes and ACME state remain the
 primary's word. Without the checks in [Network map](#network-map), the routes,
 peers, policy rules, and names in the net map are the primary's word too, and
 the primary can misroute traffic between signed deployments on signed nodes.

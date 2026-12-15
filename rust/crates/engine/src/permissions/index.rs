@@ -1,6 +1,6 @@
 //! Enabled grants by subject. Broad grants are kept once per tenant.
 use crate::{Entity, staging::Staged};
-use datamodel::entities::core::AuthzGrant;
+use datamodel::entities::core::{AuthzGrant, AuthzGrantUsers};
 use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -27,16 +27,18 @@ impl GrantIndex {
 
     fn selectors(&mut self, grant: &AuthzGrant, add: bool) {
         let mut put = |subject| self.staged.entries.push(((subject, grant.id), add));
-        if let Some(ids) = &grant.users.exact_users {
-            for &id in ids {
-                put(Subject::User(id));
+        match &grant.users {
+            AuthzGrantUsers::AuthzExactUsers(v) => {
+                for &id in &v.users {
+                    put(Subject::User(id));
+                }
             }
-        } else if let Some(ids) = &grant.users.exact_service_accounts {
-            for &id in ids {
-                put(Subject::ServiceAccount(id));
+            AuthzGrantUsers::AuthzAllUsers(_) => put(Subject::AllUsers),
+            AuthzGrantUsers::AuthzExactServiceAccounts(v) => {
+                for &id in &v.service_accounts {
+                    put(Subject::ServiceAccount(id));
+                }
             }
-        } else {
-            put(Subject::AllUsers);
         }
     }
 

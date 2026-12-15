@@ -1,6 +1,6 @@
 # Self-hosted Rust primary
 
-This binary hosts one cluster. It serves the [browser fork](../../../frontend-rust)
+The primary role of [opendeploy-node](../node) hosts one cluster. It serves the [browser fork](../../../frontend-rust)
 and the public API on one listener, and the [Rust worker](../worker) on a
 separate HTTP/2 listener with mutual TLS. Use a new data directory. A Go
 primary database and Go log need migration before they can be used.
@@ -13,18 +13,21 @@ WASM target when necessary.
 
 ```sh
 (cd frontend-rust && pnpm install --frozen-lockfile && pnpm run build)
-(cd rust && cargo build --locked -p primary -p worker -p runtime --bin restore --bin opendeploy-primary --bin opendeploy-worker)
-rust/target/debug/opendeploy-primary --data ./rust/target/demo \
+(cd rust && cargo build --locked -p node)
+rust/target/debug/opendeploy-node init --data ./rust/target/demo \
   --origin http://localhost:8080 --web frontend-rust/dist
+rust/target/debug/opendeploy-node run --data ./rust/target/demo --observe-only
 ```
 
 Open http://localhost:8080 and use the first root key printed on the terminal
 to create the administrator. Keep the current key offline. Local HTTP is
 for development. Use a stable HTTPS origin for remote browsers and workers.
-The development command starts the primary alone. A running workload needs
-a Linux worker.
+The development command runs the worker in observation mode, following the
+projection over mTLS without launching the Go reconciler. A running workload
+needs a Linux worker.
 
-A fresh cluster has a system space, the global workspace, a local node,
+The installer commits a single genesis block containing
+the global workspace, a local node,
 cluster and space admin templates, default roster visibility, placement
 and ingress policies. The engine persists listener settings at genesis.
 Subsequent starts read those settings from the log. A listener change
@@ -36,8 +39,8 @@ blocks. An exchange may lose its reply during shutdown.
 
 Run [build-linux.sh](../../scripts/build-linux.sh) on the build machine
 with Docker available. It uses the host architecture and builds both Linux
-executables for the worker, the primary, the offline restore tool, release
-checksums, installers and the browser distribution.
+executables, the Rust node and Go reconciler. It packages the release
+checksums and the browser distribution with them.
 
 ```sh
 OPD_SELF_VERSION=0.1.0 rust/scripts/build-linux.sh
@@ -53,19 +56,25 @@ following from the extracted directory, replacing the host, network address
 and PEM paths with those for the cluster.
 
 ```sh
-sudo bash install-primary.sh --origin https://primary.example.org \
+sudo ./opendeploy-node install primary --origin https://primary.example.org \
   --https 0.0.0.0:443 --cert /etc/tls/web-chain.pem --key /etc/tls/web-key.pem \
   --cluster 0.0.0.0:9443 --underlay-address 192.0.2.10
 ```
 
-The installer runs `--init-only` before enabling the service so the first
-root key goes to the terminal. It installs `opendeploy-primary.service`
-and, by default, `opendeploy-worker.service` with a separate containerd
-service. Use `--no-local-worker` to omit the local worker. For a private
-web CA, supply `--web-ca /path/to/ca.pem` and configure browser trust.
-The cluster CA remains separate. Invite each remote worker from the cluster
-page, use its install command, and approve the enrollment. The primary
-serves `/install-worker.sh` and the files in `/usr/local/lib/opendeploy/releases`.
+The [Rust installer](../node/src/install.rs) creates genesis before enabling
+`opendeploy-node.service`. The first root key goes to the terminal. Save it
+offline. The service loads the installed roles from `run.json` in the data
+directory. The default primary runs a worker in the same Rust process and
+uses an ordinary mTLS connection to the bound cluster listener. A worker
+starts the Go reconciler as a child. Containerd runs in its own service so
+containers survive a node restart. Use `--no-local-worker` to install a
+primary without a worker or container runtime.
+
+For a private web CA, supply `--web-ca /path/to/ca.pem` and configure
+browser trust. The cluster CA remains separate. Invite each remote worker
+from the cluster page, use its install command, and approve the enrollment.
+The primary serves the node executable at `/download/opendeploy-node-<uname -m>`
+and the files in `/usr/local/lib/opendeploy/releases` at `/releases/`.
 Publish both binaries and both SHA-256 files there for each new version
 and architecture. Only complete pairs appear in the release picker.
 
@@ -87,13 +96,14 @@ complete history prefix, including compacted objects, into a directory.
 Use a trusted source. The current block signature is a placeholder.
 
 ```sh
-restore /srv/history /srv/restored --single
-opendeploy-primary --data /srv/restored --init-only --root-key-file /run/private/root-key
+opendeploy-node restore /srv/history /srv/restored --single
+opendeploy-node init --data /srv/restored --root-key-file /run/private/root-key
 ```
 
 The output directory must be new. A successful restore starts a new physical
 history. Start the primary against the restored directory with the same
-origin, TLS and web settings, and point the local worker at that directory.
+origin, TLS and web settings. Pass `--no-local-worker` if the original
+primary was installed without the worker role.
 Keep the restored primary isolated from any previous live primary.
 Asset **content** needs its own copy. Preserve the local `assets/` directory
 for local-only uploads or keep the referenced object bucket available.
@@ -103,9 +113,13 @@ the files, certificates supplied by the host or worker observations.
 ## Verification and scope
 
 Run [the forked tests](../../../testing-vms-rust) with
-`testing-vms-rust/run.sh`, then `testing-vms-rust/run.sh systemd` on a
-machine with Lima. The workspace tests cover the engine, transports,
-recovery, worker storage and protocol independently.
+`testing-vms-rust/run.sh all` on a machine with Docker and Lima. The run
+starts two disposable Ubuntu guests in sequence. The first runs the
+installed primary and a local worker. The second enrolls as a remote
+worker over HTTPS and then uses the mTLS listener. Use
+`testing-vms-rust/run.sh` for just the native and browser tests.
+The workspace tests cover the engine, transports, recovery, worker
+storage and protocol independently.
 
 The [integration differences](../../../docs/future-work/primary-go-divergences.md)
 include operation ID changes and retired endpoints. Host-supplied web

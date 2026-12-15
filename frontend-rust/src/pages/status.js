@@ -16,7 +16,7 @@ import {formatDeploymentLabel, restartDeploymentOverlay, restartDeploymentPayloa
 import {api} from "../browser/index.js";
 import {deleteDeployment, updateDeployment} from "../state/deploymentWrites.js";
 import {nodeDisplayName} from "../lib/machines.js";
-import {containerWorkload, deploymentDeleted, deploymentId as deploymentIdOf, deploymentMeta, deploymentBlockSeq, deploymentWorkload, historyItem, historyRecords, placementNodeId, desiredRunning} from "../lib/deployment.js";
+import {containerWorkload, deploymentDeleted, deploymentId as deploymentIdOf, deploymentMeta, deploymentBlockSeq, deploymentWorkload, historyItem, historyRecords, placementNodeId, desiredRunning, setWorkloadVersion, workloadVersion} from "../lib/deployment.js";
 import {deploymentUsages} from "../lib/referenceUsage.js";
 import {authorDisplayName} from "../lib/users.js";
 import {preparerPhase} from "../lib/preparerStatus.js";
@@ -208,7 +208,7 @@ function resetNixStoreOverlay(deploymentRow, close) {
 function revertDeploymentTargetVersionOverlay(deploymentId, historyConfig, getCurrentConfig, close) {
     const saving = van.state(false);
     const error = van.state('');
-    const targetVersion = deploymentWorkload(historyConfig)?.version || '';
+    const targetVersion = workloadVersion(deploymentWorkload(historyConfig));
     const historyVersion = Number(deploymentMeta(historyConfig).version || 0);
     const currentConfig = getCurrentConfig();
     const currentNodeId = placementNodeId(currentConfig);
@@ -245,7 +245,7 @@ function revertDeploymentTargetVersionOverlay(deploymentId, historyConfig, getCu
             const spec = structuredClone(current.deployment?.spec || {});
             const container = spec.workload?.value?.container;
             if (container) {
-                container.version = targetVersion;
+                setWorkloadVersion(container, targetVersion);
                 request.update = {spec: {spec}};
             } else {
                 request.update = {versionOnly: {targetVersion}};
@@ -336,7 +336,7 @@ const deploymentRowView = (d, spaceNames, machines, machinesByNodeId) => {
         const instance = state.instance || {};
         const instanceRunner = state.status?.runner || {};
         const instancePrep = state.status?.preparer || {};
-        const pinnedVersion = deploymentWorkload(state.config)?.version || '';
+        const pinnedVersion = workloadVersion(deploymentWorkload(state.config));
         const instanceNodeId = Number(instance.nodeId || nodeId);
         const instanceNodeMissing = Boolean(instanceNodeId) && !machinesByNodeId.has(instanceNodeId);
         const instanceStatus = instanceRunner.status || (neverReported(instance, state.status) ? STATUS_STOPPED : 0);
@@ -349,14 +349,14 @@ const deploymentRowView = (d, spaceNames, machines, machinesByNodeId) => {
             runnerPresent: Boolean(state.status?.runner),
             existingStatus: instanceNodeMissing && instanceStatus === STATUS_RUNNING ? 0 : instanceStatus,
             existingVersion: instanceRunner.runningVersion || pinnedVersion,
-            deployedVersion: workload.version || '',
+            deployedVersion: workloadVersion(workload),
             numberOfRestarts: instanceRunner.numberOfRestarts || 0,
             crashReason: Number(instanceRunner.crashReason || 0),
             lastRestartAt: instanceRunner.lastRestartAt,
             preparer: instancePrep,
             // The instance's own pinned config is what its preparer worked
             // on, so a rollover shows each instance against its own version.
-            prepareVersion: pinnedVersion || workload.version || '',
+            prepareVersion: pinnedVersion || workloadVersion(workload),
             targetState: instance.state || 0,
             pendingResource: Number(instance.pendingResource || 0),
             devices: (instanceRunner.devices || []).map(id => gpus.find(gpu => gpu.id === id)?.label || id),
@@ -387,10 +387,10 @@ const deploymentRowView = (d, spaceNames, machines, machinesByNodeId) => {
         deployedAt: new Date(Number(meta.updatedTime || 0)),
         createdAt: new Date(Number(meta.createdTime || 0)),
         hasNetworking: Boolean(spec.networking),
-        deployedVersion: workload.version || '',
+        deployedVersion: workloadVersion(workload),
         desiredRunning: desiredRunning(d.config),
         preparer: prep,
-        prepareVersion: deploymentWorkload(d.pinnedConfig)?.version || workload.version || '',
+        prepareVersion: workloadVersion(deploymentWorkload(d.pinnedConfig)) || workloadVersion(workload),
         version: Number(meta.version || 0),
         blockSeq: deploymentBlockSeq(d.config),
         targetState: d.instance?.state || 0,

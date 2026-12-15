@@ -72,7 +72,6 @@ pub struct LargeAssetsSettings {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AuthSettings {
-    pub password_login_enabled: BoolSetting,
     pub require_passkey: BoolSetting,
 }
 

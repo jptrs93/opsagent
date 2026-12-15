@@ -79,8 +79,8 @@ translates between external exchanges and the application inbox.
   The [worker](../../rust/crates/worker) handles reverse requests for
   logs, metrics and preparation output. A self-hosted archive resolves
   the backup credentials and archive prefix from committed settings.
-- Genesis provisions an independent workload CA. Cluster 5 remains deferred
-  until workload certificate issuance, renewal and reload are designed.
+- Genesis provisions an independent workload CA. Cluster tag 5 is retired.
+  [Workload certificate issuance](workload-certificates.md) is deferred.
 - Deployment history returns the full retained timeline for one deployment.
   Deleted pages use the current committed head on each request. The in-memory
   node receiver carries reset sets alongside projection frames. The cluster
@@ -376,7 +376,6 @@ and has no operation ID.
 | GetV1ClusterAsset | [Asset](../../datamodel/protocols/cluster/resources.dm) | Resolve permitted asset content and stream it. |
 | GetV1ClusterSecrets | [RuntimeInputs](../../datamodel/protocols/cluster/resources.dm) | Check the entire mixed batch before releasing any value. |
 | GetV1ClusterPlainValues | [RuntimeInputs](../../datamodel/protocols/cluster/resources.dm) | Include pinned plain values in the same request as secrets. |
-| GetV1ClusterIssuedTls | [IssuedTls](../../datamodel/protocols/cluster/resources.dm) | Deferred for the pre-v1 workload certificate review. |
 | GetV1ClusterRenewCertificate | [RenewCertificate](../../datamodel/protocols/cluster/resources.dm) | Use the authenticated peer leaf as the key source and the same membership checks and issuer as EnrollmentStatus. |
 | PostV1ClusterChunksSync | [ChunksSync](../../datamodel/protocols/cluster/archives.dm) | Reconcile archive chunk metadata. |
 | PostV1ClusterChunksUploadWork | [ChunksUploadWork](../../datamodel/protocols/cluster/archives.dm) | Assign eligible upload work. |

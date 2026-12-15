@@ -46,6 +46,25 @@ export function deploymentWorkload(record) {
     return containerWorkload(record);
 }
 
+const sourceOf = container => {
+    const source = container?.source?.value;
+    return source?.nixImageBuild || source?.remoteImage;
+};
+
+export function workloadVersion(container) {
+    return sourceOf(container)?.version || '';
+}
+
+export function setWorkloadVersion(container, version) {
+    const source = sourceOf(container);
+    if (version) source.version = version;
+    else delete source.version;
+}
+
+export function rolloverOf(container) {
+    return container?.upgradeStrategy?.value?.rollover;
+}
+
 export function placementNodeId(record) {
     return Number(record?.deployment?.scheduling?.placement?.value?.dedicatedNodes?.nodes?.[0] || 0);
 }
@@ -80,7 +99,7 @@ export function statusWithRunningVersion(config, instance, status) {
     const runner = status?.runner;
     const pinned = Number(instance?.deployment?.version || 0);
     if (!runner || !config || !pinned || pinned !== Number(config.meta?.version || 0)) return status;
-    const runningVersion = deploymentWorkload(config)?.version || '';
+    const runningVersion = workloadVersion(deploymentWorkload(config));
     return runner.runningVersion === runningVersion ? status : {...status, runner: {...runner, runningVersion}};
 }
 
@@ -101,10 +120,9 @@ export function deploymentRestartEvent(record, prevRecord) {
 export function describeDeploymentChange(record, prevRecord) {
     if (!prevRecord) return 'created';
     const parts = [];
-    const desired = deploymentWorkload(record) || {};
-    const prevDesired = deploymentWorkload(prevRecord) || {};
-    if (desired.version !== prevDesired.version && desired.version) {
-        parts.push(`version=${desired.version.substring(0, 7)}`);
+    const version = workloadVersion(deploymentWorkload(record));
+    if (version !== workloadVersion(deploymentWorkload(prevRecord)) && version) {
+        parts.push(`version=${version.substring(0, 7)}`);
     }
     if (desiredRunning(record) !== desiredRunning(prevRecord)) {
         parts.push(desiredRunning(record) ? 'running=true' : 'running=false');

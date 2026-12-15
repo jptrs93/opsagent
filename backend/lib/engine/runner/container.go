@@ -458,7 +458,7 @@ func (r *containerRunner) run() {
 	hadProcess := false
 
 	if r.startupMode == containerStartupReattachRunning || r.startupMode == containerStartupReattachStopped {
-		if task, err := r.adoptTask(); err == nil {
+		if task := r.adoptTask(); task != nil {
 			r.logContainerEvent("re-attach", r.currentRunNumber(), r.mounts)
 			r.setTask(task)
 			close(r.adopted)
@@ -798,8 +798,8 @@ var (
 )
 
 var (
-	adoptListTimeout       = 10 * time.Second
-	adoptListRetryInterval = 5 * time.Second
+	adoptionTimeout       = 10 * time.Second
+	adoptionRetryInterval = 5 * time.Second
 )
 
 func waitTaskExit(ctx context.Context, task taskWaiter) apigen.Maybe[int32] {
@@ -934,30 +934,33 @@ func (r *containerRunner) runContainerID(runNumber uint32) string {
 // the placement keeps the version its id carries, and any older leftovers are
 // removed.
 //
-// The lookup does not follow the cancellation of the runner: a lookup that
-// Stop cancelled looks the same as a placement with no container.
-func (r *containerRunner) adoptTask() (*ctrd.Task, error) {
+// Stop waits for a task or confirmation that there is no live workload.
+// Neither a cancelled lookup nor a timeout provides that confirmation.
+func (r *containerRunner) adoptTask() *ctrd.Task {
 	ctx := context.WithoutCancel(r.ctx)
 	ids := r.listContainersForAdoption(ctx)
 	best, version, bestRun, older := placementContainers(ids, r.deploymentID, r.instanceID)
 	for _, id := range older {
 		slog.WarnContext(r.ctx, fmt.Sprintf("removing leftover container %s", id))
-		_ = ctrd.Default.Remove(ctx, id)
+		removeCtx, cancel := context.WithTimeout(ctx, adoptionTimeout)
+		err := ctrd.Default.Remove(removeCtx, id)
+		cancel()
+		if err != nil {
+			slog.WarnContext(r.ctx, "removing leftover container failed", "container", id, "err", err)
+		}
 	}
 	if best != "" {
 		r.familyVersion = version
-		task, err := loadTask(ctx, best)
-		if err == nil {
+		if task := r.loadTaskForAdoption(ctx, best); task != nil {
 			r.status.NumberOfRestarts = bestRun - 1
 			r.containerID = best
-			return task, nil
+			return task
 		}
-		// The run happened but its task is gone (exited while no agent was
-		// watching); its number must not be reused for the fresh start.
+		// The container has no live workload. Do not reuse its run number.
 		r.status.NumberOfRestarts = max(r.status.NumberOfRestarts, bestRun)
 	}
 	r.containerID = r.runContainerID(r.currentRunNumber())
-	return nil, ctrd.ErrNotFound
+	return nil
 }
 
 // listContainersForAdoption lists the containers of the deployment and returns
@@ -968,14 +971,32 @@ func (r *containerRunner) adoptTask() (*ctrd.Task, error) {
 // and the runner keeps the status it was reattached with meanwhile.
 func (r *containerRunner) listContainersForAdoption(ctx context.Context) []string {
 	for {
-		listCtx, cancel := context.WithTimeout(ctx, adoptListTimeout)
+		listCtx, cancel := context.WithTimeout(ctx, adoptionTimeout)
 		ids, err := listContainerIDs(listCtx, deploymentContainerPrefix(r.deploymentID))
 		cancel()
 		if err == nil {
 			return ids
 		}
-		slog.WarnContext(r.ctx, fmt.Sprintf("listing containers for adoption failed, asking again in %s", adoptListRetryInterval), "err", err)
-		time.Sleep(adoptListRetryInterval)
+		slog.WarnContext(r.ctx, "listing containers for adoption failed", "retryIn", adoptionRetryInterval, "err", err)
+		time.Sleep(adoptionRetryInterval)
+	}
+}
+
+// Retry the selected run so even a container removed during the lookup
+// counts towards the placement's next run number.
+func (r *containerRunner) loadTaskForAdoption(ctx context.Context, id string) *ctrd.Task {
+	for {
+		loadCtx, cancel := context.WithTimeout(ctx, adoptionTimeout)
+		task, err := loadTask(loadCtx, id)
+		cancel()
+		if err == nil {
+			return task
+		}
+		if errors.Is(err, ctrd.ErrNotFound) {
+			return nil
+		}
+		slog.WarnContext(r.ctx, "loading task for adoption failed", "container", id, "retryIn", adoptionRetryInterval, "err", err)
+		time.Sleep(adoptionRetryInterval)
 	}
 }
 

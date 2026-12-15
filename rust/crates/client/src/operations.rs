@@ -753,16 +753,6 @@ impl ClusterClient {
     }
 }
 impl ClusterClient {
-    /// Return issued material for a deployment served by the node.
-    pub async fn issued_tls(&self, input: DeploymentVersion) -> Result<IssuedTls, Error> {
-        match self.open(msg::IssuedTls::Request(input))?.next().await? {
-            msg::IssuedTls::Result(v) => Ok(v),
-            msg::IssuedTls::Refused(e) => Err(e.into()),
-            _ => unreachable!("the graph permits only a result or refusal"),
-        }
-    }
-}
-impl ClusterClient {
     /// Renew for the authenticated secondary's own key. Apply the same
     /// membership and issuance rules as Client.EnrollmentStatus.
     pub async fn renew_certificate(&self) -> Result<RenewedCertificate, Error> {

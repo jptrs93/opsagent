@@ -1,6 +1,4 @@
 use super::*;
-use AuthzEntityKind as Kind;
-use AuthzVerb::View;
 use datamodel::{materialised::BlockMeta, wire::*};
 use engine::{Caller, Identity, Permissions};
 
@@ -8,10 +6,10 @@ use engine::{Caller, Identity, Permissions};
 pub struct Scope {
     permissions: Permissions,
     user: Option<u64>,
+    in_person: bool,
     service: Option<u64>,
     nodes: NodeAccessList,
     hosts: BTreeSet<u64>,
-    policies: BTreeSet<u64>,
 }
 
 impl Forest {
@@ -40,19 +38,23 @@ impl Forest {
             .map(SpaceNumber)
             .collect();
         let mut nodes = NodeAccessList { items: Vec::new() };
-        for node_id in e.live(NODE) {
+        for leaf in self.leaves(NODE) {
+            let C::NodeWrapper(node) = leaf else {
+                unreachable!()
+            };
+            let node_id = node.value.id;
             let run_deployment_spaces: Vec<_> = spaces
                 .iter()
                 .copied()
                 .filter(|&s| {
                     rules
                         .iter()
-                        .filter_map(|p| engine::run_decision(p, node_id, s))
+                        .filter_map(|p| engine::run_decision(p, &node.value, s))
                         .min()
                         == Some(true)
                 })
                 .collect();
-            if !run_deployment_spaces.is_empty() || permissions.can(View, Kind::Node, 0, node_id) {
+            if !run_deployment_spaces.is_empty() || permissions.node(AuthzNodePermission::View) {
                 nodes.items.push(NodeAccess {
                     node_id,
                     run_deployment_spaces,
@@ -62,38 +64,20 @@ impl Forest {
         let mut hosts = BTreeSet::new();
         for (h, owners) in &e.indexes().laws.deployments.acme {
             if owners.keys().any(|&d| {
-                self.live_deployment(d)
-                    .is_some_and(|v| permissions.can(View, Kind::Deployment, v.space_id.0, d))
+                self.live_deployment(d).is_some_and(|v| {
+                    permissions.deployment(AuthzDeploymentPermission::View, v.space_id.0, Some(d))
+                })
             }) {
                 hosts.insert(hostname_key(&h.0) >> 11);
-            }
-        }
-        let mut policies = BTreeSet::new();
-        for v in self.leaves(NETWORK_POLICY) {
-            let C::NetworkPolicyWrapper(p) = v else {
-                unreachable!()
-            };
-            if [&p.value.source, &p.value.destination]
-                .iter()
-                .any(|peer| match &peer.target {
-                    NetworkPolicyPeerTarget::SpacePeer(x) => {
-                        permissions.space_visible(x.space_id.0)
-                    }
-                    NetworkPolicyPeerTarget::DeploymentPeer(x) => self
-                        .live_deployment(x.deployment_id)
-                        .is_some_and(|d| permissions.space_visible(d.space_id.0)),
-                })
-            {
-                policies.insert(p.value.id);
             }
         }
         Ok(Scope {
             permissions,
             user,
+            in_person: matches!(identity.caller, Caller::UserSession(_)),
             service,
             nodes,
             hosts,
-            policies,
         })
     }
 
@@ -170,16 +154,12 @@ impl Forest {
 }
 
 impl Scope {
-    pub fn cluster_admin(&self) -> bool {
-        self.permissions.is_cluster_admin()
+    pub fn cluster_view(&self) -> bool {
+        self.permissions.cluster(AuthzClusterPermission::View)
     }
 
     fn log_bytes(&self, size: u64) -> u64 {
-        if self.permissions.is_cluster_admin() {
-            size
-        } else {
-            0
-        }
+        if self.cluster_view() { size } else { 0 }
     }
 
     fn node(&self, id: u64) -> bool {
@@ -191,58 +171,63 @@ impl Scope {
 
     fn core(&self, path: &[u64], v: &C) -> bool {
         let p = &self.permissions;
-        let can = |kind, s| p.can(View, kind, s, 0);
+        let secrets = |s| p.secret(AuthzSecretPermission::View, Some(s));
+        let plain_values = |s| p.plain_value(AuthzPlainValuePermission::View, s);
         match *path {
-            [1, 1] | [1, 8 | 15, _] => can(Kind::Cluster, 0),
+            [1, 1] | [1, 8 | 15, _] | [6, _] => p.cluster(AuthzClusterPermission::View),
             [1, 2, n] => self.node(n),
-            [1, 3, id] => self.policies.contains(&id),
-            [1, 4, _] => can(Kind::DomainPolicy, 0),
-            [1, 5, _] => can(Kind::Access, 0),
+            [1, 3, _] => p.network_policy(AuthzNetworkPolicyPermission::View),
+            [1, 4, _] => p.space_domain_policy(AuthzSpaceDomainPolicyPermission::View),
+            [1, 5, _] => p.node_access_policy(AuthzNodeAccessPolicyPermission::View),
             [1, 6, _] => true,
             [1, 7, _] => {
                 let C::AuthzGrantWrapper(grant) = v else {
                     unreachable!()
                 };
                 let u = &grant.value.users;
-                can(Kind::Access, 0)
-                    || self.user.is_some_and(|id| {
-                        u.exact_users.as_ref().is_some_and(|v| v.contains(&id))
-                            || u.all_users_excluding
-                                .as_ref()
-                                .is_some_and(|v| !v.contains(&id))
+                p.access(AuthzAccessPermission::View)
+                    || self.user.is_some_and(|id| match u {
+                        AuthzGrantUsers::AuthzExactUsers(v) => v.users.contains(&id),
+                        AuthzGrantUsers::AuthzAllUsers(v) => !v.excluding.contains(&id),
+                        AuthzGrantUsers::AuthzExactServiceAccounts(_) => false,
                     })
                     || self.service.is_some_and(|id| {
-                        u.exact_service_accounts
-                            .as_ref()
-                            .is_some_and(|v| v.contains(&id))
+                        matches!(u, AuthzGrantUsers::AuthzExactServiceAccounts(v)
+                            if v.service_accounts.contains(&id))
                     })
             }
             [1, 11, key, ..] => self.hosts.contains(&key),
-            [1, 12 | 13, _] | [6, _] => p.is_cluster_admin(),
-            [1, 14, _] => can(Kind::Node, 0) && p.can(AuthzVerb::Create, Kind::Node, 0, 0),
-            [1, 16, id] => p.can(View, Kind::ServiceAccount, 0, id),
+            [1, 12 | 13, _] => p.is_cluster_admin(),
+            [1, 14, _] => p.node(AuthzNodePermission::View) && p.node(AuthzNodePermission::Enrol),
+            [1, 16, id] => p.service_account(AuthzServiceAccountPermission::View, Some(id)),
+            [1, 18, ..] => p.secret(AuthzSecretPermission::View, None),
             [2, s, 1] => p.space_visible(s),
-            [2, s, 2, d, ..] => p.can(View, Kind::Deployment, s, d),
-            [2, s, 3, ..] => can(Kind::Secret, s),
-            [2, s, 4, ..] => can(Kind::PlainValue, s),
-            [2, s, 5, _] => can(Kind::PlainValue, s) || can(Kind::Secret, s),
-            [2, s, 6 | 7, ..] => can(Kind::Asset, s),
+            [2, s, 2, d, ..] => p.deployment(AuthzDeploymentPermission::View, s, Some(d)),
+            [2, s, 3, ..] => secrets(s),
+            [2, s, 4, ..] => plain_values(s),
+            [2, s, 5, _] => plain_values(s) || secrets(s),
+            [2, s, 6 | 7, ..] => p.asset(AuthzAssetPermission::View, s),
             [3, id] => {
                 let C::UserWrapper(u) = v else { unreachable!() };
                 self.user == Some(id)
-                    || (can(Kind::User, 0)
+                    || (p.user(AuthzUserPermission::View)
                         && (u.value.status == UserStatus::Active || p.is_cluster_admin()))
             }
-            [4, user, ..] => self.user == Some(user),
+            [4, user, ..] => self.in_person && self.user == Some(user),
             _ => unreachable!(),
         }
     }
     fn reported(&self, path: &[u64]) -> bool {
         match *path {
-            [1, s, 1] => self.permissions.can(View, Kind::Deployment, s, 0),
-            [1, s, 2, d, ..] => self.permissions.can(View, Kind::Deployment, s, d),
+            [1, s, 1] => self
+                .permissions
+                .deployment(AuthzDeploymentPermission::View, s, None),
+            [1, s, 2, d, ..] => {
+                self.permissions
+                    .deployment(AuthzDeploymentPermission::View, s, Some(d))
+            }
             [2 | 8, n, ..] => self.node(n),
-            [7, _] => self.permissions.is_cluster_admin(),
+            [7, _] => self.permissions.cluster(AuthzClusterPermission::View),
             _ => unreachable!(),
         }
     }

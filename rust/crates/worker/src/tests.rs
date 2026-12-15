@@ -14,6 +14,9 @@ fn config(dir: &tempfile::TempDir) -> Config {
         data: dir.path().to_owned(),
         cluster: "primary:9443".into(),
         primary: false,
+        underlay_address: None,
+        web_ca: None,
+        releases: None,
         invite: None,
         reconciler: "opendeploy-reconciler".into(),
         enroll_only: false,
@@ -60,26 +63,24 @@ fn assigned() -> Assignment {
     });
     let container = ContainerSpec {
         source: ContainerSpecSource::RemoteImage(RemoteImage {
-            image: "alpine".into(),
+            image: NonEmptyString("alpine".into()),
+            version: Some(NonEmptyString("3.21".into())),
         }),
-        version: "3.21".into(),
-        upgrade_strategy: ContainerUpgradeStrategy::Recreate,
-        readiness_signal: None,
+        upgrade_strategy: ContainerSpecUpgradeStrategy::Recreate(Recreate {}),
         runtime: ContainerRuntime {
-            user: String::new(),
+            user: None,
             env_vars: BTreeMap::from([(EnvKey("TOKEN".into()), env)]),
             override_command: vec!["sleep".into(), "30".into()],
-            override_working_dir: String::new(),
+            override_working_dir: None,
             default_volume: DefaultVolumeMount {
                 container_path: String::new(),
                 disabled: true,
             },
             cross_deployment_mounts: vec![],
-            mounts: vec![],
+            host_mounts: vec![],
             asset_mounts: vec![],
             dev_shm_size_kb: None,
             file_descriptor_limit: None,
-            issued_tls_mount: None,
             resources: None,
         },
     };

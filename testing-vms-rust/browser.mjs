@@ -1,7 +1,7 @@
 // Only test directories and child processes created here are disposable.
 import {once} from 'node:events';
 import {createHash} from 'node:crypto';
-import {spawn} from 'node:child_process';
+import {execFileSync, spawn} from 'node:child_process';
 import {createServer} from 'node:net';
 import {access, mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -26,7 +26,7 @@ const dir = await mkdtemp(join(tmpdir(), 'opendeploy-browser-'));
 // guest executes downloads, where the releases contain real binaries.
 const releases = join(dir, 'releases');
 await mkdir(releases);
-for (const binary of ['worker', 'reconciler']) {
+for (const binary of ['node', 'reconciler']) {
   for (const arch of ['amd64', 'arm64']) {
     const name = 'opendeploy-' + binary + '-0.1.1-linux-' + arch;
     const fixture = 'browser discovery fixture ' + name;
@@ -35,10 +35,13 @@ for (const binary of ['worker', 'reconciler']) {
     await writeFile(join(releases, name + '.sha256'), sha + '\n');
   }
 }
-const primary = spawn(join(binaries, 'opendeploy-primary'), [
+const node = join(binaries, 'opendeploy-node');
+const key = execFileSync(node, ['init',
   '--data', join(dir, 'primary'), '--web', web, '--http', '127.0.0.1:' + port,
   '--cluster', '127.0.0.1:0', '--origin', origin, '--releases', releases,
-], {stdio: ['ignore', 'pipe', 'inherit']});
+], {encoding: 'utf8'}).trim().split('Root key: ')[1];
+const primary = spawn(node, ['run', '--observe-only', '--data', join(dir, 'primary')],
+  {stdio: ['ignore', 'pipe', 'inherit']});
 const closed = once(primary, 'close');
 const deadline = setTimeout(() => primary.kill(), 30000);
 let tests;
@@ -50,10 +53,8 @@ process.on('SIGINT', stop);
 process.on('SIGTERM', stop);
 try {
   const lines = createInterface({input: primary.stdout});
-  let key;
   let cluster;
   for await (const line of lines) {
-    if (line.startsWith('Root key: ')) key = line.slice('Root key: '.length);
     if (line.startsWith('Cluster listening on ')) cluster = line.slice('Cluster listening on '.length);
     if (line.startsWith('Listening on http://')) break;
   }

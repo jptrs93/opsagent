@@ -87,7 +87,10 @@ impl View<'_> {
     pub fn space(&self, name: &Label) -> Option<u64> {
         self.laws().names.space(name)
     }
-    pub fn vault_entry(&self, key: &(SpaceNumber, Option<u64>, FileName)) -> Option<VaultEntry> {
+    pub fn vault_entry(
+        &self,
+        key: &(Option<SpaceNumber>, Option<u64>, FileName),
+    ) -> Option<VaultEntry> {
         self.laws().files.vault_entry(key)
     }
     pub fn asset_entry(&self, key: &(SpaceNumber, Option<u64>, FileName)) -> Option<AssetEntry> {

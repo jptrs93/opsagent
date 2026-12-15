@@ -156,7 +156,7 @@ impl Names {
                 stage(NameKey::Identifier(n.reported.identifier.clone()));
             }
             Entity::NodeProfile(p) => stage(NameKey::Profile(p.name.clone())),
-            Entity::NixStoreReset(r) => stage(NameKey::Reset(r.repo.clone())),
+            Entity::NixStoreReset(r) => stage(NameKey::Reset(r.repo.0.clone())),
             Entity::AcmeIssuanceAttempt(a)
                 if matches!(
                     a.state,

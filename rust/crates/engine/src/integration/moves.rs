@@ -85,18 +85,27 @@ fn policy(id: u64, space: u64) -> NetworkPolicy {
     }
 }
 
+fn deployment_rule(deployments: Option<Vec<u64>>) -> AuthzRule {
+    AuthzRule {
+        effect: AuthzRuleEffect::AuthzAllow(AuthzAllow {
+            delegation_allowed: false,
+        }),
+        kind: AuthzRuleKind::AuthzDeploymentRule(AuthzDeploymentRule {
+            permissions: vec![AuthzDeploymentPermission::View],
+            scope: match deployments {
+                Some(values) => {
+                    AuthzDeploymentRuleScope::AuthzDeploymentValues(AuthzDeploymentValues {
+                        values,
+                    })
+                }
+                None => AuthzDeploymentRuleScope::AuthzAllSpaces(AuthzAllSpaces {}),
+            },
+        }),
+    }
+}
+
 fn grant() -> AuthzGrant {
-    let mut g = permissions::admin_grant(2, 10);
-    let AuthzGrantGrant::AuthzRule(r) = &mut g.grant else {
-        unreachable!()
-    };
-    r.selector.entity_refs = AuthzEntityRefSelector {
-        exact_entity_refs: Some(vec![AuthzEntityRef {
-            target: AuthzEntityRefTarget::DeploymentId(2),
-        }]),
-        all_entity_refs_excluding: None,
-    };
-    g
+    permissions::grant_of(2, 10, vec![deployment_rule(Some(vec![2]))])
 }
 
 fn moved_deployment(space: u64) -> Mutation {
@@ -192,18 +201,7 @@ fn deployment_move_accepts_an_explicit_grant_edit_but_rechecks_peer_spaces() -> 
         "move-policy",
         vec![stopped(2, 1).into(), policy(2, 2).into(), grant().into()],
     )?;
-    let mut edited = grant();
-    let AuthzGrantGrant::AuthzRule(r) = &mut edited.grant else {
-        unreachable!()
-    };
-    r.selector.entity_refs = AuthzEntityRefSelector {
-        exact_entity_refs: None,
-        all_entity_refs_excluding: Some(vec![]),
-    };
-    r.selector.entity_types = AuthzEntityTypeSelector {
-        exact_entity_types: Some(vec![AuthzEntityKind::Space]),
-        all_entity_types_excluding: None,
-    };
+    let edited = permissions::grant_of(2, 10, vec![deployment_rule(None)]);
     let proposal = |space| {
         request(
             DEPLOYMENT_MOVE,
@@ -255,7 +253,72 @@ fn pinned(id: u64, version: u32) -> Deployment {
 }
 
 #[test]
-fn value_move_requires_admin_exact_content_and_complete_repinning() -> Result<()> {
+fn a_move_asks_for_a_cluster_admin_in_person_or_through_an_agent() -> Result<()> {
+    use AuthzPlainValuePermission::*;
+    let (_file, mut e) = setup("move-value-access", vec![plain(1, 1).into()])?;
+    let allow = |delegation_allowed, kind| AuthzRule {
+        effect: AuthzRuleEffect::AuthzAllow(AuthzAllow { delegation_allowed }),
+        kind,
+    };
+    let proposal = |author, session| {
+        let mut r = request(
+            PLAIN_VALUE_MOVE,
+            vec![copy(1, plain(0, 2)), delete(EntityType::PlainValue, 1)],
+        );
+        r.header.author = author;
+        r.header.session = Some(session);
+        r
+    };
+    let give = |user, rule| {
+        op(vec![Mutation::Create(
+            permissions::grant_of(0, user, vec![rule]).into(),
+        )])
+    };
+    let every_value = AuthzRuleKind::AuthzPlainValueRule(AuthzPlainValueRule {
+        permissions: vec![View, Write, Delete],
+        spaces: AuthzPlainValueRuleSpaces::AuthzAllSpaces(AuthzAllSpaces {}),
+    });
+    e.submit(2, ADMIN, give(10, allow(false, every_value)))?;
+    assert!(matches!(
+        e.submit(
+            2,
+            Caller::UserSession(8),
+            proposal(10, EventHeaderSession::UserSessionId(8))
+        ),
+        Err(Error::Denied)
+    ));
+
+    let agent = AgentSession {
+        id: 7,
+        user_id: 9,
+        session_id: NonEmptyString("agent".into()),
+        status: AgentSessionStatus::Approved,
+        approved_at: Some(1),
+        requesting_address: "local".into(),
+        approval_code: None,
+        token: Some(AgentToken {
+            hash: Some(NonEmptyBytes(vec![1])),
+            prefix: NonEmptyString("agent".into()),
+            expires_at: 30,
+        }),
+        invite: None,
+    };
+    e.write(2, |w| fixture(w, vec![Mutation::Create(agent.into())]))?;
+    let through_agent = || proposal(9, EventHeaderSession::AgentSessionId(7));
+    assert!(matches!(
+        e.submit(2, Caller::AgentSession(7), through_agent()),
+        Err(Error::Denied)
+    ));
+    let access = AuthzRuleKind::AuthzAccessRule(AuthzAccessRule {
+        permissions: vec![AuthzAccessPermission::Write],
+    });
+    e.submit(2, ADMIN, give(9, allow(true, access)))?;
+    e.submit(2, Caller::AgentSession(7), through_agent())?;
+    Ok(())
+}
+
+#[test]
+fn value_move_requires_exact_content_and_complete_repinning() -> Result<()> {
     let (_file, mut e) = setup("move-value", vec![plain(1, 1).into()])?;
     let proposal = || {
         request(
@@ -302,7 +365,7 @@ fn value_move_requires_admin_exact_content_and_complete_repinning() -> Result<()
     assert_eq!(receipt[0].entity_id, 2);
     assert!(matches!(
         e.submit(2, ADMIN, proposal()),
-        Err(Error::Missing { .. })
+        Err(Error::Missing { id: 1, .. })
     ));
     e.commit(&mut Log::default())?;
     assert_eq!(
@@ -415,7 +478,14 @@ fn move_requires_a_fresh_source_and_a_legal_destination() -> Result<()> {
             vec![copy(1, clone), delete(EntityType::PlainValue, 1)],
         )
     };
-    for (space, dir) in [(0, None), (1, None), (2, None), (3, Some(1))] {
+    assert!(matches!(
+        e.submit(2, ADMIN, proposal(0, None)),
+        Err(Error::Missing {
+            series: crate::series::SPACE,
+            id: 0
+        })
+    ));
+    for (space, dir) in [(1, None), (2, None), (3, Some(1))] {
         assert!(matches!(
             e.submit(2, ADMIN, proposal(space, dir)),
             Err(Error::Invalid(_))
@@ -451,7 +521,7 @@ fn failed_resealing_and_client_ciphertext_leave_the_source_intact() -> Result<()
     };
     let secret = |id, space, sealed| Secret {
         id,
-        space_id: SpaceNumber(space),
+        space_id: Some(SpaceNumber(space)),
         fs: SecretFs {
             key: FileName("token".into()),
             directory_id: None,
@@ -482,6 +552,16 @@ fn failed_resealing_and_client_ciphertext_leave_the_source_intact() -> Result<()
             Err(Error::Unavailable)
         }),
         Err(Error::Unavailable)
+    ));
+    let mut system = secret(0, 2, None);
+    system.space_id = None;
+    let to_the_cluster = request(
+        SECRET_MOVE,
+        vec![copy(1, system), delete(EntityType::Secret, 1)],
+    );
+    assert!(matches!(
+        e.submit_secret_move(2, ADMIN, to_the_cluster, |_, _, _| panic!()),
+        Err(Error::Invalid("a system secret does not move"))
     ));
     assert!(!e.has_pending_writes());
     assert_eq!(e.latest::<Secret>(1)?.unwrap().value, Some(source));

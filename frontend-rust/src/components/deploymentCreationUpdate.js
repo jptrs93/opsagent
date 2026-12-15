@@ -1,5 +1,5 @@
 import van from "vanjs-core";
-import {containerWorkload, dedicatedScheduling, desiredRunning} from "../lib/deployment.js";
+import {containerWorkload, dedicatedScheduling, desiredRunning, workloadVersion} from "../lib/deployment.js";
 import {
     deploymentToForm,
     emptyDeploymentForm,
@@ -109,7 +109,7 @@ export class DeploymentCreationUpdate {
         this.initialSpecKey = JSON.stringify(formToSpec(this.form));
         this.initialSource = sourceTupleOf(this.form);
 
-        const configuredVersion = workload?.version || deploymentRow?.deployedVersion || '';
+        const configuredVersion = workloadVersion(workload) || deploymentRow?.deployedVersion || '';
         const deployedNixVersion = deploymentRow?.variant === SOURCE_NIX_IMAGE_BUILD ? configuredVersion : '';
         const explicitImageVersion = imageVersionFromReference(this.form.containerImage.val);
         const deployedImageVersion = deploymentRow?.variant === SOURCE_CONTAINER_IMAGE ? configuredVersion : '';
@@ -598,7 +598,7 @@ export class DeploymentCreationUpdate {
         // pass that follows sees the tuple already handled.
         this.syncSourceTuple();
         this.desiredRunning.val = Boolean(scheduling.running);
-        const version = (workload.version || '').trim();
+        const version = workloadVersion(workload).trim();
         if (this.isImage()) {
             this.containerImage.selectedTag.val = version;
         } else if (this.isNix()) {

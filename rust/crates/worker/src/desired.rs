@@ -151,18 +151,26 @@ fn assignment(a: Assignment, status: Option<Value>) -> Value {
     let version = i.deployment.version.0;
     let DeploymentSpecWorkload::ContainerSpec(container) = d.spec.workload;
     let SchedulingPlacement::DedicatedNodesScheduling(placement) = d.scheduling.placement;
-    let source = match container.source {
-        ContainerSpecSource::NixImageBuild(b) => {
-            json!({"nix_image_build":{"repo":b.repo,"flake":b.flake,"target":b.target}})
-        }
-        ContainerSpecSource::RemoteImage(b) => json!({"remote_image":{"image":b.image}}),
+    let (source, spec_version) = match container.source {
+        ContainerSpecSource::NixImageBuild(b) => (
+            json!({"nix_image_build":{"repo":b.repo.0,"flake":b.flake,
+                "target":b.target.map(|t|t.0).unwrap_or_default()}}),
+            b.version.map(|v| v.0),
+        ),
+        ContainerSpecSource::RemoteImage(b) => (
+            json!({"remote_image":{"image":b.image.0}}),
+            b.version.map(|v| v.0),
+        ),
     };
-    let readiness = container
-        .readiness_signal
-        .map(|v| json!({"timeout_seconds":v.timeout_seconds.map(|n|n.0)}));
+    let (strategy, signal) = match container.upgrade_strategy {
+        ContainerSpecUpgradeStrategy::Recreate(_) => (1, None),
+        ContainerSpecUpgradeStrategy::Rollover(r) => (2, r.readiness_signal),
+    };
+    let readiness = signal.map(|v| json!({"timeout_seconds":v.timeout_seconds.map(|n|n.0)}));
     let workload = json!({"value":{"container":{
-        "source":{"value":source},"runtime":runtime(container.runtime),"version":container.version,
-        "upgrade_strategy":container.upgrade_strategy as u32,"readiness_signal":readiness}}});
+        "source":{"value":source},"runtime":runtime(container.runtime),
+        "version":spec_version.unwrap_or_default(),
+        "upgrade_strategy":strategy,"readiness_signal":readiness}}});
     let deployment = json!({
         "id":d.id,"name":d.name.0,"space_id":d.space_id.0,"volume_id":d.volume_id,
         "spec":{"workload":workload,"networking":networking(d.spec.networking),"service_account":d.spec.service_account},
@@ -203,9 +211,10 @@ fn runtime(r: ContainerRuntime) -> Value {
         "devices":list(&v.devices,|d|json!({"kind":d.kind as u32,"count":d.count.0}))})
     });
     json!({
-        "user":r.user,"env_vars":env,"override_command":r.override_command,"override_working_dir":r.override_working_dir,
+        "user":r.user.map(|v|v.0).unwrap_or_default(),"env_vars":env,"override_command":r.override_command,
+        "override_working_dir":r.override_working_dir.map(|v|v.0).unwrap_or_default(),
         "default_volume":{"container_path":r.default_volume.container_path,"disabled":r.default_volume.disabled},
-        "mounts":list(&r.mounts,|m|json!({"host_path":m.host_path.0,"container_path":m.container_path.0,"permission":m.permission as u32})),
+        "mounts":list(&r.host_mounts,|m|json!({"host_path":m.host_path.0,"container_path":m.container_path.0,"permission":m.permission as u32})),
         "cross_deployment_mounts":list(&r.cross_deployment_mounts,|m|json!({"deployment_id":m.deployment_id,"container_path":m.container_path.0,"permission":m.permission as u32})),
         "asset_mounts":list(&r.asset_mounts,|m|json!({"asset":asset(&m.asset),"container_path":m.container_path.0,"permission":m.permission as u32})),
         "dev_shm_size_kb":r.dev_shm_size_kb.map(|n|n.0),"file_descriptor_limit":r.file_descriptor_limit.map(|n|n.0),

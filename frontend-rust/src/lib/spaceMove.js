@@ -1,5 +1,5 @@
 import {ASSET, DEPLOYMENT, NETWORK_POLICY, PLAIN_VALUE, SECRET, written} from "../state/tree.js";
-import {describeGrantUsers, readSelector} from "./authz.js";
+import {describeGrantUsers} from "./authz.js";
 import {deploymentDeleted} from "./deployment.js";
 import {resolvePolicyPeer} from "./networkPolicies.js";
 import {RULE_MOVE_MUTATIONS_DIFFER, RULE_MOVE_REFERRERS_DIFFER, STALE, refusedBy} from "./writeRefusal.js";
@@ -21,7 +21,7 @@ const kindOf = (kind) => {
 
 // Build a plan entirely from the signed-in admin's current view. The engine
 // checks the submitted rewrites and rejects stale or incomplete plans.
-export function planMove({kind, id}, target, {deployments, networkPolicies, grants, clusterAdmin}, w) {
+export function planMove({kind, id}, target, {deployments, networkPolicies, grants, templates, clusterAdmin}, w) {
     const source = w.held(kindOf(kind).entityType, id);
     if (!source) throw new Error("Reload to see the latest version before moving it.");
     const referencingDeployments = [], referencingNetworkPolicies = [], grantIds = [], refusals = [];
@@ -54,11 +54,17 @@ export function planMove({kind, id}, target, {deployments, networkPolicies, gran
             referencingNetworkPolicies.push({networkPolicyId: policy.id, expectedBlockSeq: policy.blockSeq});
         }
     }
+    const namesDeployment = rule => rule.kind.value.deployment?.scope.value.deployments?.values.includes(id);
     for (const {id: grantId, grant} of grants) {
-        const {rule, template} = grant.value;
-        const refs = rule ? readSelector(rule.selector.entityRefs, "entityRefs").values
-            : template.args.flatMap(arg => arg.values.value.entityRefs?.values || []);
-        if (refs.some(ref => ref.target.value.deployment === id)) grantIds.push(grantId);
+        const {rules, template} = grant.value;
+        const names = rules ? rules.rules.some(namesDeployment)
+            : template.args.some(arg => arg.values.value.deployments?.values.includes(id));
+        if (names) grantIds.push(grantId);
+    }
+    for (const template of templates) {
+        if (template.spec.rules.some(namesDeployment)) {
+            refusals.push({message: `Update the grant template ${template.name} before moving this deployment.`});
+        }
     }
     if (grantIds.length) refusals.push({message: "Remove or update the grants that name this deployment before moving it."});
     return plan;
@@ -205,9 +211,6 @@ export function grantLabel(id, {grants, userName} = {}) {
 }
 
 const REFUSAL_TEXT = {
-    move_delete_denied: ({noun}) => `You need the delete permission on this ${noun}. A move deletes it from its space.`,
-    move_create_denied: ({plural, destination}) => `You need the create permission for ${plural} in ${destination}. A move creates a new one there.`,
-    move_referrer_update_denied: () => "You need the update permission on everything the move rewrites. You may not update:",
     move_same_space: ({noun, destination}) => `This ${noun} is already in ${destination}.`,
     move_space_not_found: () => "The destination space no longer exists.",
     move_references_outside_space: ({noun, destination}) =>
@@ -230,7 +233,7 @@ const REFUSAL_TEXT = {
     asset_directory_not_found: ({destination}) => `The destination folder is not in ${destination}.`,
 };
 
-const LIST_CODES = new Set(["move_referrer_update_denied", "move_references_outside_space", "move_pins_old_version"]);
+const LIST_CODES = new Set(["move_references_outside_space", "move_pins_old_version"]);
 
 const sentence = (text) => /[.:]$/.test(text) ? text : `${text}.`;
 
@@ -246,9 +249,7 @@ export function refusalView(refusal, {kind, name = "", destination = "the destin
     const entities = (refusal?.entities || []).map((ref) => label(ref));
     const known = REFUSAL_TEXT[code];
     let text;
-    if (code === "move_host_access_denied") {
-        text = `The deployment needs a host permission you do not hold in ${destination}.${message ? ` ${sentence(message)}` : ""}`;
-    } else if (known && (entities.length === 0 || LIST_CODES.has(code))) {
+    if (known && (entities.length === 0 || LIST_CODES.has(code))) {
         text = known({noun: spec.noun, plural: spec.plural, name: name || `this ${spec.noun}`, destination});
         if (entities.length === 0) text = text.replace(/:$/, ".");
     } else if (entities.length > 0) {

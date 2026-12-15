@@ -72,7 +72,7 @@ async fn test() -> Result {
             })
             .ok_or("missing invite")?;
         let ca = hex::encode(client.cluster_ca_fingerprint().await?);
-        println!("http://127.0.0.1:18008/node-invite/n_{id}.{key}?ca=sha256:{ca}");
+        println!("https://127.0.0.1:18008/node-invite/n_{id}.{key}?ca=sha256:{ca}");
         return Ok(());
     }
     let login = client
@@ -82,6 +82,42 @@ async fn test() -> Result {
         })
         .await?;
     let mut live = client.follow_state().await?;
+    assert!(
+        !live.viewer.placement_nodes(1).any(|id| id == 1),
+        "primary-only node offered as a workload target"
+    );
+    if command == "evict" {
+        let Some((version, Leaf::NodeWrapper(node))) = live.viewer.edit_base(EntityType::Node, 2)
+        else {
+            return Err("missing remote node".into());
+        };
+        let mut node = node.value.clone();
+        node.status = NodeLifecycleStatus::MemberEvicted;
+        // The dedicated placement holds a reference to this worker. Retire
+        // the deployment and evict its node in the same committed write.
+        let (deployment, _) = live
+            .viewer
+            .edit_base(EntityType::Deployment, 2)
+            .ok_or("missing remote deployment")?;
+        client
+            .entity_writes(login.session.write(
+                now(),
+                [
+                    Mutation::Delete {
+                        entity_type: EntityType::Deployment,
+                        id: 2,
+                        version: deployment + 1,
+                    },
+                    Mutation::Update {
+                        entity: node.into(),
+                        version: version + 1,
+                    },
+                ],
+            ))
+            .await?;
+        eprintln!("Evicted node 2 while the worker was stopped");
+        return Ok(());
+    }
     if command == "approve" {
         let mut requested = loop {
             if let Some(Leaf::NodeWrapper(n)) = live.viewer.latest(EntityType::Node, 2) {
@@ -183,13 +219,12 @@ fn workload() -> Deployment {
             },
             workload: DeploymentSpecWorkload::ContainerSpec(ContainerSpec {
                 source: ContainerSpecSource::RemoteImage(RemoteImage {
-                    image: "127.0.0.1:5000/loadgen".into(),
+                    image: NonEmptyString("127.0.0.1:5000/loadgen".into()),
+                    version: Some(NonEmptyString("1".into())),
                 }),
-                version: "1".into(),
-                upgrade_strategy: ContainerUpgradeStrategy::Recreate,
-                readiness_signal: None,
+                upgrade_strategy: ContainerSpecUpgradeStrategy::Recreate(Recreate {}),
                 runtime: ContainerRuntime {
-                    user: String::new(),
+                    user: None,
                     env_vars: [("LOADGEN_PORT", "18080"), ("LOADGEN_CPU_PERCENT", "5")]
                         .into_iter()
                         .map(|(key, value)| {
@@ -202,17 +237,16 @@ fn workload() -> Deployment {
                         })
                         .collect(),
                     override_command: vec![],
-                    override_working_dir: String::new(),
+                    override_working_dir: None,
                     default_volume: DefaultVolumeMount {
                         container_path: "/data".into(),
                         disabled: false,
                     },
                     cross_deployment_mounts: vec![],
-                    mounts: vec![],
+                    host_mounts: vec![],
                     asset_mounts: vec![],
                     dev_shm_size_kb: None,
                     file_descriptor_limit: None,
-                    issued_tls_mount: None,
                     resources: None,
                 },
             }),

@@ -1,4 +1,6 @@
-import {expect, request, test} from '@playwright/test';
+import {accessEditor, chooseTemplate, startRule} from '../helpers/access.js';
+import {execFileSync} from 'node:child_process';
+import {expect, test} from '@playwright/test';
 import {
   ACCESS_DENIED,
   createNixDockerDeployment,
@@ -45,6 +47,7 @@ function requiredEnv(name) {
 function clientEnv(space) {
   return {
     SESSION_SPACE_NAME: space,
+    SESSION_API_ORIGIN: requiredEnv('OPD_BASE_URL'),
     SESSION_API_ADDR: `${requiredEnv('OPD_PRIMARY_ADDRESS')}:443`,
     SESSION_API_CA_B64: requiredEnv('OPD_TLS_INGRESS_CA_B64'),
     SESSION_RENEW_SECONDS: String(RENEW_SECONDS),
@@ -64,14 +67,6 @@ async function expectSpaceListed(page, name) {
   await expect(row).toBeVisible({timeout: LONG_UI_TIMEOUT});
 }
 
-async function accountId(page, name) {
-  await openAccounts(page);
-  const text = await page.getByTestId(`service-account-row-${name}`).textContent();
-  const id = Number(/id (\d+)/.exec(text || '')?.[1]);
-  expect(id, `the row of ${name} states its id`).toBeGreaterThan(0);
-  return id;
-}
-
 // grantRunAs gives a user one rule from its row on the Users tab: run_as and
 // view on the one service account.
 async function grantRunAs(page, userName, account) {
@@ -80,24 +75,14 @@ async function grantRunAs(page, userName, account) {
   const row = page.locator('[data-testid^="user-row-"]').filter({hasText: userName});
   await expect(row).toBeVisible({timeout: LONG_UI_TIMEOUT});
   await row.getByRole('button', {name: `Grant access to ${userName}`, exact: true}).click();
-  const overlay = page.locator('.fixed.inset-0.z-50').filter({hasText: `Grant access to ${userName}`});
-  await expect(overlay).toBeVisible();
-  await overlay.getByPlaceholder('optional_name').fill('e2e_run_as_runner');
-  await overlay.getByRole('button', {name: 'Direct rule', exact: true}).click();
-  // A position menu stays open over a backdrop until a click outside it.
-  const closeMenu = () => page.locator('.fixed.inset-0.z-\\[55\\]').click({position: {x: 4, y: 4}});
-  await overlay.getByRole('button', {name: 'Entity types', exact: true}).click();
-  await page.getByRole('button', {name: 'service_account', exact: true}).click();
-  await closeMenu();
-  await overlay.getByRole('button', {name: 'Entity refs', exact: true}).click();
-  await page.getByPlaceholder('deployment#4, deployment#7').fill(`service_account#${account}`);
-  await closeMenu();
-  await overlay.getByRole('button', {name: 'Permissions', exact: true}).click();
-  await page.getByRole('button', {name: 'run_as', exact: true}).click();
-  await page.getByRole('button', {name: 'view', exact: true}).click();
-  await closeMenu();
-  await expect(overlay).toContainText(`service_account#${account}`);
-  await overlay.getByRole('button', {name: 'Grant', exact: true}).click();
+  const overlay = accessEditor(page);
+  await overlay.getByLabel(/^Label/).fill('e2e_run_as_runner');
+  const rule = await startRule(page, overlay, 'service_account.run_as', 'service_account.view');
+  await rule.getByRole('button', {name: 'Continue'}).click();
+  await rule.getByRole('button', {name: 'Specific service accounts'}).click();
+  await rule.getByRole('checkbox', {name: account, exact: true}).click();
+  await rule.getByRole('button', {name: 'Add rule', exact: true}).click();
+  await overlay.getByRole('button', {name: 'Create grant', exact: true}).click();
   await expect(overlay).toBeHidden({timeout: LONG_UI_TIMEOUT});
 }
 
@@ -114,6 +99,53 @@ async function saveAccountName(page, name) {
   await editor.getByTestId('service-account-save').click();
   await expect(editor).toBeHidden({timeout: LONG_UI_TIMEOUT});
   await expect(page.getByTestId(`service-account-row-${name}`)).toBeVisible({timeout: LONG_UI_TIMEOUT});
+}
+
+async function checkAccessEditor(page) {
+  await page.getByTestId('users-tab-templates').click();
+  await page.getByTestId('new-template-button').click();
+  const template = accessEditor(page, 'New grant template');
+  await template.getByLabel('Template name').fill('runner_reader');
+  const rule = await startRule(page, template, 'secret.view');
+  await rule.getByRole('button', {name: 'Continue'}).click();
+  await rule.getByRole('button', {name: 'Ask at grant time'}).click();
+  await rule.getByRole('button', {name: 'Add rule', exact: true}).click();
+  await template.getByRole('button', {name: 'Create template'}).click();
+  await expect(template).toBeHidden();
+  const templateRow = page.locator('[data-testid^="template-row-"]').filter({hasText: 'runner_reader'});
+  await expect(templateRow).toContainText('${spaces}');
+
+  await openAccounts(page);
+  await page.getByTestId(`service-account-grant-${RENAMED_ACCOUNT}`).click();
+  const editor = accessEditor(page);
+  await expect(editor.getByRole('checkbox', {name: RENAMED_ACCOUNT})).toBeChecked();
+  await chooseTemplate(page, 'runner_reader', 'global');
+  await editor.getByLabel(/^Label/).fill('runner_read');
+  await editor.getByRole('button', {name: 'Create grant'}).click();
+  await expect(page.getByTestId(`service-account-grants-${RENAMED_ACCOUNT}`)).toHaveText('runner_read');
+  await page.getByRole('button', {name: 'Explain access for ' + RENAMED_ACCOUNT}).click();
+  const detail = accessEditor(page, 'Permissions of ' + RENAMED_ACCOUNT);
+  await detail.getByText('secret.view', {exact: true}).first().click();
+  await detail.getByText('Hide', {exact: true}).click();
+  await detail.getByRole('button', {name: 'Close', exact: true}).click();
+  await page.getByTestId('users-tab-templates').click();
+  await expect(templateRow).toContainText(RENAMED_ACCOUNT);
+
+  await page.getByTestId('users-tab-grants').click();
+  const grant = page.locator('[data-testid^="grant-row-"]').filter({hasText: 'runner_read'});
+  await grant.getByRole('button', {name: 'Disable runner_read'}).click();
+  await expect(grant.getByRole('button', {name: 'Enable runner_read'})).toBeVisible();
+  await grant.getByRole('button', {name: 'Edit runner_read'}).click();
+  const edit = accessEditor(page, 'Edit grant');
+  await edit.getByLabel(/^Label/).fill('runner_read_renamed');
+  await edit.getByRole('button', {name: 'Save changes'}).click();
+  await grant.getByRole('button', {name: 'Delete runner_read_renamed'}).click();
+  await page.getByRole('button', {name: 'Delete', exact: true}).click();
+  await expect(grant).toHaveCount(0);
+  await page.getByTestId('users-tab-templates').click();
+  await templateRow.getByRole('button', {name: 'Delete grant template runner_reader'}).click();
+  await page.getByRole('button', {name: 'Delete', exact: true}).click();
+  await expect(templateRow).toHaveCount(0);
 }
 
 export const serviceAccountCases = [
@@ -141,19 +173,20 @@ export const serviceAccountCases = [
       await expect(editor.getByTestId('service-account-save')).toBeDisabled();
       await editor.getByTestId('service-account-cancel').click();
       await expect(editor).toBeHidden();
+      await test.step('create a scoped template, grant it to the account, inspect, edit and revoke it', () => checkAccessEditor(page));
     },
   },
   {
     id: 'service-account-session-refused-without-grant',
     title: 'run a deployment as the service account with no grant',
-    description: 'Creates a deployment on worker-1 that runs as the service account. Its container asks the session socket of its instance for a session, which the node states to the primary, and calls POST /v1/write on the Web UI listener with the token. The account has no grant, so the create of a space is refused for access.',
+    description: 'Creates a deployment on worker-1 that runs as the service account. Its container asks the session socket of its instance for a session, which the node states to the primary, and resumes the session over the WebSocket tunnel. The account has no grant, so the create of a space is refused for access.',
     requires: ['service-account-created', 'worker-enrolled'],
     async run(ctx) {
       const page = ctx.page;
       await createNixDockerDeployment(page, {
         name: DEPLOYMENT,
         machine: 'worker-1',
-        flake: 'testexamples/sessionclient/flake.nix',
+        flake: 'testing-vms-rust/testdata/session-image/flake.nix',
         networkingMode: NETWORKING_VIRTUAL,
         serviceAccount: RENAMED_ACCOUNT,
         env: clientEnv(MADE_SPACE),
@@ -187,12 +220,11 @@ export const serviceAccountCases = [
       const page = ctx.page;
       await openAccounts(page);
       await page.getByTestId(`service-account-grant-${RENAMED_ACCOUNT}`).click();
-      const overlay = page.locator('.fixed.inset-0.z-50').filter({hasText: `Grant access to service account ${RENAMED_ACCOUNT}`});
-      await expect(overlay).toBeVisible();
-      await expect(overlay.locator('[data-testid^="grant-account-"]').filter({hasText: RENAMED_ACCOUNT})).toBeVisible();
-      await overlay.getByPlaceholder('optional_name').fill('e2e_runner_admin');
-      await overlay.locator('select').selectOption({label: 'cluster_admin'});
-      await overlay.getByRole('button', {name: 'Grant', exact: true}).click();
+      const overlay = accessEditor(page);
+      await expect(overlay.getByRole('checkbox', {name: RENAMED_ACCOUNT})).toBeChecked();
+      await overlay.getByLabel(/^Label/).fill('e2e_runner_admin');
+      await chooseTemplate(page, 'cluster_admin');
+      await overlay.getByRole('button', {name: 'Create grant', exact: true}).click();
       await expect(overlay).toBeHidden({timeout: LONG_UI_TIMEOUT});
       await expect(page.getByTestId(`service-account-grants-${RENAMED_ACCOUNT}`)).toHaveText('e2e_runner_admin', {timeout: LONG_UI_TIMEOUT});
 
@@ -209,14 +241,14 @@ export const serviceAccountCases = [
   {
     id: 'service-account-session-on-primary-node',
     title: 'run a deployment as the service account on the node of the primary',
-    description: 'Creates a second deployment that runs as the service account, on the node of the primary. The core of that node, which runs in the process of the primary, serves the session socket of the instance, and the container creates a space of its own with the grant the account holds.',
+    description: 'Creates a second deployment that runs as the service account, on the node of the primary. The local worker service on that node serves the session socket of the instance, and the container creates a space of its own with the grant the account holds.',
     requires: ['service-account-writes-with-grant'],
     async run(ctx) {
       const page = ctx.page;
       await createNixDockerDeployment(page, {
         name: PRIMARY_DEPLOYMENT,
         machine: 'primary',
-        flake: 'testexamples/sessionclient/flake.nix',
+        flake: 'testing-vms-rust/testdata/session-image/flake.nix',
         networkingMode: NETWORKING_VIRTUAL,
         serviceAccount: RENAMED_ACCOUNT,
         env: clientEnv(PRIMARY_MADE_SPACE),
@@ -267,7 +299,7 @@ export const serviceAccountAccessCases = [
         await createNixDockerDeployment(admin, {
           ...target,
           space: RESTRICTED_SPACE,
-          flake: 'testexamples/sessionclient/flake.nix',
+          flake: 'testing-vms-rust/testdata/session-image/flake.nix',
           networkingMode: NETWORKING_VIRTUAL,
           serviceAccount: RENAMED_ACCOUNT,
           env: clientEnv(MADE_SPACE),
@@ -291,7 +323,7 @@ export const serviceAccountAccessCases = [
       });
 
       await test.step('the cluster admin grants run_as on the account', async () => {
-        await grantRunAs(admin, RESTRICTED_USER, await accountId(admin, RENAMED_ACCOUNT));
+        await grantRunAs(admin, RESTRICTED_USER, RENAMED_ACCOUNT);
       });
 
       await test.step('the space admin sees the account, and stops and deletes the deployment', async () => {
@@ -309,7 +341,7 @@ export const serviceAccountAfterUpgradeCases = [
   {
     id: 'service-account-session-after-agent-upgrade',
     title: 'a running container obtains a session from the upgraded agent',
-    description: 'The upgrade of an agent restarts the core that holds the session socket of each instance. The containers that run as the service account, on worker-1 and on the node of the primary, were not restarted, and each obtains another session over the socket the upgraded core made again in the directory mounted into it.',
+    description: 'The worker upgrade replaces the service that owns the socket on worker-1. Both that container and the one on the unchanged primary must obtain another session without restarting.',
     requires: ['opendeploy-agents-upgraded', 'service-account-session-renewed', 'service-account-session-on-primary-node'],
     async run(ctx) {
       const page = ctx.page;
@@ -332,32 +364,32 @@ export const serviceAccountAfterUpgradeCases = [
   {
     id: 'service-account-session-ends-with-its-instance',
     title: 'the session of an instance ends when the instance stops',
-    description: 'Reads the token of the last session of the container on worker-1 from its output, which the test workload prints. From outside the container the token reads the state of the cluster, and is refused a route that takes no session of an instance. Once the deployment is stopped the same token is no session.',
+    description: 'Reads the token of the last session of the container on worker-1 from its output, which the test workload prints. From outside the container the token reads the state of the cluster, and is refused a personal account read. Once the deployment is stopped the same token is no session.',
     requires: ['service-account-session-after-agent-upgrade'],
     async run(ctx) {
       const page = ctx.page;
       const tokens = await deploymentOutputMatches(page, DEPLOYMENT, TOKEN);
       expect(tokens.length, 'the workload printed a token').toBeGreaterThan(0);
       const [token] = tokens.reduce((last, next) => Number(next[1]) > Number(last[1]) ? next : last);
-      const api = await request.newContext({
-        baseURL: requiredEnv('OPD_BASE_URL'),
-        ignoreHTTPSErrors: process.env.OPD_IGNORE_HTTPS_ERRORS === 'true',
-      });
-      const status = async path => (await api.post(path, {
-        headers: {Authorization: `Bearer ${token}`, 'Content-Type': 'application/x-protobuf'},
-        data: Buffer.alloc(0),
-      })).status();
-      try {
-        expect(await status('/v1/global/events'), 'the session reads the state').toBe(200);
-        expect(await status('/v1/secrets/reveal'), 'a route that takes no session of an instance').toBe(403);
-        await stopDeployment(page, {name: DEPLOYMENT, machine: 'worker-1'});
-        await expect.poll(() => status('/v1/global/events'), {
-          message: 'expected the token to be no session once its instance stopped',
-          timeout: LONG_UI_TIMEOUT,
-        }).toBe(401);
-      } finally {
-        await api.dispose();
-      }
+      // The probe takes the credential on stdin so a failure cannot print it
+      // with the command line. It checks the authenticated viewer and account
+      // read before reporting an active instance.
+      const status = () => execFileSync('sessionclient', ['check'], {
+        env: {
+          PATH: process.env.PATH,
+          SESSION_API_ORIGIN: requiredEnv('OPD_BASE_URL'),
+          SESSION_API_CA_B64: requiredEnv('OPD_TLS_INGRESS_CA_B64'),
+        },
+        input: token,
+        encoding: 'utf8',
+        timeout: 25_000,
+      }).trim();
+      expect(status()).toBe('active');
+      await stopDeployment(page, {name: DEPLOYMENT, machine: 'worker-1'});
+      await expect.poll(status, {
+        message: 'expected the worker session to end after finalization',
+        timeout: LONG_UI_TIMEOUT,
+      }).toBe('denied');
     },
   },
 ];

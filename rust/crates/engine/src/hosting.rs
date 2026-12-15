@@ -61,7 +61,9 @@ impl Engine {
             let node = self.latest::<Node>(id)?.unwrap().value.unwrap();
             if node.status == NodeLifecycleStatus::MemberEvicted {
                 members.insert(node.reported.identifier, Membership::Evicted);
-            } else if node.operator.roles.contains(&NodeRole::Secondary) && resources::member(&node).is_ok() {
+            } else if node.operator.roles.contains(&NodeRole::Secondary)
+                && resources::member(&node).is_ok()
+            {
                 members.insert(node.reported.identifier, Membership::Active(id));
             }
         }

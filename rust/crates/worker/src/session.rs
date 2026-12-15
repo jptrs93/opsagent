@@ -30,7 +30,7 @@ pub(crate) async fn connect(
     logs: &worker_logs::Store,
 ) -> Result<()> {
     let queries = logs.clone();
-    let (member, driver) = client::http2::connect(
+    let connection = client::http2::connect(
         &cfg.cluster,
         "primary",
         enrollment::tls(cfg)?,
@@ -43,7 +43,12 @@ pub(crate) async fn connect(
             });
         },
     )
-    .await?;
+    .await;
+    let (member, driver) = match connection {
+        Ok(pair) => pair,
+        Err(err) if client::http2::is_evicted(&err) => return evict(cfg, store, child).await,
+        Err(err) => return Err(err.into()),
+    };
     let run = session(cfg, identity, member.clone(), store, child, logs);
     let archive = logs.archive(&member.client);
     let renew = async {
@@ -74,7 +79,24 @@ pub(crate) async fn connect(
     }
 }
 
-pub(crate) async fn next(child: &mut Option<Child>) -> Result<Frame> {
+async fn evict(cfg: &Config, store: &mut Store, child: &mut Option<Child>) -> Result<()> {
+    let dir = cfg.data.join("member");
+    application::local::persist(&dir.join("evicted"), b"evicted\n")?;
+    let teardown = match child {
+        Some(c) => c.evict().await,
+        None => Ok(()),
+    };
+    store.evict()?;
+    for name in ["ca.pem", "cert.pem", "key.pem", "node.id", "inputs.key"] {
+        let path = dir.join(name);
+        if path.try_exists()? {
+            std::fs::remove_file(path)?;
+        }
+    }
+    teardown
+}
+
+pub(crate) async fn next(child: &mut Option<Child>) -> Result<Option<Frame>> {
     match child {
         Some(c) => c.next().await,
         None => pending().await,
@@ -146,17 +168,7 @@ async fn session(
                         c.send("resets",Value::Array(resets)).await?;
                     }
                 }
-                msg::Connect::Evicted(_)=>{
-                    let dir=cfg.data.join("member");
-                    worker::persist(&dir.join("evicted"),b"evicted\n")?;
-                    if let Some(c)=child { c.evict().await?; }
-                    store.evict()?;
-                    for name in ["ca.pem","cert.pem","key.pem","node.id","inputs.key"]{
-                        let path=dir.join(name);
-                        if path.try_exists()? {std::fs::remove_file(path)?}
-                    }
-                    return Ok(())
-                }
+                msg::Connect::Evicted(_)=>return evict(cfg,store,child).await,
                 msg::Connect::Closed(_)=>return Err("primary closed the session".into()),
                 _=>return Err("unexpected member control message".into()),
             },
@@ -164,7 +176,7 @@ async fn session(
                 changed=update?.ok_or("projection ended")? != 0;
             },
             frame=next(child)=>{
-                let frame=frame?;
+                let Some(frame)=frame? else {return Ok(())};
                 if frame.id!=0 {
                     child.as_ref().unwrap().request(frame,Some(member.clone()),store.node);
                 }else{

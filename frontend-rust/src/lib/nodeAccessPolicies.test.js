@@ -21,12 +21,12 @@ import {
     userSpaces,
 } from "./nodeAccessPolicies.js";
 
-const exactSpaces = (...values) => ({exactSpaces: {values}});
-const allSpacesBut = (...values) => ({allSpacesExcluding: {values}});
+const exactSpaces = (...values) => ({value: {spaces: {values}}});
+const allSpaces = () => ({value: {allSpaces: {}}});
 const policy = (name, effect, nodes, spaces, extra = {}) =>
     ({id: 10, blockSeq: 7, name, disabled: false, builtin: 0, nodes, rule: {effect, selector: {permissions: runPermission(), spaces}}, ...extra});
 
-const everything = policy("all_spaces_everywhere", allowEffect(), allNodesExcluding(), allSpacesBut(), {id: 2, builtin: BUILTIN_DEFAULT});
+const everything = policy("all_spaces_everywhere", allowEffect(), allNodesExcluding(), allSpaces(), {id: 2, builtin: BUILTIN_DEFAULT});
 
 const nodeNames = new Map([[1, "primary"], [2, "edge-1"]]);
 const spaceNames = new Map([[0, "_system"], [1, "global"], [2, "prod"]]);
@@ -37,7 +37,7 @@ test("the default lets every node run every space", () => {
 });
 
 test("a deny is checked before the allows and is named", () => {
-    const deny = policy("edge is prod only", denyEffect(), exactNodes([2]), allSpacesBut(2));
+    const deny = policy("edge is prod only", denyEffect(), exactNodes([2]), exactSpaces(1));
     const policies = [everything, deny];
     assert.deepEqual(decide(policies, 2, 1), {allowed: false, policy: "edge is prod only"});
     assert.deepEqual(decide(policies, 2, 2), {allowed: true, policy: ""});
@@ -59,8 +59,8 @@ test("a disabled deny refuses nothing", () => {
 });
 
 test("a rule that does not select the run permission covers nothing", () => {
-    const other = policy("other", denyEffect(), allNodesExcluding(), allSpacesBut());
-    other.rule.selector.permissions = {allPermissionsExcluding: {values: [1]}};
+    const other = policy("other", denyEffect(), allNodesExcluding(), allSpaces());
+    other.rule.selector.permissions = {value: {allPermissions: {excluding: [1]}}};
     assert.equal(decide([everything, other], 1, 1).allowed, true);
 });
 
@@ -69,16 +69,16 @@ test("summaries name nodes and spaces and show an unknown id", () => {
     assert.equal(describeNodes(allNodesExcluding([2]), nodeNames), "all nodes except edge-1");
     assert.equal(describeNodes(exactNodes([1, 7]), nodeNames), "primary, node #7");
     assert.equal(describeNodes(undefined, nodeNames), "no nodes");
-    assert.equal(describeSpaces(allSpacesBut(2), spaceNames), "all spaces except prod");
+    assert.equal(describeSpaces(exactSpaces(1), spaceNames), "global");
     assert.equal(policySentence(everything, nodeNames, spaceNames), "all nodes may run deployments of all spaces");
     assert.equal(
-        policySentence(policy("p", denyEffect(), exactNodes([2]), allSpacesBut(2)), nodeNames, spaceNames),
-        "edge-1 may not run deployments of all spaces except prod");
+        policySentence(policy("p", denyEffect(), exactNodes([2]), exactSpaces(1)), nodeNames, spaceNames),
+        "edge-1 may not run deployments of global");
 });
 
 test("the built-in is recognised", () => {
     assert.equal(isBuiltin(everything), true);
-    assert.equal(isBuiltin(policy("p", allowEffect(), allNodesExcluding(), allSpacesBut())), false);
+    assert.equal(isBuiltin(policy("p", allowEffect(), allNodesExcluding(), allSpaces())), false);
 });
 
 test("userSpaces drops the system space", () => {
@@ -94,12 +94,12 @@ test("a new draft needs a name and a node before it can be saved", () => {
     assert.deepEqual(draftProblems({...draft, name: "p", nodesMode: MODE_EXCEPT}), []);
 });
 
-test("a draft round-trips a policy into the fields a write states", () => {
-    const stored = policy("edge is prod only", denyEffect(), exactNodes([2]), allSpacesBut(2));
+test("an exact space selection survives a round trip", () => {
+    const stored = policy("edge is prod only", denyEffect(), exactNodes([2]), exactSpaces(1));
     const draft = draftFromPolicy(stored);
     assert.equal(draft.nodesMode, MODE_EXACT);
-    assert.equal(draft.spacesMode, MODE_EXCEPT);
-    assert.deepEqual(draftPolicy(draft), {name: "edge is prod only", disabled: false, nodes: stored.nodes, rule: stored.rule});
+    assert.equal(draft.spacesMode, MODE_EXACT);
+    assert.deepEqual(draftPolicy(draft).rule, stored.rule);
 });
 
 test("draftPolicy trims the name, carries the run permission and states its lists in canonical form", () => {
@@ -113,5 +113,5 @@ test("draftPolicy trims the name, carries the run permission and states its list
 test("draftPolicy states its lists sorted and without duplicates", () => {
     const payload = draftPolicy({...newDraft(), name: "p", nodeIds: [3, 1, 3], spacesMode: MODE_EXACT, spaceIds: [5, 2, 2]});
     assert.deepEqual(payload.nodes, exactNodes([1, 3]));
-    assert.deepEqual(payload.rule.selector.spaces, {exactSpaces: {values: [2, 5]}});
+    assert.deepEqual(payload.rule.selector.spaces, {value: {spaces: {values: [2, 5]}}});
 });

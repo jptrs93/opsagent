@@ -108,14 +108,14 @@ compaction removes an object during the copy, list and copy again.
 A missing final suffix is indistinguishable from an earlier valid backup
 without an independent record of the expected head.
 
-Run the [offline command](../../rust/crates/runtime/src/bin/restore.rs)
+Run the [offline command](../../rust/crates/node/src/restore.rs)
 from `rust/` against that directory. The output must be a new path with
 an existing parent.
 
 ```sh
-cargo run -p runtime --bin restore -- ./history ./recovered
-cargo run -p runtime --bin restore -- ./history ./dedicated --single
-cargo run -p runtime --bin restore -- ./history ./extracted --tenant "$TENANT_ID"
+cargo run -p node -- restore ./history ./recovered
+cargo run -p node -- restore ./history ./dedicated --single
+cargo run -p node -- restore ./history ./extracted --tenant "$TENANT_ID"
 ```
 
 The first command restores all tenants and the original physical chunks.

@@ -296,6 +296,9 @@ impl<'a> WriteContext<'a> {
         signature: Option<NonEmptyBytes>,
         delta: Delta,
     ) -> Result<Vec<MutationHeader>> {
+        if signature.as_ref().is_some_and(|s| s.0.is_empty()) {
+            return Err(Error::Invalid("empty signature"));
+        }
         self.accept_delta(&delta)?;
         Ok(self.record_operation(header, signature, delta))
     }

@@ -99,7 +99,6 @@ pub(super) fn batch(
             (binding, Request::Root(call)) => call.execute(engine, now, binding, tenant_id, host),
             (binding, Request::Access(op)) => crate::access::execute(engine, now, binding, op),
             (_, Request::AuthMethods) => engine.auth_policy().map(|policy| Reply::Methods {
-                password_enabled: policy.password_enabled,
                 passkey_required: policy.passkey_required,
                 passkey_enabled: false,
                 local_ca_available: host.local_ca_available(tenant_id),
@@ -218,7 +217,7 @@ pub(super) fn batch(
                     .map_err(|_| Error::Unavailable)?;
                 let secret = Secret {
                     id: 0,
-                    space_id: SpaceNumber(g.space),
+                    space_id: g.space.map(SpaceNumber),
                     fs: SecretFs {
                         key: FileName(g.key),
                         directory_id: g.directory_id,
@@ -285,7 +284,7 @@ pub(super) fn batch(
                     tenant
                         .forest
                         .snapshot(engine.head().unwrap(), &scope, tenant.log_size);
-                if scope.cluster_admin() {
+                if scope.cluster_view() {
                     state.backup_status = tenant.backup_status.clone();
                 }
                 state.secrets_status = Some(crate::root::status(engine, host, tenant_id)?);

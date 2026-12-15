@@ -21,8 +21,8 @@ func TestEnsureTestCertsReusesCAForServerRenewal(t *testing.T) {
 		ServerKey:        filepath.Join(dir, "server.key"),
 		ServerBundle:     filepath.Join(dir, "server-bundle.pem"),
 		WebHost:          "primary.opendeploy.test",
-		RepoMirrorName:   "opendeploy-repo-mirror",
-		RepoRegistryHost: "opendeploy-repo-mirror",
+		RepoMirrorName:   "opendeploy-rust-repo-mirror",
+		RepoRegistryHost: "opendeploy-rust-repo-mirror",
 	}
 	if err := c.ensureTestCerts(); err != nil {
 		t.Fatal(err)
@@ -54,5 +54,21 @@ func TestEnsureTestCertsReusesCAForServerRenewal(t *testing.T) {
 		if !certSignedBy(cert, c.CACert) || !certContainsDNS(cert, host) || !fileNonEmpty(bundle) {
 			t.Fatalf("TLS ingress certificate is not valid for %s", host)
 		}
+	}
+}
+
+func TestBuildPassesInitialAndUpgradeReleasesSeparately(t *testing.T) {
+	dir := t.TempDir()
+	script := `set -eu
+[[ $OPD_SELF_VERSION == 0.1.0 ]]
+[[ $OPD_RELEASES == '0.1.1 0.1.2' ]]
+[[ $OPD_BUILD_SESSION_CLIENT == true ]]
+`
+	if err := os.WriteFile(filepath.Join(dir, "build-linux.sh"), []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := config{ScriptDir: dir, StateDir: dir, SelfVersion: "0.1.0", RepoMirrorReleases: "0.1.1 0.1.2"}
+	if err := c.buildSelfOpenDeploy(); err != nil {
+		t.Fatal(err)
 	}
 }

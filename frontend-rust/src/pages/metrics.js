@@ -368,7 +368,7 @@ const statusLine = (text, errorMsg) => p({
 function overviewView({hiddenSpaces, openDeployment, openProxy}) {
     const latest = van.state(null);
     const {loading, errorMsg, load, activate} = loader(async () => {
-        const resp = await api.latestMetrics({});
+        const resp = await api.latestMetrics();
         return () => {
             latest.val = {entries: resp.entries || [], volumes: resp.volumes || [], warnings: resp.warnings || [], fetchedAt: Date.now()};
             window.__metricsLatest = latest.val;

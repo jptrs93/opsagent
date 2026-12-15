@@ -15,16 +15,14 @@ test("a path is cleaned as the primary cleans it", () => {
 test("the normal form of a spec trims, cleans and clears what the primary does", () => {
     const spec = container({
         source: {value: {nixImageBuild: {repo: "r", flake: "./flake.nix", target: "image"}}},
-        upgradeStrategy: 1,
-        readinessSignal: {value: {}},
+        upgradeStrategy: {value: {recreate: {}}},
         runtime: {
             envVars: {" A ": {value: {literal: "1"}}, B: {value: {literal: "2"}}},
             overrideCommand: [" run ", "", "  ", "--flag"],
             defaultVolume: {containerPath: " /data ", disabled: false},
-            mounts: [{hostPath: " /srv ", containerPath: " /srv ", permission: 1}],
+            hostMounts: [{hostPath: " /srv ", containerPath: " /srv ", permission: 1}],
             crossDeploymentMounts: [{deploymentId: 4, containerPath: " /peer ", permission: 1}],
             assetMounts: [{asset: {assetId: 2, version: 1}, containerPath: " /ca.pem ", permission: 1}],
-            issuedTlsMount: {containerPath: "/tls", extraNames: [" a.example "]},
         },
     });
     spec.networking.ingress = [{
@@ -35,14 +33,12 @@ test("the normal form of a spec trims, cleans and clears what the primary does",
     const normal = normalSpec(spec);
     const c = normal.workload.value.container;
     assert.equal(c.source.value.nixImageBuild.flake, "flake.nix");
-    assert.equal(c.readinessSignal, undefined);
     assert.deepEqual(Object.keys(c.runtime.envVars), ["A", "B"]);
     assert.deepEqual(c.runtime.overrideCommand, ["run", "--flag"]);
     assert.equal(c.runtime.defaultVolume.containerPath, "/data");
-    assert.deepEqual(c.runtime.mounts[0], {hostPath: "/srv", containerPath: "/srv", permission: 1});
+    assert.deepEqual(c.runtime.hostMounts[0], {hostPath: "/srv", containerPath: "/srv", permission: 1});
     assert.equal(c.runtime.crossDeploymentMounts[0].containerPath, "/peer");
     assert.equal(c.runtime.assetMounts[0].containerPath, "/ca.pem");
-    assert.deepEqual(c.runtime.issuedTlsMount.extraNames, ["a.example"]);
     const route = normal.networking.ingress[0];
     assert.equal(route.hostname, "app.example.com");
     assert.equal(route.config.value.https.pathPrefix, "/api");
@@ -52,15 +48,15 @@ test("the normal form of a spec trims, cleans and clears what the primary does",
 });
 
 test("a rollover keeps its readiness signal and a root path prefix is a slash", () => {
-    const spec = container({upgradeStrategy: 2, readinessSignal: {value: {}}, runtime: {envVars: {}}});
+    const spec = container({upgradeStrategy: {value: {rollover: {readinessSignal: {}}}}, runtime: {envVars: {}}});
     spec.networking.ingress = [{hostname: "a.example", listen: [], config: {value: {https: {pathPrefix: ""}}}}];
     const normal = normalSpec(spec);
-    assert.deepEqual(normal.workload.value.container.readinessSignal, {value: {}});
+    assert.deepEqual(normal.workload.value.container.upgradeStrategy, {value: {rollover: {readinessSignal: {}}}});
     assert.equal(normal.networking.ingress[0].config.value.https.pathPrefix, "/");
 });
 
 test("resources that state nothing are left out, and devices are by kind with no zero count", () => {
-    const resources = r => normalSpec(container({upgradeStrategy: 1, runtime: {envVars: {}, resources: r}})).workload.value.container.runtime.resources;
+    const resources = r => normalSpec(container({upgradeStrategy: {value: {recreate: {}}}, runtime: {envVars: {}, resources: r}})).workload.value.container.runtime.resources;
     assert.equal(resources(undefined), undefined);
     assert.equal(resources({memoryBytes: undefined, cpuMillis: undefined, cpuLimitMillis: undefined, devices: []}), undefined);
     assert.equal(resources({devices: [{kind: 1, count: 0}]}), undefined);
@@ -72,10 +68,10 @@ test("resources that state nothing are left out, and devices are by kind with no
 test("a stopped deployment whose version source changed states no version", () => {
     const of = (image, version, running) => ({
         id: 7, scheduling: {running},
-        spec: container({source: {value: {remoteImage: {image}}}, version, upgradeStrategy: 1, runtime: {envVars: {}}}),
+        spec: container({source: {value: {remoteImage: {image, version}}}, upgradeStrategy: {value: {recreate: {}}}, runtime: {envVars: {}}}),
     });
-    const version = (before, after) => normalDeployment(before, after).spec.workload.value.container.version;
-    assert.equal(version(of("reg.example:5000/app:1", "1", false), of("reg.example:5000/other", "1", false)), "");
+    const version = (before, after) => normalDeployment(before, after).spec.workload.value.container.source.value.remoteImage.version;
+    assert.equal(version(of("reg.example:5000/app:1", "1", false), of("reg.example:5000/other", "1", false)), undefined);
     assert.equal(version(of("reg.example:5000/app:1", "1", false), of("reg.example:5000/app:2", "1", false)), "1");
     assert.equal(version(of("app", "1", false), of("other", "1", true)), "1");
     assert.equal(version(undefined, of("app", "1", false)), "1");

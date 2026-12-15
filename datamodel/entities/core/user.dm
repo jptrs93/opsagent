@@ -1,13 +1,11 @@
-// An invite or recovery sets credentials before the user awaits approval.
-// Only Active users can sign in, use sessions or manage their account.
-// UnapprovedLocked and RecoveringLocked users have no access until a cluster
-// admin approves them. Recovery preserves grants and ends existing sessions.
-// A rejected user releases its name and email. No user is deleted.
-// See docs/engineering/auth.md.
-
-// With keys, locked means the user has no approved key. The key of a user is
-// not a field yet.
-
+/// An invite or recovery sets credentials before the user awaits approval.
+/// Only Active users can sign in, use sessions or manage their account.
+/// UnapprovedLocked and RecoveringLocked users have no access until a cluster
+/// admin approves them. Recovery preserves grants and ends existing sessions.
+/// A rejected user releases its name and email. No user is deleted.
+/// See docs/engineering/auth.md.
+/// With keys, locked means the user has no approved key. The key of a user is
+/// not a field yet.
 type User@R9 {
     reserve @6
     id@1: u64 [key]
@@ -40,7 +38,7 @@ type User@R9 {
         RecoveringLocked@3
         Rejected@4
     }
-    // the invite the user followed
+    /// the invite the user followed
     invite@8: ?UserInvite.id
     laws value {
         unapproved_followed_an_invite@1 {

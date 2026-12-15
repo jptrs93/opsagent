@@ -21,11 +21,10 @@ remain separate concerns.
   The [HTTP/1.1 edge](../../rust/crates/edge) serves WebSocket upgrades at
   `/tunnel` and single-use HTTP transfers at `/transfer`. The host supplies
   certificates and tenant routes. Existing Go JSON clients need adapting.
-- Of 21 cluster operations, 17 open from the node side and three
+- Of 20 cluster operations, 17 open from the node side and three
   [open from the primary](../../rust/crates/runtime/src/tunnel/observe.rs)
   for logs, metrics and preparation output. The HTTP/2 listener authenticates
-  each member using its client certificate. Workload `IssuedTls` remains
-  unavailable.
+  each member using its client certificate.
 - The [engine loop](../../rust/crates/runtime/src/engine_thread.rs) drives
   deadlines, session expiry, connection observations and drain releases.
   Startup signals key availability to the certificate operator when
@@ -129,17 +128,25 @@ that previously reconstructed an invitation link from a snapshot.
 
 ## Member operations and workload certificates
 
-### Worker installation and upgrades
+### Node installation and upgrades
 
-**Runtime**. The [self-hosted worker](../../rust/crates/worker/README.md)
-uses a pair of binaries. The [installer](../../rust/scripts/install-worker.sh)
-fetches `opendeploy-worker-<version>-linux-<arch>` and
-`opendeploy-reconciler-<version>-linux-<arch>` from the release directory.
-The `opendeploy-worker.service` unit starts the Rust process. Its Go
-child runs reconciliation. The primary's local worker also connects
-over mTLS. The Rust worker owns the cluster protocol, local SQLite
-store, log and metric queries, compaction and archive sync. The child
-keeps the existing machine-specific logic and seals cached input pins.
+The [node executable](../../rust/crates/node) runs a primary, a worker or
+both. The [installer](../../rust/crates/node/src/install.rs) creates one
+`opendeploy-node.service` and stores the static roles in `run.json`.
+A combined node uses one Rust process. The worker still connects over the
+cluster mTLS listener. The [worker](../../rust/crates/worker/README.md)
+owns its Rust client, SQLite store, log and metric queries, compaction and
+archive sync. The Go child handles machine reconciliation and cached inputs.
+Containerd remains independent.
+
+Primary installation creates the first block with the cluster settings,
+keys, node, spaces, grants, placement and ingress defaults. Ordinary startup
+requires an existing log. Use `opendeploy-node restore` for offline replay.
+Worker installation downloads `opendeploy-node-<version>-linux-<arch>` and
+`opendeploy-reconciler-<version>-linux-<arch>`. The [release installer](../../rust/crates/installer)
+is shared by installation and self-upgrade. A successful automatic upgrade
+exits the node and systemd restarts every configured role. Clients reconnect
+when that includes the primary.
 
 Go's `NodeSoftware.net` selects an independent proxy release. Rust uses
 `NodeSoftware.reconciler` for the Go child that also supplies the proxy
@@ -162,7 +169,9 @@ observation by its author and mutations. Group zero covers other writes too.
 for application commands about the authenticated member session. The primary
 authors the logged observation. A new session replaces the old one. Only
 the current connection can take a member offline. Eviction closes the session
-and writes its own offline observation.
+and writes its own offline observation. Reconnecting with a known
+evicted key also triggers teardown on the worker. The cluster listener
+returns HTTP 410 for this key and HTTP 403 for unknown identities.
 
 Go [records the enrollment source address](../../backend/app/primary/webuihandler/node_enrol.go)
 after the invite write. Rust passes the socket peer IP alongside
@@ -195,14 +204,9 @@ inherited drains to `Terminate` immediately.
   Use versions pinned by the assigned instances, including during rollout.
   Publishers can fetch their latest issued ACME certificate secret. Assets
   stream separately. GitHub credentials require a Nix build or GHCR image.
-- **Before v1**, revisit `IssuedTls@5`. Go [checks the cached pair during
-  preparation](../../backend/lib/engine/prepare/runtimeinputs/issuedtls.go)
-  and [mounts the files](../../backend/lib/engine/runner/container.go).
-  A long-running process can reach expiry. Decide how a renewal operator
-  publishes replacement material and whether each workload reloads files
-  or restarts. Keep the deployment requirement stable across renewals.
-  Preserve existing workload trust when migrating. Fresh Rust genesis
-  seals the separate workload CA certificate and private key in System 9.
+- Go bootstrap and Rust genesis both store an independent workload CA
+  certificate and signing key. [Workload certificates](workload-certificates.md)
+  are deferred.
 - **Runtime** sends inventory to the engine directly. The primary authors
   System 11 for inventory changes and System 12 for confirmed objects.
   Both upload work and completion can discover an existing object. Rust
@@ -296,7 +300,9 @@ owns exchange progress and the engine owns binding and expiry.
 
 ### Cross-space moves
 
-**Rust restricts all four moves to human cluster administrators.** Go checks
+**Rust restricts all four moves to cluster administrators.** A cluster
+administrator is a user who holds `access.write`, in person or through an
+agent session with a delegated allow of it. Go checks
 separate permissions on the source, destination and referrers. Rust drops
 `PreviewMove`, the [Go preview endpoint](../../backend/app/primary/webuihandler/moves.go),
 and reserves client tag 34.
@@ -309,6 +315,28 @@ checks every rewrite and rejects historical pins and leftover references.
 Remove or edit grants naming the old deployment before the clone, either
 separately or as leading mutations of the same write. Account for their
 count in the clone placeholder. Never transfer access implicitly.
+
+### Entity shapes
+
+**Rust follows `datamodel/` as retyped on 15 December 2026.** Go keeps the
+earlier shapes. The information is the same, so a migration converts each
+entity without a decision.
+
+- A selector is a union. The spaces of a rule or of a policy are listed
+  spaces or all spaces. The nodes, the node permissions and the domains of a
+  policy are an exact list or all but an excluded list. The users of a grant
+  are exact users, all users but an excluded list, or exact service accounts.
+  The service accounts of a rule are listed accounts or all accounts. Go has
+  a record with optional lists and a law that exactly one is present.
+- The effect of a node access policy and of a space domain policy is an enum.
+- The version of a deployment is in its source, and is absent where Go has an
+  empty string. The same holds for the Nix target, the user and the working
+  directory of the runtime.
+- The readiness signal is part of the Rollover strategy.
+- The host mounts of a runtime are `host_mounts`.
+
+The [Rust worker](../../rust/crates/worker/src/desired.rs) writes the input
+of the Go reconciler in the Go form.
 
 ## Application service integration
 

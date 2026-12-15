@@ -97,7 +97,7 @@ pub(super) fn open(op: u32, message: M) -> engine::Result<Exchange> {
                 .grants
                 .into_iter()
                 .map(|grant| match grant {
-                    p::InvitationGrants::AuthzRule(rule) => UserInviteGrants::AuthzRule(rule),
+                    p::InvitationGrants::AuthzRules(rules) => UserInviteGrants::AuthzRules(rules),
                     p::InvitationGrants::AuthzTemplateGrant(t) => {
                         UserInviteGrants::AuthzTemplateGrant(t)
                     }
@@ -160,8 +160,8 @@ pub(super) fn open(op: u32, message: M) -> engine::Result<Exchange> {
             E::GenerateSecret(crate::GenerateSecret {
                 key: v.key,
                 space: match v.space {
-                    p::GeneratePasswordSpace::NamedSpace(s) => s.id,
-                    p::GeneratePasswordSpace::SystemSpace(_) => 0,
+                    p::GeneratePasswordSpace::NamedSpace(s) => Some(s.id),
+                    p::GeneratePasswordSpace::SystemSpace(_) => None,
                 },
                 directory_id: v.directory_id,
                 length: v.length as usize,

@@ -319,6 +319,10 @@ impl Browser {
             "deploymentLogs" => query!(deployment_logs, read(&input)?),
             "runReport" => query!(run_report, read(&input)?),
             "metrics" => query!(metrics, read(&input)?),
+            "overviewMetrics" => {
+                let targets = self.viewer.borrow().metric_targets();
+                query!(overview_metrics, targets)
+            }
             "prepareOutput" => {
                 use msg::PrepareOutput as Step;
                 let mut exchange = c.prepare_output(read(&input)?).map_err(failure)?;

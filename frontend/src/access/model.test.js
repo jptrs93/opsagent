@@ -37,7 +37,8 @@ test("the editor offers the permission lists in the data model", () => {
     const enums = [...dm.matchAll(/enum Authz(\w+)Permission \{([^}]+)\}/g)];
     assert.equal(Object.keys(resources).length, enums.length);
     for (const [, type, body] of enums) {
-        const values = [...body.matchAll(/^\s+(\w+)@\d+/gm)].map(m => m[1]);
+        const cases = body.replace(/\/\/.*$/gm, "");
+        const values = [...cases.matchAll(/(?:^|\|)\s*(\w+)@\d+/gm)].map(m => m[1]);
         assert.deepEqual(resources[type[0].toLowerCase() + type.slice(1)].permissions, values);
     }
     assert.equal(problem(initial), undefined);

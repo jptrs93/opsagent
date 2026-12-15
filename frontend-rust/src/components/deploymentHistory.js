@@ -2,7 +2,7 @@ import van from "vanjs-core";
 import {api} from "../browser/index.js";
 import {formatClockTime, formatHistoryTime} from "../lib/date.js";
 import {authorDisplayName} from "../lib/users.js";
-import {deploymentWorkload, describeDeploymentChange, historyRecords} from "../lib/deployment.js";
+import {deploymentWorkload, describeDeploymentChange, historyRecords, workloadVersion} from "../lib/deployment.js";
 import {rollupLabel, rollupOf, inputsLabel, imageLabel, InputsStatus, ImageStatus} from "../lib/preparerStatus.js";
 import {crashReasonLabel} from "../lib/crashReason.js";
 import {fitColumns} from "./columnGrip.js";
@@ -161,7 +161,7 @@ export function deploymentHistoryPanel(deploymentId, onRevertTargetVersion = () 
 
         return visibleEntries.map((e) => {
             if (e.config) {
-                const targetVersion = deploymentWorkload(e.config)?.version || '';
+                const targetVersion = workloadVersion(deploymentWorkload(e.config));
                 const meta = e.config.meta || {};
                 return {
                     at: new Date(Number(meta.updatedTime || 0)),

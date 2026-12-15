@@ -74,7 +74,7 @@ log_mark() { date '+%Y-%m-%dT%H:%M:%S'; }
 #
 # The agent writes slog output to its run-log store, not to journald — run-log
 # directory 0 is the agent itself, the rest are deployment ids. Only stderr
-# (panics) reaches the journal, so journalctl -u opendeploy never sees an audit
+# (panics) reaches the journal, so journalctl -u opendeploy-node never sees an audit
 # report however correctly the audit fires. The WAL is a binary container
 # around JSON lines, hence the tr.
 #
@@ -247,7 +247,7 @@ echo "netaudit reported divergence and left the chain alone"
 		description: "filter state is re-derived from recovered attachments after an agent restart",
 		script: `
 MARK="$(log_mark)"
-systemctl restart opendeploy || fail "restarting the agent failed"
+systemctl restart opendeploy-node.service || fail "restarting the agent failed"
 
 # The chain, the src_ok elements and the dispatch entry are re-derived
 # independently, so each needs the same deadline: waiting only for the chain

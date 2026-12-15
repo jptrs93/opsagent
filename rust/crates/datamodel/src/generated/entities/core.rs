@@ -44,16 +44,27 @@ pub use asset::{Asset, AssetFs};
 pub use asset_content::*;
 pub use asset_directory::AssetDirectory;
 pub use authz::{
-    AuthzAllow, AuthzArgument, AuthzDeny, AuthzEntityKind, AuthzEntityRef, AuthzEntityRefSelector,
-    AuthzEntityRefTarget, AuthzEntityTypeSelector, AuthzEntityValues, AuthzPermissionSelector,
-    AuthzPermissionValues, AuthzReferenceValues, AuthzRule, AuthzRuleEffect, AuthzSelector,
-    AuthzSpaceSelector, AuthzSpaceValues, AuthzTemplateRule, AuthzTemplateRuleEffect,
-    AuthzTemplateSelector, AuthzTemplateSelectorEntityRefs, AuthzTemplateSelectorEntityTypes,
-    AuthzTemplateSelectorPermissions, AuthzTemplateSelectorSpaces, AuthzVerb,
+    AuthzAccessPermission, AuthzAccessRule, AuthzAllServiceAccounts, AuthzAllSpaces, AuthzAllow,
+    AuthzArgument, AuthzAssetPermission, AuthzAssetRule, AuthzAssetRuleSpaces,
+    AuthzAssetTemplateRule, AuthzAssetTemplateRuleSpaces, AuthzClusterPermission, AuthzClusterRule,
+    AuthzDeny, AuthzDeploymentPermission, AuthzDeploymentRule, AuthzDeploymentRuleScope,
+    AuthzDeploymentTemplateRule, AuthzDeploymentTemplateRuleScope, AuthzDeploymentValues,
+    AuthzNetworkPolicyPermission, AuthzNetworkPolicyRule, AuthzNodeAccessPolicyPermission,
+    AuthzNodeAccessPolicyRule, AuthzNodePermission, AuthzNodeRule, AuthzPlainValuePermission,
+    AuthzPlainValueRule, AuthzPlainValueRuleSpaces, AuthzPlainValueTemplateRule,
+    AuthzPlainValueTemplateRuleSpaces, AuthzRule, AuthzRuleEffect, AuthzRuleKind, AuthzRules,
+    AuthzSecretPermission, AuthzSecretRule, AuthzSecretRuleSpaces, AuthzSecretTemplateRule,
+    AuthzSecretTemplateRuleSpaces, AuthzServiceAccountPermission, AuthzServiceAccountRule,
+    AuthzServiceAccountRuleServiceAccounts, AuthzServiceAccountTemplateRule,
+    AuthzServiceAccountTemplateRuleServiceAccounts, AuthzServiceAccountValues,
+    AuthzSpaceDomainPolicyPermission, AuthzSpaceDomainPolicyRule, AuthzSpacePermission,
+    AuthzSpaceRule, AuthzSpaceValues, AuthzTemplateRule, AuthzTemplateRuleEffect,
+    AuthzTemplateRuleKind, AuthzUserPermission, AuthzUserRule,
 };
 pub use authz_grant::{
-    AuthzArgumentBinding, AuthzArgumentBindingValues, AuthzGrant, AuthzGrantBuiltin,
-    AuthzGrantGrant, AuthzTemplateGrant, AuthzUserSelector,
+    AuthzAllUsers, AuthzArgumentBinding, AuthzArgumentBindingValues, AuthzExactServiceAccounts,
+    AuthzExactUsers, AuthzGrant, AuthzGrantBuiltin, AuthzGrantGrant, AuthzGrantUsers,
+    AuthzTemplateGrant,
 };
 pub use authz_grant_template::{
     AuthzArgumentKind, AuthzGrantTemplate, AuthzGrantTemplateSpec, AuthzTemplateArgument,
@@ -61,13 +72,13 @@ pub use authz_grant_template::{
 pub use deployment::{
     AcmeCertSource, AcmeChallenge, AddressEnv, AnyNode, AssetEnv, AssetMount,
     ContainerReadinessSignal, ContainerResources, ContainerRuntime, ContainerRuntimeEnvVars,
-    ContainerSpec, ContainerSpecSource, ContainerUpgradeStrategy, CrossDeploymentMount,
+    ContainerSpec, ContainerSpecSource, ContainerSpecUpgradeStrategy, CrossDeploymentMount,
     DedicatedNodesScheduling, DefaultVolumeMount, Deployment, DeploymentSpec,
     DeploymentSpecWorkload, DeviceRequest, HostMount, HttpBackendProtocol, HttpsConfig,
     HttpsConfigCertSource, Ingress, IngressConfig, IngressListen, IngressListenAddresses,
-    IngressListenNode, IpFilter, IpFilterMode, IpFilterPrefix, IssuedTLSMount, LiteralEnv,
-    NetworkingConfig, NetworkingMode, NixImageBuild, PlainValueEnv, PortForward,
-    PortForwardProtocol, RemoteImage, Scheduling, SchedulingPlacement, SecretCertSource, SecretEnv,
+    IngressListenNode, IpFilter, IpFilterMode, IpFilterPrefix, LiteralEnv, NetworkingConfig,
+    NetworkingMode, NixImageBuild, PlainValueEnv, PortForward, PortForwardProtocol, Recreate,
+    RemoteImage, Rollover, Scheduling, SchedulingPlacement, SecretCertSource, SecretEnv,
     SpecificNode, TlsPassthroughConfig,
 };
 pub use instance::{DeploymentRef, Instance, InstanceEnding, InstanceTarget, PendingResource};
@@ -83,25 +94,26 @@ pub use node::{
     RunningRelease, SoftwareRelease,
 };
 pub use node_access_policy::{
-    NodeAccessAllow, NodeAccessBuiltin, NodeAccessDeny, NodeAccessPolicy, NodeAccessRule,
-    NodeAccessRuleEffect, NodeAccessSelector, NodePermission, NodePermissionSelector, NodeSelector,
+    AllNodePermissions, AllNodes, ExactNodePermissions, ExactNodes, NodeAccessBuiltin,
+    NodeAccessEffect, NodeAccessPolicy, NodeAccessPolicyNodes, NodeAccessRule, NodeAccessSelector,
+    NodeAccessSelectorPermissions, NodeAccessSelectorSpaces, NodePermission,
 };
 pub use node_invite::NodeInvite;
 pub use node_profile::{AuthorizedKey, NodeProfile, SshAccess, SshKeysMode, SshServer, Sudo};
 pub use plain_value::{PlainValue, PlainValueFs};
 pub use root_key::RootKey;
 pub use scalars::{
-    ContainerPath, DomainPattern, EnvKey, FileName, HostPath, Hostname, Identifier, IssuedName,
-    Label, Name, NonEmptyBytes, NonEmptyString, Port, PositiveU32, PositiveU64, SingletonId,
-    SpaceNumber,
+    ContainerPath, DomainPattern, EnvKey, FileName, HostPath, Hostname, Identifier, Label, Name,
+    NixCommit, NixTarget, NonEmptyBytes, NonEmptyString, Port, PositiveU32, PositiveU64,
+    SingletonId, SpaceNumber,
 };
 pub use secret::{SealedSecret, Secret, SecretFs};
 pub use secret_keyslot::{FormerRootKey, MachineKey, SecretKeyslot, SecretKeyslotWrapping};
 pub use service_account::ServiceAccount;
 pub use space::Space;
 pub use space_domain_policy::{
-    DomainSelector, SpaceDomainAllow, SpaceDomainDeny, SpaceDomainPolicy, SpaceDomainRule,
-    SpaceDomainRuleEffect, SpaceDomainSelector,
+    AllDomains, ExactDomains, SpaceDomainEffect, SpaceDomainPolicy, SpaceDomainRule,
+    SpaceDomainSelector, SpaceDomainSelectorDomains, SpaceDomainSelectorSpaces,
 };
 pub use supporting::{
     AssetRef, DeviceKind, FilePermission, IPv4Address, IPv4Prefix, IPv6Address, IPv6Prefix,

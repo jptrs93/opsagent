@@ -16,17 +16,19 @@ pub enum AssetEntry {
 }
 
 type Sibling = (SpaceNumber, Option<u64>, FileName);
+/// A system secret has no space.
+type VaultSibling = (Option<SpaceNumber>, Option<u64>, FileName);
 type Parent = (SpaceNumber, Option<u64>);
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Files {
-    pub vault: HashMap<Sibling, VaultEntry>,
+    pub vault: HashMap<VaultSibling, VaultEntry>,
     pub assets: HashMap<Sibling, AssetEntry>,
     pub vault_parents: HashMap<u64, Parent>,
     pub asset_parents: HashMap<u64, Parent>,
     content_keys: HashMap<NonEmptyString, u64>,
     content_changes: Staged<(NonEmptyString, Option<u64>)>,
-    vault_changes: Staged<(Sibling, Option<VaultEntry>)>,
+    vault_changes: Staged<(VaultSibling, Option<VaultEntry>)>,
     asset_changes: Staged<(Sibling, Option<AssetEntry>)>,
     vault_moves: Staged<(u64, Option<Parent>)>,
     asset_moves: Staged<(u64, Option<Parent>)>,
@@ -53,7 +55,7 @@ impl Files {
                 add.then_some(VaultEntry::Secret(v.id)),
             )),
             Entity::PlainValue(v) => self.vault_changes.entries.push((
-                (v.space_id, v.fs.directory_id, v.fs.key.clone()),
+                (Some(v.space_id), v.fs.directory_id, v.fs.key.clone()),
                 add.then_some(VaultEntry::PlainValue(v.id)),
             )),
             Entity::Asset(v) => self.asset_changes.entries.push((
@@ -62,7 +64,7 @@ impl Files {
             )),
             Entity::VaultDirectory(v) => {
                 self.vault_changes.entries.push((
-                    (v.space_id, v.parent_id, v.key.clone()),
+                    (Some(v.space_id), v.parent_id, v.key.clone()),
                     add.then_some(VaultEntry::Directory(v.id)),
                 ));
                 self.vault_moves
@@ -82,7 +84,7 @@ impl Files {
         }
     }
 
-    pub fn vault_entry(&self, key: &Sibling) -> Option<VaultEntry> {
+    pub fn vault_entry(&self, key: &VaultSibling) -> Option<VaultEntry> {
         self.vault_changes.get(key, || self.vault.get(key).copied())
     }
     pub fn asset_entry(&self, key: &Sibling) -> Option<AssetEntry> {

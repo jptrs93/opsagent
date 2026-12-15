@@ -118,7 +118,7 @@ fn binaries(tag: &str, digest: impl Fn(&str) -> Option<[u8; 32]>) -> Vec<Binary>
             let target = format!("{tag}-linux-{suffix}");
             Some(Binary {
                 architecture,
-                sha256: digest(&format!("opendeploy-worker-{target}"))?,
+                sha256: digest(&format!("opendeploy-node-{target}"))?,
                 reconciler_sha256: digest(&format!("opendeploy-reconciler-{target}"))?,
             })
         })
@@ -126,7 +126,7 @@ fn binaries(tag: &str, digest: impl Fn(&str) -> Option<[u8; 32]>) -> Vec<Binary>
 }
 
 /// The self-hosted release directory is also the worker download root.
-/// Discover versions from staged worker files, never a client-supplied path.
+/// Discover versions from staged node files, never a client-supplied path.
 pub fn installed(dir: &std::path::Path, tag: &str) -> Result<Vec<Release>> {
     use std::{collections::BTreeMap, fs};
     let mut versions = BTreeMap::new();
@@ -135,7 +135,7 @@ pub fn installed(dir: &std::path::Path, tag: &str) -> Result<Vec<Release>> {
         let name = entry.file_name();
         let Some(file) = name
             .to_str()
-            .and_then(|s| s.strip_prefix("opendeploy-worker-"))
+            .and_then(|s| s.strip_prefix("opendeploy-node-"))
         else {
             continue;
         };
@@ -409,7 +409,7 @@ mod http_tests {
             ),
             (
                 "jptrs93/opsagent/releases/tags/v1",
-                r#"{"tag_name":"v1","name":null,"published_at":"2026-01-01T00:00:00Z","author":{"login":"team"},"assets":[{"name":"opendeploy-worker-v1-linux-arm64","digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},{"name":"opendeploy-reconciler-v1-linux-arm64","digest":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]}"#,
+                r#"{"tag_name":"v1","name":null,"published_at":"2026-01-01T00:00:00Z","author":{"login":"team"},"assets":[{"name":"opendeploy-node-v1-linux-arm64","digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},{"name":"opendeploy-reconciler-v1-linux-arm64","digest":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]}"#,
                 false,
             ),
         ]);

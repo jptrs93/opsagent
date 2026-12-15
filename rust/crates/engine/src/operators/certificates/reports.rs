@@ -148,9 +148,7 @@ impl WriteContext<'_> {
             return Err(Error::Invalid("issuance changed unrelated attempt fields"));
         }
         let key = FileName(format!("internal.acme.cert.{}", a.hostname.0));
-        let existing = self
-            .view()
-            .vault_entry(&(SpaceNumber(0), None, key.clone()));
+        let existing = self.view().vault_entry(&(None, None, key.clone()));
         let (secret, reference, version) = match (change, existing) {
             (Mutation::Create(Entity::Secret(s)), None) if s.id == 0 => {
                 s.id = self.next_id(SECRET);
@@ -167,7 +165,7 @@ impl WriteContext<'_> {
             _ => return Err(Error::Invalid("expected the hostname's certificate secret")),
         };
         let cert = a.certificate.as_mut().unwrap();
-        if secret.space_id != SpaceNumber(0)
+        if secret.space_id.is_some()
             || secret.fs.key != key
             || secret.fs.directory_id.is_some()
             || secret.sealed.is_some()

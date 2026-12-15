@@ -152,6 +152,99 @@ fn alice_session() -> UserSession {
     }
 }
 
+fn access_rules(with_nodes: bool) -> Vec<AuthzRule> {
+    use AuthzRuleKind as K;
+    let mut kinds = vec![
+        K::AuthzSpaceRule(AuthzSpaceRule {
+            permissions: vec![AuthzSpacePermission::Manage],
+        }),
+        K::AuthzDeploymentRule(AuthzDeploymentRule {
+            permissions: {
+                use AuthzDeploymentPermission::*;
+                if with_nodes {
+                    vec![View, ViewLogs, Write, Delete, UseHostNetwork]
+                } else {
+                    vec![View, Write]
+                }
+            },
+            scope: AuthzDeploymentRuleScope::AuthzAllSpaces(AuthzAllSpaces {}),
+        }),
+        K::AuthzAssetRule(AuthzAssetRule {
+            permissions: {
+                use AuthzAssetPermission::*;
+                vec![View, Write, Delete]
+            },
+            spaces: AuthzAssetRuleSpaces::AuthzAllSpaces(AuthzAllSpaces {}),
+        }),
+        K::AuthzSecretRule(AuthzSecretRule {
+            permissions: {
+                use AuthzSecretPermission::*;
+                vec![View, Reveal, Write, Delete]
+            },
+            spaces: AuthzSecretRuleSpaces::AuthzAllSpaces(AuthzAllSpaces {}),
+        }),
+        K::AuthzAccessRule(AuthzAccessRule {
+            permissions: vec![AuthzAccessPermission::View, AuthzAccessPermission::Write],
+        }),
+        K::AuthzClusterRule(AuthzClusterRule {
+            permissions: vec![
+                AuthzClusterPermission::View,
+                AuthzClusterPermission::Configure,
+            ],
+        }),
+        K::AuthzNodeAccessPolicyRule(AuthzNodeAccessPolicyRule {
+            permissions: {
+                use AuthzNodeAccessPolicyPermission::*;
+                vec![View, Manage]
+            },
+        }),
+        K::AuthzSpaceDomainPolicyRule(AuthzSpaceDomainPolicyRule {
+            permissions: {
+                use AuthzSpaceDomainPolicyPermission::*;
+                vec![View, Manage]
+            },
+        }),
+        K::AuthzUserRule(AuthzUserRule {
+            permissions: vec![AuthzUserPermission::View],
+        }),
+    ];
+    if with_nodes {
+        kinds.extend([
+            K::AuthzNodeRule(AuthzNodeRule {
+                permissions: {
+                    use AuthzNodePermission::*;
+                    vec![View, ViewLogs, Enrol, Update, Evict, Upgrade]
+                },
+            }),
+            K::AuthzServiceAccountRule(AuthzServiceAccountRule {
+                permissions: {
+                    use AuthzServiceAccountPermission::*;
+                    vec![View, Manage, RunAs]
+                },
+                service_accounts: AuthzServiceAccountRuleServiceAccounts::AuthzAllServiceAccounts(
+                    AuthzAllServiceAccounts {},
+                ),
+            }),
+            K::AuthzPlainValueRule(AuthzPlainValueRule {
+                permissions: {
+                    use AuthzPlainValuePermission::*;
+                    vec![View, Write, Delete]
+                },
+                spaces: AuthzPlainValueRuleSpaces::AuthzAllSpaces(AuthzAllSpaces {}),
+            }),
+        ]);
+    }
+    kinds
+        .into_iter()
+        .map(|kind| AuthzRule {
+            effect: AuthzRuleEffect::AuthzAllow(AuthzAllow {
+                delegation_allowed: false,
+            }),
+            kind,
+        })
+        .collect()
+}
+
 fn initial_access() -> Vec<engine::Entity> {
     let user = User {
         id: 9,
@@ -171,76 +264,12 @@ fn initial_access() -> Vec<engine::Entity> {
         name: None,
         disabled: false,
         builtin: AuthzGrantBuiltin::None,
-        users: AuthzUserSelector {
-            exact_users: Some(vec![9]),
-            all_users_excluding: None,
-            exact_service_accounts: None,
-        },
-        grant: AuthzGrantGrant::AuthzRule(AuthzRule {
-            effect: AuthzRuleEffect::AuthzAllow(AuthzAllow {
-                delegation_allowed: false,
-            }),
-            selector: AuthzSelector {
-                permissions: AuthzPermissionSelector {
-                    exact_verbs: Some(vec![
-                        AuthzVerb::Create,
-                        AuthzVerb::View,
-                        AuthzVerb::Reveal,
-                        AuthzVerb::Update,
-                    ]),
-                    all_verbs_excluding: None,
-                },
-                spaces: AuthzSpaceSelector {
-                    exact_spaces: None,
-                    all_spaces_excluding: Some(vec![]),
-                },
-                entity_types: AuthzEntityTypeSelector {
-                    exact_entity_types: Some(vec![
-                        AuthzEntityKind::Space,
-                        AuthzEntityKind::Deployment,
-                        AuthzEntityKind::Asset,
-                        AuthzEntityKind::Secret,
-                        AuthzEntityKind::Access,
-                        AuthzEntityKind::Cluster,
-                    ]),
-                    all_entity_types_excluding: None,
-                },
-                entity_refs: AuthzEntityRefSelector {
-                    exact_entity_refs: None,
-                    all_entity_refs_excluding: Some(vec![]),
-                },
-            },
+        users: AuthzGrantUsers::AuthzExactUsers(AuthzExactUsers { users: vec![9] }),
+        grant: AuthzGrantGrant::AuthzRules(AuthzRules {
+            rules: access_rules(false),
         }),
     };
-    let AuthzGrantGrant::AuthzRule(rule) = grant.grant.clone() else {
-        unreachable!()
-    };
-    let selector = rule.selector;
-    let template = AuthzGrantTemplate {
-        id: 1,
-        name: Identifier("cluster_admin".into()),
-        builtin: true,
-        spec: AuthzGrantTemplateSpec {
-            arguments: vec![],
-            rules: vec![AuthzTemplateRule {
-                effect: AuthzTemplateRuleEffect::AuthzAllow(AuthzAllow {
-                    delegation_allowed: false,
-                }),
-                selector: AuthzTemplateSelector {
-                    permissions: AuthzTemplateSelectorPermissions::AuthzPermissionSelector(
-                        selector.permissions,
-                    ),
-                    spaces: AuthzTemplateSelectorSpaces::AuthzSpaceSelector(selector.spaces),
-                    entity_types: AuthzTemplateSelectorEntityTypes::AuthzEntityTypeSelector(
-                        selector.entity_types,
-                    ),
-                    entity_refs: AuthzTemplateSelectorEntityRefs::AuthzEntityRefSelector(
-                        selector.entity_refs,
-                    ),
-                },
-            }],
-        },
-    };
+    let [template, _] = engine::builtin::templates();
     let bob = User {
         id: 10,
         name: Some(NonEmptyString("bob".into())),
@@ -1475,7 +1504,7 @@ fn password_login_publishes_before_binding_and_revocation_survives_restart() -> 
     assert!(matches!(
         app_request(app, c, 1, Exchange::AuthMethods)?,
         Reply::Methods {
-            password_enabled: true,
+            passkey_required: false,
             passkey_enabled: false,
             ..
         }
@@ -1630,7 +1659,7 @@ fn assets_and_secrets_use_pinned_authorized_versions() -> Result<()> {
         6,
         Exchange::GenerateSecret(runtime::GenerateSecret {
             key: "password".into(),
-            space: 1,
+            space: Some(1),
             directory_id: None,
             length: 20,
             include_symbols: false,
@@ -1852,6 +1881,21 @@ fn agent_delegation_can_resume_and_self_revoke() -> Result<()> {
         app_request(app, agent, 2, Exchange::CreateAgentSession),
         Err(Error::Denied)
     ));
+    for (connection, shown) in [(human, true), (agent, false)] {
+        let Reply::State(snapshot) = app_request(app, connection, 4, Exchange::StateSnapshot)?
+        else {
+            panic!()
+        };
+        let changes = &snapshot
+            .block
+            .as_ref()
+            .unwrap()
+            .core
+            .as_ref()
+            .unwrap()
+            .changes;
+        assert_eq!(changes.iter().any(|c| c.path.first() == Some(&4)), shown);
+    }
     app_request(
         app,
         agent,
@@ -2331,7 +2375,7 @@ fn secret_move_reseals_the_existing_value_for_the_new_id() -> Result<()> {
         c,
         4,
         Exchange::GenerateSecret(runtime::GenerateSecret {
-            space: 1,
+            space: Some(1),
             key: "password".into(),
             directory_id: None,
             length: 24,
@@ -2355,7 +2399,7 @@ fn secret_move_reseals_the_existing_value_for_the_new_id() -> Result<()> {
                     source_id: 1,
                     entity: Secret {
                         id: 0,
-                        space_id: SpaceNumber(2),
+                        space_id: Some(SpaceNumber(2)),
                         fs: SecretFs {
                             key: FileName("password".into()),
                             directory_id: None,
@@ -2446,10 +2490,10 @@ fn viewer_scope_gains_and_loses_unchanged_paths_at_commit() -> Result<()> {
     let engine::Entity::AuthzGrant(mut grant) = initial_access().pop().unwrap() else {
         panic!()
     };
-    grant.users.exact_users = Some(vec![9, 10]);
+    grant.users = AuthzGrantUsers::AuthzExactUsers(AuthzExactUsers { users: vec![9, 10] });
     for (version, visible) in [(2, true), (3, false)] {
         if !visible {
-            grant.users.exact_users = Some(vec![9]);
+            grant.users = AuthzGrantUsers::AuthzExactUsers(AuthzExactUsers { users: vec![9] });
         }
         let mut op = create_space("unused");
         op.changes = vec![Mutation::Update {
@@ -2559,7 +2603,7 @@ fn deployment_reads_and_reset_receipts_use_the_bound_tunnel() -> Result<()> {
         assert_eq!(change.path, [1, 8, 1]);
         assert!(
             matches!(&change.leaf.as_ref().unwrap().value, CoreStateLeafValue::NixStoreResetWrapper(w)
-            if w.value.repo == "org/repo" && w.metadata.authorship.version.0 == version)
+            if w.value.repo.0 == "org/repo" && w.metadata.authorship.version.0 == version)
         );
     }
     runtime.shutdown()?;
@@ -2628,7 +2672,7 @@ fn download_bytes(gateway: &runtime::wire::Gateway, reply: Reply) -> io::Result<
 mod edge_tests;
 
 #[test]
-fn physical_backup_restores_the_published_tenant_through_the_cli() -> Result<()> {
+fn physical_backup_restores_the_published_tenant() -> Result<()> {
     use runtime::backup::{Config, Directory as Destination, prefix};
     let bucket = tempfile::tempdir()?;
     let (dir, log, configs, worker) = tenants("backup-replay", &[A, B])?;
@@ -2673,17 +2717,12 @@ fn physical_backup_restores_the_published_tenant_through_the_cli() -> Result<()>
     let history = bucket.path().join(prefix(physical.id));
     for single in [false, true] {
         let output = dir.0.join(if single { "one" } else { "all" });
-        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_restore"));
-        command.arg(&history).arg(&output);
-        if single {
-            command.arg("--tenant").arg(hex::encode(A));
-        }
-        let result = command.output()?;
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
+        let selection = if single {
+            runtime::backup::Selection::Tenant(A)
+        } else {
+            runtime::backup::Selection::All
+        };
+        runtime::restore(&history, &output, selection)?;
         let recovered = Engine::open(output.join(format!("{}.mat", hex::encode(A))), page)?;
         assert_eq!(recovered.head(), original.head());
         assert_eq!(recovered.head().unwrap().block_seq.0, seq);

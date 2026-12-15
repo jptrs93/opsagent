@@ -8,11 +8,7 @@ type Credential {
 }
 
 type SessionInfo {
-    kind@1: enum SessionKind {
-        User@1
-        Agent@2
-        Instance@3
-    }
+    kind@1: enum SessionKind { User@1 | Agent@2 | Instance@3 }
     session_id@2: u64
     expires_at@3: i64
     /// User for User and Agent sessions, service account for Instance.

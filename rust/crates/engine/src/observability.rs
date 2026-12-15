@@ -42,11 +42,10 @@ impl Engine {
         version: Option<u32>,
     ) -> Result<Deployment> {
         let latest = self.last_deployment(id)?.value;
-        if !p.can(
-            AuthzVerb::ViewLogs,
-            AuthzEntityKind::Deployment,
+        if !p.deployment(
+            AuthzDeploymentPermission::ViewLogs,
             latest.space_id.0,
-            id,
+            Some(id),
         ) {
             return Err(Error::Denied);
         }
@@ -61,10 +60,9 @@ impl Engine {
 
     pub fn observable_nodes(&self, p: &Permissions, node: Option<u64>) -> Result<Vec<u64>> {
         let mut nodes = vec![];
+        let held = p.node(AuthzNodePermission::ViewLogs);
         for id in self.live(series::NODE) {
-            if node.is_none_or(|n| n == id)
-                && p.can(AuthzVerb::ViewLogs, AuthzEntityKind::Node, 0, id)
-            {
+            if held && node.is_none_or(|n| n == id) {
                 let row = self.latest::<Node>(id)?.unwrap().value.unwrap();
                 if crate::resources::member(&row).is_ok() {
                     nodes.push(id)

@@ -1,6 +1,6 @@
 //! Build the browser view adapters directly from the Rust model. The
 //! browser does not implement a second wire codec or a second operation table.
-use quote::{ToTokens, quote};
+use quote::quote;
 use std::{env, fs, path::Path};
 use syn::{Fields, Item};
 
@@ -41,19 +41,21 @@ fn case(name: &str) -> String {
         "TlsPassthroughConfig" => "tlsPassthrough",
         "HttpsConfig" => "https",
         "AcmeCertSource" => "acme",
-        "AuthzRule" => "rule",
+        "AuthzRules" => "rules",
         "AuthzTemplateGrant" => "template",
-        "AuthzPermissionValues" => "permissions",
         "AuthzSpaceValues" => "spaces",
-        "AuthzEntityValues" => "entityTypes",
-        "AuthzReferenceValues" => "entityRefs",
+        "AuthzAllSpaces" => "allSpaces",
+        "AuthzDeploymentValues" => "deployments",
+        "AuthzServiceAccountValues" => "serviceAccounts",
+        "AuthzAllServiceAccounts" => "allServiceAccounts",
+        "AuthzExactUsers" => "exactUsers",
+        "AuthzAllUsers" => "allUsers",
+        "AuthzExactServiceAccounts" => "exactServiceAccounts",
+        "ExactNodePermissions" => "exactPermissions",
+        "AllNodePermissions" => "allPermissions",
         "AuthzArgument" => "argument",
-        "AuthzPermissionSelector"
-        | "AuthzSpaceSelector"
-        | "AuthzEntityTypeSelector"
-        | "AuthzEntityRefSelector" => "selector",
-        "AuthzAllow" | "SpaceDomainAllow" | "NodeAccessAllow" => "allow",
-        "AuthzDeny" | "SpaceDomainDeny" | "NodeAccessDeny" => "deny",
+        "AuthzAllow" => "allow",
+        "AuthzDeny" => "deny",
         "SpacePeer" => "space",
         "DeploymentPeer" | "DeploymentId" => "deployment",
         "ServiceAccountId" => "serviceAccount",
@@ -63,6 +65,11 @@ fn case(name: &str) -> String {
         "RuleRejection" => "group",
         "AccessRejection" => "access",
         "LawViolations" => "laws",
+        // A direct rule and its template use the same resource key.
+        _ if name.starts_with("Authz") && name.ends_with("Rule") => {
+            let resource = name.trim_start_matches("Authz").trim_end_matches("Rule");
+            return camel(resource.trim_end_matches("Template"));
+        }
         _ => return camel(name),
     }
     .to_string()
@@ -86,18 +93,8 @@ fn generate(path: &Path, namespace: &str, code: &mut String) {
                     for f in s.fields {
                         let field = f.ident.unwrap();
                         let key = camel(&field.to_string());
-                        let ty = f.ty.to_token_stream().to_string();
-                        let selector =
-                            namespace == "entities::core" && ty.starts_with("Option < Vec <");
-                        let value = if selector {
-                            quote! { &get(&get(v,#key),"values") }
-                        } else {
-                            quote! { &get(v,#key) }
-                        };
-                        fields.push(quote! { #field: read(#value)? });
-                        let val = if selector {
-                            quote! { self.#field.as_ref().map(|v| pair("values",v.js())).unwrap_or(JsValue::UNDEFINED) }
-                        } else if key.ends_with("At") || key == "enrolledTime" {
+                        fields.push(quote! { #field: read(&get(v,#key))? });
+                        let val = if key.ends_with("At") || key == "enrolledTime" {
                             quote! { as_date(self.#field.js()) }
                         } else {
                             quote! { self.#field.js() }

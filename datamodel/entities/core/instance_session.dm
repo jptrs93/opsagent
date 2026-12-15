@@ -1,13 +1,13 @@
-// A container generates a secret and gives its node the SHA-256 digest.
-// The node submits that digest in Cluster.InstanceSession. The instance
-// must belong to the node, target RunServing, RunStandby or RunDraining
-// and pin a deployment version that names the service account.
-//
-// The container combines the assigned ID with its secret as "s_<id>.<secret>".
-// Sessions expire after 12 hours on the primary clock. An existing session
-// remains usable during Terminate and ends at Finalized. Removing the node,
-// instance or service account also ends the session. These IDs therefore
-// allow deletion of their targets. No viewer receives the session.
+/// A container generates a secret and gives its node the SHA-256 digest.
+/// The node submits that digest in Cluster.InstanceSession. The instance
+/// must belong to the node, target RunServing, RunStandby or RunDraining
+/// and pin a deployment version that names the service account.
+///
+/// The container combines the assigned ID with its secret as "s_<id>.<secret>".
+/// Sessions expire after 12 hours on the primary clock. An existing session
+/// remains usable during Terminate and ends at Finalized. Removing the node,
+/// instance or service account also ends the session. These IDs therefore
+/// allow deletion of their targets. No viewer receives the session.
 type InstanceSession@R34 {
     id@1: u64 [key]
     service_account_id@2: u64

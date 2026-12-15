@@ -24,6 +24,7 @@ impl Engine {
     }
 }
 mod invites;
+mod laws;
 mod moves;
 mod scheduler;
 mod wakeup;
@@ -246,7 +247,7 @@ fn node() -> Node {
         status: NodeLifecycleStatus::MemberNormal,
         operator: NodeOperator {
             name: Label("primary".into()),
-            roles: vec![NodeRole::Primary],
+            roles: vec![NodeRole::Primary, NodeRole::Secondary],
             enrolled_time: Some(0),
         },
         reported: NodeReported {
@@ -264,6 +265,29 @@ fn node() -> Node {
         software: None,
         profile: None,
     }
+}
+
+#[test]
+fn primary_without_worker_cannot_host_deployments() -> Result<()> {
+    let (_file, mut e) = File::create("primary-only");
+    let mut b = e.open_block(1, 100)?;
+    let mut primary = node();
+    primary.operator.roles = vec![NodeRole::Primary];
+    fixture(
+        &mut b,
+        vec![
+            Mutation::Create(space(1, "default").into()),
+            Mutation::Create(primary.into()),
+            Mutation::Create(config().into()),
+            Mutation::Create(allow_nodes().into()),
+        ],
+    )?;
+    let d = crate::tests::deployment(0, 1, 1);
+    assert!(matches!(
+        b.submit(op(vec![Mutation::Create(d.into())]), |_, _| Ok(())),
+        Err(Error::Invalid("node policy denies placement"))
+    ));
+    Ok(())
 }
 
 #[test]
@@ -386,8 +410,12 @@ fn config() -> SystemConfig {
         network_ula_prefix: [253, 1, 2, 3, 4, 5],
         settings: ClusterSettings {
             http_web: HttpWebSettings {
-                enabled: flag.clone(),
-                listen: text.clone(),
+                enabled: BoolSetting {
+                    value: BoolSettingValue::Bool(true),
+                },
+                listen: StringSetting {
+                    value: StringSettingValue::String(":8080".into()),
+                },
             },
             https_web: HttpsWebSettings {
                 enabled: flag.clone(),
@@ -398,7 +426,9 @@ fn config() -> SystemConfig {
                 acme_email: text.clone(),
             },
             cluster: ClusterListenSettings {
-                listen: text.clone(),
+                listen: StringSetting {
+                    value: StringSettingValue::String(":9443".into()),
+                },
             },
             repo: RepoSettings { github_token: None },
             backup: BackupSettings {
@@ -421,7 +451,6 @@ fn config() -> SystemConfig {
                 keep_local_copy: flag.clone(),
             },
             auth: AuthSettings {
-                password_login_enabled: flag.clone(),
                 require_passkey: flag.clone(),
             },
             archive: ArchiveSettings {
@@ -507,21 +536,16 @@ fn allow_nodes() -> NodeAccessPolicy {
         name: Name("default".into()),
         disabled: false,
         builtin: NodeAccessBuiltin::Default,
-        nodes: NodeSelector {
-            exact_nodes: None,
-            all_nodes_excluding: Some(vec![]),
-        },
+        nodes: NodeAccessPolicyNodes::AllNodes(AllNodes { excluding: vec![] }),
         rule: NodeAccessRule {
-            effect: NodeAccessRuleEffect::NodeAccessAllow(NodeAccessAllow {}),
+            effect: NodeAccessEffect::Allow,
             selector: NodeAccessSelector {
-                permissions: NodePermissionSelector {
-                    exact_permissions: Some(vec![NodePermission::RunDeployments]),
-                    all_permissions_excluding: None,
-                },
-                spaces: AuthzSpaceSelector {
-                    exact_spaces: None,
-                    all_spaces_excluding: Some(vec![]),
-                },
+                permissions: NodeAccessSelectorPermissions::ExactNodePermissions(
+                    ExactNodePermissions {
+                        permissions: vec![NodePermission::RunDeployments],
+                    },
+                ),
+                spaces: NodeAccessSelectorSpaces::AuthzAllSpaces(AuthzAllSpaces {}),
             },
         },
     }
@@ -610,7 +634,7 @@ fn sealed_secret_survives_a_rename_without_logging_plaintext() -> Result<()> {
     let plaintext = b"example plaintext";
     let mut secret = Secret {
         id: 0,
-        space_id: SpaceNumber(1),
+        space_id: Some(SpaceNumber(1)),
         fs: SecretFs {
             key: FileName("token".into()),
             directory_id: None,
@@ -661,16 +685,14 @@ fn domain_policy(id: u64) -> SpaceDomainPolicy {
         name: Name("published".into()),
         disabled: false,
         rule: SpaceDomainRule {
-            effect: SpaceDomainRuleEffect::SpaceDomainAllow(SpaceDomainAllow {}),
+            effect: SpaceDomainEffect::Allow,
             selector: SpaceDomainSelector {
-                spaces: AuthzSpaceSelector {
-                    exact_spaces: Some(vec![SpaceNumber(1)]),
-                    all_spaces_excluding: None,
-                },
-                domains: DomainSelector {
-                    exact_domains: Some(vec![DomainPattern("example.org".into())]),
-                    all_domains_excluding: None,
-                },
+                spaces: SpaceDomainSelectorSpaces::AuthzSpaceValues(AuthzSpaceValues {
+                    values: vec![SpaceNumber(1)],
+                }),
+                domains: SpaceDomainSelectorDomains::ExactDomains(ExactDomains {
+                    domains: vec![DomainPattern("example.org".into())],
+                }),
             },
         },
     }
@@ -683,12 +705,14 @@ fn policy_writes_recheck_existing_placements_and_historical_hostnames() -> Resul
     let mut d = crate::tests::deployment(0, 1, 1);
     d.spec.networking.ingress.push(crate::tests::https("/"));
     let policy = domain_policy(0);
+    let mut nodes = allow_nodes();
+    nodes.builtin = NodeAccessBuiltin::None;
     fixture(
         &mut b,
         vec![
             Mutation::Create(space(1, "default").into()),
             Mutation::Create(node().into()),
-            Mutation::Create(allow_nodes().into()),
+            Mutation::Create(nodes.into()),
         ],
     )?;
     assert!(
@@ -737,6 +761,63 @@ fn policy_writes_recheck_existing_placements_and_historical_hostnames() -> Resul
 }
 
 #[test]
+fn an_excluding_selector_covers_everything_but_what_it_names() -> Result<()> {
+    let (_file, mut e) = File::create("policy-excluding");
+    let mut b = e.open_block(1, 10)?;
+    let mut nodes = allow_nodes();
+    nodes.id = 0;
+    nodes.builtin = NodeAccessBuiltin::None;
+    nodes.nodes = NodeAccessPolicyNodes::AllNodes(AllNodes { excluding: vec![1] });
+    let mut domains = domain_policy(0);
+    domains.rule.selector.domains = SpaceDomainSelectorDomains::AllDomains(AllDomains {
+        excluding: vec![DomainPattern("*.internal.example.org".into())],
+    });
+    fixture(
+        &mut b,
+        vec![
+            Mutation::Create(space(1, "default").into()),
+            Mutation::Create(node().into()),
+        ],
+    )?;
+    let created = b.submit(
+        op(vec![
+            Mutation::Create(nodes.clone().into()),
+            Mutation::Create(domains.into()),
+        ]),
+        |_, _| Ok(()),
+    )?;
+    nodes.id = created[0].entity_id;
+    assert!(!b.view().can_run(1, SpaceNumber(1))?);
+    let publish = |b: &WriteContext<'_>, host: &str| {
+        b.view().can_publish(SpaceNumber(1), &Hostname(host.into()))
+    };
+    assert!(publish(&b, "example.org")?);
+    assert!(!publish(&b, "db.internal.example.org")?);
+
+    let mut update = |nodes: &NodeAccessPolicy, version| {
+        b.submit(
+            op(vec![Mutation::Update {
+                entity: nodes.clone().into(),
+                version,
+            }]),
+            |_, _| Ok(()),
+        )?;
+        b.view().can_run(1, SpaceNumber(1))
+    };
+    nodes.nodes = NodeAccessPolicyNodes::AllNodes(AllNodes { excluding: vec![] });
+    assert!(update(&nodes, 2)?);
+    nodes.rule.selector.permissions =
+        NodeAccessSelectorPermissions::AllNodePermissions(AllNodePermissions {
+            excluding: vec![NodePermission::RunDeployments],
+        });
+    assert!(!update(&nodes, 3)?);
+    nodes.rule.selector.permissions =
+        NodeAccessSelectorPermissions::AllNodePermissions(AllNodePermissions { excluding: vec![] });
+    assert!(update(&nodes, 4)?);
+    Ok(())
+}
+
+#[test]
 fn rebuilding_the_whole_log_matches_incremental_sync_across_pages() -> Result<()> {
     let (file, mut e) = File::create("multi");
     let mut log = Log::default();
@@ -744,7 +825,6 @@ fn rebuilding_the_whole_log_matches_incremental_sync_across_pages() -> Result<()
     fixture(
         &mut b,
         vec![
-            Mutation::Create(space(0, "system").into()),
             Mutation::Create(space(1, "default").into()),
             Mutation::Create(config().into()),
         ],
@@ -845,9 +925,11 @@ fn a_file_cannot_be_deleted_while_an_older_deployment_still_runs_it() -> Result<
     )?;
     b.commit(&mut Log::default())?;
     let mut b = e.open_block(1, 200)?;
+    let mut released = crate::tests::deployment(2, 2, 1);
+    released.scheduling.running = false;
     b.submit(
         op(vec![Mutation::Update {
-            entity: crate::tests::deployment(2, 2, 1).into(),
+            entity: released.into(),
             version: 2,
         }]),
         |_, _| Ok(()),
@@ -907,7 +989,7 @@ fn plain_value_names_follow_versions_across_moves_swaps_and_replay() -> Result<(
         },
         value: "unchanged".into(),
     };
-    let key = |name: &str, dir| (SpaceNumber(1), dir, FileName(name.into()));
+    let key = |name: &str, dir| (Some(SpaceNumber(1)), dir, FileName(name.into()));
     let alpha = key("alpha", None);
     let beta = key("beta", Some(1));
     let mut b = engine.open_block(1, 1)?;

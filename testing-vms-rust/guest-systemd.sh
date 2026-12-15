@@ -2,7 +2,7 @@
 # Inside a throwaway guest, with no shared host directories.
 set -euo pipefail
 base=/usr/local/lib/opendeploy
-worker=opendeploy-worker.service
+worker=opendeploy-node.service
 pid() { systemctl show "$1" -p MainPID --value; }
 connected() {
   local current
@@ -23,12 +23,39 @@ if [[ $1 == install ]]; then
   tar -xf /tmp/stage.tar.gz -C /opt/stage
   systemd-run --unit=fixture-registry /usr/bin/python3 /tmp/fixture-registry.py
   umask 077
-  bash /opt/stage/install-primary.sh --origin http://localhost:8080 \
+  # Verify a fresh primary-only install before installing the combined node
+  # in its own data directory on this disposable guest.
+  /opt/stage/opendeploy-node install primary --no-local-worker --data /srv/primary-only \
+    --http 127.0.0.1:8081 --cluster 127.0.0.1:0 >/root/primary-only.log
+  curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8081/health
+  grep -q '^Root key: ' /root/primary-only.log
+  test ! -d /srv/primary-only/member
+  test ! -e /etc/systemd/system/opendeploy-containerd.service
+  if pgrep -P "$(pid "$worker")" -f 'opendeploy-reconciler' >/dev/null; then exit 1; fi
+  systemctl stop "$worker"
+  echo 'Primary-only installation passed'
+  /opt/stage/opendeploy-node install primary --origin http://localhost:8080 \
     --http 127.0.0.1:8080 --cluster 127.0.0.1:9443 \
-    --underlay-address "$(hostname -I | awk '{print $1}')" >/root/installation.log
+    --underlay-address 127.0.0.1 >/root/installation.log
   curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8080/health
-  systemctl is-active opendeploy-primary opendeploy-worker opendeploy-containerd
+  systemctl is-active opendeploy-node opendeploy-containerd
   connected 0
+  main=$(pid "$worker")
+  [[ $(cat "/proc/$main/oom_score_adj") == -999 ]]
+  journalctl --no-pager -u "$worker" "_PID=$main" | grep -F 'Cluster listening on '
+  test -f /var/lib/opendeploy/run.json
+  # Reopen the existing cluster with a new host address. The worker must
+  # report it even though the local member connection still uses loopback.
+  systemctl stop "$worker"
+  "$base/current/opendeploy-node" init --web "$base/web" --releases "$base/releases" \
+    --origin http://localhost:8080 --underlay-address "$(hostname -I | awk '{print $1}')" >/root/reopen.log
+  test ! -s /root/reopen.log
+  systemctl start "$worker"
+  connected "$main"
+  if journalctl --no-pager -u "$worker" | grep 'Root key: ' >/dev/null; then
+    echo 'Root key leaked into the service journal' >&2
+    exit 1
+  fi
 elif [[ $1 == session ]]; then
   ctr=(/var/lib/opendeploy/runtime/bin/ctr --address /run/opendeploy/containerd.sock --namespace opendeploy)
   task=$("${ctr[@]}" tasks list | awk -v pid="$(pgrep -x loadgen)" '$2==pid{print $1}')
@@ -48,10 +75,12 @@ elif [[ $1 == reject-upgrade ]]; then
   original=$(readlink "$base/current")
   previous=$(pid "$worker")
   daemon=$(pid opendeploy-containerd)
-  if "$base/upgrade-worker" --version "$version" --reconciler-sha256 "$(printf '%064d' 0)"; then
+  hash=$(cat "$base"/releases/opendeploy-node-"$version"-linux-*.sha256)
+  if "$base/current/opendeploy-node" upgrade --version "$version" --sha256 "$hash" --reconciler-sha256 "$(printf '%064d' 0)" 2>/tmp/rejected; then
     echo 'Invalid reconciler checksum accepted' >&2
     exit 1
   fi
+  grep -F 'checksum mismatch for opendeploy-reconciler' /tmp/rejected
   [[ $original == "$(readlink "$base/current")" && $previous == "$(pid "$worker")" ]]
   printf '%s %s %s %s\n' "$original" "$previous" "$daemon" "$(pgrep -x loadgen)" >/root/before-upgrade
 elif [[ $1 == check-upgrade ]]; then
@@ -64,11 +93,11 @@ elif [[ $1 == check-upgrade ]]; then
     aarch64) arch=arm64 ;;
     x86_64) arch=amd64 ;;
   esac
-  for binary in opendeploy-worker opendeploy-reconciler; do
-    cmp "$base/$binary" "/opt/stage/releases/$binary-$version-linux-$arch"
+  for binary in opendeploy-node opendeploy-reconciler; do
+    cmp "$base/current/$binary" "/opt/stage/releases/$binary-$version-linux-$arch"
   done
-  "$base/opendeploy-worker" --version | grep -F "$version"
-  "$base/opendeploy-reconciler" --version | grep -F "$version"
+  "$base/current/opendeploy-node" --version | grep -F "$version"
+  "$base/current/opendeploy-reconciler" --version | grep -F "$version"
   echo 'Paired upgrade passed'
 else
   exit 2

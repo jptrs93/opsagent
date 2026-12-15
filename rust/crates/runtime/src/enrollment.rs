@@ -6,7 +6,7 @@ use crate::{
 };
 use blocklog::TenantId;
 use datamodel::{
-    entities::core::{AuthzEntityKind, AuthzVerb, Node, NodeInvite},
+    entities::core::{AuthzNodePermission, Node, NodeInvite},
     operation_id::{INTERNAL, client, cluster},
 };
 use engine::{
@@ -176,12 +176,10 @@ impl Call {
         match self.0 {
             Fingerprint => {
                 let session = binding.ok_or(Error::Denied)?;
-                if !engine.permissions(session.caller, now)?.can(
-                    AuthzVerb::Create,
-                    AuthzEntityKind::Node,
-                    0,
-                    0,
-                ) {
+                if !engine
+                    .permissions(session.caller, now)?
+                    .node(AuthzNodePermission::Enrol)
+                {
                     return Err(Error::Denied);
                 }
                 Ok(Reply::ClusterCa(

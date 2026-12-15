@@ -1,0 +1,314 @@
+{
+ "answered": [
+  {
+   "id": "open.running-deployment-delete",
+   "title": "May a deployment that still runs be deleted?",
+   "text": "The Go primary refuses to delete a deployment that is not stopped (DeploymentNotStopped). The Rust primary deletes it. The audit says the Rust behaviour is deliberate. The spec has no law either way.",
+   "claude": "This refuses every author alike, so it is a law and not access: an instance law of Deployment on delete. I have no view on which behaviour you want. If the Rust behaviour stays, I would say so in the spec in one sentence.",
+   "decision": "agreed",
+   "comment": "I prefer only deployments in a desired stopped state can be deleted, but it can be deleted whilst instances of the deployment haven't terminated.",
+   "at": "2026-12-14T09:48:28Z",
+   "done": "The instance law Deployment.delete_needs_stopped is in the spec: a delete is refused while the deployment is set to run, and its instances need not have ended. The Rust primary is not changed."
+  },
+  {
+   "id": "open.issued-tls",
+   "title": "The node operation IssuedTls has no access law",
+   "text": "The spec declares the operation Cluster.IssuedTls, and the worker client can call it. I found no code in the Rust primary that serves it. I searched by name and did not read every dispatch path.",
+   "claude": "There is no rule to write down. Either the operation leaves the spec or the primary gains it. If it is built, the law would be the one of RuntimeInputs: a member node, for a deployment version it runs.",
+   "decision": "",
+   "comment": "The cluster CA-issued TLS functionality is going to be revised. None of the active clusters use it. Therefore, it should just be left as a deliberate open point, and it can remain out of the Rust implementation for now.",
+   "at": "2026-12-14T09:49:58Z",
+   "done": "A comment on the operation in protocols/cluster/resources.dm states that it is left open on purpose. It has no access law."
+  },
+  {
+   "id": "open.space-zero-in-can",
+   "title": "Space 0 exclusions sit inside the grant evaluation",
+   "text": "Permissions::can refuses, before it reads any rule: a plain value or an asset in space 0, the creation of a deployment in space 0, and a service account outside space 0. These refuse every author.",
+   "claude": "These are laws of state and not access. The spec already holds most of them: not_in_space_zero on Deployment, and not_in_system_space on PlainValue, AssetDirectory and VaultDirectory. Asset has no such law, and the audit says the same. I would add the value law to Asset and remove the test from the grant evaluation, so that the law refuses and names itself. I did not write these as access laws.",
+   "decision": "agreed",
+   "comment": "",
+   "at": "2026-12-14T09:50:20Z",
+   "done": "The value law Asset.not_in_system_space is in the spec. The test is still inside Permissions::can in the Rust code."
+  },
+  {
+   "id": "open.builtin-in-permissions",
+   "title": "Built-in grants and templates are refused in the permission code",
+   "text": "The permission code refuses a write of a built-in grant or a built-in template for every author. The instance laws of AuthzGrant and AuthzGrantTemplate state the same.",
+   "claude": "Remove the test from the permission code. The instance law then refuses and names itself, where the access refusal names nothing. I did not write this as an access law.",
+   "decision": "agreed",
+   "comment": "",
+   "at": "2026-12-14T09:50:53Z",
+   "done": "Nothing changes in the spec. The test is still in the Rust permission code."
+  },
+  {
+   "id": "open.password-login-setting",
+   "title": "The setting auth.password_login_enabled",
+   "text": "The Rust code refuses a password login when auth.password_login_enabled is off or a passkey is required. The project notes say the Go primary accepts this setting and ignores it.",
+   "claude": "One of the two should change. If the setting is meant to be gone, I would remove it from the spec and from the Rust policy, and leave require_passkey as the one switch.",
+   "decision": "",
+   "comment": "Agreed, but I prefer to leave password_login_enabled. Drop the other one.",
+   "at": "2026-12-14T09:52:30Z",
+   "done": "auth.password_login_enabled stays. auth.require_passkey and LoginMethods.passkey_required are removed from the spec. The Rust code still reads require_passkey. Reversed on your word in the chat on 2026-12-14, after you saw that the Go primary uses require_passkey as its working switch and no longer reads password_login_enabled: auth.require_passkey and LoginMethods.passkey_required are back, auth.password_login_enabled and LoginMethods.password_enabled are removed."
+  },
+  {
+   "id": "open.primary-started-operations",
+   "title": "Access laws on operations the primary starts",
+   "text": "The primary starts QueryLogs, QueryMetrics and the node side of PrepareOutput on the connection of a node. I wrote an access sentence on each so that every operation has one.",
+   "claude": "There is no author to check. I would remove the three laws and say once, in the language guide, that an operation the server starts takes no access law.",
+   "decision": "agreed",
+   "comment": "Yes, but there should be laws somewhere that state that an author requesting to query logs, metrics, etc., requires the view logs. I assume that's covered elsewhere, though.",
+   "at": "2026-12-14T09:53:46Z",
+   "done": "The three laws are removed, and the language guide states the rule. The client operations DeploymentLogs, Metrics, RunReport and PrepareOutput state deployment.view_logs or node.view_logs."
+  },
+  {
+   "id": "open.agent-approved-rejected",
+   "title": "The agent session edge Approved to Rejected (from the audit)",
+   "text": "The transition graph of AgentSessionStatus permits Approved to Rejected. The Rust code rejects a pending request and revokes an approved session. No path takes the edge.",
+   "claude": "I agree with the audit: remove the edge from the graph.",
+   "decision": "agreed",
+   "comment": "",
+   "at": "2026-12-14T09:54:18Z",
+   "done": "The edge is removed from the transitions of AgentSessionStatus."
+  },
+  {
+   "id": "open.internal-secrets",
+   "title": "Internal secrets: a law or access?",
+   "text": "A secret in space 0 with a key that starts with internal. is refused for a write by a session or a link, for a reveal and as a pin of a deployment. The components of the primary write these secrets.",
+   "claude": "I wrote it as the access law Secret.internal, because the answer depends on the kind of author. The other reading is a law: an internal secret is written by the primary alone. Either is defensible. The access form keeps it beside the other rules of Secret.",
+   "decision": "agreed",
+   "comment": "",
+   "at": "2026-12-14T09:55:08Z",
+   "done": "Secret.internal stays an access law."
+  },
+  {
+   "id": "open.holds-on-a-target",
+   "title": "How an access law names a grant",
+   "text": "An access law says: the author holds a verb on the target entity. It does not say how a grant comes to cover the entity. That is the selector of the grant: one selector may cover every deployment of a space, and the author then holds the verb on each. Two other forms remain where there is no entity to name. A create states the kind and the space. An entity with no kind of its own asks a right on another kind or on the cluster: a directory on the files of its space, a node invite on Node, the settings and the node profiles on the cluster. A deleted deployment is covered as it was before its deletion. The full text is the comment above AuthzVerb.",
+   "claude": "This is the framing you gave on 2026-12-14, as I wrote it down. 59 access laws now use the target form. The evaluation of grants itself stays prose in that comment and is not modelled. One fact of the code sits behind it: a selector can name single entities for a deployment and a service account alone, and for every other kind its finest set is a kind in a space.",
+   "decision": "agreed",
+   "comment": "",
+   "at": "2026-12-14T09:56:22Z",
+   "done": "The definition stands, in permission names, above AuthzPermission in entities/core/authz.dm."
+  },
+  {
+   "id": "open.cluster-admin-definition",
+   "title": "A cluster admin is a holder of Create on Access",
+   "text": "The code defines a cluster admin as a user, not through an agent session, who holds Create on Access in space 0. A deny rule can take it away. An author who holds Update on Access and not Create is no cluster admin, but can rewrite the rule of a grant that selects it.",
+   "claude": "The three verbs on Access give the same power in practice. I would either define a cluster admin as a holder of any write verb on Access, or state in the spec that Update on Access is the right to become one. I wrote the definition as the code has it, in the terms above AuthzVerb.",
+   "decision": "agreed",
+   "comment": "I'm in favor of simplifying this: that there is no separate create/update for access. Only view on access can be granted. The cluster admin role implicitly grants create or update, and update on access. Or access doesn't have the create verb. It's purely the update verb?  Or just have a law that says you can't have create but not update access, so you always have them together. But interested in your thoughts ?",
+   "at": "2026-12-14T10:02:10Z",
+   "done": "Access has two permissions, access.view and access.write. A cluster admin is a user, not through an agent session, who holds access.write."
+  },
+  {
+   "id": "open.visibility",
+   "title": "What makes a space visible",
+   "text": "A space is visible to an author when any allow rule of the author has a space selector that matches it. The verb and the entity kind are not read. A deny rule does not hide the space. Visibility decides who sees a space, who sees a node (through a space the node may run), who may write a node at all, and which space may be the source of a network policy.",
+   "claude": "I would define visible as: the author holds View on Space in that space. That goes through the ordinary evaluation, so a deny counts and the verb matters. Today a user who may only read logs in one space sees the space and each node that may run it.",
+   "decision": "",
+   "comment": "I am increasingly thinking that we should change the verbs. Space should have no view. It should just have an editor. There isn't really a use case for someone being able to view and create spaces unless they can also do broader things with those spaces, like assign those spaces to nodes.",
+   "at": "2026-12-14T10:05:57Z",
+   "done": "A space has no view permission. Its one permission is space.manage. A space stays visible to an author with an allow rule whose space selector covers it."
+  },
+  {
+   "id": "open.grant-shape",
+   "title": "The shape of a rule: one selector, or one shape per kind",
+   "text": "The spec had one list of 38 permissions (AuthzPermission) and one selector for every rule: permissions, spaces, and exact deployments or service accounts. A rule could state what means nothing: node.evict in space 3, secret.reveal on exact deployments. The other form is a union of one rule shape per kind, each with the permissions of that kind and only the selectors that apply to it.",
+   "claude": "You raised the union on 2026-12-14 and I agree with it. With the union the space 0 convention goes, the law cannot_deny_access becomes one line, and a template needs arguments for spaces and for entities alone.",
+   "decision": "",
+   "comment": "This is already discussed.",
+   "at": "2026-12-14T10:46:02Z",
+   "done": "Decided in the chat on 2026-12-14: \"I'm now much more favoring a big union of different specialist grant shapes.\" \"We can drop permission arguments. Built-in templates can be explicit lists. Yes, plain grants can hold a list of rules.\" A rule is an effect and one of 13 rule types, one per kind, each with its own permission enum (39 permissions). Deployment rules have spaces and optional exact deployments. Secret, plain value, asset and network policy rules have spaces. A service account rule has optional exact accounts. The other seven have permissions alone. A plain grant holds a list of rules (AuthzRules). A template has arguments of kind Space, Deployment and ServiceAccount, and no permission argument. The Rust primary is rewritten for it: the types, the grant validation, one question per kind in the evaluation, the write checks, the viewer and the built-in templates."
+  },
+  {
+   "id": "open.all-permissions-excluding",
+   "title": "A rule for every permission but some",
+   "text": "A permission selector was a list of permissions, or every permission but the ones it lists (all_permissions_excluding).",
+   "claude": "I would remove the second form. A permission that is added later is granted without anyone deciding it. A broad grant is then a template that lists its permissions.",
+   "decision": "agreed",
+   "comment": "",
+   "at": "2026-12-14T10:45:49Z",
+   "done": "Also said in the chat: \"Built-in templates can be explicit lists.\" A rule lists its permissions. The form of every permission but some is gone from the spec and from the Rust primary. The two built-in templates list their permissions in rust/crates/engine/src/permissions/builtin.rs, and the comment at the top of authz_grant_template.dm states them."
+  },
+  {
+   "id": "open.access-tags",
+   "title": "The tags of the access laws of a root start at 50",
+   "text": "The law tags of a root were one sequence for every level. The access laws of each root were numbered from 50, so that they stayed clear of the other laws.",
+   "claude": "A choice of mine. The other form continues the numbering of each root.",
+   "decision": "",
+   "comment": "I think access laws of our entity can be numbered from 1, and they can exist in their own namespace. R1.A1 . (root 1, access 1)",
+   "at": "2026-12-14T10:52:00Z",
+   "done": "The access laws of an owner are a numbering of their own, from 1, and their identity ends in A and the number: entities/core.access.Deployment@R1.A1, protocols.access.Client.UserApproval@62.A1. The e2e tool checks the two numberings apart (docs/laws.md in e2edesign). Every access law of the spec is renumbered."
+  },
+  {
+   "id": "open.view-laws",
+   "title": "View laws are applied at each block",
+   "text": "An access law of a write holds once, when the write is admitted. A law named view on each root stated to whom the state stream shows it. A stream applies it at each block, with the grants of the author at that block.",
+   "claude": "I would keep them as access laws, since they answer the same question: who.",
+   "decision": "agreed",
+   "comment": "",
+   "at": "2026-12-14T10:48:37Z",
+   "done": "Viewing stays an access rule. On your word of 2026-12-14 a root has one access law, permissions, that states viewing and the writes together, and more laws only where a rule has a condition of its own. The terms at the top of authz.dm say that what a law requires for viewing is applied at each block."
+  },
+  {
+   "id": "entities/core.access.AgentSessionInvite@R36.50",
+   "title": "AgentSessionInvite.create",
+   "text": "The author is the user of the invite, in a user session. No grant is asked.",
+   "claude": "",
+   "decision": "",
+   "comment": "Just drop this. It's kind of just confusing what it means, and the agent invites are obvious.",
+   "at": "2026-12-14T10:59:26Z",
+   "done": "The three laws are one law, AgentSessionInvite.owner (entities/core.access.AgentSessionInvite@R36.A1), and AgentSession has the same form (AgentSession.owner). You took back the comment on implicit visibility rules in the chat on 2026-12-14: every entity states its access, and viewing is part of the one law."
+  },
+  {
+   "id": "entities/core.access.AgentSessionInvite@R36.51",
+   "title": "AgentSessionInvite.revoke",
+   "text": "The author is the user of the invite, in a user session.",
+   "claude": "",
+   "decision": "",
+   "comment": "Just drop this. I would be happy with just a single law that just states 'Agent session invite links and the agent sessions created from them are owned by the user that creates them. That user can do all actions on them exclusively. The only exception is revocation which an agent can do to its own session'",
+   "at": "2026-12-14T11:02:19Z",
+   "done": "The three laws are one law, AgentSessionInvite.owner (entities/core.access.AgentSessionInvite@R36.A1), and AgentSession has the same form (AgentSession.owner). You took back the comment on implicit visibility rules in the chat on 2026-12-14: every entity states its access, and viewing is part of the one law."
+  },
+  {
+   "id": "entities/core.access.AgentSessionInvite@R36.52",
+   "title": "AgentSessionInvite.view",
+   "text": "The state stream shows an agent session invite to its user.",
+   "claude": "",
+   "decision": "",
+   "comment": "This is an implicit visibility rule. I am not sure that we need to list all of these. But I'm open to discussing this. I think we need to discuss implicit visibility rules first.",
+   "at": "2026-12-14T11:03:01Z",
+   "done": "The three laws are one law, AgentSessionInvite.owner (entities/core.access.AgentSessionInvite@R36.A1), and AgentSession has the same form (AgentSession.owner). You took back the comment on implicit visibility rules in the chat on 2026-12-14: every entity states its access, and viewing is part of the one law."
+  },
+  {
+   "id": "open.rejection-names-no-permission",
+   "title": "An access refusal that names the permission",
+   "text": "AccessRejectionItem in wire/write.dm states the mutation, the paths and the one permission that was missing. The Rust primary sends an access refusal with no item.",
+   "claude": "The spec is ahead of the code here. Say if you want it now.",
+   "decision": "",
+   "comment": "I don't. Let's defer this.",
+   "at": "2026-12-14T11:30:53Z",
+   "done": "Deferred, on your word in the chat on 2026-12-14: everything works with plain rejections first, and the information inside a rejection is a later piece of work. The item is out of the list. The spec keeps AccessRejectionItem; the Rust primary refuses with no item."
+  },
+  {
+   "id": "open.rust-behind-spec",
+   "title": "Three answers of yours that the Rust primary does not hold yet",
+   "text": "auth.require_passkey is gone from the spec and the Rust primary still reads it. Deployment.delete_needs_stopped is in the spec and the Rust primary deletes a deployment that is set to run. The refusal of a write of a built-in grant or template sits in the permission code and not in the validation.",
+   "claude": "None of the three is part of the permission model. Each is small. Say if I should do them.",
+   "decision": "",
+   "comment": "We reversed our decision in alignment with the go. We drop the password enabled flag instead.",
+   "at": "2026-12-14T12:26:27Z",
+   "done": "auth.require_passkey is the one switch in the spec and in the Rust primary, and auth.password_login_enabled is removed from both. The Rust primary deletes a deployment only when it is set to stop. The third point stays in the list as an item of its own."
+  },
+  {
+   "id": "open.builtin-template-lists",
+   "title": "The lists of the two built-in templates",
+   "text": "cluster_admin, for a person: every permission of every kind, in every space. space_admin, for a person, in the spaces of its argument: deployment view, view_logs, write and delete; the six permissions of secret; view, write and delete of plain value and of asset. For an agent session, in both templates: deployment view, write and delete; secret view, use and create; view, write and delete of plain value and of asset. For cluster_admin the agent rules cover every space but space 0. The built-in grant gives every user user.view, also through an agent.",
+   "claude": "The lists are explicit, as you decided. I carried the content over from the templates of before.",
+   "decision": "agreed",
+   "comment": "",
+   "at": "2026-12-14T12:33:46Z",
+   "done": "The lists stand as agreed. One change after your answer, from your decision on the system space the same day: the agent rules of cluster_admin are every space, since no rule covers the system space."
+  },
+  {
+   "id": "open.all-spaces-excluding",
+   "title": "A rule for every space but some",
+   "text": "The space selector of a rule is a list of spaces, or every space but the ones it lists (all_spaces_excluding). The permission selector of that form is gone: a rule lists its permissions. The space form is kept.",
+   "claude": "I would keep the form and could narrow it.",
+   "decision": "",
+   "comment": "Answered in the chat on 2026-12-15: \"we just make all space selectors exact spaces or all spaces.\"",
+   "at": "2026-12-15",
+   "done": "AuthzSpaceSelector is a list of spaces or all spaces (all_spaces), for a rule of a grant, a rule of a template, a node access policy and a space domain policy. An exception is written as a deny. The node selector of a node access policy keeps its list of exceptions until node groups exist. The form was in the Go primary and in the spec before; it was not a proposal of mine."
+  },
+  {
+   "id": "open.view-with-write",
+   "title": "The view permission with a write",
+   "text": "An update and a delete ask the view permission of the kind as well for most roots. They do not for AuthzGrant, AuthzGrantTemplate and SystemConfig.",
+   "claude": "I would use one rule for every root: an update and a delete ask the view permission and the write permission.",
+   "decision": "agreed",
+   "comment": "Answered in the chat on 2026-12-15: make it consistent across all objects, view as well as write. On a law that refuses a grant with a write permission and no view: not for now, consider it later.",
+   "at": "2026-12-14T13:14:58Z",
+   "done": "Updating or deleting an AuthzGrant asks access.view and access.write. Updating the SystemConfig asks cluster.view and cluster.configure. An AuthzGrantTemplate is viewed by every session, so its write asks access.write alone. No law refuses an allow rule without the view permission of its kind: deferred."
+  },
+  {
+   "id": "open.secret-create-update",
+   "title": "secret.create and secret.update, or one secret.write",
+   "text": "A secret has six permissions: view, reveal, use, create, update and delete. A deployment, a plain value and an asset have one write permission for create and update, as you decided for the deployment. The agent rules of the two built-in templates give an agent session secret.view, secret.use and secret.create, and no secret.update.",
+   "claude": "The split is mine. I made it to keep what the built-in templates did before: an agent adds a secret and changes none. With one secret.write the choice is between an agent that may replace every secret in its spaces and an agent that may add none. If you want one permission, say which of the two the agent rules get.",
+   "decision": "",
+   "comment": "Secret versions are immutable. Secrets are immutable. You can only add new versions. You can't change them, so I think `secret.write` is the only thing that matters here. Let's just have one permission.",
+   "at": "2026-12-14T12:28:03Z",
+   "done": "One secret.write in the spec and in the Rust primary, with secret.create and secret.update gone. The agent rules of the built-in templates hold secret.write, on my reading of your answer on the Secret.permissions card."
+  },
+  {
+   "id": "open.checked-once",
+   "title": "Host features, run_as and pins are checked once",
+   "text": "deployment.use_host_mounts, deployment.use_host_network, deployment.use_privileged_ports, service_account.run_as and the permission on a pinned file are asked when a deployment is written. When the grant is taken away later, the deployment keeps its host network, its account and its pins.",
+   "claude": "By the second placement test this is access as long as you accept that. I think it is the right reading: taking a grant away does not stop a workload. If it must stay true afterwards, the decision has to become stored policy with a law, as node access policies are.",
+   "decision": "agreed",
+   "comment": "",
+   "at": "2026-12-14T10:46:45Z",
+   "done": "Nothing to change. Taking a grant away does not stop a workload."
+  },
+  {
+   "id": "open.refusal-order",
+   "title": "The order of the refusals",
+   "text": "An access refusal does not say which law refused. A law refusal names its law. When a law that reads the state is checked before access, an author without the right can learn about the state: for example that a name is taken in a space it cannot see.",
+   "claude": "I would state one order in the spec: the value laws of the request, then access, then the instance, entity and global laws. I did not check which order each path of the Rust code uses.",
+   "decision": "agreed",
+   "comment": "",
+   "at": "2026-12-14T10:47:58Z",
+   "done": "The order is stated at the top of wire/write.dm: the value laws of the request, access, then the instance, entity and global laws. The Rust primary checks access before every law. That difference is in the one open point that is left."
+  },
+  {
+   "id": "open.operation-rules",
+   "title": "The operation rules are not in this stack",
+   "text": "What an operation may change, and what must change together, is stated as operation rules (OperationRule in wire/write.dm). The audit did not cover them and this stack does not hold them.",
+   "claude": "They are the third kind of rule beside laws and access. I can add them to this stack in a second pass if you want to go through them the same way.",
+   "decision": "",
+   "comment": "Let's just leave these as a gap for now.",
+   "at": "2026-12-14T10:52:23Z",
+   "done": "Left as a gap, as you said. The operation rules are not in the review list."
+  },
+  {
+   "id": "open.roots-without-access",
+   "title": "Roots with no access law",
+   "text": "RootKey, SecretKeyslot, AssetContent, InstanceSession, the three chunk roots and Block have no access law of their own. A session writes them only through an operation that states its access, and the state stream does not show them.",
+   "claude": "I think that is right and nothing is missing. A write of one of them through EntityWrites is refused for every author.",
+   "decision": "",
+   "comment": "Yes, let's leave this for now.",
+   "at": "2026-12-14T10:52:51Z",
+   "done": "Left as it is, as you said."
+  },
+  {
+   "id": "open.sibling-names",
+   "title": "Sibling names at the root (from the audit)",
+   "text": "Five laws make a name unique among siblings with an optional parent. In the language a tuple with an absent part does not collide, so the spec permits two files named x at the root. The Rust code treats the root as one shared parent.",
+   "claude": "I agree with the audit: keep the Rust behaviour and change the spec, with one unique clause for root entries and one for the others.",
+   "decision": "",
+   "comment": "Can you explain this one further with an example?",
+   "at": "2026-12-14T10:53:44Z",
+   "done": "Explained in the chat with an example: two entries named db at the top of one space. No decision yet. The five laws stay in the list with the question, and one answer covers them."
+  },
+  {
+   "id": "open.instance-deployment-reference",
+   "title": "The deployment an instance names (from the audit)",
+   "text": "The reference of an instance to its deployment implies a live deployment after every write. The Rust code asks for a live deployment when the instance is created and resolves the pinned version after that. An instance can finish after its deployment is deleted.",
+   "claude": "I agree with the audit: the spec should ask for a live deployment at creation and a resolvable version until the instance is final. Your answer on deleting a deployment needs this: a stopped deployment may be deleted while its instances have not ended.",
+   "decision": "agreed",
+   "comment": "",
+   "at": "2026-12-14T10:54:43Z",
+   "done": "The deployment of an instance is an id and no reference. Two laws of Instance state it: an instance is created for a live Deployment at a version of it, and until it is Finalized the version it names can be read. The Rust primary already did this."
+  },
+  {
+   "id": "open.references-are-types",
+   "title": "A reference is a type, not a foreign key",
+   "text": "The spec language gave every field typed as the key of a root, as in Node.id, a built-in law that the target exists. 90 cards of the list were these laws, 42 of them on projections, reports, messages and the node contract. Nine of them were open questions about what a projection may name after a delete.",
+   "claude": "Agreed with you: the type says what kind of id a field holds and no more. What the state must keep whole is said where a reader looks for it: a delete law on each root that can be deleted, and one rule for a write that names a root.",
+   "decision": "agreed",
+   "comment": "You should not treat references in the domain spec like Node.id like a foreign key reference in some SQL table definitions. All it means is that the field is a node ID as its type. [...] Go ahead.",
+   "at": "2026-12-15T09:01:56+11:00",
+   "done": "The spec tool no longer adds an existence law to a reference. The 90 built-in cards are gone, the nine projection questions with them. Ten delete laws and one write rule are written (datamodel/entities/core/references.dm). The deployment of an instance is a reference again. The two laws of UserInvite became a comment on its grants."
+  }
+ ]
+}

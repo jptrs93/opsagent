@@ -5,55 +5,59 @@ mod storage;
 
 use anyhow::{Context, Result, ensure};
 use blocklog::TenantId;
-use clap::Parser;
 use datamodel::{block::Block, entities::core::NonEmptyBytes};
 use edge::{certificates, cluster, listeners::Watch, names::Names, web};
 use engine::{Engine, EntityChanges, Proposal};
 use runtime::{Host, Runtime, Services, assets, passkey, vault::Vault};
-use std::{fs, io, net::IpAddr, path::PathBuf, sync::Arc};
-use tokio::{
-    net::TcpListener,
-    signal::unix::{SignalKind, signal},
-    task::JoinSet,
+use std::{
+    fs, io,
+    net::{IpAddr, SocketAddr},
+    path::PathBuf,
+    sync::Arc,
 };
+use tokio::{net::TcpListener, task::JoinSet};
 use tokio_rustls::{TlsAcceptor, rustls::ServerConfig};
 
-#[derive(Parser, Debug)]
-#[command(version, about)]
-struct Options {
+#[derive(clap::Args, Debug, serde::Serialize, serde::Deserialize)]
+pub struct Options {
     #[arg(long, default_value = "/var/lib/opendeploy")]
-    data: PathBuf,
-    #[arg(long, default_value = "frontend-rust/dist")]
-    web: PathBuf,
+    #[serde(skip)]
+    pub data: PathBuf,
     #[arg(long)]
-    releases: Option<PathBuf>,
+    pub web: Option<PathBuf>,
+    #[arg(long)]
+    pub releases: Option<PathBuf>,
     /// Initial listener addresses. Subsequent starts follow committed settings.
     #[arg(long)]
-    http: Option<String>,
+    #[serde(skip)]
+    pub http: Option<String>,
     #[arg(long)]
-    https: Option<String>,
+    #[serde(skip)]
+    pub https: Option<String>,
     #[arg(long)]
-    cluster: Option<String>,
+    #[serde(skip)]
+    pub cluster: Option<String>,
     #[arg(long)]
-    cert: Option<PathBuf>,
+    pub cert: Option<PathBuf>,
     #[arg(long)]
-    key: Option<PathBuf>,
+    pub key: Option<PathBuf>,
     /// Optional public CA for workloads using a privately issued HTTPS certificate.
     #[arg(long)]
-    web_ca: Option<PathBuf>,
+    pub web_ca: Option<PathBuf>,
     /// Public WebAuthn origin, including the port when nonstandard.
     #[arg(long)]
-    origin: Option<String>,
+    pub origin: Option<String>,
     #[arg(long, default_value = "127.0.0.1")]
-    underlay_address: IpAddr,
+    pub underlay_address: IpAddr,
     /// Recover the local master from the current root key after a restore.
     #[arg(long)]
-    root_key_file: Option<PathBuf>,
+    #[serde(skip)]
+    pub root_key_file: Option<PathBuf>,
     #[arg(long)]
-    backup_directory: Option<PathBuf>,
-    /// Provision the data directory and exit before opening listeners.
-    #[arg(long)]
-    init_only: bool,
+    pub backup_directory: Option<PathBuf>,
+    /// Install the primary without a local worker.
+    #[arg(long = "no-local-worker", action = clap::ArgAction::SetFalse)]
+    pub local_worker: bool,
 }
 
 #[derive(Default)]
@@ -62,7 +66,6 @@ struct LocalHost {
     archive: Arc<archive::Archive>,
     directory: Arc<cluster::Directory>,
     watch: Option<Watch>,
-    renew_in: Option<std::time::Duration>,
 }
 
 impl Host for LocalHost {
@@ -121,25 +124,43 @@ async fn bind(address: &str) -> Result<TcpListener> {
         .with_context(|| format!("bind {address}"))
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
-    let options = Options::parse();
-    let (log, writer) = storage::open_log(&options)?;
-    let result = serve(options, log).await;
+/// Prepare a new cluster or verify a restored log before starting the service.
+pub fn initialize(options: &Options) -> Result<()> {
+    if options.https.is_some() {
+        tls(options)?;
+    }
+    let (log, writer) = storage::open_log(options)?;
+    let result = storage::attach(options, &log, &mut LocalHost::default(), true)
+        .and_then(|(tenant, _)| Ok(tenant.engine.close()?));
+    drop(log);
     writer
         .join()
         .map_err(|_| anyhow::anyhow!("log appender failed"))?;
     result
 }
 
-async fn serve(options: Options, log: blocklog::Appender) -> Result<()> {
+/// Start the companion role only after all listeners are bound. Either
+/// role finishing shuts down the node, including the shared appender.
+pub async fn run<F: Future<Output = Result<()>>>(
+    options: Options,
+    companion: impl FnOnce(SocketAddr) -> F,
+) -> Result<()> {
+    let (log, writer) = storage::open_log(&options)?;
+    let result = serve(options, log, companion).await;
+    writer
+        .join()
+        .map_err(|_| anyhow::anyhow!("log appender failed"))?;
+    result
+}
+
+async fn serve<F: Future<Output = Result<()>>>(
+    options: Options,
+    log: blocklog::Appender,
+    companion: impl FnOnce(SocketAddr) -> F,
+) -> Result<()> {
     let mut host = LocalHost::default();
-    let tenant = storage::attach(&options, &log, &mut host)?;
+    let (tenant, renew_in) = storage::attach(&options, &log, &mut host, false)?;
     let id = tenant.id;
-    if options.init_only {
-        tenant.engine.close()?;
-        return Ok(());
-    }
     host.directory.refresh(id, &tenant.engine, None, &host)?;
     let directory = host.directory.clone();
     let watch = Watch::new(&tenant.engine)?;
@@ -197,7 +218,6 @@ async fn serve(options: Options, log: blocklog::Appender) -> Result<()> {
         let party = passkey::WebauthnBuilder::new(rp, &url)?.build()?;
         services.passkeys.insert(id, Arc::new(party));
     }
-    let renew_in = host.renew_in.unwrap();
     let mut host = Some(host);
     let runtime = Runtime::start_with_services(
         log,
@@ -208,11 +228,19 @@ async fn serve(options: Options, log: blocklog::Appender) -> Result<()> {
         || host.take().unwrap(),
     )?;
     let site = Arc::new(web::Site {
-        web: options.web,
+        web: options.web.unwrap_or_else(|| "frontend-rust/dist".into()),
         releases: options.releases,
     });
     let mut tasks = JoinSet::new();
-    println!("Cluster listening on {}", cluster.local_addr()?);
+    let mut endpoint = cluster.local_addr()?;
+    println!("Cluster listening on {endpoint}");
+    if endpoint.ip().is_unspecified() {
+        endpoint.set_ip(if endpoint.is_ipv4() {
+            std::net::Ipv4Addr::LOCALHOST.into()
+        } else {
+            std::net::Ipv6Addr::LOCALHOST.into()
+        });
+    }
     tasks.spawn(cluster::serve(cluster, names, directory, runtime.gateway()));
     for (listener, tls) in public {
         let scheme = if tls.is_some() { "https" } else { "http" };
@@ -225,15 +253,19 @@ async fn serve(options: Options, log: blocklog::Appender) -> Result<()> {
             site.clone(),
         ));
     }
-    let mut term = signal(SignalKind::terminate())?;
     let result = tokio::select! {
-        _=term.recv()=>Ok(()),
-        r=tokio::signal::ctrl_c()=>r,
-        _=changed.notified()=>{println!("Listener addresses changed, restarting");Ok(())},
-        _=tokio::time::sleep(renew_in)=>{println!("Cluster certificate renewal due, restarting");Ok(())},
-        done=tasks.join_next()=>done.unwrap()?,
+        result = companion(endpoint) => result,
+        _ = changed.notified() => {
+            println!("Listener addresses changed, restarting");
+            Ok(())
+        }
+        _ = tokio::time::sleep(renew_in) => {
+            println!("Cluster certificate renewal due, restarting");
+            Ok(())
+        }
+        done = tasks.join_next() => done.unwrap().map_err(anyhow::Error::from).and_then(|r| Ok(r?)),
     };
     tasks.shutdown().await;
     runtime.shutdown()?;
-    Ok(result?)
+    result
 }

@@ -67,11 +67,7 @@ fn grant(id: u64) -> Mutation {
             name: None,
             disabled: false,
             builtin: AuthzGrantBuiltin::None,
-            users: AuthzUserSelector {
-                exact_users: Some(vec![id]),
-                all_users_excluding: None,
-                exact_service_accounts: None,
-            },
+            users: AuthzGrantUsers::AuthzExactUsers(AuthzExactUsers { users: vec![id] }),
             grant: AuthzGrantGrant::AuthzTemplateGrant(AuthzTemplateGrant {
                 template_id: 1,
                 args: vec![],
@@ -289,6 +285,69 @@ fn enrollment_counts_only_accepted_requests_including_before_approval() -> Resul
     Ok(())
 }
 
+#[test]
+fn an_enrollment_request_states_positive_capacity_and_devices_in_order() -> Result<()> {
+    let (_file, mut e) = File::create("invite-node-capacity");
+    e.write(1, |w| fixture(w, vec![Mutation::Create(node().into())]))?;
+    let link = NodeInvite {
+        id: 0,
+        label: "workers".into(),
+        link_key: "a".repeat(32),
+        max_uses: Some(PositiveU32(1)),
+        uses: 0,
+        revoked_at: None,
+        expires_at: None,
+    };
+    e.submit_fixture(1, op(vec![Mutation::Create(link.into())]), |_, _| Ok(()))?;
+    fn devices(ids: &[&str]) -> Vec<NodeDevice> {
+        ids.iter()
+            .map(|id| NodeDevice {
+                kind: DeviceKind::NvidiaGpu,
+                id: NonEmptyString(id.to_string()),
+                model: NonEmptyString("accelerator".into()),
+                memory_bytes: None,
+            })
+            .collect()
+    }
+    fn capacity(r: &mut NodeReported) -> &mut NodeCapacity {
+        r.capacity.as_mut().unwrap()
+    }
+    let request = |change: fn(&mut NodeReported)| {
+        let mut n = enrollment("worker");
+        change(&mut n.reported);
+        authored(ENROLLMENT_REQUEST, AuthorKind::NodeInvite, 1, n)
+    };
+    let cases: [(&str, fn(&mut NodeReported)); 5] = [
+        ("expected a positive number", |r| {
+            capacity(r).cpu_count = PositiveU32(0)
+        }),
+        ("expected a positive number", |r| {
+            capacity(r).disk_bytes = PositiveU64(0)
+        }),
+        ("invalid node devices", |r| {
+            capacity(r).devices = devices(&["GPU-b", "GPU-a"])
+        }),
+        ("invalid node devices", |r| {
+            capacity(r).devices = devices(&[""])
+        }),
+        ("empty agent version", |r| {
+            r.agent.as_mut().unwrap().version.0.clear()
+        }),
+    ];
+    for (reason, change) in cases {
+        match e.submit_fixture(1, request(change), |_, _| Ok(())) {
+            Err(Error::Invalid(found)) if found == reason => {}
+            other => panic!("expected the refusal {reason:?}, found {other:?}"),
+        }
+    }
+    e.submit_fixture(
+        1,
+        request(|r| capacity(r).devices = devices(&["GPU-a", "GPU-b"])),
+        |_, _| Ok(()),
+    )?;
+    Ok(())
+}
+
 fn agent_link() -> AgentSessionInvite {
     AgentSessionInvite {
         id: 0,
@@ -431,6 +490,42 @@ fn agent_requests_expire_without_a_timer_and_only_the_owner_can_decide() -> Resu
         e.latest::<AgentSession>(1)?.unwrap().value.unwrap().status,
         AgentSessionStatus::Pending
     );
+    Ok(())
+}
+
+#[test]
+fn an_agent_session_is_decided_once_and_revoked_only_after_approval() -> Result<()> {
+    use AgentSessionStatus::*;
+    const DECISION: &str = "invalid agent session decision";
+    let (_file, mut e) = File::create("invite-agent-decisions");
+    with_agent_link(&mut e)?;
+    let decided = |name, id, status, approved_at, version| {
+        let mut s = request_agent(name);
+        s.id = id;
+        s.status = status;
+        s.approved_at = approved_at;
+        owner(vec![update(s, version)], VIEWED_UPDATES)
+    };
+    let refused = |e: &mut Engine, request| {
+        assert!(matches!(
+            e.submit_fixture(20, request, |_, _| Ok(())),
+            Err(Error::Invalid(DECISION))
+        ));
+    };
+    e.submit_fixture(10, agent_request("one"), |_, _| Ok(()))?;
+    refused(&mut e, decided("one", 1, Revoked, None, 2));
+    refused(&mut e, decided("one", 1, Approved, None, 2));
+    e.submit_fixture(20, decided("one", 1, Approved, Some(20), 2), |_, _| Ok(()))?;
+    refused(&mut e, decided("one", 1, Rejected, Some(20), 3));
+    refused(&mut e, decided("one", 1, Pending, Some(20), 3));
+    e.submit_fixture(20, decided("one", 1, Revoked, Some(20), 3), |_, _| Ok(()))?;
+    refused(&mut e, decided("one", 1, Approved, Some(20), 4));
+    refused(&mut e, decided("one", 1, Rejected, Some(20), 4));
+
+    e.submit_fixture(20, agent_request("two"), |_, _| Ok(()))?;
+    e.submit_fixture(20, decided("two", 2, Rejected, None, 2), |_, _| Ok(()))?;
+    refused(&mut e, decided("two", 2, Approved, Some(20), 3));
+    refused(&mut e, decided("two", 2, Revoked, None, 3));
     Ok(())
 }
 

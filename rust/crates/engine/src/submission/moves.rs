@@ -111,12 +111,15 @@ impl WriteContext<'_> {
             (Entity::Secret(v), Entity::Secret(next)) => {
                 v.fs.directory_id = next.fs.directory_id;
                 v.sealed = None;
-                (&mut v.space_id, next.space_id)
+                let (Some(old), Some(new)) = (&mut v.space_id, next.space_id) else {
+                    return Err(Error::Invalid("a system secret does not move"));
+                };
+                (old, new)
             }
             _ => unreachable!(),
         };
-        if old.0 == 0 || new.0 == 0 || *old == new {
-            return Err(Error::Invalid("move requires two different user spaces"));
+        if *old == new {
+            return Err(Error::Invalid("move requires two different spaces"));
         }
         *old = new;
         if expected != *proposed {

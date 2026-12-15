@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {historyItem} from "./deployment.js";
 import {deletedPage, rememberDeleted} from "./deletedDeployment.js";
 
-const spec = (version) => ({workload: {value: {container: {version}}}});
+const spec = (version) => ({workload: {value: {container: {source: {value: {remoteImage: {version}}}}}}});
 
 const config = (version, workloadVersion, deleted = false) => ({
     deployment: {id: 7, name: "api", spaceId: 2, spec: spec(workloadVersion)},

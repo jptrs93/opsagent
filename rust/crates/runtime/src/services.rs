@@ -211,7 +211,7 @@ impl Dispatch<'_> {
                 let lookup = match source {
                     ContainerSpecSource::NixImageBuild(nix) => Lookup::Git(
                         git::Check {
-                            url: nix.repo,
+                            url: nix.repo.0,
                             branch,
                             list_branches: true,
                             list_commits: true,
@@ -220,7 +220,7 @@ impl Dispatch<'_> {
                         token,
                     ),
                     ContainerSpecSource::RemoteImage(image) => Lookup::Image(registry::Check {
-                        image: image.image,
+                        image: image.image.0,
                         list_tags: true,
                     }),
                 };
@@ -229,13 +229,11 @@ impl Dispatch<'_> {
             (
                 Task::Methods,
                 Reply::Methods {
-                    password_enabled,
                     passkey_required,
                     local_ca_available,
                     ..
                 },
             ) => Ok(Step::Reply(Reply::Methods {
-                password_enabled,
                 passkey_required,
                 passkey_enabled: self.services.passkeys.contains_key(&tenant),
                 local_ca_available,
@@ -388,9 +386,10 @@ mod tests {
             id: RequestId(22),
         };
         let source = ContainerSpecSource::NixImageBuild(datamodel::entities::core::NixImageBuild {
-            repo: url.into(),
+            repo: datamodel::entities::core::NonEmptyString(url.into()),
             flake: String::new(),
-            target: "web".into(),
+            target: Some(datamodel::entities::core::NixTarget("web".into())),
+            version: None,
         });
         let step = dispatch.start(
             Task::Versions(Some("preview".into())),

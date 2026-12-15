@@ -20,7 +20,7 @@ type LogChunk@R24 {
         level_range@2 {
             assert level >= 1 && level <= 2
         }
-        // a node holds the id of a deployment in 31 bits
+        /// a node holds the id of a deployment in 31 bits
         deployment_id_fits_31_bits@4 {
             assert deployment_id <= 2147483647
         }

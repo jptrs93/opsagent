@@ -21,7 +21,7 @@ const record = ({generation = 1, spec, name = 'api', spaceId = 1, running = true
 });
 
 const literal = value => ({value: {literal: {value}}});
-const specOf = (version, envVars = {}) => ({workload: {value: {container: {version, runtime: {envVars}}}}});
+const specOf = (version, envVars = {}) => ({workload: {value: {container: {source: {value: {remoteImage: {image: 'app', version}}}, runtime: {envVars}}}}});
 
 test("an update that only advances the restart generation is a restart", () => {
     assert.equal(deploymentRestartEvent(record({generation: 2}), record()), true);
@@ -92,8 +92,8 @@ test("record readers follow the DeploymentRecord shape", () => {
     assert.equal(deploymentDeleted(item), false);
     assert.equal(deploymentDeleted(record({deleted: true})), true);
     assert.equal(containerWorkload(item), null);
-    item.deployment.spec = {workload: {value: {container: {version: "1"}}}};
-    assert.deepEqual(containerWorkload(item), {version: "1"});
+    item.deployment.spec = {workload: {value: {container: {runtime: {}}}}};
+    assert.deepEqual(containerWorkload(item), {runtime: {}});
     assert.deepEqual(dedicatedScheduling(true, 4), {running: true, placement: {value: {dedicatedNodes: {nodes: [4]}}}});
     assert.deepEqual(dedicatedScheduling(false, 0), {running: false, placement: {value: {dedicatedNodes: {nodes: []}}}});
 });

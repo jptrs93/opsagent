@@ -74,7 +74,6 @@ impl Account {
 
 #[derive(Debug)]
 pub struct Policy {
-    pub password_enabled: bool,
     pub passkey_required: bool,
 }
 
@@ -100,15 +99,11 @@ impl State<'_> {
         };
         let Some(c) = config.and_then(|v| v.value) else {
             return Ok(Policy {
-                password_enabled: true,
                 passkey_required: false,
             });
         };
-        let auth = c.settings.auth;
-        let passkey_required = self.setting(auth.require_passkey)?;
         Ok(Policy {
-            password_enabled: !passkey_required && self.setting(auth.password_login_enabled)?,
-            passkey_required,
+            passkey_required: self.setting(c.settings.auth.require_passkey)?,
         })
     }
 
@@ -165,7 +160,7 @@ impl Engine {
     }
 
     pub fn password_record(&self, name: String) -> Result<Option<Record>> {
-        if !self.auth_policy()?.password_enabled {
+        if self.auth_policy()?.passkey_required {
             return Err(Error::Denied);
         }
         let Some(&id) = self.indexes().laws.access.users.get(&NonEmptyString(name)) else {
@@ -212,7 +207,7 @@ impl Engine {
                 changes.push(w.put(user)?);
                 client::PASSKEY_LOGIN
             } else {
-                if user.password_hash.is_none() || !state.policy()?.password_enabled {
+                if user.password_hash.is_none() || state.policy()?.passkey_required {
                     return Err(Error::Denied);
                 }
                 client::PASSWORD_LOGIN
@@ -292,7 +287,7 @@ impl Engine {
                             keys.remove(pos);
                             if keys.is_empty()
                                 && (user.password_hash.is_none()
-                                    || !state.policy()?.password_enabled)
+                                    || state.policy()?.passkey_required)
                             {
                                 return Err(Error::Denied);
                             }
@@ -350,11 +345,11 @@ impl WriteContext<'_> {
         has_password: bool,
         has_passkey: bool,
     ) -> Result<()> {
-        if has_passkey || (has_password && State::Writer(self).policy()?.password_enabled) {
-            Ok(())
+        granted(if State::Writer(self).policy()?.passkey_required {
+            has_passkey
         } else {
-            Err(Error::Denied)
-        }
+            has_password
+        })
     }
 }
 

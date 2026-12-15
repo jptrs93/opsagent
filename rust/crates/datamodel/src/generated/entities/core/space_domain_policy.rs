@@ -1,6 +1,6 @@
 // @generated from datamodel/entities/core/space_domain_policy.dm. Do not edit.
 
-use super::{AuthzSpaceSelector, DomainPattern, Name};
+use super::{AuthzAllSpaces, AuthzSpaceValues, DomainPattern, Name};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SpaceDomainPolicy {
@@ -12,30 +12,41 @@ pub struct SpaceDomainPolicy {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SpaceDomainRule {
-    pub effect: SpaceDomainRuleEffect,
+    pub effect: SpaceDomainEffect,
     pub selector: SpaceDomainSelector,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum SpaceDomainRuleEffect {
-    SpaceDomainAllow(SpaceDomainAllow),
-    SpaceDomainDeny(SpaceDomainDeny),
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u32)]
+pub enum SpaceDomainEffect {
+    Allow = 1,
+    Deny = 2,
 }
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct SpaceDomainAllow {}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct SpaceDomainDeny {}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SpaceDomainSelector {
-    pub spaces: AuthzSpaceSelector,
-    pub domains: DomainSelector,
+    pub spaces: SpaceDomainSelectorSpaces,
+    pub domains: SpaceDomainSelectorDomains,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct DomainSelector {
-    pub exact_domains: Option<Vec<DomainPattern>>,
-    pub all_domains_excluding: Option<Vec<DomainPattern>>,
+pub enum SpaceDomainSelectorSpaces {
+    AuthzSpaceValues(AuthzSpaceValues),
+    AuthzAllSpaces(AuthzAllSpaces),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum SpaceDomainSelectorDomains {
+    ExactDomains(ExactDomains),
+    AllDomains(AllDomains),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ExactDomains {
+    pub domains: Vec<DomainPattern>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct AllDomains {
+    pub excluding: Vec<DomainPattern>,
 }

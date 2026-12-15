@@ -1,4 +1,4 @@
-import {allExcludingSelector, exactSelector, readSelector} from "./authz.js";
+import {allSpaces, exactSpaces, readSpaceSelector} from "./authz.js";
 
 const SYSTEM_SPACE_ID = 0;
 
@@ -6,23 +6,26 @@ export const RUN_DEPLOYMENTS = 1;
 
 export const BUILTIN_DEFAULT = 2;
 
-export const allowEffect = () => ({value: {allow: {}}});
-export const denyEffect = () => ({value: {deny: {}}});
-export const isDeny = (rule) => Boolean(rule?.effect?.value?.deny);
+const ALLOW = 1;
+const DENY = 2;
 
-export const exactNodes = (values) => ({exactNodes: {values: [...values]}});
-export const allNodesExcluding = (values = []) => ({allNodesExcluding: {values: [...values]}});
-export const runPermission = () => ({exactPermissions: {values: [RUN_DEPLOYMENTS]}});
+export const allowEffect = () => ALLOW;
+export const denyEffect = () => DENY;
+export const isDeny = (rule) => rule?.effect === DENY;
+
+export const exactNodes = (values) => ({value: {exactNodes: {nodes: [...values]}}});
+export const allNodesExcluding = (values = []) => ({value: {allNodes: {excluding: [...values]}}});
+export const runPermission = () => ({value: {exactPermissions: {permissions: [RUN_DEPLOYMENTS]}}});
 
 const readPosition = (exact, excluding) => {
-    if (excluding) return {mode: excluding.values?.length ? "allExcept" : "all", values: [...(excluding.values || [])]};
-    const values = exact?.values || [];
+    if (excluding) return {mode: excluding.length ? "allExcept" : "all", values: [...excluding]};
+    const values = exact || [];
     return {mode: values.length ? "list" : "none", values: [...values]};
 };
 
-export const readNodes = (sel) => readPosition(sel?.exactNodes, sel?.allNodesExcluding);
-export const readPermissions = (sel) => readPosition(sel?.exactPermissions, sel?.allPermissionsExcluding);
-export const readSpaces = (sel) => readSelector(sel, "spaces");
+export const readNodes = (sel) => readPosition(sel?.value?.exactNodes?.nodes, sel?.value?.allNodes?.excluding);
+export const readPermissions = (sel) => readPosition(sel?.value?.exactPermissions?.permissions, sel?.value?.allPermissions?.excluding);
+export const readSpaces = (sel) => readSpaceSelector(sel);
 
 export const userSpaces = (spaces) => (spaces || []).filter((s) => Number(s.id) !== SYSTEM_SPACE_ID);
 
@@ -62,13 +65,14 @@ export function decide(policies, nodeId, spaceId) {
     return {allowed, policy: ""};
 }
 
+export const MODE_ALL = "all";
 export const MODE_EXACT = "exact";
 export const MODE_EXCEPT = "except";
 
 export const newDraft = () => ({
     name: "", deny: true, enabled: true,
     nodesMode: MODE_EXACT, nodeIds: [],
-    spacesMode: MODE_EXCEPT, spaceIds: [],
+    spacesMode: MODE_ALL, spaceIds: [],
     permissions: runPermission(),
 });
 
@@ -80,7 +84,8 @@ export function draftFromPolicy(policy) {
     return {
         name: policy.name, deny: isDeny(policy.rule), enabled: !policy.disabled,
         nodesMode: draftMode(nodes), nodeIds: nodes.values.map(Number),
-        spacesMode: draftMode(spaces), spaceIds: spaces.values.map(Number),
+        spacesMode: spaces.mode === "all" ? MODE_ALL : MODE_EXACT,
+        spaceIds: spaces.values.map(Number),
         permissions: policy.rule?.selector?.permissions || runPermission(),
     };
 }
@@ -103,7 +108,7 @@ export const draftRule = (draft) => ({
     effect: draft.deny ? denyEffect() : allowEffect(),
     selector: {
         permissions: draft.permissions,
-        spaces: draft.spacesMode === MODE_EXACT ? exactSelector("spaces", canonicalIds(draft.spaceIds)) : allExcludingSelector("spaces", canonicalIds(draft.spaceIds)),
+        spaces: draft.spacesMode === MODE_EXACT ? exactSpaces(canonicalIds(draft.spaceIds)) : allSpaces(),
     },
 });
 

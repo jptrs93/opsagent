@@ -5,7 +5,10 @@ import "projections"
 import "wire"
 
 type DeploymentChanges {
-    entries@1: [](projections.Wrapper<reported.InstanceStatus>@1 | projections.Wrapper<core.Deployment>@2)
+    entries@1: []oneof {
+        projections.Wrapper<reported.InstanceStatus>@1
+        projections.Wrapper<core.Deployment>@2
+    }
     instances@2: []core.Instance
 }
 
@@ -29,13 +32,16 @@ type VersionQuery {
 }
 
 type SourceVersions {
-    source@1: type RepositoryVersions {
-        branches@1: []string
-        selected_branch@2: string
-        commits@3: []Version
-    }@1 | type ImageVersions {
-        tags@1: []Version
-    }@2
+    source@1: oneof {
+        type RepositoryVersions {
+            branches@1: []string
+            selected_branch@2: string
+            commits@3: []Version
+        }@1
+        type ImageVersions {
+            tags@1: []Version
+        }@2
+    }
 }
 
 protocol Client@1 {

@@ -157,13 +157,13 @@ export const orderedCases = [
     requires: ['passkey-login'],
     async run(ctx) {
       const version = requiredEnv('OPD_INSTALL_VERSION');
-      await expectNodeSoftware(ctx.page, {machine: 'primary', agent: version, net: version});
+      await expectNodeSoftware(ctx.page, {machine: 'primary', version});
     },
   },
   {
     id: 'opendeploy-logs-verified',
     title: 'verify opendeploy logs',
-    description: 'Checks that the agent and the proxy of the primary emit logs in the UI.',
+    description: 'Checks the primary node’s reconciler and proxy logs and filters by a phrase and time range.',
     requires: ['passkey-login'],
     async run(ctx) {
       await expectOpenDeployLogs(ctx.page);
@@ -566,7 +566,7 @@ export const orderedCases = [
   {
     id: 'opendeploy-agents-upgraded',
     title: 'upgrade opendeploy agents',
-    description: 'Upgrades worker and primary OpenDeploy agents to the expected upgrade version.',
+    description: 'Upgrades both worker binaries on the remote nodes, keeping the primary on its initial release.',
     requires: ['nix-docker-virtual-network', 'virtual-network-rollover', 'virtual-port-forwarding', 'tls-ingress-route-restored', 'https-routes-restored', 'protostream-routes-added', 'wsecho-route-added'],
     async run(ctx) {
       const virtualWorkloads = [
@@ -600,16 +600,9 @@ export const orderedCases = [
           }
         },
         afterUpgrade: async () => {
-          // The agent and the proxy are upgraded apart: the agent rollout
-          // leaves every proxy on the install version, and the proxies are
-          // then upgraded in one rollout over every node.
-          const machines = ['primary', 'worker-1', 'worker-2'];
-          for (const machine of machines) {
-            await expectNodeSoftware(ctx.page, {machine, net: requiredEnv('OPD_INSTALL_VERSION')});
-          }
-          await upgradeNodeSoftware(ctx.page, {version: requiredEnv('OPD_UPGRADE_VERSION'), machines, agent: false});
-          for (const machine of machines) {
-            await expectNodeSoftware(ctx.page, {machine, agent: requiredEnv('OPD_UPGRADE_VERSION'), net: requiredEnv('OPD_UPGRADE_VERSION')});
+          await expectNodeSoftware(ctx.page, {machine: 'primary', version: requiredEnv('OPD_INSTALL_VERSION')});
+          for (const machine of ['worker-1', 'worker-2']) {
+            await expectNodeSoftware(ctx.page, {machine, version: requiredEnv('OPD_UPGRADE_VERSION')});
           }
           await expectTLSPassthroughRoutes();
           await expectHTTPSIngressRoutes();
@@ -678,8 +671,8 @@ export const orderedCases = [
   },
   {
     id: 'opendeploy-net-upgraded-on-worker-1',
-    title: 'upgrade the proxy of worker-1',
-    description: 'Upgrades the proxy of worker-1 and verifies its virtual-network containers remain running.',
+    title: 'upgrade the pair on worker-1 again',
+    description: 'Moves worker-1 to a second release and verifies its virtual-network containers remain running.',
     requires: ['postgres-address-client-deployment-created', 'postgres-cross-node-client-deployment-created'],
     async run(ctx) {
       const virtualWorkloads = ['nixdockerbuild-virtual', 'rollover-virtual', 'port-forward-virtual', 'postgres18', 'postgresclient', 'postgresclient-address'];
@@ -687,8 +680,8 @@ export const orderedCases = [
       for (const name of virtualWorkloads) {
         restartCounts.set(name, await deploymentRestartCount(ctx.page, {name, machine: 'worker-1'}));
       }
-      await upgradeNodeSoftware(ctx.page, {version: 'v1.0.1', machines: ['worker-1'], agent: false});
-      await expectNodeSoftware(ctx.page, {machine: 'worker-1', net: 'v1.0.1'});
+      await upgradeNodeSoftware(ctx.page, {version: 'v1.0.1', machines: ['worker-1']});
+      await expectNodeSoftware(ctx.page, {machine: 'worker-1', version: 'v1.0.1'});
       for (const name of virtualWorkloads) {
         await expectDeploymentRunning(ctx.page, {name, machine: 'worker-1'});
         await expectDeploymentRestartCount(ctx.page, {name, machine: 'worker-1', count: restartCounts.get(name)});

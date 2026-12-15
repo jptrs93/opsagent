@@ -1,7 +1,7 @@
 //! Startup and recovery use the same log and committer as normal writes.
 use crate::{LocalHost, Options, genesis};
 use anyhow::{Context, Result, bail, ensure};
-use application::local::{persist, wireguard};
+use application::local::persist;
 use blocklog::{Appender, Log};
 use datamodel::entities::core::{Node, PositiveU32};
 use engine::{Committer, Engine};
@@ -12,7 +12,7 @@ use openssl::{
     sign::Signer,
 };
 use runtime::{Credential, Host, Primary, TenantConfig, enrollment, pki, vault::Master};
-use std::{fs, os::unix::fs::DirBuilderExt, thread::JoinHandle};
+use std::{fs, os::unix::fs::DirBuilderExt, thread::JoinHandle, time::Duration};
 
 pub(super) fn open_log(options: &Options) -> Result<(Appender, JoinHandle<()>)> {
     fs::DirBuilder::new()
@@ -38,10 +38,15 @@ pub(super) fn attach(
     options: &Options,
     log: &Appender,
     host: &mut LocalHost,
-) -> Result<TenantConfig> {
+    installing: bool,
+) -> Result<(TenantConfig, Duration)> {
     let data = &options.data;
     let tenants = log.reader.tenants();
     let new = tenants.is_empty();
+    ensure!(
+        installing || !new,
+        "primary log is empty, initialize or restore the cluster first"
+    );
     let id = match tenants.as_slice() {
         [] => {
             let mut id = [0; 32];
@@ -115,25 +120,20 @@ pub(super) fn attach(
         } else {
             None
         };
-        let wg = wireguard(data)?;
         writer.run(
             id,
             |engine| {
                 engine.start_primary(1, epoch, now)?;
                 if let Some(root) = root {
-                    engine.bootstrap_access(now, vec![root.into()])?;
-                    engine.provision_settings(
-                        now,
-                        genesis::settings(options, id[..6].try_into().unwrap()),
-                    )?;
-                    enrollment::bootstrap(
+                    genesis::provision(
                         engine,
                         id,
                         host,
-                        genesis::node(member.identifier.clone(), options.underlay_address, wg, now),
-                    )?;
-                    let (templates, roster) = genesis::access();
-                    engine.provision_defaults(now, templates, roster)
+                        options,
+                        root,
+                        member.identifier.clone(),
+                        now,
+                    )
                 } else {
                     enrollment::renew_primary(engine, id, host)
                 }
@@ -145,13 +145,10 @@ pub(super) fn attach(
         engine = Engine::open(path, page)?;
     }
     let material = enrollment::load(&engine, id, host)?;
-    // The supervisor restarts this dedicated process two weeks before
-    // expiry. The next startup renews using the same CA and node key.
+    // Restart two weeks before expiry to renew with the same CA and node key.
     let leaf = openssl::x509::X509::from_pem(&material.primary_certificate)?;
     let until = openssl::asn1::Asn1Time::from_unix(now / 1000)?.diff(leaf.not_after())?;
-    host.renew_in = Some(std::time::Duration::from_secs(
-        ((until.days - 14) as u64) * 86400,
-    ));
+    let renew_in = Duration::from_secs((until.days - 14) as u64 * 86_400);
     let node = engine
         .latest::<Node>(1)?
         .and_then(|row| row.value)
@@ -163,20 +160,31 @@ pub(super) fn attach(
     if root_code.is_some() || proof.is_some() {
         persist(&key_file, &master.local_file().0)?;
     }
-    let dir = data.join("member");
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&dir)?;
-    let csr = pki::NodeKey::from_request(&member.request).context("invalid local CSR")?;
-    let cert = material
-        .ca
-        .issue(&csr, now)
-        .context("issuing local member certificate")?;
-    persist(&dir.join("ca.pem"), &cert.ca_pem)?;
-    persist(&dir.join("key.pem"), &member.key.0)?;
-    persist(&dir.join("cert.pem"), &cert.certificate_pem)?;
-    if let Some(code) = root_code {
+    let local_worker = node
+        .operator
+        .roles
+        .contains(&datamodel::entities::core::NodeRole::Secondary);
+    ensure!(
+        local_worker == options.local_worker,
+        "local worker role differs from the installed cluster"
+    );
+    if local_worker {
+        let dir = data.join("member");
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)?;
+        let csr = pki::NodeKey::from_request(&member.request).context("invalid local CSR")?;
+        let cert = material
+            .ca
+            .issue(&csr, now)
+            .context("issuing local member certificate")?;
+        persist(&dir.join("ca.pem"), &cert.ca_pem)?;
+        persist(&dir.join("key.pem"), &member.key.0)?;
+        persist(&dir.join("cert.pem"), &cert.certificate_pem)?;
+        persist(&dir.join("node.id"), b"1")?;
+    }
+    if let Some(code) = root_code.filter(|_| installing) {
         use std::io::Write;
         let mut stdout = std::io::stdout().lock();
         writeln!(stdout, "Root key: {}", std::str::from_utf8(&code.0)?)?;
@@ -184,9 +192,10 @@ pub(super) fn attach(
         fs::remove_file(pending)?;
         fs::File::open(data)?.sync_all()?;
     }
-    Ok(TenantConfig {
+    let tenant = TenantConfig {
         id,
         engine,
         primary: Primary { node: 1, epoch },
-    })
+    };
+    Ok((tenant, renew_in))
 }

@@ -26,12 +26,7 @@ impl State<'_> {
     }
     fn rotation(&self, caller: Caller, now: i64) -> Result<u64> {
         let user = self.human(caller, now)?;
-        Permissions::load(self, Subject::User(user), false)?.require(
-            AuthzVerb::Update,
-            AuthzEntityKind::Cluster,
-            0,
-            0,
-        )?;
+        super::granted(Permissions::load(self, Subject::User(user), false)?.is_cluster_admin())?;
         Ok(user)
     }
 }
@@ -155,11 +150,9 @@ impl Engine {
                         name: None,
                         disabled: false,
                         builtin: AuthzGrantBuiltin::None,
-                        users: AuthzUserSelector {
-                            exact_users: Some(vec![id]),
-                            all_users_excluding: None,
-                            exact_service_accounts: None,
-                        },
+                        users: AuthzGrantUsers::AuthzExactUsers(AuthzExactUsers {
+                            users: vec![id],
+                        }),
                         grant: AuthzGrantGrant::AuthzTemplateGrant(AuthzTemplateGrant {
                             template_id: 1,
                             args: vec![],

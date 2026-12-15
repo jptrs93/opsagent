@@ -13,7 +13,8 @@ use std::sync::Arc;
 #[derive(Debug)]
 pub struct GenerateSecret {
     pub key: String,
-    pub space: u64,
+    /// None: a system secret.
+    pub space: Option<u64>,
     pub directory_id: Option<u64>,
     pub length: usize,
     pub include_symbols: bool,
@@ -263,7 +264,6 @@ pub enum Reply {
     },
     Methods {
         local_ca_available: bool,
-        password_enabled: bool,
         passkey_required: bool,
         passkey_enabled: bool,
     },

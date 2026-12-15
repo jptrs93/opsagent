@@ -1,5 +1,5 @@
-// There is no space 0. What the cluster itself holds, the system secrets,
-// is in no space.
+/// There is no space 0. What the cluster itself holds, the system secrets,
+/// is in no space.
 type Space@R8 {
     id@1: SpaceNumber [key]
     name@2: Label

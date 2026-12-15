@@ -2,12 +2,8 @@
 // that run as it and the grants that select it. No van and no DOM.
 import {grantServiceAccountIds} from "./authz.js";
 
-// The laws a write of a service account breaks, as lawName names them: the
-// unique name, and the references a delete of an account in use breaks, of
-// a deployment that runs as it and of a grant that selects it.
 export const ACCOUNT_NAME_TAKEN = "ServiceAccount.service_account_name";
-export const ACCOUNT_RUNS_A_DEPLOYMENT = "core.global.DeploymentSpec@C59.service_account@3.exists";
-export const ACCOUNT_HAS_A_GRANT = "core.global.AuthzUserSelector@C13.exact_service_accounts@3.exists";
+export const ACCOUNT_IN_USE = "ServiceAccount.delete_needs_unused";
 
 // runsAs is the id of the service account a deployment row runs as, and 0
 // for one that runs as none.

@@ -4,6 +4,10 @@ Run from `testing-vms-rust/`. This fork has its own Rust client tests, Playwrigh
 sources, VM orchestrator, fixture mirror, reports, test CA and VM names. The
 original Go tests remain under `testing-vms/`.
 
+Run `./run.sh all` for the native, Chromium, Linux service and remote worker
+profiles in sequence. The two Linux runs share a fresh build and each uses its
+own temporary guest. The extended four-VM matrix remains a separate command.
+
 ## Native and browser checks
 
 ```sh
@@ -13,7 +17,7 @@ original Go tests remain under `testing-vms/`.
 
 Install the Rust toolchain specified by `rust/rust-toolchain.toml`, OpenSSL, the
 WASM target and matching wasm-bindgen CLI, Node, pnpm and npm. The default run
-builds the primary, worker and offline restore executable, runs the native cases,
+builds the Rust node executable with its install and restore subcommands, runs the native cases,
 builds `frontend-rust/dist` including its Rust WASM client, then runs Chromium.
 Choose `./run.sh native` or `./run.sh browser` to run one part. With
 `OPD_PREBUILT=true` the native binaries and the browser distribution must
@@ -30,6 +34,16 @@ deployment history and an upgrade request for an offline member.
 The worker in observation mode follows the cluster stream without launching a Linux child.
 The host release list contains fixture files for UI discovery only.
 
+## Large transfer check
+
+The optional native TLS test streams 3 GiB plus 31 bytes from the client
+to the primary, reads the file back, checks every byte and tries to reuse
+the download ticket. Allow space for two copies during the transfer.
+
+```sh
+(cd ../rust && OPS_TEST_LARGE_TRANSFER=1 cargo test --locked --all-features -p runtime --test runtime tls_websocket)
+```
+
 ## Linux services and running workloads
 
 ```sh
@@ -38,10 +52,13 @@ The host release list contains fixture files for UI discovery only.
 
 This also requires Go, Docker, Python 3, OpenSSH, Lima and space for one
 temporary Ubuntu guest. `build-linux.sh` stages arm64 or amd64 Linux binaries,
-the matching Go reconciler, Web UI, systemd installers, two worker releases and
+the matching Go reconciler, web UI, two node releases and
 their checksums. A randomly named 2 GiB guest with no shared directories is
 created for the run. The script removes this guest on exit. Only a local SSH
-forward reaches the guest's HTTP listener. The worker connects over mTLS.
+forward reaches the guest's HTTP listener. The test checks a primary-only
+installation first. It then installs a combined node in a new data
+directory and verifies that one systemd main PID serves both roles and
+the worker connects over mTLS.
 
 The private loopback registry serves a static build of `testexamples/loadgen`
 as a real OCI image. Tests create a deployment, wait for reported status,
@@ -51,9 +68,13 @@ environment and actual asset contents. A probe inside the container requests
 a session from its mounted socket. The native client uses that session to read
 state and attempt a write before and after a targeted grant. The session must
 be refused after the instance ends. An invalid checksum must leave the
-worker untouched. The desired software update must replace both binaries,
+node untouched. The desired software update must replace both binaries,
 restart the service and reconnect without restarting containerd or loadgen.
 The same container requests another session after the upgrade.
+With `./run.sh all` or `OPD_BROWSER_CHECK=true ./run.sh systemd`, Chromium
+also loads the installed frontend and verifies a live memory reading and
+container logs through the WASM client. Use `OPD_BUILD_PROFILE=release`
+to exercise optimized Linux binaries.
 
 ## Remote worker
 
@@ -61,12 +82,13 @@ The same container requests another session after the upgrade.
 ./run.sh remote
 ```
 
-A separate throwaway guest downloads the pair from a primary running on the
-host, enrolls and waits for approval. This case checks service startup,
-workload availability and reconnect with the original identity after removing
-the invite. Local SSH forwarding carries the HTTP and mTLS connections. The
-installer receives the primary's real install script and releases.
-
+A primary-only node serves a separate guest that downloads both binaries via HTTPS, enrolls and
+waits for approval. An ephemeral private CA signs the web certificate, while
+the cluster has its own CA. This case checks service startup, workload
+availability, automatic invite removal and reconnect with the original identity
+after downloading an upgrade from the saved HTTPS source. The test then evicts the offline node and checks removal of its local
+keys and workload after restart. Local SSH forwarding carries the HTTPS and
+cluster mTLS connections.
 
 For a cached run set `OPD_LIMA_IMAGE` to the path of the matching Ubuntu 24.04
 cloud image, `OPD_RUNTIME_DIR` to a directory holding the pinned containerd
@@ -81,11 +103,13 @@ requires a populated cache. For the systemd suite, `OPD_PREBUILT=true` reuses th
 
 The larger fork retains the scenarios for Nix builds, networking and ingress,
 service accounts, node profiles, access enforcement, PostgreSQL, archives and
-other integration points. It is still being ported. The older service-account
-fixture calls the Go HTTP API. Several cases depend on Go-specific validation
-messages, secondary software upgrade flows or infrastructure assumptions.
-The complete matrix has not been verified against Rust. Workload certificate
-issuance is excluded.
+other integration points. The service account fixture packages the Rust
+client and the same Unix socket probe in a Nix image via the disposable
+local Git snapshot. Both the container and the post-stop check use the
+WebSocket tunnel. The fixture requires the local test mirror and builds for
+the architecture of the guest. Several cases still depend on Go-specific
+validation messages, upgrade flows or infrastructure assumptions.
+The complete matrix has not been verified against Rust.
 
 ```sh
 ./prepare_mock_artifacts.sh

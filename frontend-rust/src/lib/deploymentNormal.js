@@ -5,8 +5,7 @@
 // what is wrong with it.
 
 import {normalResources} from "./containerResources.js";
-
-const ROLLOVER = 2;
+import {setWorkloadVersion} from "./deployment.js";
 
 const trimmed = value => String(value ?? '').trim();
 
@@ -81,19 +80,17 @@ export function normalSpec(spec) {
     if (container) {
         const nix = container.source?.value?.nixImageBuild;
         if (nix) nix.flake = flakePath(nix.flake);
-        if (Number(container.upgradeStrategy || 0) !== ROLLOVER) container.readinessSignal = undefined;
         const runtime = container.runtime;
         if (runtime) {
             runtime.envVars = trimmedKeys(runtime.envVars);
             runtime.overrideCommand = (runtime.overrideCommand || []).map(trimmed).filter(Boolean);
             if (runtime.defaultVolume?.containerPath) runtime.defaultVolume.containerPath = trimmed(runtime.defaultVolume.containerPath);
-            for (const mount of runtime.mounts || []) {
+            for (const mount of runtime.hostMounts || []) {
                 mount.hostPath = trimmed(mount.hostPath);
                 mount.containerPath = trimmed(mount.containerPath);
             }
             for (const mount of runtime.crossDeploymentMounts || []) mount.containerPath = trimmed(mount.containerPath);
             for (const mount of runtime.assetMounts || []) mount.containerPath = trimmed(mount.containerPath);
-            if (runtime.issuedTlsMount) runtime.issuedTlsMount.extraNames = (runtime.issuedTlsMount.extraNames || []).map(trimmed);
             runtime.resources = normalResources(runtime.resources);
         }
     }
@@ -129,6 +126,6 @@ function versionSource(spec) {
 export function normalDeployment(before, deployment) {
     const out = {...deployment, spec: normalSpec(deployment.spec)};
     const container = out.spec?.workload?.value?.container;
-    if (before && container && !out.scheduling?.running && versionSource(before.spec) !== versionSource(out.spec)) container.version = '';
+    if (before && container && !out.scheduling?.running && versionSource(before.spec) !== versionSource(out.spec)) setWorkloadVersion(container, '');
     return out;
 }

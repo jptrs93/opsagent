@@ -239,6 +239,11 @@ Settled with the user on 14 December 2026:
   primary that serves several tenants does not offer them.
 - A tenant of a managed primary cannot configure a backup of its own.
 
+On 15 December 2026 the specification took another form: the host is a
+union in the settings, a managed host or a self-hosted cluster, and the
+alternative never changes. The code below is not changed to it. See
+[areas-of-work.md](areas-of-work.md#settings-the-host-and-the-stores).
+
 Built on those statements. The split of the sections is the assistant's
 reading and is not confirmed in detail:
 

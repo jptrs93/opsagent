@@ -64,8 +64,8 @@ test('self-hosted primary, browser WASM, durable resources and member tunnel', a
   await test.step('invite, approve and connect a Rust worker', async () => {
     const label = 'e2e workers';
     const link = await createNodeInvite(page, {label, handoff: false});
-    const worker = spawn(join(process.env.OPD_BIN_DIR, 'opendeploy-worker'), [
-      '--observe-only', '--data-dir', join(dir, 'worker'), '--cluster-addr', process.env.OPD_CLUSTER_ADDR,
+    const worker = spawn(join(process.env.OPD_BIN_DIR, 'opendeploy-node'), [
+      'worker', '--observe-only', '--data-dir', join(dir, 'worker'), '--cluster-addr', process.env.OPD_CLUSTER_ADDR,
     ], {env: {...process.env, OPENDEPLOY_NODE_INVITE: link, OPENDEPLOY_UNDERLAY_ADDRESS: '127.0.0.1'},
       stdio: ['ignore', 'pipe', 'inherit']});
     const closed = once(worker, 'close');

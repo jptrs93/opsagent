@@ -32,7 +32,9 @@ export function dialAddress(listen, hostname) {
 // invite. It is empty until every part is known.
 export function secondaryInstallCommand({clusterAddr, link, version}) {
     if (!clusterAddr || !link) return "";
-    return `curl -fsSL ${new URL(link).origin}/install-worker.sh | bash -s -- \\
+    return `node=$(mktemp) && \\
+   curl -fsS "${new URL(link).origin}/download/opendeploy-node-$(uname -m)" -o "$node" && chmod +x "$node" && \\
+   sudo "$node" install worker \\
    --cluster-addr "${clusterAddr}" \\
    --invite "${link}" \\
    --underlay-address "$(hostname -I | awk '{print $1}')"` + (version ? ` \\

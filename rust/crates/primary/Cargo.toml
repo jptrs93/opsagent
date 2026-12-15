@@ -4,11 +4,8 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
-[[bin]]
-name = "opendeploy-primary"
-path = "src/main.rs"
-
 [dependencies]
+serde = { version = "1", features = ["derive"] }
 anyhow = "1"
 async-trait = "0.1"
 application = { path = "../application" }
@@ -22,13 +19,8 @@ hex = "0.4"
 matstate = { path = "../matstate" }
 openssl = "0.10"
 runtime = { path = "../runtime" }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "net", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
-
-[dev-dependencies]
-tempfile = "3"
-client = { path = "../client", features = ["websocket", "http2"] }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 
 [lints]
 workspace = true

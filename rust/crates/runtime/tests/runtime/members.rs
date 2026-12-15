@@ -318,21 +318,16 @@ fn allow_nodes() -> NodeAccessPolicy {
         name: Name("default".into()),
         disabled: false,
         builtin: NodeAccessBuiltin::None,
-        nodes: NodeSelector {
-            exact_nodes: None,
-            all_nodes_excluding: Some(vec![]),
-        },
+        nodes: NodeAccessPolicyNodes::AllNodes(AllNodes { excluding: vec![] }),
         rule: NodeAccessRule {
-            effect: NodeAccessRuleEffect::NodeAccessAllow(NodeAccessAllow {}),
+            effect: NodeAccessEffect::Allow,
             selector: NodeAccessSelector {
-                permissions: NodePermissionSelector {
-                    exact_permissions: Some(vec![NodePermission::RunDeployments]),
-                    all_permissions_excluding: None,
-                },
-                spaces: AuthzSpaceSelector {
-                    exact_spaces: None,
-                    all_spaces_excluding: Some(vec![]),
-                },
+                permissions: NodeAccessSelectorPermissions::ExactNodePermissions(
+                    ExactNodePermissions {
+                        permissions: vec![NodePermission::RunDeployments],
+                    },
+                ),
+                spaces: NodeAccessSelectorSpaces::AuthzAllSpaces(AuthzAllSpaces {}),
             },
         },
     }
@@ -360,26 +355,24 @@ fn deployment() -> Deployment {
             },
             workload: DeploymentSpecWorkload::ContainerSpec(ContainerSpec {
                 source: ContainerSpecSource::RemoteImage(RemoteImage {
-                    image: "ghcr.io/org/web".into(),
+                    image: NonEmptyString("ghcr.io/org/web".into()),
+                    version: Some(NonEmptyString("1".into())),
                 }),
-                version: "1".into(),
-                upgrade_strategy: ContainerUpgradeStrategy::Recreate,
-                readiness_signal: None,
+                upgrade_strategy: ContainerSpecUpgradeStrategy::Recreate(Recreate {}),
                 runtime: ContainerRuntime {
-                    user: String::new(),
+                    user: None,
                     env_vars: Default::default(),
                     override_command: vec![],
-                    override_working_dir: String::new(),
+                    override_working_dir: None,
                     default_volume: DefaultVolumeMount {
                         container_path: "/data".into(),
                         disabled: false,
                     },
                     cross_deployment_mounts: vec![],
-                    mounts: vec![],
+                    host_mounts: vec![],
                     asset_mounts: vec![],
                     dev_shm_size_kb: None,
                     file_descriptor_limit: None,
-                    issued_tls_mount: None,
                     resources: None,
                 },
             }),
@@ -567,7 +560,7 @@ fn member_collects_inputs_and_creates_an_instance_session() -> Result<()> {
         Mutation::Create(
             Secret {
                 id: 0,
-                space_id: SpaceNumber(1),
+                space_id: Some(SpaceNumber(1)),
                 fs: SecretFs {
                     key: FileName("token".into()),
                     directory_id: None,
@@ -747,7 +740,9 @@ fn check_rollover(name: &str, mode: NetworkingMode) -> Result<()> {
     )?;
     let mut web = deployment();
     let DeploymentSpecWorkload::ContainerSpec(c) = &mut web.spec.workload;
-    c.upgrade_strategy = ContainerUpgradeStrategy::Rollover;
+    c.upgrade_strategy = ContainerSpecUpgradeStrategy::Rollover(Rollover {
+        readiness_signal: None,
+    });
     write(
         app,
         alice,

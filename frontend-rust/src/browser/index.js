@@ -119,5 +119,5 @@ export const api = {
     nodeMetrics: args => metrics(args, true, false),
     latestNodeMetrics: args => metrics(args, true, true),
     metrics: args => metrics(args, false, false),
-    latestMetrics: args => metrics(args, false, true),
+    latestMetrics: () => request('overviewMetrics').then(metricView),
 };

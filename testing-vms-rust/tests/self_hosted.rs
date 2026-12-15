@@ -100,22 +100,39 @@ impl Cluster {
         path: &str,
         args: &[&str],
     ) -> Result<(Process, Option<p::RootProof>)> {
-        let mut primary = Process::start(
-            bin("opendeploy-primary")
+        let data = self.dir.path().join(path);
+        let mut key = None;
+        if first || !args.is_empty() {
+            let init = bin("opendeploy-node")
+                .arg("init")
                 .args(args)
                 .arg("--data")
-                .arg(self.dir.path().join(path))
+                .arg(&data)
                 .arg("--web")
                 .arg(self.dir.path().join("web"))
-                .args(["--http", &self.web, "--cluster", &self.cluster]),
+                .args(["--http", &self.web, "--cluster", &self.cluster])
+                .output()
+                .await?;
+            assert!(
+                init.status.success(),
+                "{}",
+                String::from_utf8_lossy(&init.stderr)
+            );
+            if first {
+                key = Some(p::RootProof {
+                    root_key: String::from_utf8(init.stdout)?
+                        .trim()
+                        .strip_prefix("Root key: ")
+                        .ok_or("missing root")?
+                        .into(),
+                });
+            }
+        }
+        let mut primary = Process::start(
+            bin("opendeploy-node")
+                .args(["run", "--observe-only", "--data"])
+                .arg(data),
         )?;
-        let key = if first {
-            Some(p::RootProof {
-                root_key: primary.wait_for("Root key:").await?,
-            })
-        } else {
-            None
-        };
         primary.wait_for("Listening on ").await?;
         self.http
             .get(self.url("/health"))
@@ -134,8 +151,8 @@ impl Cluster {
     }
 
     fn worker(&self, data: &Path, invite: Option<&str>) -> Result<Process> {
-        let mut cmd = bin("opendeploy-worker");
-        cmd.args(["--observe-only", "--data-dir"])
+        let mut cmd = bin("opendeploy-node");
+        cmd.args(["worker", "--observe-only", "--data-dir"])
             .arg(data)
             .args(["--cluster-addr", &self.cluster])
             .env("OPENDEPLOY_UNDERLAY_ADDRESS", "127.0.0.1")
@@ -444,7 +461,8 @@ async fn restore() -> Result {
     let history = histories.next().unwrap()?.path();
     assert!(histories.next().is_none());
     let restored = dir.join("restored");
-    let status = bin("restore")
+    let status = bin("opendeploy-node")
+        .arg("restore")
         .stdout(Stdio::inherit())
         .arg(history)
         .arg(&restored)

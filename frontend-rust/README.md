@@ -22,10 +22,12 @@ these commands. The primary prints the initial root key on creation. Open
 `http://localhost:8080/root-key` to create the first administrator.
 
 ```sh
-(cd rust && cargo build --bin opendeploy-primary)
-rust/target/debug/opendeploy-primary --data "$(mktemp -d)" \
+(cd rust && cargo build --bin opendeploy-node)
+data=$(mktemp -d)
+rust/target/debug/opendeploy-node init --data "$data" \
   --http 127.0.0.1:8080 --origin http://localhost:8080 \
   --cluster 127.0.0.1:9443 --web frontend-rust/dist
+rust/target/debug/opendeploy-node run --data "$data" --observe-only
 ```
 
 Use `pnpm dev` for the Vite server. It proxies `/tunnel` and `/transfer` to
@@ -59,12 +61,17 @@ for passkeys, e.g. `--origin http://localhost:5173` for Vite's default URL.
   before creating an asset. Downloads use the same single-use ticket scheme.
   The renderer caps previews at 10 MiB. The progress indicator currently
   reports the beginning and end of a transfer.
+* `src/access/` supplies the rule and template editors, permission previews
+  and breakdowns on Users & access. `records.js` maps those forms to the
+  Rust model's presentation shapes. `live.js` reads the committed viewer
+  and submits versioned edits over the tunnel. Invitations and approvals
+  use the same grant editor. The Rust primary evaluates permissions.
 * Invitations appear once at creation. The server redacts link keys from
-  the subscription. A worker installation command uses `/install-worker.sh`
+  the subscription. A worker installation command uses `/download/opendeploy-node-<uname -m>`
   on the primary's origin, the cluster address and a detected Linux underlay
   address. Check the address on multi-interface hosts. A private web CA
   needs both curl's `--cacert` and the installer's `--web-ca`.
-* A worker upgrade requests the Rust worker and Go reconciler together,
+* A worker upgrade requests the Rust node and Go reconciler together,
   using two architecture-specific SHA-256 checksums for one version. The
   browser waits for each worker to report the selected release before
   continuing to the next one. The primary is upgraded separately.
@@ -74,15 +81,19 @@ for passkeys, e.g. `--origin http://localhost:5173` for Vite's default URL.
 The [Rust test fork](../testing-vms-rust/README.md) includes a disposable
 Chromium cluster test. Run `./testing-vms-rust/run.sh browser` from the
 repository root. It exercises startup, credentials and recovery, a live
-permission grant and revocation, assets and the vault, worker admission,
+permission grant and revocation, an invitation with a grant, a custom
+template bound to a service account, assets and the vault, worker admission,
 paired release selection, a stopped container deployment and navigation
 to logs and metrics. The host browser test verifies the desired release
-on an offline worker. The Linux guest test covers execution of the
-installer and restart.
+on an offline worker. The Linux guest in `./testing-vms-rust/run.sh all`
+installs the pair, upgrades it and checks live container logs and memory
+usage in Chromium after the upgrade. The Rust client queries each visible
+deployment and proxy separately so the engine can apply its own access
+checks to each result.
 
-The browser test does not exercise live third-party Git or image discovery,
-large multi-gigabyte transfers, all settings variants, or a live workload's
-logs and metrics. Local tests cover query conversion and rendering of
-representative samples. Workload certificate issuance is unavailable.
+The browser tests do not exercise live third-party Git or image discovery,
+multi-gigabyte transfers or all settings variants.
+Local tests cover query conversion and rendering of
+representative samples.
 Some writes still report a general validation failure because the primary
 currently returns the rejection class without individual law paths.

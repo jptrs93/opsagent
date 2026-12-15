@@ -3,28 +3,36 @@ type SpaceDomainPolicy@R22 {
     name@2: Name
     disabled@3: bool
     rule@4: type SpaceDomainRule {
-        effect@1: type SpaceDomainAllow {
-        }@1 | type SpaceDomainDeny {
-        }@2
+        effect@1: enum SpaceDomainEffect { Allow@1 | Deny@2 }
         selector@2: type SpaceDomainSelector@C53 {
-            spaces@1: AuthzSpaceSelector
-            domains@2: type DomainSelector@C31 {
-                exact_domains@1: ?[]DomainPattern
-                all_domains_excluding@2: ?[]DomainPattern
-                laws value {
-                    one_or_the_other@1 {
-                        assert exact_domains is present && all_domains_excluding is absent || exact_domains is absent && all_domains_excluding is present
+            spaces@1: oneof { AuthzSpaceValues@1 | AuthzAllSpaces@2 }
+            domains@2: oneof {
+                type ExactDomains@C74 {
+                    domains@1: []DomainPattern
+                    laws value {
+                        not_empty@1 {
+                            assert domains.len() >= 1
+                        }
+                        max_256_values@2 {
+                            assert domains.len() <= 256
+                        }
+                        sorted_unique@3 {
+                            prose "domains is in ascending order and holds no value twice."
+                        }
                     }
-                    exact_domains_not_empty@2 {
-                        forbid exact_domains == []
+                }@1
+                type AllDomains@C75 {
+                    /// Every domain but these.
+                    excluding@1: []DomainPattern
+                    laws value {
+                        max_256_values@1 {
+                            assert excluding.len() <= 256
+                        }
+                        sorted_unique@2 {
+                            prose "excluding is in ascending order and holds no value twice."
+                        }
                     }
-                    max_256_values@3 {
-                        prose "Neither list holds more than 256 values."
-                    }
-                    sorted_unique@4 {
-                        prose "The list that is present is in ascending order and holds no value twice."
-                    }
-                }
+                }@2
             }
             laws value {
                 spaces_max_256_values@1 {

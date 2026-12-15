@@ -62,7 +62,6 @@ pub mod cluster {
     pub const GITHUB_CREDENTIALS: u32 = 0x0002_0001;
     pub const ASSET: u32 = 0x0002_0002;
     pub const RUNTIME_INPUTS: u32 = 0x0002_0003;
-    pub const ISSUED_TLS: u32 = 0x0002_0005;
     pub const RENEW_CERTIFICATE: u32 = 0x0002_0006;
     pub const CHUNKS_SYNC: u32 = 0x0002_0007;
     pub const CHUNKS_UPLOAD_WORK: u32 = 0x0002_0008;

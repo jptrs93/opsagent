@@ -78,12 +78,12 @@ enumeration!(
     MoveSameSpace,
     MoveReferrersDiffer,
     MoveMutationsDiffer,
-    MoveToSystemSpace,
+    MoveToSystemSecret,
     MoveNotStopped,
     MoveReferrerPinsOldVersion,
     MoveNamedBySettings,
     MoveContentNotLocal,
-    MoveSecretOfSystemSpace,
+    MoveOfSystemSecret,
     SettingsLargeAssetsNotLocal,
     SecretsLocked,
     SettingsWebCertificate,
@@ -123,7 +123,8 @@ enumeration!(
     AgentSessionRequestPending
 );
 record!(wire::EntityRef, entity_type: 1, entity_id: 2);
-record!(wire::AccessRejectionItem, mutation: 1, paths: 2, verb: 3, kind: 4);
+union!(wire::AccessRejectionItemPermission, AuthzDeploymentPermission: 1, AuthzSecretPermission: 2, AuthzPlainValuePermission: 3, AuthzAssetPermission: 4, AuthzNetworkPolicyPermission: 5, AuthzServiceAccountPermission: 6, AuthzNodePermission: 7, AuthzSpacePermission: 8, AuthzNodeAccessPolicyPermission: 9, AuthzSpaceDomainPolicyPermission: 10, AuthzClusterPermission: 11, AuthzUserPermission: 12, AuthzAccessPermission: 13);
+record!(wire::AccessRejectionItem, mutation: 1, paths: 2, permission: 5);
 record!(wire::MutationViolations, violations: 1);
 record!(p::AgentRequest, pickup_secret: 1, approval_code: 2, status: 3, expires_at: 4);
 record!(p::AgentCredential, session_id: 1, credential: 2, expires_at: 3);
@@ -135,7 +136,7 @@ record!(p::RegistrationOptions, options: 1, relying_party_name: 2, user_handle: 
 record!(p::PasskeyAssertion, credential_id: 1, client_data_json: 2, authenticator_data: 3, signature: 4, user_handle: 5);
 record!(p::PasskeyRegistration, credential_id: 1, client_data_json: 2, attestation_object: 3, transports: 4);
 record!(p::SignedIn, session: 1, credential: 2);
-record!(p::LoginMethods, passkey_enabled: 1, passkey_required: 2, local_ca_available: 3, password_enabled: 4);
+record!(p::LoginMethods, passkey_enabled: 1, passkey_required: 2, local_ca_available: 3);
 record!(p::PasswordCredentials, username: 1, password: 2);
 record!(p::AccountView, user_id: 1, name: 2, email: 3, has_password: 4, passkeys: 5, status: 6, cluster_admin: 7);
 record!(p::PasswordChange, current: 1, next: 2);
@@ -162,7 +163,7 @@ record!(p::LinkDetails, user_name: 1);
 record!(p::NewCredentials, password: 1, register_passkey: 2);
 record!(p::InviteAcceptance, link: 1, name: 2, credentials: 3);
 record!(p::RecoveryRedemption, link: 1, credentials: 2);
-union!(p::InvitationGrants, AuthzRule: 1, AuthzTemplateGrant: 2);
+union!(p::InvitationGrants, AuthzRules: 1, AuthzTemplateGrant: 2);
 record!(p::Invitation, label: 1, max_uses: 2, expires_in_days: 3, grants: 4);
 record!(p::CreatedLink, token: 1, id: 2, expires_at: 3);
 record!(p::ArchiveCounts, chunks: 1, size_bytes: 2);
@@ -240,7 +241,6 @@ record!(p::SecretValue, reference: 1, value: 2);
 record!(p::PlainValue, reference: 1, value: 2);
 record!(p::RuntimeInputRefs, secrets: 1, plain_values: 2);
 record!(p::RuntimeInputValues, secrets: 1, plain_values: 2);
-record!(p::IssuedTls, certificate_pem: 1, key_pem: 2, ca_pem: 3, issued_at: 4, not_after: 5);
 record!(p::RenewedCertificate, certificate_pem: 1, ca_pem: 2, not_after: 3);
 record!(p::NodeReceipt, entity_ids: 1);
 record!(p::AuthoredWrite, author_kind: 1, author: 2, session: 3, author_time: 4, mutations: 5, signature: 6);
@@ -327,7 +327,6 @@ union!(messages::UserApproval, Request: 1, Written: 2, Refused: 3);
 union!(messages::GithubCredentials, Request: 1, Result: 2, Refused: 3);
 union!(messages::Asset, Request: 1, Ready: 2, Finished: 3, Failed: 4);
 union!(messages::RuntimeInputs, Request: 1, Result: 2, Refused: 3);
-union!(messages::IssuedTls, Request: 1, Result: 2, Refused: 3);
 union!(messages::RenewCertificate, Request: 1, Result: 2, Refused: 3);
 union!(messages::ChunksSync, Request: 1, Result: 2, Refused: 3);
 union!(messages::ChunksUploadWork, Request: 1, Result: 2, Refused: 3);

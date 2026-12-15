@@ -1,5 +1,8 @@
 # Rust state engine iteration
 
+The [Rust primary law audit](rust-primary-law-audit.md) covers enforcement,
+proposed changes to the model and the boundary between laws and access policy.
+
 ## 1. Look up entities when checking laws
 
 [Specialist indexes](../../rust/crates/engine/src/laws.rs) resolve owners,

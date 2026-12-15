@@ -100,21 +100,21 @@ fn swaps_pins_receipts_and_access_loss() {
     viewer.receipt(swap.clone()).unwrap();
     assert_eq!(viewer.edit_base(T::PlainValue, 1).unwrap().0, 2);
     assert_eq!(
-        viewer.vault_entry(1, None, "a"),
+        viewer.vault_entry(Some(1), None, "a"),
         viewer.latest(T::PlainValue, 1)
     );
     viewer.apply_block(swap).unwrap();
     assert_eq!(
-        viewer.vault_entry(1, None, "a"),
+        viewer.vault_entry(Some(1), None, "a"),
         viewer.latest(T::PlainValue, 2)
     );
     assert_eq!(
-        viewer.vault_entry(1, None, "b"),
+        viewer.vault_entry(Some(1), None, "b"),
         viewer.latest(T::PlainValue, 1)
     );
     viewer.rebuild_indexes();
     assert_eq!(
-        viewer.vault_entry(1, None, "a"),
+        viewer.vault_entry(Some(1), None, "a"),
         viewer.latest(T::PlainValue, 2)
     );
     assert!(viewer.version(T::PlainValue, 1, 1).is_some());
@@ -125,14 +125,14 @@ fn swaps_pins_receipts_and_access_loss() {
             .apply_block(frame(6, vec![gone(vec![2]), invalid]))
             .is_err()
     );
-    assert!(viewer.vault_entry(1, None, "a").is_some());
+    assert!(viewer.vault_entry(Some(1), None, "a").is_some());
     let remove = frame(10, vec![gone(vec![2, 1])]);
     viewer.receipt(remove.clone()).unwrap();
     assert!(viewer.edit_base(T::PlainValue, 2).is_none());
     viewer.apply_block(remove).unwrap();
     viewer.receipt(frame(4, vec![value(1, "b", 2)])).unwrap();
     assert!(viewer.edit_base(T::PlainValue, 1).is_none());
-    assert!(viewer.vault_entry(1, None, "b").is_none());
+    assert!(viewer.vault_entry(Some(1), None, "b").is_none());
     assert!(viewer.version(T::PlainValue, 1, 1).is_none());
 }
 
@@ -160,7 +160,7 @@ fn stop_drains_updates_in_flight() {
     );
     send(&mut transport, State::Stopped(Empty {}));
     let viewer = block_on(stop).unwrap();
-    assert!(viewer.vault_entry(1, None, "a").is_some());
+    assert!(viewer.vault_entry(Some(1), None, "a").is_some());
     assert_eq!(viewer.head.unwrap().block_seq.0, 5);
 }
 

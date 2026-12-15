@@ -1,6 +1,14 @@
 use datamodel::entities::core::*;
 
-use crate::{Entity, deployments, series::*};
+use crate::{
+    Entity, deployments,
+    permissions::{
+        Spaces,
+        grants::{Scope, template_scopes},
+        rule_spaces,
+    },
+    series::*,
+};
 
 /// A single reverse walk supports deletion and rechecking dependants
 /// after a move, policy edit, node transition or change of user status.
@@ -45,7 +53,11 @@ pub(crate) fn references(value: &Entity, mut add: impl FnMut((u32, u64))) {
                 }
             }
         }
-        Entity::Secret(v) => file(v.space_id, VAULT_DIRECTORY, v.fs.directory_id, add),
+        Entity::Secret(v) => {
+            if let Some(space) = v.space_id {
+                file(space, VAULT_DIRECTORY, v.fs.directory_id, add)
+            }
+        }
         Entity::PlainValue(v) => file(v.space_id, VAULT_DIRECTORY, v.fs.directory_id, add),
         Entity::VaultDirectory(d) => file(d.space_id, VAULT_DIRECTORY, d.parent_id, add),
         Entity::Asset(v) => {
@@ -54,52 +66,44 @@ pub(crate) fn references(value: &Entity, mut add: impl FnMut((u32, u64))) {
         }
         Entity::AssetDirectory(d) => file(d.space_id, ASSET_DIRECTORY, d.parent_id, add),
         Entity::NodeAccessPolicy(p) => {
-            for &id in p
-                .nodes
-                .exact_nodes
-                .iter()
-                .chain(&p.nodes.all_nodes_excluding)
-                .flatten()
-            {
-                add((NODE, id));
+            match &p.nodes {
+                NodeAccessPolicyNodes::ExactNodes(v) => ids(NODE, &v.nodes, &mut add),
+                NodeAccessPolicyNodes::AllNodes(v) => ids(NODE, &v.excluding, &mut add),
             }
-            spaces(&p.rule.selector.spaces, &mut add);
+            spaces((&p.rule.selector.spaces).into(), &mut add);
         }
-        Entity::SpaceDomainPolicy(p) => spaces(&p.rule.selector.spaces, &mut add),
+        Entity::SpaceDomainPolicy(p) => spaces((&p.rule.selector.spaces).into(), &mut add),
         Entity::AuthzGrant(g) => {
-            for &id in g
-                .users
-                .exact_users
-                .iter()
-                .chain(&g.users.all_users_excluding)
-                .flatten()
-            {
-                add((USER, id));
-            }
-            for &id in g.users.exact_service_accounts.iter().flatten() {
-                add((SERVICE_ACCOUNT, id));
+            match &g.users {
+                AuthzGrantUsers::AuthzExactUsers(v) => ids(USER, &v.users, &mut add),
+                AuthzGrantUsers::AuthzAllUsers(v) => ids(USER, &v.excluding, &mut add),
+                AuthzGrantUsers::AuthzExactServiceAccounts(v) => {
+                    ids(SERVICE_ACCOUNT, &v.service_accounts, &mut add)
+                }
             }
             match &g.grant {
-                AuthzGrantGrant::AuthzRule(r) => rule(r, &mut add),
+                AuthzGrantGrant::AuthzRules(r) => rules(r, &mut add),
                 AuthzGrantGrant::AuthzTemplateGrant(t) => binding(t, &mut add),
             }
         }
         Entity::AuthzGrantTemplate(t) => {
             for rule in &t.spec.rules {
-                if let AuthzTemplateSelectorSpaces::AuthzSpaceSelector(s) = &rule.selector.spaces {
-                    spaces(s, &mut add);
+                let scopes = template_scopes(&rule.kind);
+                if let Some(Scope::Fixed(s)) = scopes.spaces {
+                    spaces(Spaces::Listed(&s.values), &mut add);
                 }
-                if let AuthzTemplateSelectorEntityRefs::AuthzEntityRefSelector(s) =
-                    &rule.selector.entity_refs
-                {
-                    entities(s, &mut add);
+                if let Some(d) = scopes.deployments {
+                    ids(DEPLOYMENT, &d.values, &mut add);
+                }
+                if let Some(Scope::Fixed(a)) = scopes.service_accounts {
+                    ids(SERVICE_ACCOUNT, &a.values, &mut add);
                 }
             }
         }
         Entity::UserInvite(v) => {
             for g in &v.grants {
                 match g {
-                    UserInviteGrants::AuthzRule(r) => rule(r, &mut add),
+                    UserInviteGrants::AuthzRules(r) => rules(r, &mut add),
                     UserInviteGrants::AuthzTemplateGrant(t) => binding(t, &mut add),
                 }
             }
@@ -160,38 +164,38 @@ fn file(space: SpaceNumber, series: u32, directory: Option<u64>, mut add: impl F
     }
 }
 
-fn spaces(s: &AuthzSpaceSelector, add: &mut impl FnMut((u32, u64))) {
-    for space in s
-        .exact_spaces
-        .iter()
-        .chain(&s.all_spaces_excluding)
-        .flatten()
-    {
-        add((SPACE, space.0));
+fn spaces(spaces: Spaces<'_>, add: &mut impl FnMut((u32, u64))) {
+    if let Spaces::Listed(values) = spaces {
+        for space in values {
+            add((SPACE, space.0));
+        }
     }
 }
 
-fn entity(r: &AuthzEntityRef, add: &mut impl FnMut((u32, u64))) {
-    match r.target {
-        AuthzEntityRefTarget::DeploymentId(id) => add((DEPLOYMENT, id)),
-        AuthzEntityRefTarget::ServiceAccountId(id) => add((SERVICE_ACCOUNT, id)),
+fn ids(series: u32, values: &[u64], add: &mut impl FnMut((u32, u64))) {
+    for &id in values {
+        add((series, id));
     }
 }
 
-fn entities(s: &AuthzEntityRefSelector, add: &mut impl FnMut((u32, u64))) {
-    for r in s
-        .exact_entity_refs
-        .iter()
-        .chain(&s.all_entity_refs_excluding)
-        .flatten()
-    {
-        entity(r, add);
+fn rules(r: &AuthzRules, add: &mut impl FnMut((u32, u64))) {
+    for rule in &r.rules {
+        if let Some(s) = rule_spaces(&rule.kind) {
+            spaces(s, add);
+        }
+        match &rule.kind {
+            AuthzRuleKind::AuthzDeploymentRule(AuthzDeploymentRule {
+                scope: AuthzDeploymentRuleScope::AuthzDeploymentValues(d),
+                ..
+            }) => ids(DEPLOYMENT, &d.values, add),
+            AuthzRuleKind::AuthzServiceAccountRule(AuthzServiceAccountRule {
+                service_accounts:
+                    AuthzServiceAccountRuleServiceAccounts::AuthzServiceAccountValues(a),
+                ..
+            }) => ids(SERVICE_ACCOUNT, &a.values, add),
+            _ => {}
+        }
     }
-}
-
-fn rule(r: &AuthzRule, add: &mut impl FnMut((u32, u64))) {
-    spaces(&r.selector.spaces, add);
-    entities(&r.selector.entity_refs, add);
 }
 
 fn binding(t: &AuthzTemplateGrant, add: &mut impl FnMut((u32, u64))) {
@@ -203,13 +207,10 @@ fn binding(t: &AuthzTemplateGrant, add: &mut impl FnMut((u32, u64))) {
                     add((SPACE, space.0));
                 }
             }
-            AuthzArgumentBindingValues::AuthzReferenceValues(refs) => {
-                for r in &refs.values {
-                    entity(r, add);
-                }
+            AuthzArgumentBindingValues::AuthzDeploymentValues(d) => ids(DEPLOYMENT, &d.values, add),
+            AuthzArgumentBindingValues::AuthzServiceAccountValues(s) => {
+                ids(SERVICE_ACCOUNT, &s.values, add)
             }
-            AuthzArgumentBindingValues::AuthzPermissionValues(_)
-            | AuthzArgumentBindingValues::AuthzEntityValues(_) => {}
         }
     }
 }
@@ -236,7 +237,6 @@ pub fn settings(s: &ClusterSettings, mut add: impl FnMut(u32, u64, PositiveU32))
         &backup.enabled,
         &assets.use_separate_s3,
         &assets.keep_local_copy,
-        &s.auth.password_login_enabled,
         &s.auth.require_passkey,
         &s.archive.enabled,
     ] {

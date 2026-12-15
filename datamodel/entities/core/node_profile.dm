@@ -1,35 +1,32 @@
-// A node profile is the configuration of the machine that a node applies
-// when the node references the profile. See docs/engineering/engine.md,
-// Node profiles.
-//
-// - A profile is in no space. A cluster admin writes it.
-// - A section that is absent is not managed: the node leaves that part of
-//   the machine as it is. A section that is present is owned whole by the
-//   node.
-// - ssh is the OpenSSH server: whether it accepts passwords, and the keys
-//   the accounts of the machine accept. The profile creates no account.
-// - sudo is the accounts that run any command with sudo without a password.
+/// A node profile is the configuration of the machine that a node applies
+/// when the node references the profile. See docs/engineering/engine.md,
+/// Node profiles.
+///
+/// - A profile is in no space. A cluster admin writes it.
+/// - A section that is absent is not managed: the node leaves that part of
+/// the machine as it is. A section that is present is owned whole by the
+/// node.
+/// - ssh is the OpenSSH server: whether it accepts passwords, and the keys
+/// the accounts of the machine accept. The profile creates no account.
+/// - sudo is the accounts that run any command with sudo without a password.
 type NodeProfile@R31 {
     id@1: u64 [key]
     name@2: Label
     ssh@3: ?type SshServer@C57 {
         password_authentication@1: bool
-        // Added: the keys of the profile are accepted beside the keys in
-        // the account's own ~/.ssh/authorized_keys. Exact: the keys of the
-        // profile are the only keys sshd accepts, and an account the
-        // profile does not list accepts none.
-        mode@2: enum SshKeysMode {
-            Added@1
-            Exact@2
-        }
-        // a group of keys and the accounts that accept them; an account
-        // that several groups list accepts the keys of each
+        /// Added: the keys of the profile are accepted beside the keys in
+        /// the account's own ~/.ssh/authorized_keys. Exact: the keys of the
+        /// profile are the only keys sshd accepts, and an account the
+        /// profile does not list accepts none.
+        mode@2: enum SshKeysMode { Added@1 | Exact@2 }
+        /// a group of keys and the accounts that accept them; an account
+        /// that several groups list accepts the keys of each
         access@3: []type SshAccess@C58 {
-            // the names of accounts of the machine. Up to v0.0.647 this was
-            // one name, user: a list of one name is the same bytes.
+            /// the names of accounts of the machine. Up to v0.0.647 this was
+            /// one name, user: a list of one name is the same bytes.
             users@1: []NonEmptyString
             authorized_keys@2: []type AuthorizedKey {
-                // an OpenSSH public key line: the type and the key
+                /// an OpenSSH public key line: the type and the key
                 key@1: NonEmptyString
                 comment@2: string
             }
@@ -62,7 +59,7 @@ type NodeProfile@R31 {
         }
     }
     sudo@4: ?type Sudo@C61 {
-        // the accounts that run any command with sudo without a password
+        /// the accounts that run any command with sudo without a password
         passwordless_users@1: []NonEmptyString
         laws value {
             user_is_an_account_name@1 {

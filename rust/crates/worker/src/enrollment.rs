@@ -1,4 +1,5 @@
 use crate::{Config, PROTOCOL, Result, VERSION, now};
+use application::local::persist;
 use application::{
     Credential,
     pki::{Certificate, Secondary},
@@ -12,7 +13,6 @@ use tokio_rustls::rustls::{
     pki_types::{CertificateDer, pem::PemObject},
 };
 use url::Url;
-use worker::persist;
 
 pub(crate) struct Identity {
     pub(crate) id: u64,
@@ -151,8 +151,8 @@ pub(crate) fn underlay(addr: IpAddr) -> NodeReportedUnderlayAddress {
 }
 
 async fn node(cfg: &Config, identifier: String, id: u64) -> Result<Node> {
-    let addr = if let Ok(address) = env::var("OPENDEPLOY_UNDERLAY_ADDRESS") {
-        address.parse()?
+    let addr = if let Some(address) = cfg.underlay_address {
+        address
     } else {
         let target = tokio::net::lookup_host(&cfg.cluster)
             .await?
@@ -177,7 +177,7 @@ async fn node(cfg: &Config, identifier: String, id: u64) -> Result<Node> {
         reported: NodeReported {
             identifier,
             underlay_address: underlay(addr),
-            wg_public_key: worker::wireguard(&cfg.data)?,
+            wg_public_key: application::local::wireguard(&cfg.data)?,
             host_addresses: vec![],
             architecture: Some(match env::consts::ARCH {
                 "x86_64" => CpuArchitecture::Amd64,
@@ -195,7 +195,7 @@ async fn node(cfg: &Config, identifier: String, id: u64) -> Result<Node> {
 
 async fn enroll(cfg: &Config, link: &Invite, key: &Secondary) -> Result<p::NodeCertificate> {
     let mut roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    if let Some(path) = env::var_os("OPENDEPLOY_WEB_CA") {
+    if let Some(path) = &cfg.web_ca {
         for ca in CertificateDer::pem_slice_iter(&fs::read(path)?) {
             roots.add(ca?)?;
         }
@@ -264,14 +264,6 @@ async fn enroll(cfg: &Config, link: &Invite, key: &Secondary) -> Result<p::NodeC
 
 pub(crate) async fn acquire(cfg: &Config) -> Result<Identity> {
     let dir = cfg.data.join("member");
-    if cfg.primary {
-        let key = Secondary::from_key(Credential(fs::read(dir.join("key.pem"))?))
-            .ok_or("invalid primary member key")?;
-        return Ok(Identity {
-            id: 1,
-            identifier: key.identifier,
-        });
-    }
     let key_path = dir.join("key.pem");
     let key = match fs::read(&key_path) {
         Ok(key) => Secondary::from_key(Credential(key)).ok_or("invalid existing worker key")?,

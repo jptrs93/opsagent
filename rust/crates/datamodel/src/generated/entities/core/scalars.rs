@@ -46,7 +46,10 @@ pub struct ContainerPath(pub String);
 pub struct HostPath(pub String);
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct IssuedName(pub String);
+pub struct DomainPattern(pub String);
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct DomainPattern(pub String);
+pub struct NixTarget(pub String);
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NixCommit(pub String);

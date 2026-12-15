@@ -22,7 +22,8 @@ test('a listen address with no host is dialled at the host of the browser', () =
 test('the install command states the cluster address, the invite and the version', () => {
     const link = nodeInviteLink('https://deploy.example.com', 'n_3.abc', fingerprint);
     const command = secondaryInstallCommand({clusterAddr: 'deploy.example.com:9443', link, version: 'v0.0.700'});
-    assert.match(command, /install-worker\.sh \| bash -s -- \\\n/);
+    assert.ok(command.includes('/download/opendeploy-node-$(uname -m)'));
+    assert.ok(command.includes('sudo "$node" install worker'));
     assert.ok(command.includes('--cluster-addr "deploy.example.com:9443"'));
     assert.ok(command.includes(`--invite "${link}"`));
     assert.ok(command.endsWith('--version "v0.0.700"'));

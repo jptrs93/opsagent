@@ -2,8 +2,8 @@
 
 use super::{
     AssetRef, ContainerPath, DeviceKind, EnvKey, FilePermission, HostPath, Hostname, IPv4Prefix,
-    IPv6Prefix, IssuedName, NonEmptyString, PlainValueRef, Port, PositiveU32, PositiveU64,
-    SecretRef, SpaceNumber,
+    IPv6Prefix, NixCommit, NixTarget, NonEmptyString, PlainValueRef, Port, PositiveU32,
+    PositiveU64, SecretRef, SpaceNumber,
 };
 use std::collections::BTreeMap;
 
@@ -33,9 +33,7 @@ pub enum DeploymentSpecWorkload {
 pub struct ContainerSpec {
     pub source: ContainerSpecSource,
     pub runtime: ContainerRuntime,
-    pub version: String,
-    pub upgrade_strategy: ContainerUpgradeStrategy,
-    pub readiness_signal: Option<ContainerReadinessSignal>,
+    pub upgrade_strategy: ContainerSpecUpgradeStrategy,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -46,29 +44,30 @@ pub enum ContainerSpecSource {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct NixImageBuild {
-    pub repo: String,
+    pub repo: NonEmptyString,
     pub flake: String,
-    pub target: String,
+    pub target: Option<NixTarget>,
+    pub version: Option<NixCommit>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RemoteImage {
-    pub image: String,
+    pub image: NonEmptyString,
+    pub version: Option<NonEmptyString>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ContainerRuntime {
-    pub user: String,
+    pub user: Option<NonEmptyString>,
     pub env_vars: BTreeMap<EnvKey, ContainerRuntimeEnvVars>,
     pub override_command: Vec<String>,
-    pub override_working_dir: String,
+    pub override_working_dir: Option<NonEmptyString>,
     pub default_volume: DefaultVolumeMount,
     pub cross_deployment_mounts: Vec<CrossDeploymentMount>,
-    pub mounts: Vec<HostMount>,
+    pub host_mounts: Vec<HostMount>,
     pub asset_mounts: Vec<AssetMount>,
     pub dev_shm_size_kb: Option<PositiveU32>,
     pub file_descriptor_limit: Option<PositiveU32>,
-    pub issued_tls_mount: Option<IssuedTLSMount>,
     pub resources: Option<ContainerResources>,
 }
 
@@ -135,13 +134,6 @@ pub struct AssetMount {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct IssuedTLSMount {
-    pub container_path: ContainerPath,
-    pub extra_names: Vec<IssuedName>,
-    pub ca_only: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ContainerResources {
     pub memory_bytes: Option<PositiveU64>,
     pub cpu_millis: Option<PositiveU32>,
@@ -155,11 +147,18 @@ pub struct DeviceRequest {
     pub count: PositiveU32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[repr(u32)]
-pub enum ContainerUpgradeStrategy {
-    Recreate = 1,
-    Rollover = 2,
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ContainerSpecUpgradeStrategy {
+    Recreate(Recreate),
+    Rollover(Rollover),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Recreate {}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Rollover {
+    pub readiness_signal: Option<ContainerReadinessSignal>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

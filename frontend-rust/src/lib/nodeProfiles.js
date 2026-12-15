@@ -21,7 +21,7 @@ export function profileSummary(profile) {
 // The laws a write of a profile breaks that the Nodes page names: the
 // reference of a node to its profile, which a delete of a referenced profile
 // breaks, and the unique name.
-export const PROFILE_REFERENCED = "core.global.Node@R3.profile@9.exists";
+export const PROFILE_REFERENCED = "NodeProfile.delete_needs_unused";
 export const PROFILE_NAME_TAKEN = "NodeProfile.node_profile_name";
 
 // profileState is how a node stands against the profile it references,

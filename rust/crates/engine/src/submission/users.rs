@@ -50,9 +50,10 @@ impl WriteContext<'_> {
             };
             if g.id != 0
                 || g.builtin != AuthzGrantBuiltin::None
-                || g.users.exact_users.as_deref() != Some(&[user.id])
-                || g.users.all_users_excluding.is_some()
-                || g.users.exact_service_accounts.is_some()
+                || g.users
+                    != AuthzGrantUsers::AuthzExactUsers(AuthzExactUsers {
+                        users: vec![user.id],
+                    })
             {
                 return Err(Error::Invalid(
                     "approval grants must target this user alone",

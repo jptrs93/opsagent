@@ -3,7 +3,7 @@
 use crate::{Caller, Engine, Error, Result, series::DEPLOYMENT};
 use datamodel::{
     entities::{
-        core::{AuthzEntityKind, AuthzVerb, Deployment, Instance},
+        core::{AuthzDeploymentPermission, Deployment, Instance},
         reported::InstanceStatus,
     },
     materialised::WriteMetadata,
@@ -84,7 +84,7 @@ impl Engine {
     ) -> Result<DeploymentChanges> {
         let permissions = self.permissions(caller, now)?;
         let space = self.last_deployment(id)?.value.space_id;
-        if !permissions.can(AuthzVerb::View, AuthzEntityKind::Deployment, space.0, id) {
+        if !permissions.deployment(AuthzDeploymentPermission::View, space.0, Some(id)) {
             return Err(Error::Denied);
         }
         let mut entries = Vec::new();
@@ -125,7 +125,7 @@ impl Engine {
         let mut items = Vec::new();
         for (&(_, id), &space) in &self.indexes().entities.deleted_deployments {
             if filter.space_id.is_some_and(|s| s != space)
-                || !permissions.can(AuthzVerb::View, AuthzEntityKind::Deployment, space, id)
+                || !permissions.deployment(AuthzDeploymentPermission::View, space, Some(id))
             {
                 continue;
             }

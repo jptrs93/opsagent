@@ -104,7 +104,7 @@ immediate uploads and one new credit every five seconds. Inspect
 `Runtime::backup.status()` for the durable and uploaded positions or
 subscribe through `Runtime::backup.updates`. Compaction runs independently
 of uploads. For offline recovery from one copied physical history see
-the [restore command](src/bin/restore.rs).
+the [restore command](../node/src/restore.rs).
 
 ## Exchanges and engine requests
 
@@ -360,9 +360,9 @@ invalid, missing or referenced record without a law identity. The tunnel
 currently returns a truncated violation list in those cases.
 
 The [member listener](../edge/README.md#member-listener) performs the live
-cluster handshake over HTTP/2. The runtime tunnel returns `Unavailable`
-for `IssuedTls`. Workload certificate issuance, heartbeat scheduling and
-backpressure remain separate work.
+cluster handshake over HTTP/2. Heartbeat scheduling and
+backpressure remain separate work. See [workload certificates](../../../docs/future-work/workload-certificates.md)
+for the deferred workload CA design.
 
 `Host::published` runs after each block of a tenant is durable and before its
 replies leave. A host refreshes there what it derives from the committed

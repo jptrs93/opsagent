@@ -4,4 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 export OPD_STAGE=${OPD_STAGE:-"$PWD/.tmp/stage"}
 export OPD_BUILD_PROFILE=${OPD_BUILD_PROFILE:-dev}
-exec ../rust/scripts/build-linux.sh
+../rust/scripts/build-linux.sh
+if [[ ${OPD_BUILD_SESSION_CLIENT:-false} == true ]]; then
+  ./build-session-client.sh
+fi

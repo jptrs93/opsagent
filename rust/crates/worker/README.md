@@ -1,7 +1,7 @@
 # Worker
 
-The [installer](../../scripts/install-worker.sh) activates a matching pair of
-binaries. Systemd starts `opendeploy-worker`. This process owns the node
+The [installer](../node/src/install.rs) activates a matching pair of
+binaries. Systemd starts `opendeploy-node`. This process owns the node
 identity, the Rust client connection, the durable projection and the report
 streams. Its [Go child](../../../backend/cmd/reconciler) runs the machine
 reconciler, including networks, container management, profiles and ACME.
@@ -14,7 +14,7 @@ both files and their checksums for each configured release.
 
 ```sh
 export OPENDEPLOY_VERSION=0.1.0
-(cd rust && cargo build --locked --release --bin opendeploy-worker)
+(cd rust && cargo build --locked --release --bin opendeploy-node)
 (cd backend && CGO_ENABLED=0 go build -trimpath \
   -ldflags="-X github.com/jptrs93/opsagent/backend/util/version.Version=$OPENDEPLOY_VERSION" \
   -o ../rust/target/release/opendeploy-reconciler ./cmd/reconciler)
@@ -22,22 +22,25 @@ export OPENDEPLOY_VERSION=0.1.0
 
 ## Joining and reconnecting
 
-For a remote node, supply `--cluster-addr HOST:PORT` and the node invite
+Run `opendeploy-node install worker` on a remote node. Supply `--cluster-addr HOST:PORT` and the node invite
 link through `OPENDEPLOY_NODE_INVITE`. The installer also accepts
 `--invite`. The worker generates its machine identity under
-`OPENDEPLOY_DATA_DIR/member`, using `/var/lib/opendeploy` by default.
+`<data>/member`, using `/var/lib/opendeploy` by default.
 It checks enrollment status over the public web tunnel and requests
 enrollment if the primary has no record of that identity. The private
 key stays on the worker. Approval lets it collect its member certificate.
 
 HTTPS uses the web trust roots plus an optional PEM file named by
-`OPENDEPLOY_WEB_CA`. An HTTP invite sends the enrollment request in clear
+`--web-ca`. An HTTP invite sends the enrollment request in clear
 text. Use HTTP only in an isolated test network. The fingerprint in the
 invite pins the cluster CA for subsequent mutual TLS. A restart with a
 valid local certificate needs no invite.
 
-A worker on the primary uses `--primary-local` and the same data directory
-as the primary. It reads the host-provisioned member identity and connects
+The installer keeps the invite only in `member/invite` until enrollment
+succeeds. Subsequent restarts use the assigned node ID and certificate.
+
+A worker on the primary shares the process and the data directory
+with the primary. It reads the host-provisioned member identity and connects
 as node 1 over the same HTTP/2 listener as other workers.
 
 `--enroll-only` exits after obtaining credentials. `--observe-only` connects
@@ -50,6 +53,11 @@ a development machine.
 1. The worker opens `Connect` and receives the committed status watermarks
    and the API origin for instance session sockets. This exchange remains
    open for Nix store resets and eviction.
+   If eviction happened while the worker was offline, an authenticated
+   HTTP 410 on the member tunnel triggers the same teardown. The worker
+   marks the installation as evicted, asks the reconciler to stop the
+   workloads and removes its cached snapshot, inputs and member keys.
+   A generic access denial leaves the local identity intact.
 2. `FollowProjection` starts with a fresh snapshot. The Rust client applies
    subsequent updates to its map of encoded leaves. Empty updates can
    advance the sequence without entering the machine reconciler.
@@ -81,12 +89,14 @@ that ID and either `data` or `error`. Requests can complete in any order.
 Asset transfers stream into private temporary files. The child opens the
 file and unlinks it before consuming the bytes.
 
-The two processes share a release version. The parent requests an upgrade
-through `/usr/local/lib/opendeploy/upgrade-worker`, passing the version
-and SHA-256 of each binary. A failure is reported as an agent failure.
+The node and reconciler share a release version. The node prepares the
+requested release through the [shared installer](../installer), using the
+version and both SHA-256 values from the projection. It switches `current`
+and exits. Systemd restarts the entire node, including a colocated primary.
+A failure is reported as an agent failure.
 The worker retries after five minutes or on a change to either release.
-The proxy image uses the installed Go binary for this release. Independent proxy upgrades
-and issued workload TLS mounts are outside this implementation.
+The proxy image uses the installed Go binary for this release. The proxy
+cannot yet be upgraded independently.
 
 ## Checks
 
@@ -100,9 +110,10 @@ the same [projection fixture](../../../backend/cmd/reconciler/testdata/desired.j
 
 Run [testing-vms-rust/remote.sh](../../../testing-vms-rust/remote.sh) for
 the remote installation test. It starts a local primary and a temporary
-Linux VM with Lima. The guest downloads both binaries from the primary,
-enrolls over the public tunnel and runs a real container. The test removes
-the invite, restarts the worker service and checks that the same workload
-survives and its logs can still be read over the cluster tunnel. With an
+Linux VM with Lima. The guest downloads both binaries over HTTPS using a
+temporary web CA, enrolls over the public tunnel and runs a real container.
+The test checks invite removal, upgrades the node service and verifies that the same workload
+survives and its logs can still be read over the cluster tunnel. It then
+evicts the stopped worker and checks teardown on reconnect. With an
 existing Linux release stage, set `OPD_PREBUILT=true` to skip rebuilding
 the guest binaries.

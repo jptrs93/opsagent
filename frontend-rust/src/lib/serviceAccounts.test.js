@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {exactServiceAccountsSelector, exactUsersSelector} from "./authz.js";
+import {allUsersExcludingSelector, exactServiceAccountsSelector, exactUsersSelector} from "./authz.js";
 import {deploymentsRunningAs, grantsOfAccount, nameProblem, runsAs} from "./serviceAccounts.js";
 
 const row = (id, name, serviceAccount) => ({config: {deployment: {id, name, spec: {serviceAccount}}}});
@@ -19,7 +19,7 @@ test("the grants of an account are the ones that select it, disabled or not", ()
         {id: 1, users: exactServiceAccountsSelector([4, 5])},
         {id: 2, users: exactUsersSelector([4])},
         {id: 3, users: exactServiceAccountsSelector([4]), disabled: true},
-        {id: 4, users: {allUsersExcluding: {values: []}}},
+        {id: 4, users: allUsersExcludingSelector()},
     ];
     assert.deepEqual(grantsOfAccount(grants, 4).map((g) => g.id), [1, 3]);
     assert.deepEqual(grantsOfAccount(grants, 5).map((g) => g.id), [1]);

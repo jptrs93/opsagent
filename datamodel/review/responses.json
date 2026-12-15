@@ -1,0 +1,3361 @@
+{
+ "responses": {
+  "block.entity.Block@R1.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "8fd182693336"
+  },
+  "block.instance.Block@R1.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "07a0213401ff"
+  },
+  "block.value.Block@R1.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "c2336631d808"
+  },
+  "block.value.EventHeader@C3.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "3d0cba09bf8b"
+  },
+  "block.value.EventHeader@C3.2": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "c40379f6ad38"
+  },
+  "block.value.Mutation@C4.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "f3ae4ec13883"
+  },
+  "block.value.MutationHeader@C5.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "54a4dc07c311"
+  },
+  "block.value.OuterHeader@C6.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "9b192081676b"
+  },
+  "block.value.StreamBlock@C1.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "eae14b3a9e81"
+  },
+  "block.value.WriteEvent@C2.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "f06562a042b9"
+  },
+  "entities/core.access.AcmeIssuanceAttempt@R27.A1": {
+   "at": "2026-12-14T11:39:44Z",
+   "comment": "",
+   "decision": "approved",
+   "hash": "bdaccbfe7119"
+  },
+  "entities/core.access.AgentSession@R18.A1": {
+   "at": "2026-12-14T23:08:51Z",
+   "comment": "",
+   "decision": "approved",
+   "hash": "41101ad7f8a4"
+  },
+  "entities/core.access.AgentSessionInvite@R36.A1": {
+   "at": "2026-12-14T13:38:51Z",
+   "comment": "",
+   "decision": "approved",
+   "hash": "5dd710a0101c"
+  },
+  "entities/core.access.Asset@R6.A1": {
+   "at": "2026-12-14T11:39:44Z",
+   "comment": "",
+   "decision": "approved",
+   "hash": "1d00eb7e9e8a"
+  },
+  "entities/core.access.Asset@R6.A2": {
+   "at": "2026-12-14T11:39:44Z",
+   "comment": "",
+   "decision": "approved",
+   "hash": "c8a554334f47"
+  },
+  "entities/core.access.AssetDirectory@R11.A1": {
+   "at": "2026-12-14T11:39:44Z",
+   "comment": "",
+   "decision": "approved",
+   "hash": "9f791915656d"
+  },
+  "entities/core.access.AuthzGrant@R13.A1": {
+   "at": "2026-12-14T13:38:51Z",
+   "comment": "",
+   "decision": "approved",
+   "hash": "ae0537b2dcba"
+  },
+  "entities/core.access.AuthzGrant@R13.A2": {
+   "at": "2026-12-14T11:39:44Z",
+   "comment": "",
+   "decision": "approved",
+   "hash": "e377d3466802"
+  },
+  "entities/core.access.AuthzGrantTemplate@R12.A1": {
+   "at": "2026-12-14T13:19:38Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "92f589a199ce"
+  },
+  "entities/core.access.AuthzGrantTemplate@R12.A2": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "7c17e50547ad"
+  },
+  "entities/core.access.Deployment@R1.A1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "24c6c6f04aa6"
+  },
+  "entities/core.access.Deployment@R1.A2": {
+   "at": "2026-12-14T13:28:16Z",
+   "comment": "",
+   "decision": "approved",
+   "hash": "c66fee141064"
+  },
+  "entities/core.access.Deployment@R1.A3": {
+   "at": "2026-12-14T13:28:32Z",
+   "comment": "",
+   "decision": "approved",
+   "hash": "a1e2dc995d2d"
+  },
+  "entities/core.access.Deployment@R1.A4": {
+   "at": "2026-12-14T22:50:33Z",
+   "comment": "",
+   "decision": "approved",
+   "hash": "8949b41df49e"
+  },
+  "entities/core.access.Instance@R2.A1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "0c61731f00bc"
+  },
+  "entities/core.access.NetworkPolicy@R7.A1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "a8a11e78a7fd"
+  },
+  "entities/core.access.NixStoreReset@R20.A1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "d73a2053ebb9"
+  },
+  "entities/core.access.Node@R3.A1": {
+   "at": "2026-12-14T13:30:28Z",
+   "comment": "",
+   "decision": "approved",
+   "hash": "e066b218a1d5"
+  },
+  "entities/core.access.Node@R3.A2": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "cd9c7ccbd4a0"
+  },
+  "entities/core.access.NodeAccessPolicy@R23.A1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "284b526c6044"
+  },
+  "entities/core.access.NodeInvite@R30.A1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "58ef79033f6a"
+  },
+  "entities/core.access.NodeProfile@R31.A1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "bf3acb29eaa1"
+  },
+  "entities/core.access.PlainValue@R5.A1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "b242f5b0cfe5"
+  },
+  "entities/core.access.Secret@R4.A1": {
+   "at": "2026-12-14T23:59:39Z",
+   "by": "claude",
+   "comment": "Your answer: \"yes one write\" Applied on 2026-12-15. One secret.write is in the spec and in the Rust primary.",
+   "decision": "approved",
+   "hash": "490487c1813f"
+  },
+  "entities/core.access.Secret@R4.A2": {
+   "at": "2026-12-14T22:50:33Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "fb5b4f47232d"
+  },
+  "entities/core.access.Secret@R4.A3": {
+   "at": "2026-12-14T22:50:33Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "028f02dd7cd3"
+  },
+  "entities/core.access.ServiceAccount@R33.A1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "0d200adc5c83"
+  },
+  "entities/core.access.Space@R8.A1": {
+   "at": "2026-12-14T22:50:33Z",
+   "by": "claude",
+   "comment": "Agreed in the chat on 2026-12-15: a space is visible when the user holds, after denies, any permission on anything in it, present or future, or holds space.manage; a deny of space.manage removes it as for any permission; space 0 is dropped.",
+   "decision": "approved",
+   "hash": "fbbcb9007286"
+  },
+  "entities/core.access.SpaceDomainPolicy@R22.A1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "fbfea8d4f612"
+  },
+  "entities/core.access.SystemConfig@R15.A1": {
+   "at": "2026-12-14T13:19:38Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "f7017241707c"
+  },
+  "entities/core.access.User@R9.A1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "be9dc31c85d2"
+  },
+  "entities/core.access.User@R9.A2": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "fd00fdaacace"
+  },
+  "entities/core.access.UserInvite@R28.A1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "22ed09fc2a0c"
+  },
+  "entities/core.access.UserRecovery@R29.A1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "0c94c1923226"
+  },
+  "entities/core.access.UserSession@R19.A1": {
+   "at": "2026-12-14T13:38:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "b863bfb49c9a"
+  },
+  "entities/core.access.VaultDirectory@R10.A1": {
+   "at": "2026-12-14T13:38:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "a229a10f8edf"
+  },
+  "entities/core.entity.AcmeIssuanceAttempt@R27.7": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "791674985fac"
+  },
+  "entities/core.entity.AcmeIssuanceAttempt@R27.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "bfd0962fec05"
+  },
+  "entities/core.entity.AgentSession@R18.6": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "cde112a8b733"
+  },
+  "entities/core.entity.AgentSession@R18.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "6a9ea5ab544d"
+  },
+  "entities/core.entity.AgentSessionInvite@R36.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "b9bd6962e1a4"
+  },
+  "entities/core.entity.Asset@R6.2": {
+   "at": "2026-12-14T23:18:12Z",
+   "comment": "",
+   "decision": "approved",
+   "hash": "5fa8e226a023"
+  },
+  "entities/core.entity.Asset@R6.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "afb0a8a71b1b"
+  },
+  "entities/core.entity.AssetContent@R37.2": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "210623eda4c1"
+  },
+  "entities/core.entity.AssetContent@R37.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "655fe9bf936a"
+  },
+  "entities/core.entity.AssetDirectory@R11.3": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "1594cce1a95d"
+  },
+  "entities/core.entity.AssetDirectory@R11.4": {
+   "at": "2026-12-14T23:18:12Z",
+   "comment": "",
+   "decision": "approved",
+   "hash": "62ebee78ab48"
+  },
+  "entities/core.entity.AssetDirectory@R11.6": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "55780d919551"
+  },
+  "entities/core.entity.AssetDirectory@R11.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "e026901a41ac"
+  },
+  "entities/core.entity.AuthzGrant@R13.4": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "366d8ad501f4"
+  },
+  "entities/core.entity.AuthzGrant@R13.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "16fc034f0a14"
+  },
+  "entities/core.entity.AuthzGrantTemplate@R12.4": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "86d250b35705"
+  },
+  "entities/core.entity.AuthzGrantTemplate@R12.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "1887efd55ccc"
+  },
+  "entities/core.entity.Deployment@R1.11": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "1ee215752646"
+  },
+  "entities/core.entity.Deployment@R1.12": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "408c35560c10"
+  },
+  "entities/core.entity.Deployment@R1.13": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "5d8a32488f6a"
+  },
+  "entities/core.entity.Deployment@R1.14": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "d415179476cc"
+  },
+  "entities/core.entity.Deployment@R1.15": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "7bdbeb3768d0"
+  },
+  "entities/core.entity.Deployment@R1.16": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "65a49766db88"
+  },
+  "entities/core.entity.Deployment@R1.17": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "d48987ec3e51"
+  },
+  "entities/core.entity.Deployment@R1.18": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "dfbbebfa285f"
+  },
+  "entities/core.entity.Deployment@R1.19": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "2b9de66c12c2"
+  },
+  "entities/core.entity.Deployment@R1.2": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "33a92e236322"
+  },
+  "entities/core.entity.Deployment@R1.3": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "ddefdb8fbd84"
+  },
+  "entities/core.entity.Deployment@R1.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "fb748b03d389"
+  },
+  "entities/core.entity.Instance@R2.2": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "2eb71b1b99e8"
+  },
+  "entities/core.entity.Instance@R2.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "0f308109f3d7"
+  },
+  "entities/core.entity.InstanceSession@R34.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "af160f52bdee"
+  },
+  "entities/core.entity.NetworkPolicy@R7.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "fefc7834ff4b"
+  },
+  "entities/core.entity.NixStoreReset@R20.5": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "0eb9fe8efefa"
+  },
+  "entities/core.entity.NixStoreReset@R20.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "b57c63d8c027"
+  },
+  "entities/core.entity.Node@R3.2": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "aeab2d169012"
+  },
+  "entities/core.entity.Node@R3.3": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "e3d87569583d"
+  },
+  "entities/core.entity.Node@R3.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "21094ebe527e"
+  },
+  "entities/core.entity.NodeAccessPolicy@R23.2": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "da5f73bad367"
+  },
+  "entities/core.entity.NodeAccessPolicy@R23.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "d8f2ecd7c8a7"
+  },
+  "entities/core.entity.NodeInvite@R30.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "567a462adef6"
+  },
+  "entities/core.entity.NodeProfile@R31.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "8841c0de578e"
+  },
+  "entities/core.entity.NodeProfile@R31.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "8f1085f4ed95"
+  },
+  "entities/core.entity.PlainValue@R5.2": {
+   "at": "2026-12-14T23:18:12Z",
+   "comment": "",
+   "decision": "approved",
+   "hash": "d5b99a344469"
+  },
+  "entities/core.entity.PlainValue@R5.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "84161e5d77e6"
+  },
+  "entities/core.entity.RootKey@R35.4": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "8fdbcedf4059"
+  },
+  "entities/core.entity.RootKey@R35.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "2253655d2bbe"
+  },
+  "entities/core.entity.Secret@R4.2": {
+   "at": "2026-12-14T23:18:12Z",
+   "comment": "",
+   "decision": "approved",
+   "hash": "0f469db6ecfc"
+  },
+  "entities/core.entity.Secret@R4.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "82d0042a962f"
+  },
+  "entities/core.entity.SecretKeyslot@R21.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "dbfdc495a39f"
+  },
+  "entities/core.entity.ServiceAccount@R33.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "0bd270957984"
+  },
+  "entities/core.entity.ServiceAccount@R33.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "a189c6a44778"
+  },
+  "entities/core.entity.Space@R8.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "552363e9708f"
+  },
+  "entities/core.entity.Space@R8.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "197870497042"
+  },
+  "entities/core.entity.SpaceDomainPolicy@R22.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "1885b1581b20"
+  },
+  "entities/core.entity.SpaceDomainPolicy@R22.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "c7d0d1a3ae0e"
+  },
+  "entities/core.entity.SystemConfig@R15.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "d609f2090aee"
+  },
+  "entities/core.entity.User@R9.5": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "b171bc94e149"
+  },
+  "entities/core.entity.User@R9.6": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "9b61e8ad5fc3"
+  },
+  "entities/core.entity.User@R9.7": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "41cf16a809e3"
+  },
+  "entities/core.entity.User@R9.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "ffc21bda8931"
+  },
+  "entities/core.entity.UserInvite@R28.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "f960c0f0b7c8"
+  },
+  "entities/core.entity.UserRecovery@R29.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "f454ed65e5e8"
+  },
+  "entities/core.entity.UserSession@R19.4": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "e5556a184699"
+  },
+  "entities/core.entity.UserSession@R19.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "681944837b4b"
+  },
+  "entities/core.entity.VaultDirectory@R10.3": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "1594cce1a95d"
+  },
+  "entities/core.entity.VaultDirectory@R10.4": {
+   "at": "2026-12-14T23:18:12Z",
+   "comment": "",
+   "decision": "approved",
+   "hash": "f3c980e21118"
+  },
+  "entities/core.entity.VaultDirectory@R10.6": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "55780d919551"
+  },
+  "entities/core.entity.VaultDirectory@R10.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "cb6026b2df8e"
+  },
+  "entities/core.global.Asset@R6.3": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "b7346ad22fa4"
+  },
+  "entities/core.global.Asset@R6.7": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "878c253ebea5"
+  },
+  "entities/core.global.AssetDirectory@R11.7": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "0d754a6e7cdf"
+  },
+  "entities/core.global.AssetRef@C36.1": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "d1fdefc21c66"
+  },
+  "entities/core.global.AuthzExactUsers@C67.3": {
+   "at": "2026-12-15T01:31:25Z",
+   "by": "claude",
+   "comment": "A law of the retyped model of 2026-12-15, which you asked for: the same rule as before, stated on the union alternative or scalar it now belongs to.",
+   "decision": "approved",
+   "hash": "2bb17ce05a74"
+  },
+  "entities/core.global.AuthzGrantTemplate@R12.5": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "02e1be346280"
+  },
+  "entities/core.global.AuthzTemplateGrant@C14.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "d33627f1df09"
+  },
+  "entities/core.global.AuthzTemplateGrant@C14.2": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "669e7e0f1604"
+  },
+  "entities/core.global.AuthzTemplateGrant@C14.3": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "754b9d83768b"
+  },
+  "entities/core.global.BoolSetting@C55.1": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "b83a46507c66"
+  },
+  "entities/core.global.ClusterSettings@C54.1": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "119acc60d3ad"
+  },
+  "entities/core.global.ClusterSettings@C54.2": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "d66ca33d8b62"
+  },
+  "entities/core.global.ClusterSettings@C54.3": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "28e06d2fb867"
+  },
+  "entities/core.global.Deployment@R1.21": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "18c98602c25d"
+  },
+  "entities/core.global.Deployment@R1.22": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "1147c2c96f16"
+  },
+  "entities/core.global.Deployment@R1.26": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "f62cdd78cf92"
+  },
+  "entities/core.global.Deployment@R1.28": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "01b66ffd00dc"
+  },
+  "entities/core.global.Deployment@R1.4": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "4ec25486d560"
+  },
+  "entities/core.global.Instance@R2.5": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "c5acd6cd9af2"
+  },
+  "entities/core.global.Instance@R2.6": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "2e1d944abdbe"
+  },
+  "entities/core.global.NetworkPolicy@R7.1": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "657c9ff2613b"
+  },
+  "entities/core.global.NodeProfile@R31.2": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "cedf0774f641"
+  },
+  "entities/core.global.PlainValue@R5.3": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "b7346ad22fa4"
+  },
+  "entities/core.global.PlainValue@R5.5": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "dd5367c27cce"
+  },
+  "entities/core.global.PlainValueRef@C35.1": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "58135dba7b02"
+  },
+  "entities/core.global.Secret@R4.3": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "b7346ad22fa4"
+  },
+  "entities/core.global.Secret@R4.4": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "1e1b9fcdd50c"
+  },
+  "entities/core.global.SecretRef@C34.1": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "7e0846081a79"
+  },
+  "entities/core.global.ServiceAccount@R33.2": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "4585099fcd87"
+  },
+  "entities/core.global.Space@R8.4": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "6e4b0f27b801"
+  },
+  "entities/core.global.UserSession@R19.5": {
+   "at": "2026-12-14T23:24:05Z",
+   "by": "claude",
+   "comment": "Follows from the boundary agreed on 2026-12-15: the state condition of a sign-in is a law of UserSession.",
+   "decision": "approved",
+   "hash": "9139e28fe435"
+  },
+  "entities/core.global.VaultDirectory@R10.7": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "f18cda25cfa0"
+  },
+  "entities/core.global.access@G4.1": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "0096837962ac"
+  },
+  "entities/core.global.asset_names@G1.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "50f9a24d33c8"
+  },
+  "entities/core.global.deployment_and_scheduling@G2.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "8a61ec887649"
+  },
+  "entities/core.global.deployment_and_scheduling@G2.2": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "8c0fce67bc90"
+  },
+  "entities/core.global.deployment_and_scheduling@G2.3": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "5582f87dd2a1"
+  },
+  "entities/core.global.deployment_and_scheduling@G2.4": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "84f3bb6c8369"
+  },
+  "entities/core.global.filesystem_keys@G3.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "ea0bd8cd0b79"
+  },
+  "entities/core.global.filesystem_keys@G3.2": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "88ed784cd13a"
+  },
+  "entities/core.global.filesystem_keys@G3.3": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "0dce7d72e0f6"
+  },
+  "entities/core.global.references@G5.1": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "527a048be6f0"
+  },
+  "entities/core.instance.AcmeIssuanceAttempt@R27.6": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "df3afb54337c"
+  },
+  "entities/core.instance.AcmeIssuanceAttempt@R27.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "13bc9ebe1eda"
+  },
+  "entities/core.instance.AcmeIssuanceState@E1.transitions": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "8b75f0e342cc"
+  },
+  "entities/core.instance.AgentSession@R18.3": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "f24d70873787"
+  },
+  "entities/core.instance.AgentSession@R18.4": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "a2f5818a2c8c"
+  },
+  "entities/core.instance.AgentSession@R18.5": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "dd43ad08592b"
+  },
+  "entities/core.instance.AgentSession@R18.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "13bc9ebe1eda"
+  },
+  "entities/core.instance.AgentSessionInvite@R36.3": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "53c42b61fd65"
+  },
+  "entities/core.instance.AgentSessionInvite@R36.4": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "58f031d615f2"
+  },
+  "entities/core.instance.AgentSessionInvite@R36.5": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "2e5361dbdbe6"
+  },
+  "entities/core.instance.AgentSessionInvite@R36.6": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "dd97cb2bfd69"
+  },
+  "entities/core.instance.AgentSessionInvite@R36.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "13bc9ebe1eda"
+  },
+  "entities/core.instance.AgentSessionStatus@E2.transitions": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "eb3bcecb1a5a"
+  },
+  "entities/core.instance.Asset@R6.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "156ebab5e7c9"
+  },
+  "entities/core.instance.Asset@R6.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "13bc9ebe1eda"
+  },
+  "entities/core.instance.AssetContent@R37.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "b5c5391b0e9a"
+  },
+  "entities/core.instance.AssetContent@R37.3": {
+   "at": "2026-12-14T22:40:56Z",
+   "comment": "",
+   "decision": "agreed",
+   "hash": "b632cc2cd8b9"
+  },
+  "entities/core.instance.AssetContent@R37.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "13bc9ebe1eda"
+  },
+  "entities/core.instance.AssetDirectory@R11.2": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "206e4be7ce73"
+  },
+  "entities/core.instance.AssetDirectory@R11.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "13bc9ebe1eda"
+  },
+  "entities/core.instance.AuthzGrant@R13.2": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "5476975c9534"
+  },
+  "entities/core.instance.AuthzGrant@R13.3": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "b04b9f0d2483"
+  },
+  "entities/core.instance.AuthzGrant@R13.5": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "a4c12d5239ea"
+  },
+  "entities/core.instance.AuthzGrant@R13.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "13bc9ebe1eda"
+  },
+  "entities/core.instance.AuthzGrantTemplate@R12.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "987eba18ae88"
+  },
+  "entities/core.instance.AuthzGrantTemplate@R12.2": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "f82e41db53d9"
+  },
+  "entities/core.instance.AuthzGrantTemplate@R12.3": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "b7aaef43e627"
+  },
+  "entities/core.instance.AuthzGrantTemplate@R12.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "13bc9ebe1eda"
+  },
+  "entities/core.instance.DedicatedNodesScheduling@C21.2": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "a3124269adbc"
+  },
+  "entities/core.instance.Deployment@R1.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "1ca2f86d3db8"
+  },
+  "entities/core.instance.Deployment@R1.27": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "5c587f4767e6"
+  },
+  "entities/core.instance.Deployment@R1.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "13bc9ebe1eda"
+  },
+  "entities/core.instance.Instance@R2.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "1f323c0a62d2"
+  },
+  "entities/core.instance.Instance@R2.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "13bc9ebe1eda"
+  },
+  "entities/core.instance.InstanceSession@R34.2": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "80a25d8591fe"
+  },
+  "entities/core.instance.InstanceSession@R34.3": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "c2f0d52855fc"
+  },
+  "entities/core.instance.InstanceSession@R34.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "13bc9ebe1eda"
+  },
+  "entities/core.instance.InstanceTarget@E3.transitions": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "973f92ae9268"
+  },
+  "entities/core.instance.NetworkPolicy@R7.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "13bc9ebe1eda"
+  },
+  "entities/core.instance.NixStoreReset@R20.3": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "bc5da5cadc5a"
+  },
+  "entities/core.instance.NixStoreReset@R20.4": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "87b63500281a"
+  },
+  "entities/core.instance.NixStoreReset@R20.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "13bc9ebe1eda"
+  },
+  "entities/core.instance.Node@R3.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "13bc9ebe1eda"
+  },
+  "entities/core.instance.NodeAccessPolicy@R23.3": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "76332e6e5715"
+  },
+  "entities/core.instance.NodeAccessPolicy@R23.4": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "7eaccda20d5e"
+  },
+  "entities/core.instance.NodeAccessPolicy@R23.5": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "35e353d00548"
+  },
+  "entities/core.instance.NodeAccessPolicy@R23.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "13bc9ebe1eda"
+  },
+  "entities/core.instance.NodeInvite@R30.2": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "4d0c87ff57c7"
+  },
+  "entities/core.instance.NodeInvite@R30.3": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "a41b38407232"
+  },
+  "entities/core.instance.NodeInvite@R30.4": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "9eca6e775e52"
+  },
+  "entities/core.instance.NodeInvite@R30.5": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "92c0a383f641"
+  },
+  "entities/core.instance.NodeInvite@R30.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "13bc9ebe1eda"
+  },
+  "entities/core.instance.NodeProfile@R31.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "13bc9ebe1eda"
+  },
+  "entities/core.instance.PlainValue@R5.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "156ebab5e7c9"
+  },
+  "entities/core.instance.PlainValue@R5.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "13bc9ebe1eda"
+  },
+  "entities/core.instance.RootKey@R35.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "b9d3d626d53c"
+  },
+  "entities/core.instance.RootKey@R35.2": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "e12e33d192cd"
+  },
+  "entities/core.instance.RootKey@R35.3": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "f720dbdae938"
+  },
+  "entities/core.instance.RootKey@R35.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "13bc9ebe1eda"
+  },
+  "entities/core.instance.Scheduling@C51.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "ceac8f4f256d"
+  },
+  "entities/core.instance.Scheduling@C51.2": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "3ccfea5106f3"
+  },
+  "entities/core.instance.Secret@R4.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "156ebab5e7c9"
+  },
+  "entities/core.instance.Secret@R4.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "13bc9ebe1eda"
+  },
+  "entities/core.instance.SecretKeyslot@R21.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "13bc9ebe1eda"
+  },
+  "entities/core.instance.ServiceAccount@R33.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "13bc9ebe1eda"
+  },
+  "entities/core.instance.Space@R8.2": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "c58d3e58d674"
+  },
+  "entities/core.instance.Space@R8.3": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "3fdeac56f642"
+  },
+  "entities/core.instance.Space@R8.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "13bc9ebe1eda"
+  },
+  "entities/core.instance.SpaceDomainPolicy@R22.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "13bc9ebe1eda"
+  },
+  "entities/core.instance.SystemConfig@R15.2": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "2367b983325d"
+  },
+  "entities/core.instance.SystemConfig@R15.3": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "c55d69127d78"
+  },
+  "entities/core.instance.SystemConfig@R15.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "13bc9ebe1eda"
+  },
+  "entities/core.instance.User@R9.10": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "232736b4a70e"
+  },
+  "entities/core.instance.User@R9.3": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "49758a19ec7e"
+  },
+  "entities/core.instance.User@R9.4": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "1a5f9e6fd752"
+  },
+  "entities/core.instance.User@R9.8": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "7a2ba9f70b6d"
+  },
+  "entities/core.instance.User@R9.9": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "cf6ed5079e7d"
+  },
+  "entities/core.instance.User@R9.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "13bc9ebe1eda"
+  },
+  "entities/core.instance.UserAuthentication@C37.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "8419839953fd"
+  },
+  "entities/core.instance.UserInvite@R28.2": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "4d0c87ff57c7"
+  },
+  "entities/core.instance.UserInvite@R28.3": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "a41b38407232"
+  },
+  "entities/core.instance.UserInvite@R28.4": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "9eca6e775e52"
+  },
+  "entities/core.instance.UserInvite@R28.5": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "92c0a383f641"
+  },
+  "entities/core.instance.UserInvite@R28.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "13bc9ebe1eda"
+  },
+  "entities/core.instance.UserRecovery@R29.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "8bd2274d2b3b"
+  },
+  "entities/core.instance.UserRecovery@R29.2": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "2ad077389773"
+  },
+  "entities/core.instance.UserRecovery@R29.3": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "dae1f3f36e39"
+  },
+  "entities/core.instance.UserRecovery@R29.4": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "3598b55c23f5"
+  },
+  "entities/core.instance.UserRecovery@R29.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "13bc9ebe1eda"
+  },
+  "entities/core.instance.UserSession@R19.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "8bd2274d2b3b"
+  },
+  "entities/core.instance.UserSession@R19.2": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "70c2460291b5"
+  },
+  "entities/core.instance.UserSession@R19.3": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "e54458007552"
+  },
+  "entities/core.instance.UserSession@R19.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "13bc9ebe1eda"
+  },
+  "entities/core.instance.VaultDirectory@R10.2": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "206e4be7ce73"
+  },
+  "entities/core.instance.VaultDirectory@R10.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "13bc9ebe1eda"
+  },
+  "entities/core.instance.WebAuthnCredential@C38.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "06b2c0bff603"
+  },
+  "entities/core.value.AcmeIssuanceAttempt@R27.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "70a1e7d4078e"
+  },
+  "entities/core.value.AcmeIssuanceAttempt@R27.2": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "6322a026b19f"
+  },
+  "entities/core.value.AcmeIssuanceAttempt@R27.3": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "2e167d33b20a"
+  },
+  "entities/core.value.AcmeIssuanceAttempt@R27.4": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "a69d6e140462"
+  },
+  "entities/core.value.AcmeIssuanceAttempt@R27.5": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "e1e914fe17a5"
+  },
+  "entities/core.value.AgentSession@R18.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "576b6e23364b"
+  },
+  "entities/core.value.AgentSession@R18.2": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "5497ccba09eb"
+  },
+  "entities/core.value.AgentSessionInvite@R36.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "b63230897b16"
+  },
+  "entities/core.value.AgentSessionInvite@R36.2": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "f63744d40e9e"
+  },
+  "entities/core.value.AllDomains@C75.1": {
+   "at": "2026-12-15T01:31:25Z",
+   "by": "claude",
+   "comment": "A law of the retyped model of 2026-12-15, which you asked for: the same rule as before, stated on the union alternative or scalar it now belongs to.",
+   "decision": "approved",
+   "hash": "a70d5365c3dc"
+  },
+  "entities/core.value.AllDomains@C75.2": {
+   "at": "2026-12-15T01:31:25Z",
+   "by": "claude",
+   "comment": "A law of the retyped model of 2026-12-15, which you asked for: the same rule as before, stated on the union alternative or scalar it now belongs to.",
+   "decision": "approved",
+   "hash": "d84e4c9498a2"
+  },
+  "entities/core.value.AllNodePermissions@C73.1": {
+   "at": "2026-12-15T01:31:25Z",
+   "by": "claude",
+   "comment": "A law of the retyped model of 2026-12-15, which you asked for: the same rule as before, stated on the union alternative or scalar it now belongs to.",
+   "decision": "approved",
+   "hash": "4977cd30b0d0"
+  },
+  "entities/core.value.AllNodes@C71.1": {
+   "at": "2026-12-15T01:31:25Z",
+   "by": "claude",
+   "comment": "A law of the retyped model of 2026-12-15, which you asked for: the same rule as before, stated on the union alternative or scalar it now belongs to.",
+   "decision": "approved",
+   "hash": "a70d5365c3dc"
+  },
+  "entities/core.value.AllNodes@C71.2": {
+   "at": "2026-12-15T01:31:25Z",
+   "by": "claude",
+   "comment": "A law of the retyped model of 2026-12-15, which you asked for: the same rule as before, stated on the union alternative or scalar it now belongs to.",
+   "decision": "approved",
+   "hash": "d84e4c9498a2"
+  },
+  "entities/core.value.AssetDirectory@R11.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "0ed564e960bb"
+  },
+  "entities/core.value.AssetMount@C44.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "8d9312ccb228"
+  },
+  "entities/core.value.AuthzAllUsers@C68.1": {
+   "at": "2026-12-15T01:31:25Z",
+   "by": "claude",
+   "comment": "A law of the retyped model of 2026-12-15, which you asked for: the same rule as before, stated on the union alternative or scalar it now belongs to.",
+   "decision": "approved",
+   "hash": "cb58a5cee783"
+  },
+  "entities/core.value.AuthzDeploymentValues@C63.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "a69e2c3ab7d7"
+  },
+  "entities/core.value.AuthzExactServiceAccounts@C69.1": {
+   "at": "2026-12-15T01:31:25Z",
+   "by": "claude",
+   "comment": "A law of the retyped model of 2026-12-15, which you asked for: the same rule as before, stated on the union alternative or scalar it now belongs to.",
+   "decision": "approved",
+   "hash": "bbaabad8191d"
+  },
+  "entities/core.value.AuthzExactServiceAccounts@C69.2": {
+   "at": "2026-12-15T01:31:25Z",
+   "by": "claude",
+   "comment": "A law of the retyped model of 2026-12-15, which you asked for: the same rule as before, stated on the union alternative or scalar it now belongs to.",
+   "decision": "approved",
+   "hash": "a3a1f55e06c1"
+  },
+  "entities/core.value.AuthzExactUsers@C67.1": {
+   "at": "2026-12-15T01:31:25Z",
+   "by": "claude",
+   "comment": "A law of the retyped model of 2026-12-15, which you asked for: the same rule as before, stated on the union alternative or scalar it now belongs to.",
+   "decision": "approved",
+   "hash": "5aaadb3972b3"
+  },
+  "entities/core.value.AuthzExactUsers@C67.2": {
+   "at": "2026-12-15T01:31:25Z",
+   "by": "claude",
+   "comment": "A law of the retyped model of 2026-12-15, which you asked for: the same rule as before, stated on the union alternative or scalar it now belongs to.",
+   "decision": "approved",
+   "hash": "035f1accc42b"
+  },
+  "entities/core.value.AuthzGrant@R13.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "9fb34133c4c7"
+  },
+  "entities/core.value.AuthzGrantTemplateSpec@C15.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "5f8566cdd07f"
+  },
+  "entities/core.value.AuthzGrantTemplateSpec@C15.2": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "c193e33bcafc"
+  },
+  "entities/core.value.AuthzGrantTemplateSpec@C15.3": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "7a617f35aa1a"
+  },
+  "entities/core.value.AuthzGrantTemplateSpec@C15.4": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "d390cc5003ad"
+  },
+  "entities/core.value.AuthzGrantTemplateSpec@C15.5": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "daac9a0c345e"
+  },
+  "entities/core.value.AuthzRule@C3.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "6675f6f94a1f"
+  },
+  "entities/core.value.AuthzRule@C3.2": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "4b727123db65"
+  },
+  "entities/core.value.AuthzRules@C62.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "01bdbd39156a"
+  },
+  "entities/core.value.AuthzServiceAccountValues@C64.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "a69e2c3ab7d7"
+  },
+  "entities/core.value.AuthzSpaceValues@C10.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "c722fc513033"
+  },
+  "entities/core.value.AuthzTemplateRule@C4.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "6675f6f94a1f"
+  },
+  "entities/core.value.AuthzTemplateRule@C4.2": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "4b727123db65"
+  },
+  "entities/core.value.ContainerPath@S14.1": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "5c9dc7f8aebc"
+  },
+  "entities/core.value.ContainerResources@C60.1": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "d93e36ffce5a"
+  },
+  "entities/core.value.ContainerResources@C60.2": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "937a89eecc0c"
+  },
+  "entities/core.value.ContainerResources@C60.3": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "895a07bd10cb"
+  },
+  "entities/core.value.ContainerResources@C60.4": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "f4bab121962d"
+  },
+  "entities/core.value.ContainerRuntime@C41.1": {
+   "at": "2026-12-14T23:59:39Z",
+   "by": "claude",
+   "comment": "Your answer: \"The validation should be strict, but it should allow for sensible legal override commands, so update the law as you see fit.\" Applied on 2026-12-15. The law now checks the executable alone; every later argument is taken as it is.",
+   "decision": "approved",
+   "hash": "ef7399c15d56"
+  },
+  "entities/core.value.ContainerSpec@C16.3": {
+   "at": "2026-12-15T01:31:25Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "99ba1af75156"
+  },
+  "entities/core.value.ContainerSpec@C16.5": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "f82d60729f00"
+  },
+  "entities/core.value.CrossDeploymentMount@C18.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "55a9040e5fdb"
+  },
+  "entities/core.value.DedicatedNodesScheduling@C21.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "d2c44c0ac837"
+  },
+  "entities/core.value.DefaultVolumeMount@C42.1": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "5b31029aba71"
+  },
+  "entities/core.value.Deployment@R1.24": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "4625fa1f478d"
+  },
+  "entities/core.value.Deployment@R1.5": {
+   "at": "2026-12-15T01:31:25Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "effdcc8348c7"
+  },
+  "entities/core.value.Deployment@R1.7": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "45d95ec2c2d2"
+  },
+  "entities/core.value.DomainPattern@S17.1": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "33aaf01c6756"
+  },
+  "entities/core.value.EnvKey@S13.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "3d4ac2fd1938"
+  },
+  "entities/core.value.EnvKey@S13.2": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "0ebd14271692"
+  },
+  "entities/core.value.ExactDomains@C74.1": {
+   "at": "2026-12-15T01:31:25Z",
+   "by": "claude",
+   "comment": "A law of the retyped model of 2026-12-15, which you asked for: the same rule as before, stated on the union alternative or scalar it now belongs to.",
+   "decision": "approved",
+   "hash": "aa1a31d28517"
+  },
+  "entities/core.value.ExactDomains@C74.2": {
+   "at": "2026-12-15T01:31:25Z",
+   "by": "claude",
+   "comment": "A law of the retyped model of 2026-12-15, which you asked for: the same rule as before, stated on the union alternative or scalar it now belongs to.",
+   "decision": "approved",
+   "hash": "6f4828b4e6ef"
+  },
+  "entities/core.value.ExactDomains@C74.3": {
+   "at": "2026-12-15T01:31:25Z",
+   "by": "claude",
+   "comment": "A law of the retyped model of 2026-12-15, which you asked for: the same rule as before, stated on the union alternative or scalar it now belongs to.",
+   "decision": "approved",
+   "hash": "9c4a9a2710c1"
+  },
+  "entities/core.value.ExactNodePermissions@C72.1": {
+   "at": "2026-12-15T01:31:25Z",
+   "by": "claude",
+   "comment": "A law of the retyped model of 2026-12-15, which you asked for: the same rule as before, stated on the union alternative or scalar it now belongs to.",
+   "decision": "approved",
+   "hash": "d66f02605d75"
+  },
+  "entities/core.value.ExactNodePermissions@C72.2": {
+   "at": "2026-12-15T01:31:25Z",
+   "by": "claude",
+   "comment": "A law of the retyped model of 2026-12-15, which you asked for: the same rule as before, stated on the union alternative or scalar it now belongs to.",
+   "decision": "approved",
+   "hash": "ad624b02ff80"
+  },
+  "entities/core.value.ExactNodes@C70.1": {
+   "at": "2026-12-15T01:31:25Z",
+   "by": "claude",
+   "comment": "A law of the retyped model of 2026-12-15, which you asked for: the same rule as before, stated on the union alternative or scalar it now belongs to.",
+   "decision": "approved",
+   "hash": "0c8ad9fca08a"
+  },
+  "entities/core.value.ExactNodes@C70.2": {
+   "at": "2026-12-15T01:31:25Z",
+   "by": "claude",
+   "comment": "A law of the retyped model of 2026-12-15, which you asked for: the same rule as before, stated on the union alternative or scalar it now belongs to.",
+   "decision": "approved",
+   "hash": "c46474e7faca"
+  },
+  "entities/core.value.ExactNodes@C70.3": {
+   "at": "2026-12-15T01:31:25Z",
+   "by": "claude",
+   "comment": "A law of the retyped model of 2026-12-15, which you asked for: the same rule as before, stated on the union alternative or scalar it now belongs to.",
+   "decision": "approved",
+   "hash": "caa7a6668bc0"
+  },
+  "entities/core.value.FileName@S7.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "1f9525764670"
+  },
+  "entities/core.value.FileName@S7.2": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "16c4753a007b"
+  },
+  "entities/core.value.FileName@S7.3": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "3e92e33315a9"
+  },
+  "entities/core.value.FileName@S7.4": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "8d1fc97a1f67"
+  },
+  "entities/core.value.FileName@S7.5": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "2ba455aaecb8"
+  },
+  "entities/core.value.HostMount@C43.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "55a9040e5fdb"
+  },
+  "entities/core.value.HostPath@S15.1": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "5c9dc7f8aebc"
+  },
+  "entities/core.value.Hostname@S8.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "a4b33b6fa4ff"
+  },
+  "entities/core.value.Hostname@S8.2": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "3e274792be8f"
+  },
+  "entities/core.value.Hostname@S8.3": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "f92ee27d2322"
+  },
+  "entities/core.value.HttpsConfig@C50.1": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "5e3edff1d757"
+  },
+  "entities/core.value.IPv4Prefix@C32.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "57769721d093"
+  },
+  "entities/core.value.IPv4Prefix@C32.2": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "3dc3774965dd"
+  },
+  "entities/core.value.IPv6Prefix@C33.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "bae7da41a75d"
+  },
+  "entities/core.value.IPv6Prefix@C33.2": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "3dc3774965dd"
+  },
+  "entities/core.value.IPv6Prefix@C33.3": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "6bfd843293bb"
+  },
+  "entities/core.value.Identifier@S12.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "19419ef97ce4"
+  },
+  "entities/core.value.Identifier@S12.2": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "55e6584c1712"
+  },
+  "entities/core.value.IngressListen@C48.1": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "30fd46f01d56"
+  },
+  "entities/core.value.Instance@R2.3": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "ad910069ffca"
+  },
+  "entities/core.value.Instance@R2.4": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "2369abec767b"
+  },
+  "entities/core.value.InstanceSession@R34.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "4a4c60051c7e"
+  },
+  "entities/core.value.IpFilter@C47.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "fb0d132d1cf5"
+  },
+  "entities/core.value.Label@S11.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "7890060a3caf"
+  },
+  "entities/core.value.Label@S11.2": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "e814f197e0d5"
+  },
+  "entities/core.value.Name@S6.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "76e86d33bf4a"
+  },
+  "entities/core.value.Name@S6.2": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "4ab3213fbe86"
+  },
+  "entities/core.value.Name@S6.3": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "2b11a410f6a8"
+  },
+  "entities/core.value.NetworkingConfig@C19.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "53d5359da35f"
+  },
+  "entities/core.value.NetworkingConfig@C19.2": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "4a2d4950cac2"
+  },
+  "entities/core.value.NetworkingConfig@C19.3": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "144f49a9bae5"
+  },
+  "entities/core.value.NetworkingConfig@C19.4": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "ca60fc1b237f"
+  },
+  "entities/core.value.NetworkingConfig@C19.5": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "20fb35c8d4bc"
+  },
+  "entities/core.value.NetworkingConfig@C19.6": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "ceea8cceaf32"
+  },
+  "entities/core.value.NetworkingConfig@C19.7": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "15da554cfe1e"
+  },
+  "entities/core.value.NixCommit@S19.1": {
+   "at": "2026-12-15T01:31:25Z",
+   "by": "claude",
+   "comment": "A law of the retyped model of 2026-12-15, which you asked for: the same rule as before, stated on the union alternative or scalar it now belongs to.",
+   "decision": "approved",
+   "hash": "59e5e0044d18"
+  },
+  "entities/core.value.NixImageBuild@C39.2": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "3a4e69e06df0"
+  },
+  "entities/core.value.NixStoreReset@R20.2": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "debc8b38e46d"
+  },
+  "entities/core.value.NixTarget@S18.1": {
+   "at": "2026-12-15T01:31:25Z",
+   "by": "claude",
+   "comment": "A law of the retyped model of 2026-12-15, which you asked for: the same rule as before, stated on the union alternative or scalar it now belongs to.",
+   "decision": "approved",
+   "hash": "35b187b058f1"
+  },
+  "entities/core.value.Node@R3.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "9802e22eccd1"
+  },
+  "entities/core.value.NodeAccessSelector@C52.1": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "1f368a60ae03"
+  },
+  "entities/core.value.NodeAccessSelector@C52.2": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "9fd0bbe4a297"
+  },
+  "entities/core.value.NodeCapacity@C56.1": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "17ea4055fa73"
+  },
+  "entities/core.value.NodeInvite@R30.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "b63230897b16"
+  },
+  "entities/core.value.NonEmptyBytes@S10.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "7ae25bb820b5"
+  },
+  "entities/core.value.NonEmptyString@S9.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "77d1d2472305"
+  },
+  "entities/core.value.Port@S1.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "205cd94a2b94"
+  },
+  "entities/core.value.PortForward@C46.1": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "352a4a42e07a"
+  },
+  "entities/core.value.PortRange@C25.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "ad9c079ee94b"
+  },
+  "entities/core.value.PositiveU32@S2.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "52a99927bf7c"
+  },
+  "entities/core.value.PositiveU64@S3.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "52a99927bf7c"
+  },
+  "entities/core.value.Secret@R4.5": {
+   "at": "2026-12-14T22:50:33Z",
+   "by": "claude",
+   "comment": "Follows from dropping space 0 (2026-12-15): a system secret has no space.",
+   "decision": "approved",
+   "hash": "7a81f1a13362"
+  },
+  "entities/core.value.SingletonId@S5.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "d246f397ffc1"
+  },
+  "entities/core.value.SpaceDomainSelector@C53.1": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "1f368a60ae03"
+  },
+  "entities/core.value.SpaceDomainSelector@C53.2": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "9fd0bbe4a297"
+  },
+  "entities/core.value.SpaceNumber@S4.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "4e73427f50c8"
+  },
+  "entities/core.value.SshAccess@C58.1": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "0441b9ee325c"
+  },
+  "entities/core.value.SshAccess@C58.2": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "07e7631643bd"
+  },
+  "entities/core.value.SshAccess@C58.3": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "cd01cee710b5"
+  },
+  "entities/core.value.SshAccess@C58.4": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "2e098f1dfd27"
+  },
+  "entities/core.value.SshAccess@C58.5": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "32e115a2219f"
+  },
+  "entities/core.value.SshAccess@C58.6": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "da99c7760c63"
+  },
+  "entities/core.value.SshServer@C57.2": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "7ba0c74109c4"
+  },
+  "entities/core.value.Sudo@C61.1": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "f082299be415"
+  },
+  "entities/core.value.Sudo@C61.2": {
+   "at": "2026-12-14T23:08:51Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "d0e36958f1e5"
+  },
+  "entities/core.value.SystemConfig@R15.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "4258ce3f97ba"
+  },
+  "entities/core.value.TlsPassthroughConfig@C49.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "16dc4386d3a1"
+  },
+  "entities/core.value.User@R9.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "d2817112c1df"
+  },
+  "entities/core.value.User@R9.2": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "697dd5ceef74"
+  },
+  "entities/core.value.UserInvite@R28.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "b63230897b16"
+  },
+  "entities/core.value.VaultDirectory@R10.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "0ed564e960bb"
+  },
+  "entities/reported.access.InstanceStatus@R16.A1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "1de67a79deae"
+  },
+  "entities/reported.access.NodeObservedStatus@R17.A1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "edb08442fbdc"
+  },
+  "entities/reported.access.NodeReportedStatus@R32.A1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "0afa268e0100"
+  },
+  "entities/reported.entity.DeploymentMetricsChunk@R25.2": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "2584e0589d06"
+  },
+  "entities/reported.entity.DeploymentMetricsChunk@R25.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "c06d67d3ba1d"
+  },
+  "entities/reported.entity.InstanceStatus@R16.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "bc767239c471"
+  },
+  "entities/reported.entity.LogChunk@R24.3": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "21f20e79078c"
+  },
+  "entities/reported.entity.LogChunk@R24.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "31375aaee3a1"
+  },
+  "entities/reported.entity.NodeMetricsChunk@R26.2": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "88ec70d9b0ac"
+  },
+  "entities/reported.entity.NodeMetricsChunk@R26.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "64590a1ac9cf"
+  },
+  "entities/reported.entity.NodeObservedStatus@R17.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "587cbc612362"
+  },
+  "entities/reported.entity.NodeReportedStatus@R32.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "ef057a8ccb3d"
+  },
+  "entities/reported.instance.DeploymentMetricsChunk@R25.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "13bc9ebe1eda"
+  },
+  "entities/reported.instance.InstanceStatus@R16.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "05303b40d581"
+  },
+  "entities/reported.instance.LogChunk@R24.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "13bc9ebe1eda"
+  },
+  "entities/reported.instance.NodeMetricsChunk@R26.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "13bc9ebe1eda"
+  },
+  "entities/reported.instance.NodeObservedStatus@R17.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "a0d62c24a55f"
+  },
+  "entities/reported.instance.NodeReportedStatus@R32.key": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "a0d62c24a55f"
+  },
+  "entities/reported.value.ChunkBytes@S1.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "a295f805361b"
+  },
+  "entities/reported.value.ChunkLocation@C1.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "8deabd4645ff"
+  },
+  "entities/reported.value.ChunkRows@S2.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "eff6432724ec"
+  },
+  "entities/reported.value.DeploymentMetricsChunk@R25.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "f92a40db827e"
+  },
+  "entities/reported.value.DeploymentMetricsChunk@R25.3": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "9dfc757d298a"
+  },
+  "entities/reported.value.LogChunk@R24.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "e69b5f32a534"
+  },
+  "entities/reported.value.LogChunk@R24.2": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "9a7980ffcb97"
+  },
+  "entities/reported.value.LogChunk@R24.4": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "e1033804bba4"
+  },
+  "entities/reported.value.NodeMetricsChunk@R26.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "38b12b1a3c03"
+  },
+  "open.rust-behind-spec": {
+   "at": "2026-12-14T22:03:20Z",
+   "comment": "",
+   "decision": "agreed",
+   "hash": "941bc46b0928"
+  },
+  "protocols.access.Client.AcceptInvite@22.A1": {
+   "at": "2026-12-14T23:24:05Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "646a183a27f5"
+  },
+  "protocols.access.Client.Account@12.A1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "298a352e1870"
+  },
+  "protocols.access.Client.ArchiveStatus@41.A1": {
+   "at": "2026-12-14T23:59:39Z",
+   "by": "claude",
+   "comment": "Your answer: \"Yes, you can use cluster.view .\" Applied on 2026-12-15. The archive status is under cluster.view, in the spec and in the Rust primary.",
+   "decision": "approved",
+   "hash": "4d9cf9392faf"
+  },
+  "protocols.access.Client.AssetMove@57.A1": {
+   "at": "2026-12-14T23:59:39Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "358055e6a487"
+  },
+  "protocols.access.Client.AuthMethods@8.A1": {
+   "at": "2026-12-14T23:24:05Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "4fc5ac2b7848"
+  },
+  "protocols.access.Client.ChangePassword@14.A1": {
+   "at": "2026-12-14T23:24:05Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "aad52e6aaf83"
+  },
+  "protocols.access.Client.CheckCertificate@50.A1": {
+   "at": "2026-12-14T22:50:33Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "d834310d8ebf"
+  },
+  "protocols.access.Client.ClusterCaFingerprint@52.A1": {
+   "at": "2026-12-14T23:59:39Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "bb22b4efb38d"
+  },
+  "protocols.access.Client.CollectAgentSession@27.A1": {
+   "at": "2026-12-14T23:59:39Z",
+   "by": "claude",
+   "comment": "Your answer: \"I'm fine with what you recommend here. Let's just try and make it as clear and concise as possible.\" Applied on 2026-12-15. The law is reworded to state reading the outcome and collecting the token apart. No behaviour changes.",
+   "decision": "approved",
+   "hash": "2d6bd34a89be"
+  },
+  "protocols.access.Client.CreateAgentSession@28.A1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "0894a0e78e75"
+  },
+  "protocols.access.Client.CreateInvite@24.A1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "dc9d3c6a7a7d"
+  },
+  "protocols.access.Client.CreateRecovery@25.A1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "358055e6a487"
+  },
+  "protocols.access.Client.CreateRootAdmin@18.A1": {
+   "at": "2026-12-14T23:24:05Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "3d8a038a5e13"
+  },
+  "protocols.access.Client.DeletePasskey@16.A1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "65f9a44590b2"
+  },
+  "protocols.access.Client.DeploymentHistory@7.A1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "6f12f26e1d7b"
+  },
+  "protocols.access.Client.DeploymentLogs@42.A1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "4bc65ddfd36a"
+  },
+  "protocols.access.Client.DeploymentMove@55.A1": {
+   "at": "2026-12-14T23:59:39Z",
+   "by": "claude",
+   "comment": "Your answer: \"As discussed, a deployment move requires cluster admin.\" Applied on 2026-12-15. The four moves ask for a cluster admin, in the spec and in the Rust primary.",
+   "decision": "approved",
+   "hash": "ff6fc46a580a"
+  },
+  "protocols.access.Client.DeploymentVersions@36.A1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "1b95f4291cba"
+  },
+  "protocols.access.Client.DownloadAsset@46.A1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "c53c80e7c1cd"
+  },
+  "protocols.access.Client.EnrollmentRequest@53.A1": {
+   "at": "2026-12-14T23:24:05Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "d4db97f49673"
+  },
+  "protocols.access.Client.EnrollmentStatus@54.A1": {
+   "at": "2026-12-14T23:24:05Z",
+   "by": "claude",
+   "comment": "Agreed in the chat on 2026-12-15: an access law starts from the author; how the author is known is authentication and is in the auth doc.",
+   "decision": "approved",
+   "hash": "3f1c1d235485"
+  },
+  "protocols.access.Client.EntityWrites@30.A2": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "22e123a4365c"
+  },
+  "protocols.access.Client.GenerateSecret@48.A1": {
+   "at": "2026-12-14T12:50:00Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "4da3cd057d9d"
+  },
+  "protocols.access.Client.LinkInfo@21.A1": {
+   "at": "2026-12-14T23:24:05Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "306d8b175e0d"
+  },
+  "protocols.access.Client.Metrics@45.A1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "9ba10f0e2ad4"
+  },
+  "protocols.access.Client.PasskeyRegister@15.A1": {
+   "at": "2026-12-14T23:24:05Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "aad52e6aaf83"
+  },
+  "protocols.access.Client.PlainValueMove@56.A1": {
+   "at": "2026-12-14T23:59:39Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "358055e6a487"
+  },
+  "protocols.access.Client.PrepareOutput@44.A1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "56956249cf1b"
+  },
+  "protocols.access.Client.RecentlyDeleted@35.A2": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "8527f27abf11"
+  },
+  "protocols.access.Client.RecoverRootAdmin@19.A1": {
+   "at": "2026-12-14T23:24:05Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "36faa8d9e678"
+  },
+  "protocols.access.Client.RedeemRecovery@23.A1": {
+   "at": "2026-12-14T23:24:05Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "2d7f05941a90"
+  },
+  "protocols.access.Client.RenameAccount@13.A1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "738037236da3"
+  },
+  "protocols.access.Client.RequestAgentSession@26.A1": {
+   "at": "2026-12-14T23:24:05Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "864bb3a76f22"
+  },
+  "protocols.access.Client.ResetNixStore@38.A1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "a22d1fe7cac7"
+  },
+  "protocols.access.Client.RevealSecret@49.A1": {
+   "at": "2026-12-14T22:50:33Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "52d32af8ed35"
+  },
+  "protocols.access.Client.RevokeAgentSession@29.A1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "8b230b390403"
+  },
+  "protocols.access.Client.RevokeSession@11.A1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "ebbe708bee83"
+  },
+  "protocols.access.Client.RootAdmins@17.A1": {
+   "at": "2026-12-14T23:24:05Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "3d8a038a5e13"
+  },
+  "protocols.access.Client.RotateRootKey@20.A1": {
+   "at": "2026-12-15T01:31:25Z",
+   "comment": "",
+   "decision": "approved",
+   "hash": "50950ab5f3d2"
+  },
+  "protocols.access.Client.RunReport@43.A1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "3a35f88eab76"
+  },
+  "protocols.access.Client.SecretMove@60.A1": {
+   "at": "2026-12-14T23:59:39Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "bdf24bd0e9be"
+  },
+  "protocols.access.Client.SecretPlacement@59.A2": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "67d2c7a8cb2a"
+  },
+  "protocols.access.Client.SecretValue@58.A2": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "2cd63079a6d3"
+  },
+  "protocols.access.Client.StateSnapshot@31.A2": {
+   "at": "2026-12-14T23:59:39Z",
+   "comment": "",
+   "decision": "approved",
+   "hash": "c8e6e18cee16"
+  },
+  "protocols.access.Client.SubscribeState@32.A2": {
+   "at": "2026-12-14T23:59:39Z",
+   "comment": "",
+   "decision": "approved",
+   "hash": "d13d11172fbb"
+  },
+  "protocols.access.Client.UnlockSecrets@51.A1": {
+   "at": "2026-12-14T23:24:05Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "3d8a038a5e13"
+  },
+  "protocols.access.Client.UploadAsset@47.A1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "5f51ddd46935"
+  },
+  "protocols.access.Client.UserApproval@62.A1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "358055e6a487"
+  },
+  "protocols.access.Client.ValidateRepository@39.A1": {
+   "at": "2026-12-14T23:27:30Z",
+   "comment": "",
+   "decision": "approved",
+   "hash": "357c2354da33"
+  },
+  "protocols.access.Client.ViewedUpdates@61.A2": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "c005a73cf785"
+  },
+  "protocols.access.Cluster.AcmeAttemptCertificate@19.A1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "b881002c32ac"
+  },
+  "protocols.access.Cluster.AcmeAttemptFailure@17.A1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "c8b1522aca28"
+  },
+  "protocols.access.Cluster.AcmeAttemptReport@18.A1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "230383a3f833"
+  },
+  "protocols.access.Cluster.Asset@2.A1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "8e4918de7040"
+  },
+  "protocols.access.Cluster.ChunksSync@7.A1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "370c7d3bd7bb"
+  },
+  "protocols.access.Cluster.ChunksUploadWork@8.A1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "70bf04ee051f"
+  },
+  "protocols.access.Cluster.ChunksUploaded@9.A1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "b735e6e87940"
+  },
+  "protocols.access.Cluster.Connect@10.A1": {
+   "at": "2026-12-14T23:24:05Z",
+   "comment": "",
+   "decision": "approved",
+   "hash": "bd35f9c8df23"
+  },
+  "protocols.access.Cluster.FollowProjection@11.A1": {
+   "at": "2026-12-14T23:24:05Z",
+   "by": "claude",
+   "comment": "Agreed in the chat on 2026-12-15: an access law starts from the author; how the author is known is authentication and is in the auth doc.",
+   "decision": "approved",
+   "hash": "fe7137de5f0a"
+  },
+  "protocols.access.Cluster.GithubCredentials@1.A1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "22c69b325a3e"
+  },
+  "protocols.access.Cluster.InstanceSession@22.A1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "852d9857f1e4"
+  },
+  "protocols.access.Cluster.InstanceStatuses@12.A1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "fbca47a56dcc"
+  },
+  "protocols.access.Cluster.NetworkStatus@13.A1": {
+   "at": "2026-12-14T23:24:05Z",
+   "by": "claude",
+   "comment": "Agreed in the chat on 2026-12-15: an access law starts from the author; how the author is known is authentication and is in the auth doc.",
+   "decision": "approved",
+   "hash": "73a2291f5389"
+  },
+  "protocols.access.Cluster.NodeReport@20.A1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "c0df05492e4f"
+  },
+  "protocols.access.Cluster.NodeStatus@21.A1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "c0df05492e4f"
+  },
+  "protocols.access.Cluster.RenewCertificate@6.A1": {
+   "at": "2026-12-14T23:24:05Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "68dd338085a0"
+  },
+  "protocols.access.Cluster.RuntimeInputs@3.A1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "e5569d715b92"
+  },
+  "wire.value.CoreStateChange@C3.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "66cd1d0c644f"
+  },
+  "wire.value.CoreStreamFrame@M1.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "8c80f4c30553"
+  },
+  "wire.value.CoreStreamFrame@M1.2": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "b27efa726a7a"
+  },
+  "wire.value.ReportedStateChange@C5.1": {
+   "at": "2026-12-14T11:58:23Z",
+   "by": "claude",
+   "comment": "",
+   "decision": "approved",
+   "hash": "66cd1d0c644f"
+  }
+ }
+}

@@ -6,7 +6,7 @@ It serves:
 
 - Git smart HTTP for mirrored test repositories.
 - A GitHub-shaped releases API and release asset downloads.
-- OpenDeploy, containerd, and runc release artifacts.
+- Paired worker and reconciler fixtures, containerd, and runc release artifacts. The primary serves the actual worker installs and updates.
 - A local TLS OCI registry populated with the container images used by E2E.
 - A self-warming `cache.nixos.org` proxy/cache for Nix binary cache paths.
 

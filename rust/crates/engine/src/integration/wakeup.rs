@@ -59,7 +59,6 @@ fn with_route(e: &mut Engine) -> Result<()> {
         fixture(
             w,
             vec![
-                Mutation::Create(space(0, "system").into()),
                 Mutation::Create(space(1, "default").into()),
                 Mutation::Create(node().into()),
                 Mutation::Create(allow_nodes().into()),
@@ -168,6 +167,30 @@ fn attempt(a: &AcmeIssuanceAttempt, version: u32) -> Mutation {
 }
 
 #[test]
+fn a_challenge_answer_states_its_token_and_its_key_authorization() -> Result<()> {
+    let (_file, mut e) = File::create("cert-challenge");
+    with_route(&mut e)?;
+    let mut a = e.latest::<AcmeIssuanceAttempt>(1)?.unwrap().value.unwrap();
+    a.state = ChallengePosted;
+    let answered = |token: &str, key_authorization: &str| {
+        let mut a = a.clone();
+        a.challenge = Some(AcmeChallengeAnswer {
+            token: NonEmptyString(token.into()),
+            key_authorization: NonEmptyString(key_authorization.into()),
+        });
+        scheduler::report(submission::ACME_ATTEMPT_REPORT, vec![attempt(&a, 2)])
+    };
+    for (token, key_authorization) in [("", "token.thumbprint"), ("token", "")] {
+        assert!(matches!(
+            e.submit_fixture(30, answered(token, key_authorization), |_, _| Ok(())),
+            Err(Error::Invalid("invalid issuance attempt"))
+        ));
+    }
+    e.submit_fixture(30, answered("token", "token.thumbprint"), |_, _| Ok(()))?;
+    Ok(())
+}
+
+#[test]
 fn issuer_reports_ready_and_issues_then_renewal_waits_for_a_publisher() -> Result<()> {
     let (_file, mut e) = File::create("cert-issued");
     with_route(&mut e)?;
@@ -212,7 +235,7 @@ fn issuer_reports_ready_and_issues_then_renewal_waits_for_a_publisher() -> Resul
                 Mutation::Create(
                     Secret {
                         id: 0,
-                        space_id: SpaceNumber(0),
+                        space_id: None,
                         fs: SecretFs {
                             key: FileName("internal.acme.cert.example.org".into()),
                             directory_id: None,
@@ -305,12 +328,23 @@ fn issuer_reports_ready_and_issues_then_renewal_waits_for_a_publisher() -> Resul
 fn a_deleted_route_still_has_a_claim_until_the_last_instance_finishes() -> Result<()> {
     let (_file, mut e) = File::create("cert-pinned");
     with_route(&mut e)?;
+    let mut stopped = deployment(2, 1, 1);
+    stopped.spec.networking.ingress.push(https("/"));
+    stopped.scheduling.running = false;
+    e.submit_fixture(
+        30,
+        op(vec![Mutation::Update {
+            entity: stopped.into(),
+            version: 2,
+        }]),
+        |_, _| Ok(()),
+    )?;
     e.submit_fixture(
         30,
         op(vec![Mutation::Delete {
             entity_type: EntityType::Deployment,
             id: 2,
-            version: 2,
+            version: 3,
         }]),
         |_, _| Ok(()),
     )?;

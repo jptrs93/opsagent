@@ -6,7 +6,7 @@ use super::{FileName, NonEmptyBytes, PositiveU32, SpaceNumber};
 pub struct Secret {
     pub id: u64,
     pub fs: SecretFs,
-    pub space_id: SpaceNumber,
+    pub space_id: Option<SpaceNumber>,
     pub sealed: Option<SealedSecret>,
     pub value: Option<NonEmptyBytes>,
 }

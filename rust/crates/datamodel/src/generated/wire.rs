@@ -24,8 +24,8 @@ pub use node_projection::{
 };
 pub use node_write_stream::{StatusBatch, StatusVersion, StatusWatermark, WriteStreamOpening};
 pub use write::{
-    AccessRejection, AccessRejectionItem, EntityRef, LawIdentity, LawKind, LawLevel, LawOwnerKind,
-    LawViolations, Malformed, MalformedReason, MutationPaths, MutationViolations, OperationError,
-    OperationErrorRejection, OperationRule, Path, PathStep, PathStepKind, RuleRejection, Stale,
-    Violation,
+    AccessRejection, AccessRejectionItem, AccessRejectionItemPermission, EntityRef, LawIdentity,
+    LawKind, LawLevel, LawOwnerKind, LawViolations, Malformed, MalformedReason, MutationPaths,
+    MutationViolations, OperationError, OperationErrorRejection, OperationRule, Path, PathStep,
+    PathStepKind, RuleRejection, Stale, Violation,
 };

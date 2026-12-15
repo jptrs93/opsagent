@@ -1,6 +1,6 @@
 import {FULL_GIT_COMMIT_RE, validateLocalFlakePath} from "./deploymentSource.js";
 
-import {deploymentDeleted, deploymentId, deploymentOf, placementNodeId} from "../lib/deployment.js";
+import {deploymentDeleted, deploymentId, deploymentOf, placementNodeId, rolloverOf} from "../lib/deployment.js";
 import {formatIpPrefix, IPV4_ANY_PREFIX, IPV6_ANY_PREFIX, parseIpPrefix} from "../lib/ipaddr.js";
 import {imageReference, imageRepositoryFromReference, imageVersionFromReference} from "./deploymentSource.js";
 import {MAX_U32, gpuCount, resourceProblems, resourcesOf} from "../lib/containerResources.js";
@@ -14,8 +14,6 @@ const HTTP_BACKEND_H2C = 1;
 const HTTP_BACKEND_HTTP1 = 2;
 const ACME_CHALLENGE_HTTP01 = 1;
 const ACME_CHALLENGE_TLS_ALPN01 = 2;
-const UPGRADE_RECREATE = 1;
-const UPGRADE_ROLLOVER = 2;
 const PERMISSION_READ_WRITE = 1;
 const PERMISSION_READ_ONLY = 2;
 const PERMISSION_READ_EXECUTE = 3;
@@ -513,11 +511,11 @@ export function deploymentDocumentToHcl(document, catalogs = {}, options = {}) {
         add(4, `repo = ${quote(nixSource.repo)}`);
         add(4, `flake = ${quote(nixSource.flake)}`);
         if (nixSource.target) add(4, `target = ${quote(nixSource.target)}`);
-        add(4, `version = ${quote(container.version)}`);
+        add(4, `version = ${quote(nixSource.version)}`);
         add(3, "}");
     } else {
         add(3, "remote_image {");
-        add(4, `image = ${quote(imageReference(source.remoteImage?.image, container.version))}`);
+        add(4, `image = ${quote(imageReference(source.remoteImage?.image, source.remoteImage?.version))}`);
         add(3, "}");
     }
     add(2, "}");
@@ -549,23 +547,13 @@ export function deploymentDocumentToHcl(document, catalogs = {}, options = {}) {
         const mountSource = deploymentReferenceForID(refs, "deployment", mount?.deploymentId);
         mounts.push(`mount(${mountSource}, ${quote(mount?.containerPath)}${mountOption("read_only", mount?.permission === PERMISSION_READ_ONLY)})`);
     }
-    for (const mount of runtime.mounts || []) {
+    for (const mount of runtime.hostMounts || []) {
         const mountSource = `host_path(${quote(mount?.hostPath)})`;
         mounts.push(`mount(${mountSource}, ${quote(mount?.containerPath)}${mountOption("read_only", mount?.permission === PERMISSION_READ_ONLY)})`);
     }
     for (const mount of runtime.assetMounts || []) {
         const mountSource = versionedReferenceForRef(refs, "asset", mount?.asset, pinVersions);
         mounts.push(`mount(${mountSource}, ${quote(mount?.containerPath)}${mountOption("executable", mount?.permission === PERMISSION_READ_EXECUTE)})`);
-    }
-    if (runtime.issuedTlsMount) {
-        const extraNames = runtime.issuedTlsMount.extraNames || [];
-        const issuedOptions = [];
-        if (extraNames.length) issuedOptions.push(`extra_names = [${extraNames.map(quote).join(", ")}]`);
-        if (runtime.issuedTlsMount.caOnly) issuedOptions.push("ca_only = true");
-        const mountSource = issuedOptions.length
-            ? `issued_tls({ ${issuedOptions.join(", ")} })`
-            : "issued_tls()";
-        mounts.push(`mount(${mountSource}, ${quote(runtime.issuedTlsMount.containerPath)})`);
     }
     if (mounts.length) {
         add(0);
@@ -588,11 +576,12 @@ export function deploymentDocumentToHcl(document, catalogs = {}, options = {}) {
         add(2, "}");
     }
 
-    const readinessTimeout = container.readinessSignal?.timeoutSeconds;
-    if (container.upgradeStrategy === UPGRADE_ROLLOVER || readinessTimeout) {
+    const rollover = rolloverOf(container);
+    if (rollover) {
+        const readinessTimeout = rollover.readinessSignal?.timeoutSeconds;
         add(0);
         add(2, "upgrade {");
-        add(3, `strategy = ${quote(container.upgradeStrategy === UPGRADE_ROLLOVER ? "rollover" : "recreate")}`);
+        add(3, 'strategy = "rollover"');
         if (readinessTimeout) add(3, `readiness_timeout_seconds = ${Number(readinessTimeout)}`);
         add(2, "}");
     }
@@ -953,10 +942,6 @@ function parseMounts(text, diagnostics, attr, catalogs, spaceId, nodeId, runtime
             });
             continue;
         }
-        if (source.name === "issued_tls") {
-            diagnostics.push(diagnostic(text, source, "This primary does not issue workload certificates. Use an existing certificate instead."));
-            continue;
-        }
         if (source.name === "host_path" && source.args.length === 1 && source.args[0].kind === "string") {
             const options = optionsExpression ? validateObject(text, diagnostics, optionsExpression, new Set(["read_only"])) : new Map();
             mounts.push({
@@ -973,7 +958,7 @@ function parseMounts(text, diagnostics, attr, catalogs, spaceId, nodeId, runtime
     const crossDeploymentMounts = mounts.filter(mount => mount.deploymentId);
     const customMounts = mounts.filter(mount => mount.hostPath);
     if (crossDeploymentMounts.length) runtime.crossDeploymentMounts = crossDeploymentMounts;
-    if (customMounts.length) runtime.mounts = customMounts;
+    if (customMounts.length) runtime.hostMounts = customMounts;
     if (assetMounts.length) runtime.assetMounts = assetMounts;
 }
 
@@ -1285,7 +1270,8 @@ function parseValidatedDocument(text, ast, catalogs, constraints, diagnostics) {
     const containerBlock = containers[0];
     const sourceValue = {};
     const runtime = {defaultVolume: {disabled: true}};
-    const container = {source: {value: sourceValue}, runtime, upgradeStrategy: UPGRADE_RECREATE};
+    const container = {source: {value: sourceValue}, runtime, upgradeStrategy: {value: {recreate: {}}}};
+    let rollover = false;
     let version = null;
     let versionAttr = null;
     if (containerBlock) {
@@ -1337,7 +1323,7 @@ function parseValidatedDocument(text, ast, catalogs, constraints, diagnostics) {
                 if (target !== null && target !== "" && !target.startsWith(".#")) diagnostics.push(diagnostic(text, targetAttr.value, 'Nix target must begin with ".#".'));
                 if (repo !== null && flake !== null) {
                     sourceValue.nixImageBuild = {repo, flake};
-                    if (targetAttr && target !== null) sourceValue.nixImageBuild.target = target;
+                    if (target) sourceValue.nixImageBuild.target = target;
                 }
             }
             if (variant?.name === "nix_image_build") {
@@ -1351,7 +1337,7 @@ function parseValidatedDocument(text, ast, catalogs, constraints, diagnostics) {
             validateMembers(text, diagnostics, process, new Set(["user", "command", "working_dir"]), new Set());
             const userAttr = firstAttribute(process, "user");
             const user = stringValue(text, diagnostics, userAttr, "Process user");
-            if (userAttr && user !== null) runtime.user = user;
+            if (user) runtime.user = user;
             const commandAttr = firstAttribute(process, "command");
             if (commandAttr) {
                 if (commandAttr.value.kind !== "list" || commandAttr.value.items.some(item => item.kind !== "string")) {
@@ -1362,7 +1348,7 @@ function parseValidatedDocument(text, ast, catalogs, constraints, diagnostics) {
             }
             const workingDirAttr = firstAttribute(process, "working_dir");
             const workingDir = stringValue(text, diagnostics, workingDirAttr, "Process working_dir");
-            if (workingDirAttr && workingDir !== null) runtime.overrideWorkingDir = workingDir;
+            if (workingDir) runtime.overrideWorkingDir = workingDir;
         }
 
         parseEnvVars(text, diagnostics, firstBlock(containerBlock, "env_vars"), firstAttribute(containerBlock, "env_vars"), catalogs, spaceId, runtime);
@@ -1399,17 +1385,16 @@ function parseValidatedDocument(text, ast, catalogs, constraints, diagnostics) {
             if (strategyAttr && strategy !== "recreate" && strategy !== "rollover") {
                 diagnostics.push(diagnostic(text, strategyAttr.value, 'Upgrade strategy must be "recreate" or "rollover".'));
             } else if (strategy === "rollover") {
-                container.upgradeStrategy = UPGRADE_ROLLOVER;
+                rollover = true;
             }
             const timeoutAttr = firstAttribute(upgrade, "readiness_timeout_seconds");
             const timeout = integerValue(text, diagnostics, timeoutAttr, "readiness_timeout_seconds", 1);
-            if (timeoutAttr && timeout !== null) container.readinessSignal = {timeoutSeconds: timeout};
+            // Rollover needs a readiness signal; without a timeout the server
+            // default applies.
+            if (rollover) container.upgradeStrategy = {value: {rollover: {readinessSignal: timeoutAttr && timeout !== null ? {timeoutSeconds: timeout} : {}}}};
         }
-        // Rollover needs a readiness signal; without a timeout the server
-        // default applies.
-        if (container.upgradeStrategy === UPGRADE_ROLLOVER && !container.readinessSignal) container.readinessSignal = {};
         const node = (catalogs.nodes || []).find(item => Number(item.id) === Number(nodeId));
-        for (const problem of resourceProblems(runtime.resources, {rollover: container.upgradeStrategy === UPGRADE_ROLLOVER, capacity: node?.capacity, nodeName: node?.name || ''})) {
+        for (const problem of resourceProblems(runtime.resources, {rollover, capacity: node?.capacity, nodeName: node?.name || ''})) {
             diagnostics.push(diagnostic(text, resourceAttrs[problem.field]?.value || resources, problem.text));
         }
     }
@@ -1457,7 +1442,7 @@ function parseValidatedDocument(text, ast, catalogs, constraints, diagnostics) {
     }
 
     if (diagnostics.some(item => item.severity === "error")) return null;
-    container.version = version;
+    if (version) (sourceValue.nixImageBuild || sourceValue.remoteImage).version = version;
     return {
         identity: {name, spaceId},
         scheduling: {running, placement: {value: {dedicatedNodes: {nodes: nodeId ? [nodeId] : []}}}},

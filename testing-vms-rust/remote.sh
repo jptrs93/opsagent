@@ -13,7 +13,7 @@ esac
 stage=${OPD_STAGE:-"$PWD/.tmp/stage"}
 version=${OPD_SELF_VERSION:-0.1.0}
 if [[ ${OPD_PREBUILT:-false} != true ]]; then
-  OPD_SELF_VERSION=$version ./build-linux.sh
+  OPD_SELF_VERSION=$version OPD_RELEASES=0.1.1 ./build-linux.sh
 fi
 runtime=${OPD_RUNTIME_DIR:-"$stage/runtime"}
 image=${OPD_LIMA_IMAGE:-"$PWD/.mock-artifacts/lima/ubuntu-24.04-server-cloudimg-$arch.img"}
@@ -35,6 +35,26 @@ cleanup(){
 }
 trap cleanup EXIT
 cp -R "$stage/releases" "$work/releases"
+# Only the public CA certificate enters the guest. The cluster has a
+# separate authority, identified by the fingerprint in the invite.
+cat >"$work/certs.cnf" <<EOF
+[req]
+distinguished_name=dn
+[dn]
+[ca]
+basicConstraints=critical,CA:TRUE
+keyUsage=critical,keyCertSign
+[server]
+basicConstraints=critical,CA:FALSE
+subjectAltName=IP:127.0.0.1
+extendedKeyUsage=serverAuth
+EOF
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=RemoteTest -config "$work/certs.cnf" \
+  -extensions ca -keyout "$work/ca.key" -out "$work/web-ca.pem" 2>"$work/openssl.log"
+openssl req -newkey rsa:2048 -nodes -subj /CN=127.0.0.1 -keyout "$work/web.key" \
+  -out "$work/request.pem" 2>>"$work/openssl.log"
+openssl x509 -req -in "$work/request.pem" -CA "$work/web-ca.pem" -CAkey "$work/ca.key" \
+  -set_serial 1 -days 1 -extfile "$work/certs.cnf" -extensions server -out "$work/web.pem"
 (cd ../testexamples/loadgen && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -ldflags='-s -w' -o "$work/loadgen" .)
 (cd ../backend && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -ldflags='-s -w' -o "$work/session" ../testing-vms-rust/testdata/session.go)
 cat >"$work/remote.yaml" <<EOF
@@ -57,27 +77,30 @@ limactl create --tty=false --name="$guest" "$work/remote.yaml"
 created=true
 limactl start --tty=false --timeout=5m "$guest"
 inside(){ limactl shell --tty=false "$guest" sudo "$@"; }
-limactl copy fixture-registry.py "$work/loadgen" "$work/session" "$guest:/tmp/"
+limactl copy fixture-registry.py "$work/loadgen" "$work/session" "$work/web-ca.pem" "$guest:/tmp/"
 inside systemd-run --unit=remote-registry /usr/bin/python3 /tmp/fixture-registry.py
 if [[ -d $runtime ]]; then
   inside install -d -o "$(limactl shell --tty=false "$guest" id -u)" /tmp/runtime
   limactl copy "$runtime"/containerd-*-linux-"$arch".tar.gz "$runtime/runc.$arch" "$guest:/tmp/runtime/"
 fi
-(cd ../rust && cargo build --locked -p primary)
+(cd ../rust && cargo build --locked -p node)
 toolchain=$(cd ../rust && rustup show active-toolchain | cut -d ' ' -f 1)
 CARGO_TARGET_DIR=../rust/target cargo "+$toolchain" build --locked --example remote
-../rust/target/debug/opendeploy-primary --data "$work/data" --http 127.0.0.1:0 --cluster 127.0.0.1:0 \
-  --web "$stage/web" --releases "$work/releases" >"$work/primary" &
+../rust/target/debug/opendeploy-node init --no-local-worker --data "$work/data" --http 127.0.0.1:0 --cluster 127.0.0.1:0 \
+  --https 127.0.0.1:0 --cert "$work/web.pem" --key "$work/web.key" --web-ca "$work/web-ca.pem" \
+  --web "$stage/web" --releases "$work/releases" >"$work/primary"
+../rust/target/debug/opendeploy-node run --data "$work/data" >>"$work/primary" &
 primary=$!
 for ((i=0;i<100;i++)); do
-  if grep -q '^Listening on http' "$work/primary"; then break; fi
+  if grep -q '^Listening on https' "$work/primary"; then break; fi
   sleep 0.1
 done
 web=$(sed -n 's|^Listening on http://||p' "$work/primary")
+secure=$(sed -n 's|^Listening on https://||p' "$work/primary")
 cluster=$(sed -n 's/^Cluster listening on //p' "$work/primary")
-[[ $web && $cluster ]]
+[[ $web && $secure && $cluster ]]
 ssh -N -o ExitOnForwardFailure=yes -o ControlMaster=no -o ControlPath=none \
-  -F "${LIMA_HOME:-$HOME/.lima}/$guest/ssh.config" -R "127.0.0.1:18008:$web" -R "127.0.0.1:19443:$cluster" "lima-$guest" &
+  -F "${LIMA_HOME:-$HOME/.lima}/$guest/ssh.config" -R "127.0.0.1:18008:$secure" -R "127.0.0.1:19443:$cluster" "lima-$guest" &
 tunnel=$!
 export OPD_REMOTE_WEB=$web OPD_REMOTE_SECRET
 OPD_REMOTE_SECRET=$(openssl rand -hex 20)
@@ -85,23 +108,25 @@ export OPD_REMOTE_INVITE
 OPD_REMOTE_INVITE=$(openssl rand -hex 16)
 remote(){ ../rust/target/debug/examples/remote "$@"; }
 sed -n 's/^Root key: //p' "$work/primary" | remote invite >"$work/invite"
-inside curl -fsS --retry 6 --retry-connrefused http://127.0.0.1:18008/install-worker.sh -o /tmp/install-worker.sh
+inside curl -fsS --retry 6 --retry-connrefused --cacert /tmp/web-ca.pem \
+  "https://127.0.0.1:18008/download/opendeploy-node-$image_arch" -o /tmp/opendeploy-node
+inside chmod +x /tmp/opendeploy-node
 inside bash -ec '
   read -r invite
   if [[ -d /tmp/runtime ]]; then export OPENDEPLOY_RUNTIME_DIR=/tmp/runtime; fi
-  bash /tmp/install-worker.sh --invite "$invite" --version "$1" --cluster-addr 127.0.0.1:19443 \
+  /tmp/opendeploy-node install worker --invite "$invite" --version "$1" --cluster-addr 127.0.0.1:19443 --web-ca /tmp/web-ca.pem \
       --underlay-address "$(hostname -I | cut -d" " -f1)"
 ' -- "$version" <"$work/invite"
 if ! remote approve; then
-  inside journalctl -u opendeploy-worker --no-pager -n 30
+  inside journalctl -u opendeploy-node --no-pager -n 30
   exit 1
 fi
-for name in opendeploy-worker opendeploy-reconciler; do
-  actual=$(inside sha256sum "/usr/local/lib/opendeploy/$name" | cut -d' ' -f1)
+for name in opendeploy-node opendeploy-reconciler; do
+  actual=$(inside sha256sum "/usr/local/lib/opendeploy/current/$name" | cut -d' ' -f1)
   [[ $actual == "$(cut -d' ' -f1 "$work/releases/$name-$version-linux-$arch.sha256")" ]]
 done
 inside bash -ec '
-  worker=opendeploy-worker.service
+  worker=opendeploy-node.service
   current(){ systemctl show "$worker" -p MainPID --value; }
   service(){
     local pid
@@ -121,10 +146,28 @@ inside bash -ec '
   echo "Downloaded worker and reconciler running, loadgen returned 65536 bytes"
   before=$(current)
   workload=$(pgrep -x loadgen)
-  sed -i "/^OPENDEPLOY_NODE_INVITE=/d" /etc/opendeploy/worker.env
-  systemctl restart "$worker"
+  test ! -e /var/lib/opendeploy/member/invite
+  base=/usr/local/lib/opendeploy
+  "$base/current/opendeploy-node" upgrade --version 0.1.1
   service "$before"
+  "$base/current/opendeploy-node" --version | grep -Fx "opendeploy-node 0.1.1"
+  "$base/current/opendeploy-reconciler" --version | grep -Fx "opendeploy-reconciler 0.1.1"
   [[ $(pgrep -x loadgen) == "$workload" ]]
 '
 remote verify
 echo "Remote worker service reconnected with the same identity and workload"
+inside systemctl stop opendeploy-node
+remote evict
+inside bash -ec '
+  systemctl start opendeploy-node
+  dir=/var/lib/opendeploy/member
+  for n in {1..90}; do
+    if [[ -f $dir/evicted && ! -f $dir/key.pem && ! -f $dir/inputs.key ]] && ! pgrep -x loadgen >/dev/null; then
+      echo "Worker evicted offline discarded its local identity and removed the workload"
+      exit 0
+    fi
+    sleep 1
+  done
+  journalctl --no-pager -u opendeploy-node -n 30
+  exit 1
+'

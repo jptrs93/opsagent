@@ -26,8 +26,7 @@ pub struct AuthzTemplateArgument {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u32)]
 pub enum AuthzArgumentKind {
-    Permission = 1,
-    Space = 2,
-    EntityType = 3,
-    EntityRef = 4,
+    Space = 1,
+    Deployment = 2,
+    ServiceAccount = 3,
 }

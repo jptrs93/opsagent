@@ -1,6 +1,6 @@
 // @generated from datamodel/entities/core/user_invite.dm. Do not edit.
 
-use super::{AuthzRule, AuthzTemplateGrant, PositiveU32};
+use super::{AuthzRules, AuthzTemplateGrant, PositiveU32};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct UserInvite {
@@ -16,6 +16,6 @@ pub struct UserInvite {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum UserInviteGrants {
-    AuthzRule(AuthzRule),
+    AuthzRules(AuthzRules),
     AuthzTemplateGrant(AuthzTemplateGrant),
 }

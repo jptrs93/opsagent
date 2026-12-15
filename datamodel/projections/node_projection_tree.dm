@@ -26,7 +26,7 @@ import "entities/core"
 /// [5, 3, 32, 4, 90]    routes, space 3, deployment 32, placements, instance 90
 /// [7, 2, 3]            rules, by_dest, space 3
 type PeerNode {
-    underlay_address@1: ?(core.IPv4Address@1 | core.IPv6Address@2)
+    underlay_address@1: ?oneof { core.IPv4Address@1 | core.IPv6Address@2 }
     wg_public_key@2: string
     wg_listen_port@3: core.Port
 }
@@ -65,7 +65,7 @@ type NodeProjectionTree@M {
         self@7: leaf type SelfNode {
             peer_node@1: PeerNode
             ingress_publish@2: []type IngressPublish {
-                address@1: ?(core.IPv4Address@1 | core.IPv6Address@2)
+                address@1: ?oneof { core.IPv4Address@1 | core.IPv6Address@2 }
                 port@2: core.Port
             }
         }

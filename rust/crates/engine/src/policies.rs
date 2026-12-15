@@ -1,45 +1,64 @@
-use crate::{Error, Result, View};
+use crate::{Error, Result, View, permissions::Spaces};
 use datamodel::entities::core::*;
-fn selector<T: Ord>(exact: &Option<Vec<T>>, excluding: &Option<Vec<T>>) -> Result<()> {
-    let values = match (exact, excluding) {
-        (Some(v), None) if !v.is_empty() => v,
-        (None, Some(v)) => v,
-        _ => return Err(Error::Invalid("expected one selector alternative")),
-    };
+
+fn listed<T: Ord>(values: &[T]) -> Result<()> {
     if values.len() > 256 || !values.windows(2).all(|pair| pair[0] < pair[1]) {
         return Err(Error::Invalid("invalid policy selector order or size"));
     }
     Ok(())
 }
 
-fn common(name: &Name, s: &AuthzSpaceSelector) -> Result<()> {
+fn exact<T: Ord>(values: &[T]) -> Result<()> {
+    if values.is_empty() {
+        return Err(Error::Invalid("expected at least one value"));
+    }
+    listed(values)
+}
+
+fn common(name: &Name, spaces: Spaces<'_>) -> Result<()> {
     if name.0.trim() != name.0 || name.0.is_empty() || name.0.len() > 64 {
         return Err(Error::Invalid("invalid policy name"));
     }
-    selector(&s.exact_spaces, &s.all_spaces_excluding)
+    match spaces {
+        Spaces::Listed(values) => exact(values),
+        Spaces::All => Ok(()),
+    }
 }
 
-pub(crate) fn node(p: &NodeAccessPolicy) -> Result<()> {
+pub(crate) fn node(p: &NodeAccessPolicy, before: Option<&NodeAccessPolicy>) -> Result<()> {
+    if let Some(old) = before
+        && (old.builtin != p.builtin
+            || old.builtin != NodeAccessBuiltin::None
+                && (old.name != p.name || old.nodes != p.nodes || old.rule != p.rule))
+    {
+        return Err(Error::Invalid("built-in node access policy is fixed"));
+    }
     let s = &p.rule.selector;
-    common(&p.name, &s.spaces)?;
-    selector(&p.nodes.exact_nodes, &p.nodes.all_nodes_excluding)?;
-    selector(
-        &s.permissions.exact_permissions,
-        &s.permissions.all_permissions_excluding,
-    )
+    common(&p.name, (&s.spaces).into())?;
+    match &p.nodes {
+        NodeAccessPolicyNodes::ExactNodes(v) => exact(&v.nodes)?,
+        NodeAccessPolicyNodes::AllNodes(v) => listed(&v.excluding)?,
+    }
+    match &s.permissions {
+        NodeAccessSelectorPermissions::ExactNodePermissions(v) => exact(&v.permissions),
+        NodeAccessSelectorPermissions::AllNodePermissions(v) => listed(&v.excluding),
+    }
 }
 
 pub(crate) fn domain(p: &SpaceDomainPolicy) -> Result<()> {
     let s = &p.rule.selector;
-    common(&p.name, &s.spaces)?;
-    selector(&s.domains.exact_domains, &s.domains.all_domains_excluding)?;
-    for pattern in s
-        .domains
-        .exact_domains
-        .iter()
-        .chain(&s.domains.all_domains_excluding)
-        .flatten()
-    {
+    common(&p.name, (&s.spaces).into())?;
+    let patterns = match &s.domains {
+        SpaceDomainSelectorDomains::ExactDomains(v) => {
+            exact(&v.domains)?;
+            &v.domains
+        }
+        SpaceDomainSelectorDomains::AllDomains(v) => {
+            listed(&v.excluding)?;
+            &v.excluding
+        }
+    };
+    for pattern in patterns {
         hostname(pattern.0.strip_prefix("*.").unwrap_or(&pattern.0))?;
     }
     Ok(())
@@ -61,38 +80,24 @@ fn hostname(host: &str) -> Result<()> {
     Ok(())
 }
 
-fn selects<T>(
-    exact: &Option<Vec<T>>,
-    excluding: &Option<Vec<T>>,
-    matches: impl Fn(&T) -> bool,
-) -> bool {
-    match exact {
-        Some(v) => v.iter().any(matches),
-        None => !excluding.as_ref().unwrap().iter().any(matches),
-    }
-}
-
-fn space(s: &AuthzSpaceSelector, id: SpaceNumber) -> bool {
-    selects(&s.exact_spaces, &s.all_spaces_excluding, |v| *v == id)
-}
-
 /// None for an unrelated rule. A matching denial wins over every allowance.
-pub fn run_decision(p: &NodeAccessPolicy, node: u64, owner: SpaceNumber) -> Option<bool> {
+pub fn run_decision(p: &NodeAccessPolicy, node: &Node, owner: SpaceNumber) -> Option<bool> {
+    if !node.operator.roles.contains(&NodeRole::Secondary) {
+        return None;
+    }
     let s = &p.rule.selector;
-    if space(&s.spaces, owner)
-        && selects(&p.nodes.exact_nodes, &p.nodes.all_nodes_excluding, |n| {
-            *n == node
-        })
-        && selects(
-            &s.permissions.exact_permissions,
-            &s.permissions.all_permissions_excluding,
-            |v| *v == NodePermission::RunDeployments,
-        )
+    let run = NodePermission::RunDeployments;
+    if Spaces::from(&s.spaces).include(owner)
+        && match &p.nodes {
+            NodeAccessPolicyNodes::ExactNodes(v) => v.nodes.contains(&node.id),
+            NodeAccessPolicyNodes::AllNodes(v) => !v.excluding.contains(&node.id),
+        }
+        && match &s.permissions {
+            NodeAccessSelectorPermissions::ExactNodePermissions(v) => v.permissions.contains(&run),
+            NodeAccessSelectorPermissions::AllNodePermissions(v) => !v.excluding.contains(&run),
+        }
     {
-        Some(matches!(
-            p.rule.effect,
-            NodeAccessRuleEffect::NodeAccessAllow(_)
-        ))
+        Some(p.rule.effect == NodeAccessEffect::Allow)
     } else {
         None
     }
@@ -100,10 +105,11 @@ pub fn run_decision(p: &NodeAccessPolicy, node: u64, owner: SpaceNumber) -> Opti
 
 impl View<'_> {
     pub fn can_run(&self, node: u64, owner: SpaceNumber) -> Result<bool> {
+        let node = self.require::<Node>(node)?;
         let mut allowed = false;
         for id in self.laws().access.node_policy_ids() {
             let policy = self.require::<NodeAccessPolicy>(id)?;
-            match run_decision(&policy, node, owner) {
+            match run_decision(&policy, &node, owner) {
                 Some(false) => return Ok(false),
                 Some(true) => allowed = true,
                 None => {}
@@ -117,17 +123,17 @@ impl View<'_> {
         for id in self.laws().access.domain_policy_ids() {
             let p = self.require::<SpaceDomainPolicy>(id)?;
             let s = &p.rule.selector;
-            if space(&s.spaces, owner)
-                && selects(
-                    &s.domains.exact_domains,
-                    &s.domains.all_domains_excluding,
-                    |pattern| match pattern.0.strip_prefix('*') {
-                        Some(suffix) => host.0.ends_with(suffix),
-                        None => host.0 == pattern.0,
-                    },
-                )
+            let matches = |pattern: &DomainPattern| match pattern.0.strip_prefix('*') {
+                Some(suffix) => host.0.ends_with(suffix),
+                None => host.0 == pattern.0,
+            };
+            if Spaces::from(&s.spaces).include(owner)
+                && match &s.domains {
+                    SpaceDomainSelectorDomains::ExactDomains(v) => v.domains.iter().any(matches),
+                    SpaceDomainSelectorDomains::AllDomains(v) => !v.excluding.iter().any(matches),
+                }
             {
-                if matches!(p.rule.effect, SpaceDomainRuleEffect::SpaceDomainDeny(_)) {
+                if p.rule.effect == SpaceDomainEffect::Deny {
                     return Ok(false);
                 }
                 allowed = true;

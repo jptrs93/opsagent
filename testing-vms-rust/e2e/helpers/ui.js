@@ -205,9 +205,8 @@ export async function configureGithubToken(page, token) {
 
 export async function expectOpenDeployLogs(page) {
   await byTestId(page, 'nav-logs', page.getByText('Logs')).click();
-  // The multi-select space filter defaults to every space visible; make sure
-  // the system space is checked so the agent and the proxy of each node are
-  // listed.
+  // The reconciler and proxy both write to the system space. The worker
+  // service itself reports its cluster connection in the systemd journal.
   const spaceFilter = page.getByTestId('logs-space-filter');
   await expect(spaceFilter).toBeVisible();
   await spaceFilter.click();
@@ -218,16 +217,15 @@ export async function expectOpenDeployLogs(page) {
   await expect(systemRow).toBeHidden();
 
   await selectPrimaryNodeLogsDeployment(page, 'opendeploy-agent');
-  await expectOutputText(page, 'opendeploy starting primary');
+  await expectOutputText(page, 'applying a snapshot');
 
   // Filtered search: every matching record must carry the search phrase.
-  await expectFilteredLogSearch(page, 'starting primary');
+  await expectFilteredLogSearch(page, 'applying a snapshot');
   // Same filter through an explicit quick range.
   await page.getByTestId('logs-time-button').click();
   await page.getByRole('button', {name: 'Last hour'}).click();
-  await expectFilteredLogSearch(page, 'starting primary');
+  await expectFilteredLogSearch(page, 'applying a snapshot');
   await resetLogSearchFilters(page);
-
   await selectPrimaryNodeLogsDeployment(page, 'opendeploy-proxy');
   await expectOutputText(page, 'starting opendeploy-net');
 }
@@ -321,7 +319,7 @@ export async function createNodeInvite(page, {label, handoff = true} = {}) {
   expect(link, 'the link names the invite path, a node invite token and the fingerprint of the cluster CA')
     .toMatch(/^https?:\/\/[^/]+\/node-invite\/n_\d+\.[^?]+\?ca=sha256:[0-9a-f]{64}$/);
   const command = await dialog.getByTestId('node-invite-command').innerText();
-  expect(command).toContain('install-worker.sh');
+  expect(command).toContain('install worker');
   expect(command).toContain(`--invite "${link}"`);
   expect(command).toContain('--cluster-addr');
   await dialog.getByTestId('node-invite-done').click();
@@ -354,7 +352,8 @@ export async function revokeNodeInvite(page, {label, expectedUses, members = []}
   await expect(row.locator('[data-testid^="node-invite-revoke-"]')).toHaveCount(0);
   await expect(row.locator('[data-testid^="node-invite-copy-link-"]')).toHaveCount(0);
   for (const member of members) {
-    await expect(await clusterMachineRow(page, member), `${member} stays a member after the revoke`).toContainText('connected', {timeout: LONG_UI_TIMEOUT});
+    const row = await clusterMachineRow(page, member);
+    await expect(row.getByText('connected', {exact: true}), `${member} stays a member after the revoke`).toBeVisible({timeout: LONG_UI_TIMEOUT});
   }
 }
 
@@ -375,11 +374,10 @@ export async function acceptWaitingWorker(page, {machineID, workerName, expectNo
   await expect(requestRow).toBeHidden({timeout: LONG_UI_TIMEOUT});
   if (expectNoPending) await expect(page.getByText('No pending requests', {exact: true})).toBeVisible({timeout: LONG_UI_TIMEOUT});
   const workerRow = await clusterMachineRow(page, workerName);
-  await expect(workerRow).toContainText('connected', {timeout: LONG_UI_TIMEOUT});
-  // The accept states the release the worker runs as its proxy too; the
-  // node states the proxy once its instance runs.
+  await expect(workerRow.getByText('connected', {exact: true})).toBeVisible({timeout: LONG_UI_TIMEOUT});
+  // The pair reports the worker version and starts the matching local proxy.
   if (process.env.OPD_INSTALL_VERSION) {
-    await expectNodeSoftware(page, {machine: workerName, net: process.env.OPD_INSTALL_VERSION});
+    await expectNodeSoftware(page, {machine: workerName, version: process.env.OPD_INSTALL_VERSION});
   }
 }
 
@@ -773,23 +771,6 @@ export function withHttpsRoutes(text, routes) {
   return lines.join('\n');
 }
 
-export function issuedTLSMountLine({containerPath, extraNames = [], caOnly = false} = {}) {
-  const options = [];
-  if (extraNames.length) options.push(`extra_names = [${extraNames.map(name => JSON.stringify(name)).join(', ')}]`);
-  if (caOnly) options.push('ca_only = true');
-  const source = options.length ? `issued_tls({ ${options.join(', ')} })` : 'issued_tls()';
-  return `mount(${source}, ${JSON.stringify(containerPath)})`;
-}
-
-export function withIssuedTLSMounts(text, mountLines) {
-  const lines = text.split('\n').filter(line => !/^\s*mount\(issued_tls/.test(line));
-  if (!mountLines.length) return lines.join('\n');
-  const openIndex = lines.findIndex(line => line.trim() === 'mounts = [');
-  if (openIndex < 0) throw new Error('mounts block not found in deployment HCL');
-  lines.splice(openIndex + 1, 0, ...mountLines.map(line => `      ${line},`));
-  return lines.join('\n');
-}
-
 async function openDeploymentHclEditor(page, {name, machine}) {
   await step(`open update dialog ${name}`, async () => {
     await byTestId(page, 'nav-status', page.getByText('Deployments')).click();
@@ -996,62 +977,6 @@ export async function runContainerAsNonRootUser(page, {name = 'nixdockercrasher'
   writeVolumeOwnerState({processPattern: 'nixdockercrasher', owner});
 }
 
-export async function setDeploymentIssuedTLSMount(page, {name, machine = 'worker-1', mount, expectError} = {}) {
-  const {dialog, editor} = await openDeploymentHclEditor(page, {name, machine});
-
-  await step(`set issued TLS mount ${name}`, async () => {
-    const text = await readDeploymentHcl(editor);
-    await writeDeploymentHcl(editor, withIssuedTLSMounts(text, mount ? [issuedTLSMountLine(mount)] : []));
-    // The code widget reports no syntax or schema diagnostics once the
-    // written text is accepted.
-    await expect(dialog.getByText('0 diagnostics', {exact: true})).toBeVisible({timeout: LONG_UI_TIMEOUT});
-  });
-
-  const submit = dialog.getByRole('button', {name: 'Update deployment'});
-  if (expectError) {
-    await step(`expect rejected update ${name}`, async () => {
-      await expect(submit).toBeEnabled({timeout: LONG_UI_TIMEOUT});
-      const updateResponse = nextReply(page, op.write, LONG_UI_TIMEOUT);
-      await submit.click();
-      await updateResponse(true);
-      await expect(dialog).toBeVisible();
-      await expect(dialog.getByText(expectError).first()).toBeVisible({timeout: LONG_UI_TIMEOUT});
-      await dialog.getByRole('button', {name: 'Cancel'}).click();
-      await expect(dialog).toBeHidden({timeout: LONG_UI_TIMEOUT});
-    });
-    return;
-  }
-
-  await step(`submit issued TLS mount ${name}`, async () => {
-    await expect(submit).toBeEnabled({timeout: LONG_UI_TIMEOUT});
-    const updateResponse = nextReply(page, op.write, LONG_UI_TIMEOUT);
-    await submit.click();
-    await updateResponse();
-    await expect(dialog).toBeHidden({timeout: LONG_UI_TIMEOUT});
-  });
-}
-
-export async function expectIssuedTLSHclDiagnostics(page, {name, machine = 'worker-1', checks = []} = {}) {
-  const {dialog, editor} = await openDeploymentHclEditor(page, {name, machine});
-  const original = await readDeploymentHcl(editor);
-
-  for (const {mounts, diagnostic} of checks) {
-    await step(`expect diagnostic: ${diagnostic}`, async () => {
-      await writeDeploymentHcl(editor, withIssuedTLSMounts(original, mounts));
-      // The message renders both in the diagnostics list and as the submit
-      // blocker paragraph, so assert on the first match.
-      await expect(dialog.getByText(diagnostic).first()).toBeVisible({timeout: LONG_UI_TIMEOUT});
-      await writeDeploymentHcl(editor, original);
-      await expect(dialog.getByText(diagnostic)).toHaveCount(0, {timeout: LONG_UI_TIMEOUT});
-    });
-  }
-
-  await step(`cancel update dialog ${name}`, async () => {
-    await dialog.getByRole('button', {name: 'Cancel'}).click();
-    await expect(dialog).toBeHidden({timeout: LONG_UI_TIMEOUT});
-  });
-}
-
 export function withPortForwardAllow(text, allow) {
   const lines = text.split('\n');
   const range = hclBlockRanges(lines, 'port_forward')[0];
@@ -1237,36 +1162,24 @@ export async function createNixDockerCrasherDeployment(page, {
   ]));
 }
 
-// upgradeOpenDeployAgents moves the agent of each worker to version, one
-// worker at a time and the primary last, through the software overlay of the
-// Nodes page, and leaves the proxies as they are.
+// The self-hosted primary has an independent installer. The browser can
+// roll out a matching worker, reconciler and proxy to each remote node.
 export async function upgradeOpenDeployAgents(page, {
   version,
   workerNames = ['worker-1', 'worker-2'],
   afterWorkerUpgrade,
   afterUpgrade,
 } = {}) {
-  if (!version) throw new Error('upgrade version is required');
   for (const workerName of workerNames) {
-    await upgradeNodeSoftware(page, {version, machines: [workerName], net: false});
-    await expectNodeSoftware(page, {machine: workerName, agent: version});
+    await upgradeNodeSoftware(page, {version, machines: [workerName]});
+    await expectNodeSoftware(page, {machine: workerName, version});
     await expectMachineConnected(page, workerName);
     if (afterWorkerUpgrade) await afterWorkerUpgrade(workerName);
   }
-  await upgradeNodeSoftware(page, {version, machines: ['primary'], net: false});
-  await waitForHealthyApp(page);
-  await waitForLoadableApp(page);
-  await expectAuthenticatedDeploymentsPage(page);
-  await expectNodeSoftware(page, {machine: 'primary', agent: version});
-  for (const workerName of workerNames) await expectNodeSoftware(page, {machine: workerName, agent: version});
   if (afterUpgrade) await afterUpgrade();
 }
 
-// upgradeNodeSoftware moves the agent, the proxy or both of the machines
-// named to a release through the software overlay of the Nodes page. The
-// overlay walks the nodes chosen, workers first and the primary last, and
-// waits until each states it runs the release.
-export async function upgradeNodeSoftware(page, {version, machines, agent = true, net = true} = {}) {
+export async function upgradeNodeSoftware(page, {version, machines} = {}) {
   if (!version) throw new Error('upgrade version is required');
   if (!machines?.length) throw new Error('machines are required');
   await byTestId(page, 'nav-cluster', page.getByText('Machines')).click();
@@ -1280,14 +1193,14 @@ export async function upgradeNodeSoftware(page, {version, machines, agent = true
   }, {message: `expected ${version} release option`, timeout: RELEASE_OPTIONS_TIMEOUT}).toContain(version);
   await select().selectOption(version);
   await expect(select()).toHaveValue(version);
-  await dialog.getByTestId('node-software-agent').setChecked(agent);
-  await dialog.getByTestId('node-software-net').setChecked(net);
+  await expect(dialog.getByTestId('node-software-row-primary')).toHaveCount(0);
+  for (const machine of machines) await expect(dialog.getByTestId(`node-software-select-${machine}`)).toBeVisible();
   const rows = dialog.locator('[data-testid^="node-software-row-"]');
   for (const testid of await rows.evaluateAll(els => els.map(el => el.dataset.testid))) {
     const name = testid.slice('node-software-row-'.length);
     await dialog.getByTestId(`node-software-select-${name}`).setChecked(machines.includes(name));
   }
-  await dialog.getByRole('button', {name: 'Upgrade'}).click();
+  await dialog.getByTestId('node-software-submit').click();
   for (const machine of machines) {
     await expect(dialog.getByTestId(`node-software-status-${machine}`)).toHaveText(/^(done|runs this release)$/, {timeout: UPGRADE_TIMEOUT});
   }
@@ -1298,44 +1211,14 @@ export async function upgradeNodeSoftware(page, {version, machines, agent = true
   await expect(dialog).toBeHidden({timeout: LONG_UI_TIMEOUT});
 }
 
-// expectNodeSoftware checks the inspector of a node on the Nodes page: the
-// release of the agent and of the proxy the node runs, each with no other
-// release wanted.
-export async function expectNodeSoftware(page, {machine, agent, net}) {
+export async function expectNodeSoftware(page, {machine, version}) {
   await byTestId(page, 'nav-cluster', page.getByText('Machines')).click();
   const row = await clusterMachineRow(page, machine, UPGRADE_TIMEOUT);
   await row.click();
   const inspector = page.getByTestId('node-inspector');
-  if (agent) await expect(inspector.getByTestId('node-inspector-agent')).toHaveText(agent, {timeout: UPGRADE_TIMEOUT});
-  if (net) await expect(inspector.getByTestId('node-inspector-proxy')).toHaveText(net, {timeout: UPGRADE_TIMEOUT});
+  await expect(inspector.getByTestId('node-inspector-agent')).toHaveText(version, {timeout: UPGRADE_TIMEOUT});
+  await expect(inspector.getByTestId('node-inspector-proxy')).toHaveText(version, {timeout: UPGRADE_TIMEOUT});
   await inspector.getByLabel('Close details').click();
-}
-
-async function waitForLoadableApp(page) {
-  const appReady = byTestId(page, 'nav-status', page.getByText('Deployments'))
-    .or(byTestId(page, 'login-passkey-button', page.getByRole('button', {name: 'Sign in with passkey'})))
-    .first();
-  await expect.poll(async () => {
-    try {
-      const response = await page.goto('/', {waitUntil: 'domcontentloaded', timeout: 5_000});
-      return Boolean(response?.ok() && await appReady.isVisible());
-    } catch {
-      return false;
-    }
-  }, {message: 'expected OpenDeploy web UI to become loadable', timeout: UPGRADE_TIMEOUT}).toBe(true);
-}
-
-async function expectAuthenticatedDeploymentsPage(page) {
-  const addButton = byTestId(page, 'add-deployment-button', page.getByRole('button', {name: 'Add deployment'}));
-  try {
-    await expect(addButton).toBeVisible({timeout: LONG_UI_TIMEOUT});
-    return;
-  } catch (err) {
-    const loginButton = byTestId(page, 'login-passkey-button', page.getByRole('button', {name: 'Sign in with passkey'}));
-    if (!(await loginButton.isVisible().catch(() => false))) throw err;
-    await loginButton.click();
-    await expect(addButton).toBeVisible({timeout: LONG_UI_TIMEOUT});
-  }
 }
 
 export async function createPostgresDeployment(page, {
@@ -2521,7 +2404,7 @@ export async function expectDeploymentRestartCount(page, nameOrOpts, count) {
 async function expectMachineConnected(page, machine) {
   await byTestId(page, 'nav-cluster', page.getByText('Machines')).click();
   const row = await clusterMachineRow(page, machine, UPGRADE_TIMEOUT);
-  await expect(row).toContainText('connected', {timeout: UPGRADE_TIMEOUT});
+  await expect(row.getByText('connected', {exact: true})).toBeVisible({timeout: UPGRADE_TIMEOUT});
 }
 
 async function selectDeploymentNode(dialog, nodeName) {
@@ -2682,23 +2565,6 @@ function deploymentRow(page, {name, machine, space} = {}) {
   if (machine) row = row.filter({hasText: machine});
   if (space) row = row.filter({hasText: space});
   return row.first();
-}
-
-async function waitForHealthyApp(page) {
-  await expect.poll(async () => {
-    try {
-      return await page.evaluate(async () => {
-        try {
-          const response = await fetch('/health', {cache: 'no-store'});
-          return response.ok;
-        } catch {
-          return false;
-        }
-      });
-    } catch {
-      return false;
-    }
-  }, {message: 'expected OpenDeploy web API to recover', timeout: UPGRADE_TIMEOUT}).toBe(true);
 }
 
 // Deployment editors open as tabs on the Deployments page. Hidden tabs stay

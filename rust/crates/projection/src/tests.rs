@@ -58,26 +58,24 @@ fn deployment(id: u64, space: u64, node: u64) -> Deployment {
             },
             workload: DeploymentSpecWorkload::ContainerSpec(ContainerSpec {
                 source: ContainerSpecSource::RemoteImage(RemoteImage {
-                    image: "nginx".into(),
+                    image: NonEmptyString("nginx".into()),
+                    version: Some(NonEmptyString("1".into())),
                 }),
-                version: "1".into(),
-                upgrade_strategy: ContainerUpgradeStrategy::Recreate,
-                readiness_signal: None,
+                upgrade_strategy: ContainerSpecUpgradeStrategy::Recreate(Recreate {}),
                 runtime: ContainerRuntime {
-                    user: String::new(),
+                    user: None,
                     env_vars: Default::default(),
                     override_command: vec![],
-                    override_working_dir: String::new(),
+                    override_working_dir: None,
                     default_volume: DefaultVolumeMount {
                         container_path: "/data".into(),
                         disabled: false,
                     },
                     cross_deployment_mounts: vec![],
-                    mounts: vec![],
+                    host_mounts: vec![],
                     asset_mounts: vec![],
                     dev_shm_size_kb: None,
                     file_descriptor_limit: None,
-                    issued_tls_mount: None,
                     resources: None,
                 },
             }),
@@ -513,7 +511,7 @@ fn members_receive_reset_versions_on_change_and_reconnect() -> Result<()> {
     assert!(nodes.snapshot(1, 1).unwrap().resets.unwrap().is_empty());
     let reset = NixStoreReset {
         id: 1,
-        repo: "org/repo".into(),
+        repo: NonEmptyString("org/repo".into()),
     };
     for version in 1..=2 {
         let seq = u64::from(version) + 1;
@@ -527,7 +525,7 @@ fn members_receive_reset_versions_on_change_and_reconnect() -> Result<()> {
         assert_eq!(
             **resets,
             [StoreReset {
-                repo: reset.repo.clone(),
+                repo: reset.repo.0.clone(),
                 version,
                 requested_at: 1
             }]

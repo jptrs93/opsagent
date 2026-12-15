@@ -30,13 +30,18 @@ const preview = {
 
 test("a local admin plan collects policy and grant references without a network request", () => {
     const source = {id: 10, kind: "deployment"};
-    const state = {...stores, clusterAdmin: true, grants: [{id: 4, grant: {value: {rule: {selector: {
-        entityRefs: {exactEntityRefs: {values: [{target: {value: {deployment: 10}}}]}},
-    }}}}}]};
+    const deployments = {values: [10]};
+    const rule = {kind: {value: {deployment: {scope: {value: {deployments}}}}}};
+    const state = {...stores, clusterAdmin: true, templates: [], grants: [
+        {id: 4, grant: {value: {rules: {rules: [rule]}}}},
+        {id: 5, grant: {value: {template: {args: [{values: {value: {deployments}}}]}}}},
+    ]};
     const write = writesOver({"1/10": {entity: {id: 10}}});
     const plan = planMove(source, {spaceId: 2}, state, write);
     assert.deepEqual(plan.referencingNetworkPolicies.map(p => p.networkPolicyId), [4]);
-    assert.deepEqual(plan.grantIds, [4]);
+    assert.deepEqual(plan.grantIds, [4, 5]);
+    const templates = [{name: "ops", spec: {rules: [rule]}}];
+    assert.ok(moveBlocked(planMove(source, {spaceId: 2}, {...state, grants: [], templates}, write)));
     assert.ok(moveBlocked(plan));
     assert.ok(!moveBlocked(planMove(source, {spaceId: 2}, {...state, grants: []}, write)));
     assert.ok(moveBlocked(planMove(source, {spaceId: 2}, {...state, grants: [], clusterAdmin: false}, write)));
@@ -181,8 +186,8 @@ test("entities are named from the stores and shown as ids when unknown", () => {
 
 test("grants are named with the users they apply to", () => {
     const grants = [
-        {id: 6, users: {exactUsers: {values: [5]}}},
-        {id: 7, name: "release_team", users: {allUsersExcluding: {values: []}}},
+        {id: 6, users: {value: {exactUsers: {users: [5]}}}},
+        {id: 7, name: "release_team", users: {value: {allUsers: {excluding: []}}}},
     ];
     const userName = (id) => ({5: "deploy-bot"})[id] || `user ${id}`;
     assert.match(grantLabel(6, {grants, userName}), /^grant 6, for .*deploy-bot/);
@@ -219,15 +224,6 @@ test("deployment refusals name the deployment and the destination", () => {
         "The deployment is not stopped. Stop it and wait until every instance has stopped.");
     assert.equal(refusalView({code: "duplicate_deployment"}, context).text,
         "A deployment named postgres already exists in staging.");
-    assert.equal(refusalView({code: "move_create_denied"}, context).text,
-        "You need the create permission for deployments in staging. A move creates a new one there.");
-    assert.equal(refusalView({code: "move_host_access_denied", message: "Missing permission use_host_network"}, context).text,
-        "The deployment needs a host permission you do not hold in staging. Missing permission use_host_network.");
-    assert.deepEqual(refusalView({code: "move_referrer_update_denied", entities: [{entityType: NETWORK_POLICY, entityId: 4}, {entityType: DEPLOYMENT, entityId: 10}]}, context), {
-        code: "move_referrer_update_denied",
-        text: "You need the update permission on everything the move rewrites. You may not update:",
-        entities: ["network policy 4: space staging → api", "api (prod)"],
-    });
 });
 
 test("a refusal without a sentence of its own shows the server's message", () => {

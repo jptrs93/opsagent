@@ -223,7 +223,7 @@ impl crate::engine_thread::Tenant {
             .subscriptions
             .viewers
             .values()
-            .filter(|g| g.scope.cluster_admin())
+            .filter(|g| g.scope.cluster_view())
         {
             for &(connection, id) in &group.registrations {
                 outbox.push_back(Output::Send {

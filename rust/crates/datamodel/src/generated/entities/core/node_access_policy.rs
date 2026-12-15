@@ -1,6 +1,6 @@
 // @generated from datamodel/entities/core/node_access_policy.dm. Do not edit.
 
-use super::{AuthzSpaceSelector, Name};
+use super::{AuthzAllSpaces, AuthzSpaceValues, Name};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct NodeAccessPolicy {
@@ -8,7 +8,7 @@ pub struct NodeAccessPolicy {
     pub name: Name,
     pub disabled: bool,
     pub builtin: NodeAccessBuiltin,
-    pub nodes: NodeSelector,
+    pub nodes: NodeAccessPolicyNodes,
     pub rule: NodeAccessRule,
 }
 
@@ -20,39 +20,60 @@ pub enum NodeAccessBuiltin {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct NodeSelector {
-    pub exact_nodes: Option<Vec<u64>>,
-    pub all_nodes_excluding: Option<Vec<u64>>,
+pub enum NodeAccessPolicyNodes {
+    ExactNodes(ExactNodes),
+    AllNodes(AllNodes),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ExactNodes {
+    pub nodes: Vec<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct AllNodes {
+    pub excluding: Vec<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct NodeAccessRule {
-    pub effect: NodeAccessRuleEffect,
+    pub effect: NodeAccessEffect,
     pub selector: NodeAccessSelector,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum NodeAccessRuleEffect {
-    NodeAccessAllow(NodeAccessAllow),
-    NodeAccessDeny(NodeAccessDeny),
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u32)]
+pub enum NodeAccessEffect {
+    Allow = 1,
+    Deny = 2,
 }
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct NodeAccessAllow {}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct NodeAccessDeny {}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct NodeAccessSelector {
-    pub permissions: NodePermissionSelector,
-    pub spaces: AuthzSpaceSelector,
+    pub permissions: NodeAccessSelectorPermissions,
+    pub spaces: NodeAccessSelectorSpaces,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct NodePermissionSelector {
-    pub exact_permissions: Option<Vec<NodePermission>>,
-    pub all_permissions_excluding: Option<Vec<NodePermission>>,
+pub enum NodeAccessSelectorPermissions {
+    ExactNodePermissions(ExactNodePermissions),
+    AllNodePermissions(AllNodePermissions),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ExactNodePermissions {
+    pub permissions: Vec<NodePermission>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct AllNodePermissions {
+    pub excluding: Vec<NodePermission>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum NodeAccessSelectorSpaces {
+    AuthzSpaceValues(AuthzSpaceValues),
+    AuthzAllSpaces(AuthzAllSpaces),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

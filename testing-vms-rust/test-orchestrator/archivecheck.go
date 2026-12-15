@@ -103,10 +103,10 @@ func (c *config) archiveChecks() error {
 				if err := c.seedSealedMetrics(name, "run node"); err != nil {
 					return err
 				}
-				if err := c.vmRun(name, "sudo", "systemctl", "restart", "opendeploy-worker.service"); err != nil {
+				if err := c.vmRun(name, "sudo", "systemctl", "restart", "opendeploy-node.service"); err != nil {
 					return err
 				}
-				return c.waitForService(name, "opendeploy-worker.service")
+				return c.waitForService(name, "opendeploy-node.service")
 			}); err != nil {
 				return err
 			}

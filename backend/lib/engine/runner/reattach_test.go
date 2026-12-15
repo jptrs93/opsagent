@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	containerd "github.com/containerd/containerd/v2/client"
@@ -313,9 +314,9 @@ func TestStopDuringAdoptionStopsTheAdoptedContainer(t *testing.T) {
 // container. Taken for an empty listing, it published STOPPED (or started
 // another run) beside a container that was still running.
 func TestAdoptionAsksAgainWhenTheListingFails(t *testing.T) {
-	prevInterval := adoptListRetryInterval
-	adoptListRetryInterval = time.Millisecond
-	t.Cleanup(func() { adoptListRetryInterval = prevInterval })
+	prevInterval := adoptionRetryInterval
+	adoptionRetryInterval = time.Millisecond
+	t.Cleanup(func() { adoptionRetryInterval = prevInterval })
 
 	const failures = 3
 	newContainer := func(deployment uint64) *fakeContainer {
@@ -368,6 +369,80 @@ func TestAdoptionAsksAgainWhenTheListingFails(t *testing.T) {
 			if st.Status == apigen.RunningStatus_RUNNING_STATUS_CRASHED {
 				t.Fatalf("statuses = %+v, want no CRASHED: the container never stopped running", store.runnerStatuses())
 			}
+		}
+	})
+}
+
+func TestStopWaitsForTaskLookupToRecover(t *testing.T) {
+	for _, mode := range []containerStartupMode{containerStartupReattachRunning, containerStartupReattachStopped} {
+		synctest.Test(t, func(t *testing.T) {
+			const deployment = 3_900_000_013
+			c := newFakeContainer(deployment, testInstanceID, syscall.SIGTERM)
+			close(c.release)
+			fakeContainerd(t, c)
+			store := &stoppedObservingStore{task: c.task}
+			r := reattachTestRunner(deployment, testInstanceID, mode, store)
+
+			load := loadTask
+			var attempts atomic.Int32
+			loadTask = func(ctx context.Context, id string) (*ctrd.Task, error) {
+				switch attempts.Add(1) {
+				case 1:
+					<-ctx.Done()
+					return nil, ctx.Err()
+				case 2:
+					return nil, errors.New("containerd unavailable")
+				default:
+					return load(ctx, id)
+				}
+			}
+			go r.run()
+			synctest.Wait()
+			stopped := make(chan struct{})
+			go func() {
+				r.Stop()
+				close(stopped)
+			}()
+			time.Sleep(adoptionTimeout + adoptionRetryInterval)
+			synctest.Wait()
+			if n := attempts.Load(); n != 2 || len(store.runnerStatuses()) != 0 {
+				t.Fatalf("after timeout and retry: attempts=%d statuses=%v, want two attempts and no writes", n, store.runnerStatuses())
+			}
+			select {
+			case <-stopped:
+			case <-time.After(2 * adoptionRetryInterval):
+				t.Fatal("runner did not stop after task lookup recovered")
+			}
+			assertStoppedOnlyAfterTheContainerWas(t, store, []syscall.Signal{syscall.SIGTERM})
+		})
+	}
+}
+
+func TestAdoptionAfterTaskDisappears(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const deployment = 3_900_000_014
+		c := newFakeContainer(deployment, testInstanceID, syscall.SIGTERM)
+		close(c.release)
+		fakeContainerd(t, c)
+		store := &stoppedObservingStore{task: c.task}
+		r := reattachTestRunner(deployment, testInstanceID, containerStartupReattachStopped, store)
+		attempts := 0
+		loadTask = func(context.Context, string) (*ctrd.Task, error) {
+			attempts++
+			if attempts == 1 {
+				return nil, context.DeadlineExceeded
+			}
+			return nil, fmt.Errorf("task disappeared: %w", ctrd.ErrNotFound)
+		}
+		go r.run()
+		select {
+		case <-r.done:
+		case <-time.After(2 * adoptionRetryInterval):
+			t.Fatal("adoption kept retrying after confirmed absence")
+		}
+		statuses := store.runnerStatuses()
+		if attempts != 2 || len(statuses) != 1 || statuses[0].Status != apigen.RunningStatus_RUNNING_STATUS_STOPPED || statuses[0].NumberOfRestarts != 1 {
+			t.Fatalf("attempts=%d statuses=%v, want two attempts and STOPPED with run 1 accounted for", attempts, statuses)
 		}
 	})
 }

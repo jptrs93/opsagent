@@ -6,7 +6,7 @@ import {agentSessionInvitesS, deriveEnrollments, plainValueViewModel, authzGrant
 import {createTree, applyMessage, frame, gone, put, status} from './frames.js';
 
 const DEPLOYMENT = 1, INSTANCE = 2, NODE = 3, USER = 9, INSTANCE_STATUS = 16, NODE_OBSERVED_STATUS = 17, NODE_REPORTED_STATUS = 32, SPACE_DOMAIN_POLICY = 22, NODE_ACCESS_POLICY = 23, NODE_INVITE = 30, AGENT_SESSION_INVITE = 36;
-const deployment = version => ({id: 7, spec: {workload: {value: {container: {version: `sha-${version}`}}}}});
+const deployment = version => ({id: 7, spec: {workload: {value: {container: {source: {value: {nixImageBuild: {version: `sha-${version}`}}}}}}}});
 const instance = (id, version = 1, state = 0, ordinal = 0) => ({id, deployment: {deploymentId: 7, version}, state, instanceOrdinal: ordinal});
 const fold = (changes, blockSeq = 1) => {
     const tree = createTree();
@@ -189,7 +189,7 @@ test('a renamed value keeps the versions that can be pinned under its new key', 
 });
 
 test('grant view preserves users, bindings, attribution and the block an update expects', () => {
-    const value = {id: 10, name: 'ops', disabled: true, users: {allUsersExcluding: {values: [7]}}, grant: {value: {template: {templateId: 2, args: [{argumentId: 1, values: {value: {spaces: {values: [3]}}}}]}}}};
+    const value = {id: 10, name: 'ops', disabled: true, users: {value: {allUsers: {excluding: [7]}}}, grant: {value: {template: {templateId: 2, args: [{argumentId: 1, values: {value: {spaces: {values: [3]}}}}]}}}};
     const author = {user: 4, agent: false};
     assert.deepEqual(authzGrantViewModel({authzGrantId: 10, blockSeq: 9, author, createdTime: 123, value}), {
         ...value, id: 10, blockSeq: 9, author, createdAt: 123,
@@ -207,7 +207,7 @@ test('space domain policies derive in id order with the block an update expects'
 });
 
 test('node access policies derive in id order with the block an update expects', () => {
-    const policy = (id, name, builtin = 0) => ({id, name, disabled: false, builtin, nodes: {allNodesExcluding: {values: []}}});
+    const policy = (id, name, builtin = 0) => ({id, name, disabled: false, builtin, nodes: {value: {allNodes: {excluding: []}}}});
     const tree = createTree();
     const changed = applyMessage(tree, frame(5, [
         put(NODE_ACCESS_POLICY, 3, policy(3, 'edge is prod only'), {blockSeq: 5}), put(NODE_ACCESS_POLICY, 2, policy(2, 'all_spaces_everywhere', 2), {blockSeq: 5}),

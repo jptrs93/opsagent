@@ -40,7 +40,7 @@ pub use history::{
 };
 pub use laws::{Access, AssetEntry, Files, LawIndexes, Names, Reports, VaultEntry};
 pub use operators::certificates::routes::addresses_match;
-pub use permissions::{Caller, Identity, Permissions, account, root};
+pub use permissions::{Caller, Identity, Permissions, account, builtin, root};
 pub use policies::run_decision;
 pub use query::{Query, QueryReply};
 pub use references::{References, settings as settings_pins};

@@ -1,25 +1,24 @@
-// Only an Active user can open or use a session. Following an invite or
-// a recovery link never opens one. Approval enables a fresh sign-in.
-//
-// A session is an entity of core: a holder of core has the sessions, so a
-// write made in a session is checked against the session it names and
-// carries no certificate.
-//
-// Agreed on 2026-12-03 as the final form, and not written in the types
-// below, which state the session of 2026-12-02: a sign-in creates a read
-// session, which is outside core and holds the token hash, the address and
-// the user agent. The first write steps up and creates a write session,
-// which is the session of core. It holds a public key, its window and the
-// certificate the user key signed, and no token. The fields are proposed in
-// docs/future-work/user-signed-mutations-and-two-key-secrets.md, under
-// "Read sessions and write sessions".
-//
-// A session has no kind. A link is not a session: an invite and a recovery
-// are entities of their own (UserInvite, UserRecovery). A request made with
-// a root key has no session (see RootKey). The session that names no user is
-// gone with the master password. What a session may reach follows from the
-// status of its user.
-
+/// Only an Active user can open or use a session. Following an invite or
+/// a recovery link never opens one. Approval enables a fresh sign-in.
+///
+/// A session is an entity of core: a holder of core has the sessions, so a
+/// write made in a session is checked against the session it names and
+/// carries no certificate.
+///
+/// Agreed on 2026-12-03 as the final form, and not written in the types
+/// below, which state the session of 2026-12-02: a sign-in creates a read
+/// session, which is outside core and holds the token hash, the address and
+/// the user agent. The first write steps up and creates a write session,
+/// which is the session of core. It holds a public key, its window and the
+/// certificate the user key signed, and no token. The fields are proposed in
+/// docs/future-work/user-signed-mutations-and-two-key-secrets.md, under
+/// "Read sessions and write sessions".
+///
+/// A session has no kind. A link is not a session: an invite and a recovery
+/// are entities of their own (UserInvite, UserRecovery). A request made with
+/// a root key has no session (see RootKey). The session that names no user is
+/// gone with the master password. What a session may reach follows from the
+/// status of its user.
 type UserSession@R19 {
     reserve @4, @10, @11, @12
     id@1: u64 [key]

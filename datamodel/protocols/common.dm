@@ -7,7 +7,11 @@ import "entities/core"
 type AuthoredWrite {
     author_kind@1: block.AuthorKind
     author@2: u64
-    session@3: ?(core.UserSession.id@1 | core.AgentSession.id@2 | core.InstanceSession.id@3)
+    session@3: ?oneof {
+        core.UserSession.id@1
+        core.AgentSession.id@2
+        core.InstanceSession.id@3
+    }
     author_time@4: i64
     mutations@5: []block.StreamBlock.WriteEvent.Mutation
     signature@6: ?core.NonEmptyBytes

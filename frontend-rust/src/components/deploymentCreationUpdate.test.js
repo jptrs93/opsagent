@@ -80,8 +80,7 @@ const nixDeployment = ({version = SHA_A, running = true} = {}) => ({
         spaceId: 1,
         scheduling: {running, placement: {value: {dedicatedNodes: {nodes: [11]}}}},
         spec: {workload: {value: {container: {
-            version,
-            source: {value: {nixImageBuild: {repo: REPO, flake: FLAKE, target: ""}}},
+            source: {value: {nixImageBuild: {repo: REPO, flake: FLAKE, version}}},
         }}}, networking: {mode: 1}},
     },
     meta: {version: 3, blockSeq: 30},
@@ -150,7 +149,7 @@ test("create: selecting a commit checks the flake there; a missing flake is an e
     assert.equal(fake.requests[2].source.nixImageBuild.selectedCommit.id, SHA_A);
     assert.equal(model.layerStatus("flake").status, "ok");
     assert.equal(model.runningInvalidReason(), "");
-    assert.equal(containerOf(model.toCreatePayload().spec).version, SHA_A);
+    assert.equal(containerOf(model.toCreatePayload().spec).source.value.nixImageBuild.version, SHA_A);
     assert.deepEqual(model.toCreatePayload().scheduling, {running: true, placement: {value: {dedicatedNodes: {nodes: []}}}});
 
     model.selectVersion(SHA_B);
@@ -298,7 +297,7 @@ test("update: a stopped deployment may retarget its version as a spec update", a
     model.selectVersion(SHA_B);
     await settle();
     const payload = model.toUpdatePayload();
-    assert.equal(containerOf(payload.update.spec.spec).version, SHA_B);
+    assert.equal(containerOf(payload.update.spec.spec).source.value.nixImageBuild.version, SHA_B);
     assert.equal(payload.update.spec.spec.networking.mode, 1);
     assert.equal(model.toRunningPayload(payload), null, "the deployment stays stopped");
 });
@@ -316,7 +315,7 @@ test("code mode: replacing the document re-syncs the source and checks a new com
     const model = nixCreate(fake);
     await model.validate();
     const document = model.toDocument();
-    containerOf(document.spec).version = SHA_B;
+    containerOf(document.spec).source.value.nixImageBuild.version = SHA_B;
     model.replaceDocument(document);
     await settle();
     assert.equal(model.nixImageBuild.selectedCommit.val, SHA_B);
@@ -357,13 +356,13 @@ test("image: validate lists tags; the reference's own tag pins the version", asy
     assert.equal(model.selectedTargetVersion(), "18");
     assert.equal(model.overallStatus(), "ok");
     assert.equal(containerOf(model.toDocument().spec).source.value.remoteImage.image, "docker.io/library/postgres");
-    assert.equal(containerOf(model.toDocument().spec).version, "18");
+    assert.equal(containerOf(model.toDocument().spec).source.value.remoteImage.version, "18");
 });
 
 test("image: an unchanged saved image is trusted even when the deployment is stopped", async () => {
     const fake = fakeValidate();
     const deployment = {
-        deployment: {id: 9, name: "db", spaceId: 1, scheduling: {running: false, placement: {value: {dedicatedNodes: {nodes: [11]}}}}, spec: {workload: {value: {container: {version: "17", source: {value: {remoteImage: {image: "docker.io/library/postgres"}}}}}}}},
+        deployment: {id: 9, name: "db", spaceId: 1, scheduling: {running: false, placement: {value: {dedicatedNodes: {nodes: [11]}}}}, spec: {workload: {value: {container: {source: {value: {remoteImage: {image: "docker.io/library/postgres", version: "17"}}}}}}}},
         meta: {version: 1},
     };
     const row = {id: 9, version: 1, spaceId: 1, name: "db", variant: SOURCE_CONTAINER_IMAGE, deployedVersion: "17", desiredRunning: false, runnerType: "container"};
@@ -437,10 +436,9 @@ test("form: a rollover without a timeout sends an empty readiness signal", () =>
     const model = new DeploymentCreationUpdate({mode: "update", deploymentRow: nixRow(), deployment: nixDeployment(), validateSource: fakeValidate().validateSource});
     model.form.containerUpgradeStrategy.val = "2";
     model.form.containerReadinessTimeoutSeconds.val = "0";
-    assert.deepEqual(containerOf(model.toDocument().spec).readinessSignal, {});
+    assert.deepEqual(containerOf(model.toDocument().spec).upgradeStrategy, {value: {rollover: {readinessSignal: {}}}});
     model.form.containerReadinessTimeoutSeconds.val = "45";
-    assert.deepEqual(containerOf(model.toDocument().spec).readinessSignal, {timeoutSeconds: 45});
-    assert.equal(containerOf(model.toDocument().spec).upgradeStrategy, 2);
+    assert.deepEqual(containerOf(model.toDocument().spec).upgradeStrategy, {value: {rollover: {readinessSignal: {timeoutSeconds: 45}}}});
 });
 
 test("the service account a deployment runs as is kept, changed and removed by the form", () => {

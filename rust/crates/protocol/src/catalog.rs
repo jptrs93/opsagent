@@ -336,11 +336,6 @@ catalog! {
         Processing Server Result => end,
         Processing Server Refused => end,
     }
-    IssuedTls = cluster::ISSUED_TLS {
-        start Client Request => Processing,
-        Processing Server Result => end,
-        Processing Server Refused => end,
-    }
     RenewCertificate = cluster::RENEW_CERTIFICATE {
         start Client Request => Processing,
         Processing Server Result => end,
@@ -537,7 +532,6 @@ impl Message {
             cluster::RUNTIME_INPUTS => {
                 Some(Self::RuntimeInputs(msg::RuntimeInputs::Refused(error)))
             }
-            cluster::ISSUED_TLS => Some(Self::IssuedTls(msg::IssuedTls::Refused(error))),
             cluster::RENEW_CERTIFICATE => Some(Self::RenewCertificate(
                 msg::RenewCertificate::Refused(error),
             )),

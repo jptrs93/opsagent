@@ -144,7 +144,7 @@ for doc in docs:
                 derives.append("Default")
             sensitive = name in ("TransferTicket", "Credential", "PasswordCredentials", "PasswordChange", "RootProof",
                 "NewAdmin", "AdminRecovery", "UserLink", "NewCredentials", "CreatedLink", "AgentRequest",
-                "RepositoryCredential", "SecretValue", "IssuedTls", "Upload", "Enrollment", "AuthoredWrite")
+                "RepositoryCredential", "SecretValue", "Upload", "Enrollment", "AuthoredWrite")
             if not sensitive:
                 derives.append("Debug")
             types.extend(["#[derive(" + ", ".join(derives) + ")] pub struct " + name + " {", *lines, "}"])

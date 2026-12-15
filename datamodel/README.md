@@ -12,6 +12,14 @@ and [Rust operation unions and IDs](../rust/crates/datamodel/generate_operations
 The [current Go API](../docs/engineering/api.md) also uses protobuf and
 cleanproto. Those are implementation choices.
 
+## Reading choices
+
+In [authz.dm](entities/core/authz.dm), `effect@1: oneof { AuthzAllow@1 | AuthzDeny@2 }` selects a payload. The longer `kind` union puts each alternative on its own line. A short enum such as `enum NetworkingMode { Virtual@1 | Host@2 }` selects a case by number.
+
+In [deployment.dm](entities/core/deployment.dm), `env_vars` is a map with a separate `oneof` choice per key. In `type AddressEnv@C17 { … }@5`, `@C17` identifies the declaration in the module and `@5` selects it in this union. In E2E view mode, expanding a reference reveals its declaration tag and body. The alternative tag follows the complete payload.
+
+Use an E2E build with `oneof` support. Run `e2e fmt --write <path>` to convert older declarations and `e2e check datamodel` to validate the workspace.
+
 ## What must survive
 
 [Minimum materialised state](materialised/min_materialised_state.dm) specifies
@@ -62,7 +70,7 @@ From the repository root, use a build of E2E with protocol support.
 E2E=../e2edesign/target/debug/e2e
 "$E2E" check datamodel
 "$E2E" operations datamodel
-"$E2E" fmt --check datamodel/protocols
+"$E2E" fmt --check datamodel
 ```
 
 The external catalog lists the unsigned 32-bit ID, qualified operation name and

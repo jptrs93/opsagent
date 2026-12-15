@@ -3,55 +3,67 @@ type NodeAccessPolicy@R23 {
     name@2: Name
     disabled@3: bool
     builtin@4: enum NodeAccessBuiltin {
-        None@0
         reserve @1
+        None@0
         Default@2
     }
-    nodes@5: type NodeSelector@C26 {
-        exact_nodes@1: ?[]Node.id
-        all_nodes_excluding@2: ?[]Node.id
-        laws value {
-            one_or_the_other@1 {
-                assert exact_nodes is present && all_nodes_excluding is absent || exact_nodes is absent && all_nodes_excluding is present
+    nodes@5: oneof {
+        type ExactNodes@C70 {
+            nodes@1: []Node.id
+            laws value {
+                not_empty@1 {
+                    assert nodes.len() >= 1
+                }
+                max_256_values@2 {
+                    assert nodes.len() <= 256
+                }
+                sorted_unique@3 {
+                    prose "nodes is in ascending order and holds no value twice."
+                }
             }
-            exact_nodes_not_empty@2 {
-                forbid exact_nodes == []
+        }@1
+        type AllNodes@C71 {
+            /// Every node, those enrolled later too, but these.
+            excluding@1: []Node.id
+            laws value {
+                max_256_values@1 {
+                    assert excluding.len() <= 256
+                }
+                sorted_unique@2 {
+                    prose "excluding is in ascending order and holds no value twice."
+                }
             }
-            max_256_values@3 {
-                prose "Neither list holds more than 256 values."
-            }
-            sorted_unique@4 {
-                prose "The list that is present is in ascending order and holds no value twice."
-            }
-        }
+        }@2
     }
     rule@6: type NodeAccessRule {
-        effect@1: type NodeAccessAllow {
-        }@1 | type NodeAccessDeny {
-        }@2
+        effect@1: enum NodeAccessEffect { Allow@1 | Deny@2 }
         selector@2: type NodeAccessSelector@C52 {
-            permissions@1: type NodePermissionSelector@C27 {
-                exact_permissions@1: ?[]enum NodePermission {
-                    reserve @0
-                    RunDeployments@1
-                }
-                all_permissions_excluding@2: ?[]NodePermission
-                laws value {
-                    one_or_the_other@1 {
-                        assert exact_permissions is present && all_permissions_excluding is absent || exact_permissions is absent && all_permissions_excluding is present
+            permissions@1: oneof {
+                type ExactNodePermissions@C72 {
+                    permissions@1: []enum NodePermission {
+                        reserve @0
+                        RunDeployments@1
                     }
-                    exact_permissions_not_empty@2 {
-                        forbid exact_permissions == []
+                    laws value {
+                        not_empty@1 {
+                            assert permissions.len() >= 1
+                        }
+                        sorted_unique@2 {
+                            prose "permissions is in ascending order and holds no value twice."
+                        }
                     }
-                    max_256_values@3 {
-                        prose "Neither list holds more than 256 values."
+                }@1
+                type AllNodePermissions@C73 {
+                    /// Every permission, those added later too, but these.
+                    excluding@1: []ExactNodePermissions.NodePermission
+                    laws value {
+                        sorted_unique@1 {
+                            prose "excluding is in ascending order and holds no value twice."
+                        }
                     }
-                    sorted_unique@4 {
-                        prose "The list that is present is in ascending order and holds no value twice."
-                    }
-                }
+                }@2
             }
-            spaces@2: AuthzSpaceSelector
+            spaces@2: oneof { AuthzSpaceValues@1 | AuthzAllSpaces@2 }
             laws value {
                 spaces_max_256_values@1 {
                     prose "The list of spaces holds no more than 256 values."

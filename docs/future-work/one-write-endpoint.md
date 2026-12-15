@@ -254,7 +254,13 @@ Proposed by the assistant on 2026-12-06 and not confirmed, beyond the two points
 
 ```text
 type OperationError {
-    rejection@1: Malformed@1 | GroupRejection@2 | AccessRejection@3 | Stale@4 | LawViolations@5
+    rejection@1: oneof {
+        Malformed@1
+        GroupRejection@2
+        AccessRejection@3
+        Stale@4
+        LawViolations@5
+    }
 }
 ```
 

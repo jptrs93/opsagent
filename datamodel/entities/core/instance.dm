@@ -8,8 +8,8 @@ type Instance@R2 {
         Finalized@2
         RunStandby@3
         RunDraining@4
-        // The node has no room for the instance. It holds nothing and no
-        // node receives it.
+        /// The node has no room for the instance. It holds nothing and no
+        /// node receives it.
         Pending@5
         transitions {
             start -> RunServing | RunStandby | Pending
@@ -20,26 +20,22 @@ type Instance@R2 {
             Terminate -> Finalized
         }
     }
-    // A deployment and one of its versions. A stopped deployment may be
-    // deleted while an instance of it has not ended, and the instance keeps
-    // naming it: the two global laws below say what holds of this field.
+    /// A deployment and one of its versions. A stopped deployment may be
+    /// deleted while an instance of it has not ended, and the instance keeps
+    /// naming it: the two global laws below say what holds of this field.
     deployment@6: type DeploymentRef@C22 {
         deployment_id@1: Deployment.id
         version@2: PositiveU32
     }
-    // The resource a Pending instance waits for.
-    pending_resource@7: ?enum PendingResource {
-        Memory@1
-        Cpu@2
-        NvidiaGpu@3
-    }
-    // How a Finalized instance ended.
+    /// The resource a Pending instance waits for.
+    pending_resource@7: ?enum PendingResource { Memory@1 | Cpu@2 | NvidiaGpu@3 }
+    /// How a Finalized instance ended.
     ending@8: ?enum InstanceEnding {
-        // Its node reported that the runner stopped.
+        /// Its node reported that the runner stopped.
         Confirmed@1
-        // It was Pending and never ran.
+        /// It was Pending and never ran.
         NeverPlaced@2
-        // Its node was evicted before it reported a stop.
+        /// Its node was evicted before it reported a stop.
         NodeEvicted@3
     }
     laws value {

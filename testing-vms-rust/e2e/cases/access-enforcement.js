@@ -1,3 +1,4 @@
+import {accessEditor, chooseTemplate, startRule} from '../helpers/access.js';
 import {observeTunnel} from '../helpers/tunnel.js';
 import {expect, test} from '@playwright/test';
 import {installVirtualAuthenticator} from '../helpers/webauthn.js';
@@ -76,11 +77,9 @@ async function grantSpaceAdmin(page, userName, spaceName) {
   await expect(row).toBeVisible({timeout: LONG_UI_TIMEOUT});
   await row.getByRole('button', {name: `Grant access to ${userName}`, exact: true}).click();
 
-  const overlay = overlayCard(page, `Grant access to ${userName}`);
-  await expect(overlay).toBeVisible();
-  await overlay.locator('select').selectOption({label: 'space_admin'});
-  await overlay.getByRole('button', {name: spaceName, exact: true}).click();
-  await overlay.getByRole('button', {name: 'Grant', exact: true}).click();
+  const overlay = accessEditor(page);
+  await chooseTemplate(page, 'space_admin', spaceName);
+  await overlay.getByRole('button', {name: 'Create grant', exact: true}).click();
   await expect(overlay).toBeHidden({timeout: LONG_UI_TIMEOUT});
   await expect(row.getByText('space_admin')).toBeVisible({timeout: LONG_UI_TIMEOUT});
 }
@@ -461,9 +460,10 @@ export const accessEnforcementCases = [
         const row = userRow(page, RESTRICTED_USER);
         await expect(row).toBeVisible({timeout: LONG_UI_TIMEOUT});
         await row.getByRole('button', {name: `Grant access to ${RESTRICTED_USER}`, exact: true}).click();
-        const overlay = overlayCard(page, `Grant access to ${RESTRICTED_USER}`);
-        await expect(overlay).toBeVisible();
-        await overlay.getByRole('button', {name: 'Grant', exact: true}).click();
+        const overlay = accessEditor(page);
+        const rule = await startRule(page, overlay, 'cluster.view');
+        await rule.getByRole('button', {name: 'Add rule', exact: true}).click();
+        await overlay.getByRole('button', {name: 'Create grant', exact: true}).click();
         await expect(overlay.getByText('Access denied')).toBeVisible({timeout: LONG_UI_TIMEOUT});
         await overlay.getByRole('button', {name: 'Cancel', exact: true}).click();
         await expect(overlay).toBeHidden({timeout: LONG_UI_TIMEOUT});

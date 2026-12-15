@@ -29,7 +29,7 @@ type Invitation {
     label@1: string
     max_uses@2: u32
     expires_in_days@3: ?u32
-    grants@4: [](core.AuthzRules@1 | core.AuthzGrant.AuthzTemplateGrant@2)
+    grants@4: []oneof { core.AuthzRules@1 | core.AuthzGrant.AuthzTemplateGrant@2 }
 }
 
 type CreatedLink {

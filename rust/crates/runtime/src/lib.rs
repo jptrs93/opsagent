@@ -15,6 +15,7 @@ pub use engine::{EntityChanges, hosting};
 pub use node::{NodeRequest, RepositoryCredential, RuntimeInputs};
 pub use observability::{NodeQuery, NodeReply, Observation, ServerRequest};
 mod protocol;
+mod restore;
 pub mod root;
 mod router;
 mod scheduler;
@@ -39,5 +40,6 @@ pub use protocol::{
     ConnectionId, GenerateSecret, Incoming, Input, Message, Output, Reply, Request, RequestId,
     Versions,
 };
+pub use restore::restore;
 pub use session::authenticate;
 pub mod tunnel;

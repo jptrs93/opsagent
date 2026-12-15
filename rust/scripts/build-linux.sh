@@ -21,9 +21,6 @@ export PATH="$HOME/.cargo/bin:$PATH"
 if [[ ${OPD_BUILD_WEB:-true} == true ]]; then
   (cd "$root/frontend-rust" && pnpm install --frozen-lockfile && pnpm run build)
 fi
-mkdir -p "$dest/web"
-cp -R "$root/frontend-rust/dist/." "$dest/web/"
-install -m 0755 "$root"/rust/scripts/install-{primary,worker}.sh "$dest/"
 printf '%s\n' "$version" > "$dest/version"
 for v in $versions; do
   (cd "$root/backend" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" \
@@ -41,7 +38,7 @@ fi
 docker run --rm --platform "linux/$arch" "${mounts[@]}" -w /src \
   -e CARGO_HOME=/cargo -e CARGO_TARGET_DIR=/build -e CARGO_PROFILE_DEV_DEBUG=0 \
   -e CARGO_NET_OFFLINE="${CARGO_NET_OFFLINE:-false}" -e ARCH="$arch" \
-  -e PROFILE="$profile" -e VERSION="$version" -e VERSIONS="$versions" \
+  -e PROFILE="$profile" -e VERSIONS="$versions" \
   "${OPD_RUST_IMAGE:-rust:1.98.1-bookworm}" sh -euc '
     if [ -d /seed/cache ]; then
       mkdir -p /cargo/registry
@@ -51,23 +48,33 @@ docker run --rm --platform "linux/$arch" "${mounts[@]}" -w /src \
     if [ "$PROFILE" = dev ]; then bin=/build/debug; fi
     for v in $VERSIONS; do
       export OPENDEPLOY_VERSION="$v"
-      cargo build --profile "$PROFILE" --locked -p worker
-      for name in opendeploy-worker opendeploy-reconciler; do
+      cargo build --profile "$PROFILE" --locked -p node
+      for name in opendeploy-node opendeploy-reconciler; do
         file="/out/releases/$name-$v-linux-$ARCH"
-        if [ "$name" = opendeploy-worker ]; then install -m 755 $bin/opendeploy-worker "$file"; fi
+        if [ "$name" = opendeploy-node ]; then install -m 755 $bin/opendeploy-node "$file"; fi
         sha256sum "$file" | cut -d " " -f 1 > "$file.sha256"
       done
     done
-    export OPENDEPLOY_VERSION=$VERSION
-    cargo build --profile "$PROFILE" --locked -p worker -p primary --bin opendeploy-worker --bin opendeploy-primary
-    cargo build --profile "$PROFILE" --locked -p runtime --bin restore
-    install -m 755 $bin/opendeploy-worker $bin/opendeploy-primary $bin/restore /out/
   '
-files=(version opendeploy-primary opendeploy-worker opendeploy-reconciler restore web releases install-primary.sh install-worker.sh)
+# Install exactly the bytes advertised to remote workers, including the
+# same Cargo feature selection as the versioned download.
+install -m 0755 "$dest/releases/opendeploy-node-$version-linux-$arch" "$dest/opendeploy-node"
+files=(version opendeploy-node opendeploy-reconciler)
+for v in $versions; do
+  for name in opendeploy-node opendeploy-reconciler; do
+    file="releases/$name-$v-linux-$arch"
+    files+=("$file" "$file.sha256")
+  done
+done
+while IFS= read -r -d '' file; do
+  files+=("web/${file#./}")
+  mkdir -p "$dest/web/$(dirname "$file")"
+  cp "$root/frontend-rust/dist/$file" "$dest/web/$file"
+done < <(cd "$root/frontend-rust/dist" && find . -type f -print0)
 if [[ -n ${OPD_RUNTIME_DIR:-} ]]; then
   mkdir -p "$dest/runtime"
   cp "$OPD_RUNTIME_DIR"/containerd-*-linux-"$arch".tar.gz "$OPD_RUNTIME_DIR/runc.$arch" "$dest/runtime/"
   files+=(runtime)
 fi
-COPYFILE_DISABLE=1 tar -C "$dest" -czf "$dest.tar.gz" "${files[@]}"
+COPYFILE_DISABLE=1 tar --no-xattrs -C "$dest" -czf "$dest.tar.gz" "${files[@]}"
 echo "Linux bundle $dest.tar.gz"

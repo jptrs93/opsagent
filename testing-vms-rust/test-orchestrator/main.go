@@ -1226,7 +1226,7 @@ func (c *config) waitForHealthz(name string) error {
 		}
 		time.Sleep(time.Second)
 	}
-	_ = c.vmRun(name, "systemctl", "status", "opendeploy", "--no-pager")
+	_ = c.vmRun(name, "systemctl", "status", "opendeploy-node.service", "--no-pager")
 	return fmt.Errorf("OpenDeploy health check failed in %s", name)
 }
 
@@ -1534,7 +1534,7 @@ func (c *config) installTestCAAll() error {
 func (c *config) buildSelfOpenDeploy() error {
 	cmd := exec.Command("bash", "build-linux.sh")
 	cmd.Dir = c.ScriptDir
-	cmd.Env = append(os.Environ(), "OPD_STAGE="+c.stage(), "OPD_SELF_VERSION="+c.SelfVersion+c.RepoMirrorReleases)
+	cmd.Env = append(os.Environ(), "OPD_STAGE="+c.stage(), "OPD_SELF_VERSION="+c.SelfVersion, "OPD_RELEASES="+c.RepoMirrorReleases, "OPD_BUILD_SESSION_CLIENT=true")
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	return cmd.Run()
 }
@@ -1565,7 +1565,7 @@ func (c *config) primaryArgs() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return []string{"sudo", "bash", "/opt/stage/install-primary.sh", "--origin", c.WebBaseURL,
+	return []string{"sudo", "/opt/stage/opendeploy-node", "install", "primary", "--origin", c.WebBaseURL,
 		"--https", "0.0.0.0:443", "--cluster", "0.0.0.0:9443", "--underlay-address", address,
 		"--cert", "/etc/opendeploy/web.crt", "--key", "/etc/opendeploy/web.key",
 		"--web-ca", "/usr/local/share/ca-certificates/opendeploy-e2e-ca.crt"}, nil
@@ -1791,6 +1791,13 @@ func (c *config) materializeLocalGitSnapshot() (string, func(), error) {
 			return "", nil, err
 		}
 	}
+	// Add the two native probes to this disposable mirror snapshot only.
+	for _, name := range []string{"sessionclient", "session"} {
+		if err := copyFile(filepath.Join(c.stage(), name), filepath.Join(dir, "testing-vms-rust", "testdata", "session-image", name)); err != nil {
+			cleanup()
+			return "", nil, err
+		}
+	}
 	if err := runDir(dir, "git", "init"); err != nil {
 		cleanup()
 		return "", nil, err
@@ -1818,7 +1825,7 @@ func (c *config) publishMockReleasesToRepoMirror() error {
 	// The primary serves paired releases directly from its install bundle.
 	// The mirror still supplies the release list used by the GitHub fixture.
 	for _, version := range words(c.RepoMirrorReleases) {
-		for _, binary := range []string{"opendeploy-worker", "opendeploy-reconciler"} {
+		for _, binary := range []string{"opendeploy-node", "opendeploy-reconciler"} {
 			bin := filepath.Join(c.stage(), "releases", binary+"-"+version+"-linux-"+c.Goarch)
 			if err := c.publishReleaseToRepoMirror(version, bin); err != nil {
 				return err
@@ -1882,7 +1889,8 @@ func (c *config) configureGithubToken(name string) error {
 	if c.OpenDeployGitHubToken == "" {
 		return nil
 	}
-	script := `printf "\nOPENDEPLOY_GITHUB_TOKEN=%q\n" "$OPENDEPLOY_GITHUB_TOKEN" >> /etc/opendeploy/worker.env`
+	script := `umask 077
+printf "\nOPENDEPLOY_GITHUB_TOKEN=%q\n" "$OPENDEPLOY_GITHUB_TOKEN" >> /etc/opendeploy/node.env`
 	return c.vmEnvSudoScript(name, map[string]string{"OPENDEPLOY_GITHUB_TOKEN": c.OpenDeployGitHubToken}, script)
 }
 
@@ -1893,7 +1901,8 @@ func (c *config) configureNixBuild(name string) error {
 	if c.RemoteMode == "real" {
 		return nil
 	}
-	script := `printf "\nOPENDEPLOY_NIX_BUILD_IMAGE=%q\nOPENDEPLOY_NIX_BUILD_CA_BUNDLE=%q\nOPENDEPLOY_NIX_BUILD_MEMORY_MB=%q\n" "$OPENDEPLOY_NIX_BUILD_IMAGE" "$OPENDEPLOY_NIX_BUILD_CA_BUNDLE" "$OPENDEPLOY_NIX_BUILD_MEMORY_MB" >> /etc/opendeploy/worker.env`
+	script := `umask 077
+printf "\nOPENDEPLOY_NIX_BUILD_IMAGE=%q\nOPENDEPLOY_NIX_BUILD_CA_BUNDLE=%q\nOPENDEPLOY_NIX_BUILD_MEMORY_MB=%q\n" "$OPENDEPLOY_NIX_BUILD_IMAGE" "$OPENDEPLOY_NIX_BUILD_CA_BUNDLE" "$OPENDEPLOY_NIX_BUILD_MEMORY_MB" >> /etc/opendeploy/node.env`
 	return c.vmEnvSudoScript(name, map[string]string{
 		"OPENDEPLOY_NIX_BUILD_IMAGE":     c.NixBuildImage,
 		"OPENDEPLOY_NIX_BUILD_CA_BUNDLE": "/etc/ssl/certs/ca-certificates.crt",
@@ -1969,7 +1978,8 @@ func (c *config) configureAcmeDirectory(name string) error {
 	if !c.repoMirrorEnabled() {
 		return nil
 	}
-	script := `printf "\nOPENDEPLOY_ACME_DIRECTORY=%q\n" "$OPENDEPLOY_ACME_DIRECTORY" >> /etc/opendeploy/worker.env`
+	script := `umask 077
+printf "\nOPENDEPLOY_ACME_DIRECTORY=%q\n" "$OPENDEPLOY_ACME_DIRECTORY" >> /etc/opendeploy/node.env`
 	return c.vmEnvSudoScript(name, map[string]string{"OPENDEPLOY_ACME_DIRECTORY": c.acmeDirectoryURL()}, script)
 }
 
@@ -1977,12 +1987,8 @@ func (c *config) configureAcmeDirectory(name string) error {
 // they make in the UI, in the results directory both sides see.
 const nodeInviteStateFile = "node-invite.env"
 
-// unknownNodeInvite is a link of a node invite the primary does not hold. A
-// worker is installed with it, because the installer takes no worker without
-// an invite and no user exists yet who could make one. The worker asks, is
-// told the primary does not take the invite, and waits. The flows make an
-// invite once a cluster admin exists, and handNodeInviteToWorkers gives its
-// link to the workers.
+// The installer needs an origin before the first administrator can create
+// the real invite. Give it an unissued invite for the initial key generation.
 func (c *config) unknownNodeInvite() string {
 	return c.workerNodeInviteLink("n_4000000000.none", "sha256:"+strings.Repeat("0", 64))
 }
@@ -2000,7 +2006,7 @@ func (c *config) secondaryEnrollmentArgs() []string {
 
 // handNodeInviteToWorkers waits for the link of the node invite the flows
 // make, and sets it on both workers the way an operator replaces the invite
-// of an installed worker: OPENDEPLOY_NODE_INVITE in the env file and a
+// of an installed worker. Write the private invite file and request a
 // restart. It ends when the workers hold the link or done closes.
 func (c *config) handNodeInviteToWorkers(done <-chan struct{}) {
 	statePath := filepath.Join(c.ResultsDir, nodeInviteStateFile)
@@ -2021,9 +2027,9 @@ func (c *config) handNodeInviteToWorkers(done <-chan struct{}) {
 		}
 		workerLink := c.workerNodeInviteLink(path.Base(link.Path), link.Query().Get("ca"))
 		script := `set -euo pipefail
-sed -i '/^OPENDEPLOY_NODE_INVITE=/d' /etc/opendeploy/worker.env
-printf 'OPENDEPLOY_NODE_INVITE=%s\n' "$OPENDEPLOY_NODE_INVITE" >> /etc/opendeploy/worker.env
-systemctl restart opendeploy-worker.service
+umask 077
+printf '%s' "$OPENDEPLOY_NODE_INVITE" > /var/lib/opendeploy/member/invite
+systemctl restart opendeploy-node.service
 `
 		for _, worker := range []string{c.SecondaryName, c.Secondary2Name} {
 			logf("Giving the node invite of the flows to %s", worker)
@@ -2069,13 +2075,22 @@ func (c *config) installPrimary() error {
 	if err := c.configureAcmeDirectory(c.PrimaryName); err != nil {
 		return err
 	}
-	if err := c.vmRun(c.PrimaryName, "sudo", "systemctl", "restart", "opendeploy-worker.service"); err != nil {
+	if err := c.vmRun(c.PrimaryName, "sudo", "systemctl", "restart", "opendeploy-node.service"); err != nil {
 		return err
 	}
-	if err := c.waitForService(c.PrimaryName, "opendeploy-primary.service"); err != nil {
+	if err := c.waitForService(c.PrimaryName, "opendeploy-node.service"); err != nil {
 		return err
 	}
-	return c.waitForHealthz(c.PrimaryName)
+	if err := c.waitForHealthz(c.PrimaryName); err != nil {
+		return err
+	}
+	return c.vmSudoScript(c.PrimaryName, `set -eu
+for _ in {1..60}; do
+  if journalctl -u opendeploy-node --no-pager -b | grep -F 'Following node 1 at block '; then exit 0; fi
+  sleep 1
+done
+journalctl -u opendeploy-node --no-pager -n 30
+exit 1`)
 }
 
 func (c *config) installWorker(name string) error {
@@ -2083,10 +2098,14 @@ func (c *config) installWorker(name string) error {
 	if err != nil {
 		return err
 	}
-	if err := c.vmRun(name, "curl", "-fsS", c.WebBaseURL+"/install-worker.sh", "-o", "/tmp/install-worker.sh"); err != nil {
+	url := c.WebBaseURL + "/releases/opendeploy-node-" + c.SelfVersion + "-linux-" + c.Goarch
+	if err := c.vmRun(name, "curl", "-fsS", url, "-o", "/tmp/opendeploy-node"); err != nil {
 		return err
 	}
-	args := []string{"sudo", "bash", "/tmp/install-worker.sh", "--underlay-address", address, "--version", c.SelfVersion,
+	if err := c.vmRun(name, "chmod", "+x", "/tmp/opendeploy-node"); err != nil {
+		return err
+	}
+	args := []string{"sudo", "/tmp/opendeploy-node", "install", "worker", "--underlay-address", address, "--version", c.SelfVersion,
 		"--web-ca", "/usr/local/share/ca-certificates/opendeploy-e2e-ca.crt"}
 	if err := c.vmRun(name, append(args, c.secondaryEnrollmentArgs()...)...); err != nil {
 		return err
@@ -2100,10 +2119,18 @@ func (c *config) installWorker(name string) error {
 	if err := c.configureAcmeDirectory(name); err != nil {
 		return err
 	}
-	if err := c.vmRun(name, "sudo", "systemctl", "restart", "opendeploy-worker.service"); err != nil {
-		return err
-	}
-	return c.waitForService(name, "opendeploy-worker.service")
+	// An unissued invite can be rejected immediately. Wait for the durable
+	// identity and leave the worker stopped until the browser hands it a link.
+	return c.vmSudoScript(name, `set -eu
+for _ in {1..60}; do
+  if [[ -s /var/lib/opendeploy/member/key.pem ]]; then
+    systemctl stop opendeploy-node.service
+    exit 0
+  fi
+  sleep 1
+done
+journalctl -u opendeploy-node --no-pager -n 30
+exit 1`)
 }
 
 func (c *config) installCluster() error {
@@ -2132,10 +2159,12 @@ func (c *config) verifyUpgradeNoop() error {
 	return c.vmSudoScript(c.PrimaryName, `set -eu
 base=/usr/local/lib/opendeploy
 before=$(readlink "$base/current")
-previous=$(systemctl show opendeploy-worker -p MainPID --value)
-if "$base/upgrade-worker" --version `+shellQuote(c.UpgradeVersion)+` --reconciler-sha256 "$(printf '%064d' 0)" 2>/tmp/rejected-upgrade; then exit 1; fi
-grep -F 'Checksum mismatch for opendeploy-reconciler' /tmp/rejected-upgrade
-[[ $(readlink "$base/current") == "$before" && $(systemctl show opendeploy-worker -p MainPID --value) == "$previous" ]]
+previous=$(systemctl show opendeploy-node -p MainPID --value)
+version=`+shellQuote(c.UpgradeVersion)+`
+hash=$(cat "$base"/releases/opendeploy-node-"$version"-linux-*.sha256)
+if "$base/current/opendeploy-node" upgrade --version "$version" --sha256 "$hash" --reconciler-sha256 "$(printf '%064d' 0)" 2>/tmp/rejected-upgrade; then exit 1; fi
+grep -F 'checksum mismatch for opendeploy-reconciler' /tmp/rejected-upgrade
+[[ $(readlink "$base/current") == "$before" && $(systemctl show opendeploy-node -p MainPID --value) == "$previous" ]]
 `)
 }
 
@@ -2180,7 +2209,7 @@ func (c *config) verifyUpgradeRestart() error {
 	if err != nil {
 		return err
 	}
-	if err := c.vmRun(name, "sudo", "/usr/local/lib/opendeploy/upgrade-worker", "--version", c.UpgradeVersion); err != nil {
+	if err := c.vmRun(name, "sudo", "/usr/local/lib/opendeploy/current/opendeploy-node", "upgrade", "--version", c.UpgradeVersion); err != nil {
 		return err
 	}
 	for i := 0; i < 60; i++ {
@@ -2192,13 +2221,13 @@ func (c *config) verifyUpgradeRestart() error {
 		if c.vmQuietRun(name, "sudo", "pgrep", "-P", next, "-f", "opendeploy-reconciler") != nil {
 			continue
 		}
-		for _, binary := range []string{"opendeploy-worker", "opendeploy-reconciler"} {
+		for _, binary := range []string{"opendeploy-node", "opendeploy-reconciler"} {
 			local := filepath.Join(c.stage(), "releases", binary+"-"+c.UpgradeVersion+"-linux-"+c.Goarch)
 			want, err := fileSHA256(local)
 			if err != nil {
 				return err
 			}
-			got, err := c.vmOutput(name, "sudo", "sha256sum", "/usr/local/lib/opendeploy/"+binary)
+			got, err := c.vmOutput(name, "sudo", "sha256sum", "/usr/local/lib/opendeploy/current/"+binary)
 			if err != nil {
 				return err
 			}
@@ -2212,7 +2241,7 @@ func (c *config) verifyUpgradeRestart() error {
 }
 
 func (c *config) servicePID(name string) (string, error) {
-	return c.unitMainPID(name, "opendeploy-worker.service")
+	return c.unitMainPID(name, "opendeploy-node.service")
 }
 
 func (c *config) unitMainPID(name, unit string) (string, error) {
@@ -2225,25 +2254,6 @@ func (c *config) unitMainPID(name, unit string) (string, error) {
 		return "", fmt.Errorf("%s has no main pid in %s", unit, name)
 	}
 	return pid, nil
-}
-
-func (c *config) runningOpenDeployExe(name, pid string) (string, error) {
-	if pid == "" {
-		return "", fmt.Errorf("no pid to inspect in %s", name)
-	}
-	out, err := c.vmOutput(name, "sudo", "readlink", "-f", "/proc/"+pid+"/exe")
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(out), nil
-}
-
-func (c *config) opendeployContainerCount(name string) (int, error) {
-	out, err := c.vmOutput(name, "sudo", "/var/lib/opendeploy/runtime/bin/ctr", "--address", "/run/opendeploy/containerd.sock", "--namespace", "opendeploy", "containers", "list", "-q")
-	if err != nil {
-		return 0, err
-	}
-	return len(strings.Fields(out)), nil
 }
 
 func (c *config) preparePlaywrightE2E() error {
@@ -2285,7 +2295,7 @@ func (c *config) preparePlaywrightE2E() error {
 
 func (c *config) playwrightDockerRunArgs(envPairs map[string]string) []string {
 	workDir := filepath.Join(c.StateDir, "playwright-work")
-	args := []string{"docker", "run", "--rm", "-v", filepath.Join(c.ScriptDir, "e2e") + ":/src:ro", "-v", workDir + ":/work", "-v", c.ResultsDir + ":/work/test-results", "-v", c.ReportDir + ":/work/playwright-report", "-w", "/work"}
+	args := []string{"docker", "run", "--rm", "-v", filepath.Join(c.stage(), "sessionclient") + ":/usr/local/bin/sessionclient:ro", "-v", filepath.Join(c.ScriptDir, "e2e") + ":/src:ro", "-v", workDir + ":/work", "-v", c.ResultsDir + ":/work/test-results", "-v", c.ReportDir + ":/work/playwright-report", "-w", "/work"}
 	if !c.PlaywrightBaseURLSet {
 		args = append(args, "--add-host", c.WebHost+":127.0.0.1", "--add-host", "host.docker.internal:host-gateway")
 	}
@@ -2709,7 +2719,7 @@ func (c *config) backupRestore() error {
 		return err
 	}
 	if err := c.substep("destroy source primary", "delete primary VM after Playwright verified backup replication", func() error {
-		_ = c.vmQuietRun(c.PrimaryName, "sudo", "systemctl", "stop", "opendeploy-worker.service")
+		_ = c.vmQuietRun(c.PrimaryName, "sudo", "systemctl", "stop", "opendeploy-node.service")
 		c.deleteVM(c.PrimaryName)
 		return nil
 	}); err != nil {
@@ -2752,7 +2762,7 @@ func (c *config) backupRestore() error {
 	if err := c.vmSudoScript(c.PrimaryName, `set -eu
 set -- /tmp/opendeploy-blocks/physical-v1/*
 [[ $# == 1 && -d $1 ]]
-/opt/stage/restore "$1" /var/lib/opendeploy --single
+/opt/stage/opendeploy-node restore "$1" /var/lib/opendeploy --single
 `); err != nil {
 		return err
 	}
@@ -2775,12 +2785,12 @@ set -- /tmp/opendeploy-blocks/physical-v1/*
 		return err
 	}
 	if err := c.substep("restart restored primary", "apply post-restore setup", func() error {
-		return c.vmRun(c.PrimaryName, "sudo", "systemctl", "restart", "opendeploy-worker.service")
+		return c.vmRun(c.PrimaryName, "sudo", "systemctl", "restart", "opendeploy-node.service")
 	}); err != nil {
 		return err
 	}
 	if err := c.substep("verify restored primary", "service active, healthz OK, and opendeploy-net running", func() error {
-		if err := c.waitForService(c.PrimaryName, "opendeploy-primary.service"); err != nil {
+		if err := c.waitForService(c.PrimaryName, "opendeploy-node.service"); err != nil {
 			return err
 		}
 		if err := c.waitForHealthz(c.PrimaryName); err != nil {

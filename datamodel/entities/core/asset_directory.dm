@@ -4,10 +4,10 @@ type AssetDirectory@R11 {
     key@3: FileName
     parent_id@4: ?AssetDirectory.id
     laws value {
+        reserve @5
         not_own_parent@1 {
             forbid parent_id == id
         }
-        reserve @5
     }
     laws instance {
         fixed_after_creation@2 on update {

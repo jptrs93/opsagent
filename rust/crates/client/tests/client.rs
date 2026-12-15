@@ -295,3 +295,65 @@ fn session_size_limit_changes_only_after_successful_authentication() {
         })
     ));
 }
+
+#[test]
+fn overview_keeps_live_samples_when_another_target_is_refused() {
+    let (client, mut driver) = Client::connect();
+    let targets = [4, 7].map(|id| WorkloadFilter {
+        deployment_id: Some(id),
+        node_id: None,
+        component: None,
+        version: None,
+        instance_id: None,
+        run: None,
+    });
+    let mut query = std::pin::pin!(client.overview_metrics(targets.to_vec()));
+    assert!(query.as_mut().now_or_never().is_none());
+    let [first, second] = targets.map(|scope| {
+        let frame = driver.outgoing.try_recv().unwrap();
+        let Message::Metrics(msg::Metrics::Request(request)) = frame.message else {
+            panic!()
+        };
+        assert_eq!(request.scope, MetricsQueryScope::WorkloadFilter(scope));
+        frame.id
+    });
+    driver
+        .receive(Frame {
+            id: second,
+            message: msg::Metrics::Refused(Failure {
+                reason: Reason::Denied,
+                detail: "private".into(),
+            })
+            .into(),
+        })
+        .unwrap();
+    let live = Sample {
+        time: 15,
+        ..Default::default()
+    };
+    driver
+        .receive(Frame {
+            id: first,
+            message: msg::Metrics::Result(MetricResults {
+                data: MetricResultsData::Latest(MetricResultsLatest {
+                    samples: vec![
+                        live.clone(),
+                        Sample {
+                            terminal: true,
+                            ..Default::default()
+                        },
+                    ],
+                    volumes: vec![],
+                }),
+                warnings: vec![],
+            })
+            .into(),
+        })
+        .unwrap();
+    let reply = block_on(query).unwrap();
+    assert_eq!(reply.warnings, ["private"]);
+    let MetricResultsData::Latest(rows) = reply.data else {
+        panic!()
+    };
+    assert_eq!(rows.samples, [live]);
+}

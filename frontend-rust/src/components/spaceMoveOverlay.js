@@ -1,6 +1,6 @@
 import van from "vanjs-core";
 
-import {authzGrantsS, deploymentsS, networkPoliciesS, spacesS, usersMapS} from "../state/deployments.js";
+import {authzGrantsS, authzTemplatesS, deploymentsS, networkPoliciesS, spacesS, usersMapS} from "../state/deployments.js";
 import {loginS} from "../state/login.js";
 import {DEPLOYMENT, NETWORK_POLICY} from "../state/tree.js";
 import * as writes from "../state/write.js";
@@ -62,7 +62,7 @@ export function spaceMoveOverlay({kind, id, name, spaceId, expectedBlockSeq = 0,
         loadError.val = "";
         try {
             preview.val = planMove(subject, dest.val, {
-                ...stores(), grants: authzGrantsS.val, clusterAdmin: loginS.val?.clusterAdmin,
+                ...stores(), grants: authzGrantsS.val, templates: authzTemplatesS.val, clusterAdmin: loginS.val?.clusterAdmin,
             }, write);
             return preview.val;
         } catch (e) {

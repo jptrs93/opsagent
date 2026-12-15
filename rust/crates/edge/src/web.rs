@@ -36,24 +36,12 @@ impl Site {
         }
         let path = req.uri().path();
         let head = req.method() == Method::HEAD;
-        let text = match path {
-            "/health" => Some("ok\n".to_owned()),
-            "/install-worker.sh" => {
-                Some(include_str!("../../../scripts/install-worker.sh").replace(
-                    "OPENDEPLOY_VERSION:-0.1.0",
-                    &format!(
-                        "OPENDEPLOY_VERSION:-{}",
-                        option_env!("OPENDEPLOY_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
-                    ),
-                ))
-            }
-            _ => None,
-        };
-        if let Some(text) = text {
+        if path == "/health" {
+            let text = "ok\n";
             let body = if head {
                 empty()
             } else {
-                Full::new(Bytes::from(text.clone()))
+                Full::new(Bytes::from_static(text.as_bytes()))
                     .map_err(|e| match e {})
                     .boxed_unsync()
             };
@@ -66,7 +54,19 @@ impl Site {
         if path.split('/').any(|p| p.starts_with('.')) {
             return status(StatusCode::NOT_FOUND);
         }
-        let path = if let Some(name) = path.strip_prefix("/releases/") {
+        // Let a fresh host fetch the installer using just uname -m.
+        let path = if let Some(machine) = path.strip_prefix("/download/opendeploy-node-") {
+            let Some(root) = &self.releases else {
+                return status(StatusCode::NOT_FOUND);
+            };
+            let arch = match machine {
+                "aarch64" | "arm64" => "arm64",
+                "x86_64" => "amd64",
+                _ => return status(StatusCode::NOT_FOUND),
+            };
+            let version = option_env!("OPENDEPLOY_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
+            root.join(format!("opendeploy-node-{version}-linux-{arch}"))
+        } else if let Some(name) = path.strip_prefix("/releases/") {
             let Some(root) = &self.releases else {
                 return status(StatusCode::NOT_FOUND);
             };

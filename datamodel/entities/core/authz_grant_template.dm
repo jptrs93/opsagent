@@ -1,29 +1,28 @@
-// A grant template is a set of rules with arguments. A grant made from it
-// binds each argument, and holds the rules with the bound values in place.
-//
-// The genesis block creates two built-in templates. Each lists its
-// permissions: a permission that is added to a kind later is in neither
-// until the template is changed. A rule for a person allows without
-// delegation, so an agent session does not hold it. A rule for an agent
-// session allows with delegation.
-//
-// - cluster_admin (id 1) has no argument. For a person: every permission of
-//   every kind, in every space, with no list of exact entities. For an agent
-//   session, in every space: deployment.view, deployment.write and
-//   deployment.delete; secret.view and secret.write; every permission of
-//   a plain value and of an asset. An agent session holds no
-//   permission of a kind that is held for the cluster, so none of a network
-//   policy, none of a service account, no logs and no host feature.
-// - space_admin (id 2) has one argument, spaces, of the kind Space. For a
-//   person, in those spaces: deployment.view, deployment.view_logs,
-//   deployment.write and deployment.delete; every permission of a secret, of
-//   a plain value and of an asset. For an agent session, in those spaces:
-//   the rules of an agent session of cluster_admin. A space admin holds no
-//   permission of a network policy.
-//
-// An agent session adds a secret and a new value of one, and reads no
-// value: it holds secret.write and not secret.delete or secret.reveal.
-
+/// A grant template is a set of rules with arguments. A grant made from it
+/// binds each argument, and holds the rules with the bound values in place.
+///
+/// The genesis block creates two built-in templates. Each lists its
+/// permissions: a permission that is added to a kind later is in neither
+/// until the template is changed. A rule for a person allows without
+/// delegation, so an agent session does not hold it. A rule for an agent
+/// session allows with delegation.
+///
+/// - cluster_admin (id 1) has no argument. For a person: every permission of
+/// every kind, in every space, with no list of exact entities. For an agent
+/// session, in every space: deployment.view, deployment.write and
+/// deployment.delete; secret.view and secret.write; every permission of
+/// a plain value and of an asset. An agent session holds no
+/// permission of a kind that is held for the cluster, so none of a network
+/// policy, none of a service account, no logs and no host feature.
+/// - space_admin (id 2) has one argument, spaces, of the kind Space. For a
+/// person, in those spaces: deployment.view, deployment.view_logs,
+/// deployment.write and deployment.delete; every permission of a secret, of
+/// a plain value and of an asset. For an agent session, in those spaces:
+/// the rules of an agent session of cluster_admin. A space admin holds no
+/// permission of a network policy.
+///
+/// An agent session adds a secret and a new value of one, and reads no
+/// value: it holds secret.write and not secret.delete or secret.reveal.
 type AuthzGrantTemplate@R12 {
     id@1: u64 [key]
     name@2: Identifier
@@ -32,11 +31,7 @@ type AuthzGrantTemplate@R12 {
         arguments@1: []type AuthzTemplateArgument {
             id@1: PositiveU32
             name@2: Identifier
-            kind@3: enum AuthzArgumentKind {
-                Space@1
-                Deployment@2
-                ServiceAccount@3
-            }
+            kind@3: enum AuthzArgumentKind { Space@1 | Deployment@2 | ServiceAccount@3 }
         }
         rules@2: []AuthzTemplateRule
         laws value {

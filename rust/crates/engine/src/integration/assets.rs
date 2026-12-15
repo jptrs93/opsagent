@@ -176,9 +176,11 @@ fn bucket_uses_pinned_settings_and_secrets() -> Result<()> {
     });
     backup.s3_path.value = StringSettingValue::String("recovery".into());
     cfg.settings.large_assets.s3_path.value = StringSettingValue::String("assets".into());
+    cfg.settings.archive.enabled.value = BoolSettingValue::Bool(true);
+    cfg.settings.archive.s3_path.value = StringSettingValue::String("observations".into());
     let secret = Secret {
         id: 1,
-        space_id: SpaceNumber(1),
+        space_id: Some(SpaceNumber(1)),
         fs: SecretFs {
             key: FileName("key".into()),
             directory_id: None,
@@ -218,6 +220,10 @@ fn bucket_uses_pinned_settings_and_secrets() -> Result<()> {
     assert_eq!(destination.name, "original");
     assert_eq!(destination.prefix, "recovery");
     assert_eq!(destination.secret.0, 1);
+    let archive = e.archive_bucket()?.unwrap();
+    assert_eq!(archive.name, destination.name);
+    assert_eq!(archive.secret, destination.secret);
+    assert_eq!(archive.prefix, "observations");
     assert_eq!(target.name, "original");
     assert_eq!(target.prefix, "assets");
     assert_eq!(target.secret.0, 1);
@@ -230,6 +236,7 @@ fn bucket_uses_pinned_settings_and_secrets() -> Result<()> {
     assets.keep_local_copy.value = BoolSettingValue::Bool(true);
     assets.s3_secret_access_key = cfg.settings.backup.s3_secret_access_key.clone();
     assets.s3_bucket.value = StringSettingValue::String("new".into());
+    cfg.settings.archive.enabled.value = BoolSettingValue::Bool(false);
     e.write(3, |w| fixture(w, vec![w.put(cfg)?]))?;
     assert!(
         e.register_asset_content(ALICE, 3, stale, "b".repeat(64), [1; 32], 42)
@@ -237,6 +244,7 @@ fn bucket_uses_pinned_settings_and_secrets() -> Result<()> {
     );
     e.submit(3, ALICE, op(vec![attach("file", stored.content_id)]))?;
     e.commit(&mut log)?;
+    assert!(e.archive_bucket()?.is_none());
     let (new, bucket) = e.prepare_upload(ALICE, 4)?;
     assert!(new.keep_local());
     assert_eq!(bucket.unwrap().name, "new");

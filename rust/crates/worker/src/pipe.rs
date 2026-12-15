@@ -33,7 +33,16 @@ pub(crate) struct Child {
 
 impl Child {
     pub(crate) fn start(cfg: &Config, identifier: &str) -> Result<Self> {
-        let mut process = Command::new(&cfg.reconciler)
+        let mut command = Command::new(&cfg.reconciler);
+        // A local worker connects over loopback. Its advertised address
+        // comes from this installation, including after a host restore.
+        if let Some(addr) = cfg.underlay_address {
+            command.env("OPENDEPLOY_UNDERLAY_ADDRESS", addr.to_string());
+        }
+        if let Some(ca) = &cfg.web_ca {
+            command.env("OPENDEPLOY_WEB_CA", ca);
+        }
+        let mut process = command
             .arg("secondary")
             .env("OPENDEPLOY_DATA_DIR", &cfg.data)
             .env("OPENDEPLOY_PRIMARY_CLUSTER_ADDR", &cfg.cluster)
@@ -77,7 +86,7 @@ impl Child {
             writes,
             reads,
             assets: tempfile::tempdir_in(&cfg.data)?,
-            upgrade: Default::default(),
+            upgrade: crate::upgrade::Upgrade::new(cfg.releases.clone()),
             reconciler_hash: crate::enrollment::binary_hash(&cfg.reconciler)?,
         })
     }
@@ -90,14 +99,14 @@ impl Child {
         Ok(())
     }
 
-    pub(crate) async fn next(&mut self) -> Result<Frame> {
+    pub(crate) async fn next(&mut self) -> Result<Option<Frame>> {
         loop {
             let mut frame = tokio::select! {
                 f=self.reads.recv()=>f.ok_or("reconciler pipe closed")?,
-                failed=self.upgrade.failed()=>failed,
+                outcome=self.upgrade.poll()=>match outcome { Some(failure)=>failure,None=>return Ok(None) },
             };
             if frame.kind != "node_status" || self.upgrade.status(&mut frame.data) {
-                return Ok(frame);
+                return Ok(Some(frame));
             }
         }
     }
@@ -111,7 +120,15 @@ impl Child {
 
     pub(crate) async fn evict(&mut self) -> Result<()> {
         self.send("evicted", Value::Null).await?;
-        if !self.process.wait().await?.success() {
+        // The child can report many stopped instances during teardown.
+        // Drain those reports so a full stdout pipe cannot stall its exit.
+        let status = loop {
+            tokio::select! {
+                Some(_) = self.reads.recv() => continue,
+                status = self.process.wait() => break status?,
+            }
+        };
+        if !status.success() {
             return Err("reconciler eviction failed".into());
         }
         Ok(())

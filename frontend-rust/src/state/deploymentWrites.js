@@ -1,5 +1,6 @@
 // The writes of a deployment. Each is a mutation of the one write that states
 // the whole deployment in normal form.
+import {setWorkloadVersion} from '../lib/deployment.js';
 import {normalDeployment} from '../lib/deploymentNormal.js';
 import {DEPLOYMENT} from './tree.js';
 import {create, held, remove, update, write} from './write.js';
@@ -22,7 +23,7 @@ export async function updateDeployment(request) {
             return normalDeployment(before, deployment);
         }
         if (change.versionOnly) {
-            deployment.spec.workload.value.container.version = change.versionOnly.targetVersion;
+            setWorkloadVersion(deployment.spec.workload.value.container, change.versionOnly.targetVersion);
             deployment.scheduling.running = true;
         } else if (change.runningOnly) {
             deployment.scheduling.running = Boolean(change.runningOnly.desiredRunning);

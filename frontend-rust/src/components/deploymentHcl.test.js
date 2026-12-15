@@ -17,10 +17,9 @@ function document(networking) {
         scheduling: {running: true, placement: {value: {dedicatedNodes: {nodes: [2]}}}},
         spec: {
             workload: {value: {container: {
-                source: {value: {remoteImage: {image: "docker.io/library/nginx"}}},
+                source: {value: {remoteImage: {image: "docker.io/library/nginx", version: "1.27"}}},
                 runtime: {defaultVolume: {disabled: true}},
-                version: "1.27",
-                upgradeStrategy: 1,
+                upgradeStrategy: {value: {recreate: {}}},
             }}},
             networking,
         },
@@ -188,8 +187,7 @@ test("the acme cert carries its challenge method as an optional argument", () =>
 
 test("renders identity, source version, and scheduling in their blocks and round-trips both source kinds", () => {
     const nix = document({mode: 2});
-    containerOf(nix).source = {value: {nixImageBuild: {repo: "github.com/acme/app", flake: "app/flake.nix"}}};
-    containerOf(nix).version = "fb22005268a6fbf0f66008e52887c9b423646b57";
+    containerOf(nix).source = {value: {nixImageBuild: {repo: "github.com/acme/app", flake: "app/flake.nix", version: "fb22005268a6fbf0f66008e52887c9b423646b57"}}};
     const nixText = deploymentDocumentToHcl(nix, catalogs);
     assert.match(nixText, /^deployment \{\n {2}name = "echo"\n {2}space = space\("global"\)\n\n {2}container \{/);
     assert.match(nixText, /nix_image_build \{\n {8}repo = "github\.com\/acme\/app"\n {8}flake = "app\/flake\.nix"\n {8}version = "fb22005268a6fbf0f66008e52887c9b423646b57"\n {6}\}/);
@@ -231,8 +229,7 @@ test("points the previous root node, desired_running, container version, and sou
 
 test("rollover without a timeout carries an empty readiness signal and a timeout must be positive", () => {
     const doc = document({mode: 1});
-    containerOf(doc).upgradeStrategy = 2;
-    containerOf(doc).readinessSignal = {};
+    containerOf(doc).upgradeStrategy = {value: {rollover: {readinessSignal: {}}}};
     const text = deploymentDocumentToHcl(doc, catalogs);
     assert.match(text, /upgrade \{\n {6}strategy = "rollover"\n {4}\}/);
     assert.doesNotMatch(text, /readiness_timeout_seconds/);
@@ -240,7 +237,7 @@ test("rollover without a timeout carries an empty readiness signal and a timeout
     assert.deepEqual(parsed.diagnostics, []);
     assert.deepEqual(parsed.document, doc);
 
-    containerOf(doc).readinessSignal = {timeoutSeconds: 30};
+    containerOf(doc).upgradeStrategy = {value: {rollover: {readinessSignal: {timeoutSeconds: 30}}}};
     const timed = deploymentDocumentToHcl(doc, catalogs);
     assert.match(timed, /readiness_timeout_seconds = 30/);
     assert.deepEqual(parseDeploymentHcl(timed, catalogs).document, doc);
@@ -389,8 +386,7 @@ test("points the previous config function at plain_value", () => {
 test("container images carry their version as the reference tag or digest", () => {
     const render = (image, version, running = true) => {
         const doc = document({mode: 2});
-        containerOf(doc).source = {value: {remoteImage: {image}}};
-        containerOf(doc).version = version;
+        containerOf(doc).source = {value: {remoteImage: version ? {image, version} : {image}}};
         doc.scheduling.running = running;
         return {doc, text: deploymentDocumentToHcl(doc, catalogs)};
     };
@@ -400,7 +396,7 @@ test("container images carry their version as the reference tag or digest", () =
     const taggedParsed = parseDeploymentHcl(tagged.text, catalogs);
     assert.deepEqual(taggedParsed.diagnostics, []);
     assert.equal(containerOf(taggedParsed.document).source.value.remoteImage.image, "ghcr.io/jptrs93/declaritive-postgres");
-    assert.equal(containerOf(taggedParsed.document).version, "18.4_v12");
+    assert.equal(containerOf(taggedParsed.document).source.value.remoteImage.version, "18.4_v12");
 
     const digest = render("docker.io/library/postgres", "sha256:0123456789abcdef");
     assert.match(digest.text, /image = "docker\.io\/library\/postgres@sha256:0123456789abcdef"/);
@@ -419,7 +415,7 @@ test("container images carry their version as the reference tag or digest", () =
     assert.match(stopped.text, /image = "localhost:5000\/app"\n/);
     const stoppedParsed = parseDeploymentHcl(stopped.text, catalogs);
     assert.deepEqual(stoppedParsed.diagnostics, []);
-    assert.equal(containerOf(stoppedParsed.document).version, "");
+    assert.equal(containerOf(stoppedParsed.document).source.value.remoteImage.version, undefined);
     const running = parseDeploymentHcl(stopped.text.replace("running = false", "running = true"), catalogs);
     assert.equal(running.document, null);
     assert.ok(running.diagnostics.some(item => /must include a tag or digest/.test(item.message)), running.diagnostics.map(item => item.message).join("\n"));

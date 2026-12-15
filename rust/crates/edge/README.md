@@ -1,7 +1,7 @@
 # Primary network edge
 
-The [self-hosted binary](../primary) uses [web::serve](src/web.rs) to
-serve the browser, WASM, health check, release files and installer beside
+The [self-hosted node](../node) uses [web::serve](src/web.rs) to
+serve the browser, WASM, health check, release files and node executable beside
 the public tunnel and transfer endpoints. It accepts plain HTTP for local
 testing or TLS from supplied PEM files. Its separate cluster listener
 requires mutual TLS, including for a local worker.
@@ -86,7 +86,7 @@ primary certificate changed.
 
 | Path | Request | Result |
 | --- | --- | --- |
-| `/tunnel` | POST by a member | One tunnel with streaming bodies. 403 for a node that is not a member. |
+| `/tunnel` | POST by a member | One tunnel with streaming bodies. 410 for an evicted key, 403 for other nonmembers. |
 | `/renewal` | POST by a node with a valid certificate | One tunnel that serves certificate renewal alone |
 | `/transfer` | PUT or GET with a transfer bearer | As on the public listener |
 

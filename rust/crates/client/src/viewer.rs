@@ -5,6 +5,7 @@ use datamodel::{
     entities::core::{Deployment, Instance},
     materialised::BlockMeta,
     operations::EntityType as Type,
+    protocols as p,
     wire::{
         self, BlockFrame, CoreStateLeafValue as Core, ReportedStateLeafValue as Reported,
         ViewerMessage,
@@ -21,7 +22,7 @@ struct Indexes {
     versions: BTreeMap<Subject, BTreeMap<u32, Path>>,
     deployments: BTreeSet<(u64, u64)>,
     instances: BTreeSet<(u64, u64)>,
-    vault: BTreeMap<(u64, Option<u64>, String), Subject>,
+    vault: BTreeMap<(Option<u64>, Option<u64>, String), Subject>,
 }
 
 #[derive(Debug, Default)]
@@ -117,18 +118,20 @@ impl Indexes {
                 return;
             }
             Core::SecretWrapper(v) => (
-                v.value.space_id.0,
+                v.value.space_id.map(|s| s.0),
                 v.value.fs.directory_id,
                 v.value.fs.key.0.clone(),
             ),
             Core::PlainValueWrapper(v) => (
-                v.value.space_id.0,
+                Some(v.value.space_id.0),
                 v.value.fs.directory_id,
                 v.value.fs.key.0.clone(),
             ),
-            Core::VaultDirectoryWrapper(v) => {
-                (v.value.space_id.0, v.value.parent_id, v.value.key.0.clone())
-            }
+            Core::VaultDirectoryWrapper(v) => (
+                Some(v.value.space_id.0),
+                v.value.parent_id,
+                v.value.key.0.clone(),
+            ),
             _ => return,
         };
         if add {
@@ -396,7 +399,8 @@ impl Viewer {
             })
     }
 
-    pub fn vault_entry(&self, space: u64, dir: Option<u64>, name: &str) -> Option<&Core> {
+    /// No space: a system secret.
+    pub fn vault_entry(&self, space: Option<u64>, dir: Option<u64>, name: &str) -> Option<&Core> {
         let key = self.indexes.vault.get(&(space, dir, name.into()))?;
         self.indexes.latest(&self.core, *key)
     }
@@ -407,6 +411,46 @@ impl Viewer {
             .flat_map(|a| &a.items)
             .filter(move |n| n.run_deployment_spaces.iter().any(|s| s.0 == space))
             .map(|n| n.node_id)
+    }
+
+    /// Snapshot the visible targets before awaiting replies. Subscription
+    /// updates can keep modifying the viewer during the query.
+    pub fn metric_targets(&self) -> Vec<p::WorkloadFilter> {
+        use datamodel::entities::core::NodeLifecycleStatus::*;
+        let mut targets = Vec::new();
+        for &(_, id) in &self.indexes.deployments {
+            targets.push(p::WorkloadFilter {
+                deployment_id: Some(id),
+                node_id: None,
+                component: None,
+                version: None,
+                instance_id: None,
+                run: None,
+            });
+        }
+        for (&(kind, id), _) in self
+            .indexes
+            .versions
+            .range((Type::Node, 0)..=(Type::Node, u64::MAX))
+        {
+            let Some(Core::NodeWrapper(node)) = self.latest(kind, id) else {
+                unreachable!()
+            };
+            if matches!(
+                node.value.status,
+                MemberNormal | MemberUnhealthy | MemberDraining
+            ) {
+                targets.push(p::WorkloadFilter {
+                    node_id: Some(id),
+                    component: Some(p::NodeComponent::Net),
+                    deployment_id: None,
+                    version: None,
+                    instance_id: None,
+                    run: None,
+                });
+            }
+        }
+        targets
     }
 }
 
@@ -426,6 +470,56 @@ impl From<Malformed> for Error {
 }
 
 impl Client {
+    /// Each target goes through its own ViewLogs authorization. A user
+    /// who can see a deployment may still lack permission to read it.
+    pub async fn overview_metrics(
+        &self,
+        targets: Vec<p::WorkloadFilter>,
+    ) -> Result<p::MetricResults, Error> {
+        use futures_util::{StreamExt, stream};
+        let mut requests = stream::iter(targets)
+            .map(|target| {
+                self.metrics(p::MetricsQuery {
+                    scope: p::MetricsQueryScope::WorkloadFilter(target),
+                    mode: p::MetricsQueryMode::Latest(p::MetricsQueryLatest {}),
+                    fields: Vec::new(),
+                })
+            })
+            .buffered(8);
+        let mut latest = p::MetricResultsLatest::default();
+        let mut warnings = Vec::new();
+        while let Some(result) = requests.next().await {
+            let result = match result {
+                Err(Error::Refused(reason))
+                    if matches!(
+                        reason.reason,
+                        p::Reason::Denied | p::Reason::Missing | p::Reason::Unavailable
+                    ) =>
+                {
+                    warnings.push(if reason.detail.is_empty() {
+                        format!("Metrics unavailable ({:?})", reason.reason)
+                    } else {
+                        reason.detail
+                    });
+                    continue;
+                }
+                other => other?,
+            };
+            let p::MetricResultsData::Latest(rows) = result.data else {
+                return Err(Error::Protocol(protocol::Error::Malformed));
+            };
+            latest
+                .samples
+                .extend(rows.samples.into_iter().filter(|s| !s.terminal));
+            latest.volumes.extend(rows.volumes);
+            warnings.extend(result.warnings);
+        }
+        Ok(p::MetricResults {
+            data: p::MetricResultsData::Latest(latest),
+            warnings,
+        })
+    }
+
     pub async fn follow_state(&self) -> Result<Following, Error> {
         let mut stream = self.subscribe_state()?;
         let mut viewer = Viewer::default();

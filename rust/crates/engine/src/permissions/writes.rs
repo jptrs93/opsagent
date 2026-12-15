@@ -1,36 +1,31 @@
 //! Operations select their required permissions from the saved and requested
 //! entities. All reads here precede the staging of this proposal.
-use super::Permissions;
+use super::{Permissions, granted};
 use crate::{
     Entity, Error, Mutation, Operation, Result, View, WriteContext, deployments, series::*,
     submission::*,
 };
-use AuthzEntityKind as Kind;
-use AuthzVerb as Verb;
 use datamodel::entities::core::*;
 use std::collections::BTreeSet;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Write {
+    Create,
+    Update,
+    Delete,
+}
 
 impl Permissions {
     pub(super) fn authorize(&self, w: &WriteContext<'_>, op: &Operation) -> Result<()> {
         match op.header.operation_id {
-            USER_APPROVAL | ASSET_MOVE | PLAIN_VALUE_MOVE | SECRET_MOVE => self.admin(),
-            DEPLOYMENT_MOVE => {
-                self.admin()?;
-                // Leading grant edits retain their ordinary access and built-in checks.
-                for change in op
-                    .changes
-                    .iter()
-                    .take_while(|m| !matches!(m, Mutation::Clone { .. }))
-                {
-                    self.change(&w.view(), change)?;
-                }
-                Ok(())
+            USER_APPROVAL | DEPLOYMENT_MOVE | ASSET_MOVE | PLAIN_VALUE_MOVE | SECRET_MOVE => {
+                self.admin()
             }
             datamodel::operation_id::client::GENERATE_SECRET => {
                 let [Mutation::Create(Entity::Secret(s))] = op.changes.as_slice() else {
                     return Err(Error::Invalid("expected one generated secret"));
                 };
-                self.require(Verb::Create, Kind::Secret, s.space_id.0, 0)
+                granted(self.secret(AuthzSecretPermission::Write, s.space_id.map(|s| s.0)))
             }
             VIEWED_UPDATES => {
                 for m in &op.changes {
@@ -39,10 +34,10 @@ impl Permissions {
                     };
                     match entity {
                         Entity::UserInvite(_) | Entity::UserRecovery(_) => self.admin()?,
-                        Entity::NodeInvite(_) => {
-                            self.require(Verb::View, Kind::Node, 0, 0)?;
-                            self.require(Verb::Create, Kind::Node, 0, 0)?;
-                        }
+                        Entity::NodeInvite(_) => granted(
+                            self.node(AuthzNodePermission::View)
+                                && self.node(AuthzNodePermission::Enrol),
+                        )?,
                         // Ownership and transition rules live in viewed_updates.
                         Entity::User(_)
                         | Entity::AgentSession(_)
@@ -68,167 +63,197 @@ impl Permissions {
     }
 
     fn admin(&self) -> Result<()> {
-        if self.is_cluster_admin() {
-            Ok(())
-        } else {
-            Err(Error::Denied)
-        }
-    }
-
-    fn entity(&self, verb: Verb, kind: Kind, space: u64, id: u64) -> Result<()> {
-        if verb != Verb::Create {
-            self.require(Verb::View, kind, space, id)?;
-        }
-        self.require(verb, kind, space, id)
+        granted(self.is_cluster_admin())
     }
 
     fn change(&self, view: &View<'_>, mutation: &Mutation) -> Result<()> {
-        let (verb, after, series, id) = match mutation {
-            Mutation::Create(e) => (Verb::Create, Some(e), e.series(), 0),
-            Mutation::Update { entity: e, .. } => (Verb::Update, Some(e), e.series(), e.id()),
+        let (write, after, series, id) = match mutation {
+            Mutation::Create(e) => (Write::Create, Some(e), e.series(), 0),
+            Mutation::Update { entity: e, .. } => (Write::Update, Some(e), e.series(), e.id()),
             Mutation::Delete {
                 entity_type, id, ..
-            } => (Verb::Delete, None, *entity_type as u32, *id),
+            } => (Write::Delete, None, *entity_type as u32, *id),
             Mutation::Clone { .. } => return Err(Error::Denied),
         };
         // Resolve the previous owner before looking at any caller-supplied scope.
-        let before = if verb == Verb::Create {
+        let before = if write == Write::Create {
             None
         } else {
             Some(view.open.current_entity(series, id)?.ok_or(Error::Denied)?)
         };
-        let value = before.as_ref().or(after).unwrap();
-        match value {
-            Entity::Space(_) => self.entity(verb, Kind::Space, id, id),
+        self.entity(view, write, before.as_ref(), after)
+    }
+
+    fn entity(
+        &self,
+        view: &View<'_>,
+        write: Write,
+        before: Option<&Entity>,
+        after: Option<&Entity>,
+    ) -> Result<()> {
+        use Write::*;
+        let target = before.or(after).unwrap();
+        let id = target.id();
+        match target {
+            Entity::Space(_) => granted(self.space(AuthzSpacePermission::Manage)),
             Entity::Deployment(d) => {
-                self.entity(verb, Kind::Deployment, d.space_id.0, id)?;
+                use AuthzDeploymentPermission as P;
+                let space = d.space_id.0;
+                granted(match write {
+                    Create => self.deployment(P::Write, space, None),
+                    Update => [P::View, P::Write]
+                        .into_iter()
+                        .all(|p| self.deployment(p, space, Some(id))),
+                    Delete => [P::View, P::Delete]
+                        .into_iter()
+                        .all(|p| self.deployment(p, space, Some(id))),
+                })?;
                 if let Some(Entity::Deployment(new)) = after {
-                    let saved = before.as_ref().map(|_| &**d);
-                    self.deployment(view, saved, new)?;
+                    self.deployment_features(view, before.map(|_| &**d), new)?;
                 }
                 Ok(())
             }
-            Entity::Asset(a) => self.entity(verb, Kind::Asset, a.space_id.0, id),
-            Entity::AssetDirectory(d) => self.entity(verb, Kind::Asset, d.space_id.0, 0),
-            Entity::PlainValue(p) => self.entity(verb, Kind::PlainValue, p.space_id.0, id),
-            Entity::Secret(s) => {
-                self.entity(verb, Kind::Secret, s.space_id.0, id)?;
-                if verb == Verb::Create {
-                    self.require(Verb::Reveal, Kind::Secret, s.space_id.0, 0)?;
-                }
-                Ok(())
-            }
-            Entity::VaultDirectory(d) => {
-                let allowed = |v| {
-                    self.can(v, Kind::Secret, d.space_id.0, 0)
-                        || self.can(v, Kind::PlainValue, d.space_id.0, 0)
-                };
-                if (verb == Verb::Create || allowed(Verb::View)) && allowed(verb) {
-                    Ok(())
-                } else {
-                    Err(Error::Denied)
-                }
-            }
+            Entity::Asset(a) => granted(self.asset_write(write, a.space_id.0)),
+            Entity::AssetDirectory(d) => granted(self.asset_write(write, d.space_id.0)),
+            Entity::PlainValue(p) => granted(self.plain_value_write(write, p.space_id.0)),
+            Entity::Secret(s) => granted(self.secret_write(write, s.space_id.map(|s| s.0))),
+            Entity::VaultDirectory(d) => granted(
+                self.secret_write(write, Some(d.space_id.0))
+                    || self.plain_value_write(write, d.space_id.0),
+            ),
             Entity::AuthzGrant(g) => {
                 if g.builtin != AuthzGrantBuiltin::None
                     || matches!(after, Some(Entity::AuthzGrant(g)) if g.builtin != AuthzGrantBuiltin::None)
                 {
                     return Err(Error::Denied);
                 }
-                self.require(verb, Kind::Access, 0, id)
+                use AuthzAccessPermission as P;
+                granted((write == Create || self.access(P::View)) && self.access(P::Write))
             }
             Entity::AuthzGrantTemplate(t) => {
                 if t.builtin || matches!(after, Some(Entity::AuthzGrantTemplate(t)) if t.builtin) {
                     return Err(Error::Denied);
                 }
-                self.require(verb, Kind::Access, 0, id)
+                granted(self.access(AuthzAccessPermission::Write))
             }
-            Entity::ServiceAccount(_) => self.entity(verb, Kind::ServiceAccount, 0, id),
-            Entity::NodeAccessPolicy(_) => self.entity(verb, Kind::Access, 0, id),
-            Entity::SpaceDomainPolicy(_) => self.entity(verb, Kind::DomainPolicy, 0, id),
-            Entity::NodeProfile(_) => self.entity(verb, Kind::Cluster, 0, id),
-            Entity::SystemConfig(_) => self.require(Verb::Update, Kind::Cluster, 0, 0),
-            Entity::NodeInvite(_) => self.require(Verb::Create, Kind::Node, 0, 0),
+            Entity::ServiceAccount(_) => {
+                use AuthzServiceAccountPermission as P;
+                granted(match write {
+                    Create => self.service_account(P::Manage, None),
+                    Update | Delete => [P::View, P::Manage]
+                        .into_iter()
+                        .all(|p| self.service_account(p, Some(id))),
+                })
+            }
+            Entity::NodeAccessPolicy(_) => {
+                use AuthzNodeAccessPolicyPermission as P;
+                granted(
+                    (write == Create || self.node_access_policy(P::View))
+                        && self.node_access_policy(P::Manage),
+                )
+            }
+            Entity::SpaceDomainPolicy(_) => {
+                use AuthzSpaceDomainPolicyPermission as P;
+                granted(
+                    (write == Create || self.space_domain_policy(P::View))
+                        && self.space_domain_policy(P::Manage),
+                )
+            }
+            Entity::NodeProfile(_) => {
+                use AuthzClusterPermission as P;
+                granted((write == Create || self.cluster(P::View)) && self.cluster(P::Configure))
+            }
+            Entity::SystemConfig(_) => {
+                use AuthzClusterPermission as P;
+                granted(self.cluster(P::View) && self.cluster(P::Configure))
+            }
+            Entity::NodeInvite(_) => granted(self.node(AuthzNodePermission::Enrol)),
             Entity::UserInvite(_) | Entity::UserRecovery(_) => self.admin(),
             Entity::AgentSessionInvite(_) => Ok(()), // validate_create checks human ownership.
             Entity::Node(old) => {
+                use AuthzNodePermission as P;
                 use NodeLifecycleStatus::*;
                 let Some(Entity::Node(new)) = after else {
                     return Err(Error::Denied);
                 };
-                if !self.node_visible(view, id)? {
-                    return Err(Error::Denied);
-                }
-                let verb = match (old.status, new.status) {
-                    (EnrollmentRequested, to) if to != EnrollmentRequested => Verb::Create,
-                    (from, MemberEvicted) if from != MemberEvicted => Verb::Delete,
-                    _ => Verb::Update,
-                };
-                self.require(verb, Kind::Node, 0, id)?;
+                granted(self.node_visible(view, id)?)?;
+                granted(self.node(match (old.status, new.status) {
+                    (EnrollmentRequested, to) if to != EnrollmentRequested => P::Enrol,
+                    (from, MemberEvicted) if from != MemberEvicted => P::Evict,
+                    _ => P::Update,
+                }))?;
                 if old.software != new.software {
-                    self.admin()?;
+                    granted(self.node(P::Upgrade))?;
                 }
                 if old.profile != new.profile {
-                    self.require(Verb::Update, Kind::Cluster, 0, 0)?;
+                    granted(self.cluster(AuthzClusterPermission::Configure))?;
                 }
                 Ok(())
             }
-            Entity::NetworkPolicy(p) => {
-                if before.is_some() {
-                    self.network(view, p, false)?;
-                }
-                if let Some(Entity::NetworkPolicy(p)) = after {
-                    self.network(view, p, true)?;
-                }
-                Ok(())
+            Entity::NetworkPolicy(_) => {
+                use AuthzNetworkPolicyPermission as P;
+                granted(
+                    (write == Create || self.network_policy(P::View))
+                        && self.network_policy(P::Manage),
+                )
             }
             _ => Err(Error::Denied),
         }
     }
 
-    fn network(&self, view: &View<'_>, p: &NetworkPolicy, proposed: bool) -> Result<()> {
-        let space = |peer: &NetworkPolicyPeer| -> Result<u64> {
-            match &peer.target {
-                NetworkPolicyPeerTarget::SpacePeer(s) => Ok(s.space_id.0),
-                NetworkPolicyPeerTarget::DeploymentPeer(d) => Ok(view
-                    .latest::<Deployment>(d.deployment_id)?
-                    .ok_or(Error::Denied)?
-                    .space_id
-                    .0),
-            }
-        };
-        let destination = space(&p.destination)?;
-        self.entity(Verb::Update, Kind::Space, destination, destination)?;
-        if proposed && !self.space_visible(space(&p.source)?) {
-            return Err(Error::Denied);
+    fn asset_write(&self, write: Write, space: u64) -> bool {
+        use AuthzAssetPermission as P;
+        match write {
+            Write::Create => self.asset(P::Write, space),
+            Write::Update => self.asset(P::View, space) && self.asset(P::Write, space),
+            Write::Delete => self.asset(P::View, space) && self.asset(P::Delete, space),
         }
-        Ok(())
     }
 
-    fn deployment(
+    fn plain_value_write(&self, write: Write, space: u64) -> bool {
+        use AuthzPlainValuePermission as P;
+        match write {
+            Write::Create => self.plain_value(P::Write, space),
+            Write::Update => self.plain_value(P::View, space) && self.plain_value(P::Write, space),
+            Write::Delete => self.plain_value(P::View, space) && self.plain_value(P::Delete, space),
+        }
+    }
+
+    fn secret_write(&self, write: Write, space: Option<u64>) -> bool {
+        use AuthzSecretPermission as P;
+        match write {
+            Write::Create => self.secret(P::Write, space),
+            Write::Update => self.secret(P::View, space) && self.secret(P::Write, space),
+            Write::Delete => self.secret(P::View, space) && self.secret(P::Delete, space),
+        }
+    }
+
+    fn deployment_features(
         &self,
         view: &View<'_>,
         saved: Option<&Deployment>,
         new: &Deployment,
     ) -> Result<()> {
+        use AuthzDeploymentPermission as P;
         for d in saved.into_iter().chain([new]) {
-            let require = |verb| self.require(verb, Kind::Deployment, d.space_id.0, d.id);
-            if !deployments::runtime(d).mounts.is_empty() {
-                require(Verb::UseHostMounts)?;
+            let target = saved.map(|d| d.id);
+            let require = |p| granted(self.deployment(p, d.space_id.0, target));
+            if !deployments::runtime(d).host_mounts.is_empty() {
+                require(P::UseHostMounts)?;
             }
             let network = &d.spec.networking;
             if network.mode == NetworkingMode::Host {
-                require(Verb::UseHostNetwork)?;
+                require(P::UseHostNetwork)?;
             } else if network.port_forwarding.iter().any(|p| p.host_port.0 < 1024)
                 || network.ingress.iter().any(|route| {
                     matches!(&route.config, IngressConfig::TlsPassthroughConfig(t)
                         if t.host_port.is_some_and(|p| p.0 < 1024 && p.0 != 443))
                 })
             {
-                require(Verb::UsePrivilegedPorts)?;
+                require(P::UsePrivilegedPorts)?;
             }
             if let Some(account) = d.spec.service_account {
-                self.require(Verb::RunAs, Kind::ServiceAccount, 0, account)?;
+                granted(self.service_account(AuthzServiceAccountPermission::RunAs, Some(account)))?;
             }
         }
         let mut refs = BTreeSet::new();
@@ -241,16 +266,25 @@ impl Permissions {
             });
         }
         for (s, id) in refs {
-            let (kind, space) = match s {
-                SECRET => (Kind::Secret, view.latest::<Secret>(id)?.map(|v| v.space_id)),
-                ASSET => (Kind::Asset, view.latest::<Asset>(id)?.map(|v| v.space_id)),
-                PLAIN_VALUE => (
-                    Kind::PlainValue,
-                    view.latest::<PlainValue>(id)?.map(|v| v.space_id),
+            let space = |space: Option<SpaceNumber>| space.ok_or(Error::Denied).map(|s| s.0);
+            granted(match s {
+                SECRET => self.secret(
+                    AuthzSecretPermission::View,
+                    view.latest::<Secret>(id)?
+                        .ok_or(Error::Denied)?
+                        .space_id
+                        .map(|s| s.0),
+                ),
+                ASSET => self.asset(
+                    AuthzAssetPermission::View,
+                    space(view.latest::<Asset>(id)?.map(|v| v.space_id))?,
+                ),
+                PLAIN_VALUE => self.plain_value(
+                    AuthzPlainValuePermission::View,
+                    space(view.latest::<PlainValue>(id)?.map(|v| v.space_id))?,
                 ),
                 _ => unreachable!(),
-            };
-            self.require(Verb::View, kind, space.ok_or(Error::Denied)?.0, id)?;
+            })?;
         }
         Ok(())
     }

@@ -217,7 +217,12 @@ pub(super) fn values(e: &Engine, (s, id): Source, versions: BTreeSet<u32>) -> Re
                 let mut secret = version::<Secret>(e, id, v)?;
                 secret.value.sealed = None;
                 secret.value.value = None;
-                (secret.value.space_id.0, 3, C::SecretWrapper(secret))
+                let Some(space) = secret.value.space_id else {
+                    b.core(vec![1, 18, id, 1], C::U64(id));
+                    b.core(vec![1, 18, id, 2, v.into()], C::SecretWrapper(secret));
+                    continue;
+                };
+                (space.0, 3, C::SecretWrapper(secret))
             }
             PLAIN_VALUE => {
                 let plain = version::<PlainValue>(e, id, v)?;

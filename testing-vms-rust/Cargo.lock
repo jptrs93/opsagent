@@ -781,12 +781,15 @@ checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 name = "self-hosted-e2e"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "client",
  "datamodel",
  "hex",
  "reqwest",
  "tempfile",
  "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite",
 ]
 
 [[package]]

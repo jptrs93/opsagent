@@ -77,81 +77,170 @@ record!(core::Deleting,);
 record!(core::AssetFs, key: 1, directory_id: 2);
 record!(core::AssetDirectory, id: 1, space_id: 2, key: 3, parent_id: 4);
 union!(core::AuthzRuleEffect, AuthzAllow: 1, AuthzDeny: 2);
-record!(core::AuthzRule, effect: 1, selector: 2);
+union!(
+    core::AuthzRuleKind,
+    AuthzDeploymentRule: 1,
+    AuthzSecretRule: 2,
+    AuthzPlainValueRule: 3,
+    AuthzAssetRule: 4,
+    AuthzNetworkPolicyRule: 5,
+    AuthzServiceAccountRule: 6,
+    AuthzNodeRule: 7,
+    AuthzSpaceRule: 8,
+    AuthzNodeAccessPolicyRule: 9,
+    AuthzSpaceDomainPolicyRule: 10,
+    AuthzClusterRule: 11,
+    AuthzUserRule: 12,
+    AuthzAccessRule: 13
+);
+record!(core::AuthzRule, effect: 1, kind: 2);
 union!(core::AuthzTemplateRuleEffect, AuthzAllow: 1, AuthzDeny: 2);
-record!(core::AuthzTemplateRule, effect: 1, selector: 2);
+union!(
+    core::AuthzTemplateRuleKind,
+    AuthzDeploymentTemplateRule: 1,
+    AuthzSecretTemplateRule: 2,
+    AuthzPlainValueTemplateRule: 3,
+    AuthzAssetTemplateRule: 4,
+    AuthzNetworkPolicyRule: 5,
+    AuthzServiceAccountTemplateRule: 6,
+    AuthzNodeRule: 7,
+    AuthzSpaceRule: 8,
+    AuthzNodeAccessPolicyRule: 9,
+    AuthzSpaceDomainPolicyRule: 10,
+    AuthzClusterRule: 11,
+    AuthzUserRule: 12,
+    AuthzAccessRule: 13
+);
+record!(core::AuthzTemplateRule, effect: 1, kind: 2);
 record!(core::AuthzAllow, delegation_allowed: 1);
 record!(core::AuthzDeny, delegated_only: 1);
-record!(core::AuthzSelector, permissions: 1, spaces: 2, entity_types: 3, entity_refs: 4);
-union!(core::AuthzTemplateSelectorPermissions, AuthzArgument: 1, AuthzPermissionSelector: 2);
-union!(core::AuthzTemplateSelectorSpaces, AuthzArgument: 1, AuthzSpaceSelector: 2);
-union!(core::AuthzTemplateSelectorEntityTypes, AuthzArgument: 1, AuthzEntityTypeSelector: 2);
-union!(core::AuthzTemplateSelectorEntityRefs, AuthzArgument: 1, AuthzEntityRefSelector: 2);
-record!(core::AuthzTemplateSelector, permissions: 1, spaces: 2, entity_types: 3, entity_refs: 4);
+record!(core::AuthzRules, rules: 1);
+union!(
+    core::AuthzDeploymentRuleScope,
+    AuthzSpaceValues: 1,
+    AuthzAllSpaces: 2,
+    AuthzDeploymentValues: 3
+);
+union!(core::AuthzSecretRuleSpaces, AuthzSpaceValues: 1, AuthzAllSpaces: 2);
+union!(core::AuthzPlainValueRuleSpaces, AuthzSpaceValues: 1, AuthzAllSpaces: 2);
+union!(core::AuthzAssetRuleSpaces, AuthzSpaceValues: 1, AuthzAllSpaces: 2);
+union!(
+    core::AuthzServiceAccountRuleServiceAccounts,
+    AuthzServiceAccountValues: 1,
+    AuthzAllServiceAccounts: 2
+);
+record!(core::AuthzDeploymentRule, permissions: 1, scope: 2);
+record!(core::AuthzSecretRule, permissions: 1, spaces: 2);
+record!(core::AuthzPlainValueRule, permissions: 1, spaces: 2);
+record!(core::AuthzAssetRule, permissions: 1, spaces: 2);
+record!(core::AuthzNetworkPolicyRule, permissions: 1);
+record!(core::AuthzServiceAccountRule, permissions: 1, service_accounts: 2);
+record!(core::AuthzNodeRule, permissions: 1);
+record!(core::AuthzSpaceRule, permissions: 1);
+record!(core::AuthzNodeAccessPolicyRule, permissions: 1);
+record!(core::AuthzSpaceDomainPolicyRule, permissions: 1);
+record!(core::AuthzClusterRule, permissions: 1);
+record!(core::AuthzUserRule, permissions: 1);
+record!(core::AuthzAccessRule, permissions: 1);
+union!(
+    core::AuthzDeploymentTemplateRuleScope,
+    AuthzArgument: 1,
+    AuthzSpaceValues: 2,
+    AuthzAllSpaces: 3,
+    AuthzDeploymentValues: 4
+);
+record!(core::AuthzDeploymentTemplateRule, permissions: 1, scope: 2);
+union!(
+    core::AuthzSecretTemplateRuleSpaces,
+    AuthzArgument: 1,
+    AuthzSpaceValues: 2,
+    AuthzAllSpaces: 3
+);
+record!(core::AuthzSecretTemplateRule, permissions: 1, spaces: 2);
+union!(
+    core::AuthzPlainValueTemplateRuleSpaces,
+    AuthzArgument: 1,
+    AuthzSpaceValues: 2,
+    AuthzAllSpaces: 3
+);
+record!(core::AuthzPlainValueTemplateRule, permissions: 1, spaces: 2);
+union!(
+    core::AuthzAssetTemplateRuleSpaces,
+    AuthzArgument: 1,
+    AuthzSpaceValues: 2,
+    AuthzAllSpaces: 3
+);
+record!(core::AuthzAssetTemplateRule, permissions: 1, spaces: 2);
+union!(
+    core::AuthzServiceAccountTemplateRuleServiceAccounts,
+    AuthzArgument: 1,
+    AuthzServiceAccountValues: 2,
+    AuthzAllServiceAccounts: 3
+);
+record!(core::AuthzServiceAccountTemplateRule, permissions: 1, service_accounts: 2);
 record!(core::AuthzArgument, argument_id: 1);
-record!(core::AuthzPermissionSelector, exact_verbs: 1, all_verbs_excluding: 2);
-record!(core::AuthzSpaceSelector, exact_spaces: 1, all_spaces_excluding: 2);
-record!(core::AuthzEntityTypeSelector, exact_entity_types: 1, all_entity_types_excluding: 2);
-record!(core::AuthzEntityRefSelector, exact_entity_refs: 1, all_entity_refs_excluding: 2);
-record!(core::AuthzPermissionValues, values: 1);
+record!(core::AuthzAllSpaces,);
+record!(core::AuthzAllServiceAccounts,);
 record!(core::AuthzSpaceValues, values: 1);
-record!(core::AuthzEntityValues, values: 1);
-record!(core::AuthzReferenceValues, values: 1);
+record!(core::AuthzDeploymentValues, values: 1);
+record!(core::AuthzServiceAccountValues, values: 1);
 enumeration!(
-    core::AuthzVerb,
-    Create,
-    Update,
-    Delete,
+    core::AuthzDeploymentPermission,
     View,
     ViewLogs,
-    Reveal,
+    Write,
+    Delete,
     UseHostMounts,
     UseHostNetwork,
-    UsePrivilegedPorts,
-    RunAs
+    UsePrivilegedPorts
 );
+enumeration!(core::AuthzSecretPermission, View, Reveal, Write, Delete);
+enumeration!(core::AuthzPlainValuePermission, View, Write, Delete);
+enumeration!(core::AuthzAssetPermission, View, Write, Delete);
+enumeration!(core::AuthzNetworkPolicyPermission, View, Manage);
+enumeration!(core::AuthzServiceAccountPermission, View, Manage, RunAs);
 enumeration!(
-    core::AuthzEntityKind,
-    Space,
-    Deployment,
-    Secret,
-    PlainValue,
-    Asset,
-    Node,
-    Cluster,
-    User,
-    Access,
-    DomainPolicy,
-    ServiceAccount
+    core::AuthzNodePermission,
+    View,
+    ViewLogs,
+    Enrol,
+    Update,
+    Evict,
+    Upgrade
 );
-union!(core::AuthzEntityRefTarget, DeploymentId: 2, ServiceAccountId: 14);
-record!(core::AuthzEntityRef, target: 1);
-union!(core::AuthzGrantGrant, AuthzRule: 1, AuthzTemplateGrant: 2);
+enumeration!(core::AuthzSpacePermission, Manage);
+enumeration!(core::AuthzNodeAccessPolicyPermission, View, Manage);
+enumeration!(core::AuthzSpaceDomainPolicyPermission, View, Manage);
+enumeration!(core::AuthzClusterPermission, View, Configure);
+enumeration!(core::AuthzUserPermission, View);
+enumeration!(core::AuthzAccessPermission, View, Write);
+union!(core::AuthzGrantGrant, AuthzRules: 1, AuthzTemplateGrant: 2);
 record!(core::AuthzGrant, id: 1, name: 2, disabled: 3, builtin: 4, users: 5, grant: 6);
 enumeration!(core::AuthzGrantBuiltin, None, UserVisibility);
-record!(core::AuthzUserSelector, exact_users: 1, all_users_excluding: 2, exact_service_accounts: 3);
+record!(core::AuthzExactUsers, users: 1);
+record!(core::AuthzAllUsers, excluding: 1);
+record!(core::AuthzExactServiceAccounts, service_accounts: 1);
+union!(
+    core::AuthzGrantUsers,
+    AuthzExactUsers: 1,
+    AuthzAllUsers: 2,
+    AuthzExactServiceAccounts: 3
+);
 union!(
     core::AuthzArgumentBindingValues,
-    AuthzPermissionValues: 1,
-    AuthzSpaceValues: 2,
-    AuthzEntityValues: 3,
-    AuthzReferenceValues: 4
+    AuthzSpaceValues: 1,
+    AuthzDeploymentValues: 2,
+    AuthzServiceAccountValues: 3
 );
 record!(core::AuthzArgumentBinding, argument_id: 1, values: 2);
 record!(core::AuthzTemplateGrant, template_id: 1, args: 2);
 record!(core::AuthzGrantTemplate, id: 1, name: 2, builtin: 3, spec: 4);
-enumeration!(
-    core::AuthzArgumentKind,
-    Permission,
-    Space,
-    EntityType,
-    EntityRef
-);
+enumeration!(core::AuthzArgumentKind, Space, Deployment, ServiceAccount);
 record!(core::AuthzTemplateArgument, id: 1, name: 2, kind: 3);
 record!(core::AuthzGrantTemplateSpec, arguments: 1, rules: 2);
 record!(core::Deployment, id: 1, name: 2, space_id: 3, spec: 4, scheduling: 5, volume_id: 6);
-record!(core::NixImageBuild, repo: 1, flake: 2, target: 3);
-record!(core::RemoteImage, image: 1);
+record!(core::NixImageBuild, repo: 1, flake: 2, target: 3, version: 4);
+record!(core::RemoteImage, image: 1, version: 2);
 record!(core::LiteralEnv, value: 1);
 record!(core::SecretEnv, secret: 1);
 record!(core::PlainValueEnv, plain_value: 1);
@@ -161,7 +250,6 @@ record!(core::DefaultVolumeMount, container_path: 1, disabled: 2);
 record!(core::CrossDeploymentMount, deployment_id: 1, container_path: 2, permission: 3);
 record!(core::HostMount, host_path: 1, container_path: 2, permission: 3);
 record!(core::AssetMount, asset: 1, container_path: 2, permission: 3);
-record!(core::IssuedTLSMount, container_path: 1, extra_names: 2, ca_only: 3);
 record!(core::DeviceRequest, kind: 1, count: 2);
 record!(core::ContainerResources, memory_bytes: 1, cpu_millis: 2, cpu_limit_millis: 3, devices: 4);
 union!(
@@ -180,17 +268,18 @@ record!(
     override_working_dir: 4,
     default_volume: 5,
     cross_deployment_mounts: 6,
-    mounts: 7,
+    host_mounts: 7,
     asset_mounts: 8,
     dev_shm_size_kb: 9,
     file_descriptor_limit: 10,
-    issued_tls_mount: 11,
     resources: 12
 );
-enumeration!(core::ContainerUpgradeStrategy, Recreate, Rollover);
 record!(core::ContainerReadinessSignal, timeout_seconds: 1);
+record!(core::Recreate,);
+record!(core::Rollover, readiness_signal: 1);
+union!(core::ContainerSpecUpgradeStrategy, Recreate: 1, Rollover: 2);
 union!(core::ContainerSpecSource, NixImageBuild: 1, RemoteImage: 2);
-record!(core::ContainerSpec, source: 1, runtime: 2, version: 3, upgrade_strategy: 4, readiness_signal: 5);
+record!(core::ContainerSpec, source: 1, runtime: 2, upgrade_strategy: 4);
 enumeration!(core::NetworkingMode, Virtual, Host);
 enumeration!(core::PortForwardProtocol, Tcp, Udp);
 enumeration!(core::IpFilterMode, Allow, Deny);
@@ -292,13 +381,20 @@ record!(core::SoftwareRelease, version: 1, sha256: 2);
 record!(core::NodeSoftware, agent: 1, reconciler: 2);
 record!(core::NodeAccessPolicy, id: 1, name: 2, disabled: 3, builtin: 4, nodes: 5, rule: 6);
 enumeration!(core::NodeAccessBuiltin, None, Default);
-record!(core::NodeSelector, exact_nodes: 1, all_nodes_excluding: 2);
-record!(core::NodeAccessAllow,);
-record!(core::NodeAccessDeny,);
+record!(core::ExactNodes, nodes: 1);
+record!(core::AllNodes, excluding: 1);
+union!(core::NodeAccessPolicyNodes, ExactNodes: 1, AllNodes: 2);
 enumeration!(core::NodePermission, RunDeployments);
-record!(core::NodePermissionSelector, exact_permissions: 1, all_permissions_excluding: 2);
+record!(core::ExactNodePermissions, permissions: 1);
+record!(core::AllNodePermissions, excluding: 1);
+union!(
+    core::NodeAccessSelectorPermissions,
+    ExactNodePermissions: 1,
+    AllNodePermissions: 2
+);
+union!(core::NodeAccessSelectorSpaces, AuthzSpaceValues: 1, AuthzAllSpaces: 2);
 record!(core::NodeAccessSelector, permissions: 1, spaces: 2);
-union!(core::NodeAccessRuleEffect, NodeAccessAllow: 1, NodeAccessDeny: 2);
+enumeration!(core::NodeAccessEffect, Allow, Deny);
 record!(core::NodeAccessRule, effect: 1, selector: 2);
 record!(core::NodeInvite, id: 1, label: 2, max_uses: 4, uses: 5, expires_at: 6, revoked_at: 7, link_key: 8);
 record!(core::NodeProfile, id: 1, name: 2, ssh: 3, sudo: 4);
@@ -325,8 +421,9 @@ scalar!(core::Identifier);
 scalar!(core::EnvKey);
 scalar!(core::ContainerPath);
 scalar!(core::HostPath);
-scalar!(core::IssuedName);
 scalar!(core::DomainPattern);
+scalar!(core::NixTarget);
+scalar!(core::NixCommit);
 record!(core::Secret, id: 1, fs: 2, space_id: 3, sealed: 4, value: 5);
 record!(core::SecretFs, key: 1, directory_id: 2);
 record!(core::SealedSecret, smk_version: 1, ciphertext: 2, nonce: 3);
@@ -337,11 +434,12 @@ record!(core::FormerRootKey, kdf_salt: 1);
 record!(core::ServiceAccount, id: 1, name: 2);
 record!(core::Space, id: 1, name: 2);
 record!(core::SpaceDomainPolicy, id: 1, name: 2, disabled: 3, rule: 4);
-record!(core::SpaceDomainAllow,);
-record!(core::SpaceDomainDeny,);
-record!(core::DomainSelector, exact_domains: 1, all_domains_excluding: 2);
+record!(core::ExactDomains, domains: 1);
+record!(core::AllDomains, excluding: 1);
+union!(core::SpaceDomainSelectorDomains, ExactDomains: 1, AllDomains: 2);
+union!(core::SpaceDomainSelectorSpaces, AuthzSpaceValues: 1, AuthzAllSpaces: 2);
 record!(core::SpaceDomainSelector, spaces: 1, domains: 2);
-union!(core::SpaceDomainRuleEffect, SpaceDomainAllow: 1, SpaceDomainDeny: 2);
+enumeration!(core::SpaceDomainEffect, Allow, Deny);
 record!(core::SpaceDomainRule, effect: 1, selector: 2);
 record!(core::IPv4Address, octets: 1);
 record!(core::IPv6Address, octets: 1);
@@ -390,7 +488,7 @@ record!(
     s3_endpoint: 7,
     keep_local_copy: 8
 );
-record!(core::AuthSettings, password_login_enabled: 1, require_passkey: 2);
+record!(core::AuthSettings, require_passkey: 2);
 record!(core::ArchiveSettings, enabled: 1, s3_path: 2);
 record!(
     core::ClusterSettings,
@@ -413,7 +511,7 @@ enumeration!(
     RecoveringLocked,
     Rejected
 );
-union!(core::UserInviteGrants, AuthzRule: 1, AuthzTemplateGrant: 2);
+union!(core::UserInviteGrants, AuthzRules: 1, AuthzTemplateGrant: 2);
 record!(
     core::UserInvite,
     id: 1,

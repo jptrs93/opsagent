@@ -548,9 +548,8 @@ func newLogConsumer(spec ContainerSpec, scheme string) (cio.Creator, error) {
 	return cio.LogURI(uri), nil
 }
 
-// LoadTask reconnects to a running container/task by id for reattach after an
-// opendeploy restart. Returns ErrNotFound when the container or its task is gone
-// (or not running), in which case the caller spawns fresh.
+// LoadTask reconnects to a live task after an agent restart. Only ErrNotFound
+// tells the caller it is safe to start a replacement.
 func (c *Client) LoadTask(ctx context.Context, id string) (*Task, error) {
 	cl, err := c.ensure()
 	if err != nil {
@@ -559,17 +558,33 @@ func (c *Client) LoadTask(ctx context.Context, id string) (*Task, error) {
 	ctx = c.withNS(ctx)
 	container, err := cl.LoadContainer(ctx, id)
 	if err != nil {
-		return nil, ErrNotFound
+		return nil, taskLookupError("loading container", err)
 	}
 	task, err := container.Task(ctx, nil)
 	if err != nil {
-		return nil, ErrNotFound
+		return nil, taskLookupError("loading task", err)
 	}
 	st, err := task.Status(ctx)
-	if err != nil || st.Status != containerd.Running {
-		return nil, ErrNotFound
+	if err != nil {
+		return nil, taskLookupError("reading task status", err)
 	}
-	return &Task{client: c, container: container, task: task, cgroupsPath: cgroupsPathOf(ctx, container)}, nil
+	switch st.Status {
+	case containerd.Running, containerd.Pausing, containerd.Paused:
+		// A paused process is still alive and must be stopped on termination.
+		return &Task{client: c, container: container, task: task, cgroupsPath: cgroupsPathOf(ctx, container)}, nil
+	case containerd.Created, containerd.Stopped:
+		// The workload never started or has already exited.
+		return nil, ErrNotFound
+	default:
+		return nil, fmt.Errorf("cannot determine whether task is alive from status %q", st.Status)
+	}
+}
+
+func taskLookupError(operation string, err error) error {
+	if errdefs.IsNotFound(err) {
+		return ErrNotFound
+	}
+	return fmt.Errorf("%s: %w", operation, err)
 }
 
 func (t *Task) CgroupsPath() string {

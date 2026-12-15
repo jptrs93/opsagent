@@ -84,7 +84,24 @@ async fn deploy() -> Result {
     let initial = running(&mut stream, id).await?;
     query(&client, id).await?;
     match mode.as_str() {
-        "setup" => return Ok(()),
+        "setup" => {
+            let Some(Leaf::NodeWrapper(node)) = stream.viewer.latest(EntityType::Node, 1) else {
+                return Err("missing local node".into());
+            };
+            let address = match &node.value.reported.underlay_address {
+                NodeReportedUnderlayAddress::IPv4Address(ip) => std::net::IpAddr::from(ip.octets),
+                NodeReportedUnderlayAddress::IPv6Address(ip) => std::net::IpAddr::from(ip.octets),
+            };
+            assert_eq!(
+                address,
+                std::env::args()
+                    .nth(2)
+                    .ok_or("missing underlay address")?
+                    .parse::<std::net::IpAddr>()?
+            );
+            println!("Local worker reported updated underlay address {address}");
+            return Ok(());
+        }
         "upgrade" => {
             let target = std::env::args().nth(2).ok_or("missing release")?;
             return upgrade(&client, &login.session, &mut stream, target).await;
@@ -100,6 +117,19 @@ async fn deploy() -> Result {
         .service_account
         .ok_or("unassigned service account")?;
     if mode == "post-upgrade" {
+        loop {
+            if let Some(Leaf::NodeWrapper(node)) = stream.viewer.latest(EntityType::Node, 1)
+                && let Some(actual) = &node.value.reported.agent
+                && let Some(want) = &node.value.software
+                && actual.version == want.agent.version
+            {
+                assert_eq!(Some(actual.sha256), want.agent.sha256);
+                break;
+            }
+            if !stream.advance().await? {
+                return Err("node did not report the desired version".into());
+            }
+        }
         let instance = connect(&port).await?;
         let session = instance.resume_session(token).await?;
         assert_eq!(session.kind, p::SessionKind::Instance);
@@ -207,33 +237,18 @@ async fn service_access(
         name: None,
         disabled: false,
         builtin: AuthzGrantBuiltin::None,
-        users: AuthzUserSelector {
-            exact_users: None,
-            all_users_excluding: None,
-            exact_service_accounts: Some(vec![account]),
-        },
-        grant: AuthzGrantGrant::AuthzRule(AuthzRule {
-            effect: AuthzRuleEffect::AuthzAllow(AuthzAllow {
-                delegation_allowed: false,
-            }),
-            selector: AuthzSelector {
-                permissions: AuthzPermissionSelector {
-                    exact_verbs: Some(vec![AuthzVerb::Create]),
-                    all_verbs_excluding: None,
-                },
-                spaces: AuthzSpaceSelector {
-                    exact_spaces: None,
-                    all_spaces_excluding: Some(vec![]),
-                },
-                entity_types: AuthzEntityTypeSelector {
-                    exact_entity_types: Some(vec![AuthzEntityKind::Space]),
-                    all_entity_types_excluding: None,
-                },
-                entity_refs: AuthzEntityRefSelector {
-                    exact_entity_refs: None,
-                    all_entity_refs_excluding: Some(vec![]),
-                },
-            },
+        users: AuthzGrantUsers::AuthzExactServiceAccounts(AuthzExactServiceAccounts {
+            service_accounts: vec![account],
+        }),
+        grant: AuthzGrantGrant::AuthzRules(AuthzRules {
+            rules: vec![AuthzRule {
+                effect: AuthzRuleEffect::AuthzAllow(AuthzAllow {
+                    delegation_allowed: false,
+                }),
+                kind: AuthzRuleKind::AuthzSpaceRule(AuthzSpaceRule {
+                    permissions: vec![AuthzSpacePermission::Manage],
+                }),
+            }],
         }),
     };
     admin
@@ -284,18 +299,9 @@ async fn upgrade(
             }],
         ))
         .await?;
-    while stream.advance().await? {
-        let Some(Leaf::NodeWrapper(node)) = stream.viewer.latest(EntityType::Node, 1) else {
-            continue;
-        };
-        if let Some(actual) = &node.value.reported.agent
-            && actual.version.0 == target
-        {
-            assert_eq!(actual.sha256, pair.sha256);
-            return Ok(());
-        }
-    }
-    Err("worker did not report the desired version".into())
+    // Activating this release also restarts the primary. Check the reported
+    // version over a fresh connection in post-upgrade.
+    Ok(())
 }
 
 fn now() -> i64 {
@@ -312,7 +318,7 @@ async fn inputs(
 ) -> Result<[(EnvKey, ContainerRuntimeEnvVars); 3]> {
     let secret = Secret {
         id: 0,
-        space_id: SpaceNumber(1),
+        space_id: Some(SpaceNumber(1)),
         fs: SecretFs {
             key: FileName("memory".into()),
             directory_id: None,
@@ -526,13 +532,12 @@ fn workload() -> Deployment {
             },
             workload: DeploymentSpecWorkload::ContainerSpec(ContainerSpec {
                 source: ContainerSpecSource::RemoteImage(RemoteImage {
-                    image: "127.0.0.1:5000/loadgen".into(),
+                    image: NonEmptyString("127.0.0.1:5000/loadgen".into()),
+                    version: Some(NonEmptyString("1".into())),
                 }),
-                version: "1".into(),
-                upgrade_strategy: ContainerUpgradeStrategy::Recreate,
-                readiness_signal: None,
+                upgrade_strategy: ContainerSpecUpgradeStrategy::Recreate(Recreate {}),
                 runtime: ContainerRuntime {
-                    user: String::new(),
+                    user: None,
                     env_vars: [("LOADGEN_PORT", "18080"), ("LOADGEN_CPU_PERCENT", "5")]
                         .into_iter()
                         .map(|(key, value)| {
@@ -545,17 +550,16 @@ fn workload() -> Deployment {
                         })
                         .collect(),
                     override_command: vec![],
-                    override_working_dir: String::new(),
+                    override_working_dir: None,
                     default_volume: DefaultVolumeMount {
                         container_path: "/data".into(),
                         disabled: false,
                     },
                     cross_deployment_mounts: vec![],
-                    mounts: vec![],
+                    host_mounts: vec![],
                     asset_mounts: vec![],
                     dev_shm_size_kb: None,
                     file_descriptor_limit: None,
-                    issued_tls_mount: None,
                     resources: None,
                 },
             }),

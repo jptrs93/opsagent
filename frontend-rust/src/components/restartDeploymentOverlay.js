@@ -3,7 +3,7 @@
 // Shared by the status page inspector and the deployment editor footer.
 
 import van from "vanjs-core";
-import {containerWorkload} from "../lib/deployment.js";
+import {containerWorkload, rolloverOf} from "../lib/deployment.js";
 
 const {button, div, h2, p} = van.tags;
 
@@ -30,7 +30,7 @@ export function restartDeploymentOverlay({deploymentRow, rawConfig, restart, clo
     const saving = van.state(false);
     const error = van.state('');
     const label = formatDeploymentLabel(deploymentRow);
-    const rollover = Number(containerWorkload(rawConfig)?.upgradeStrategy || 0) === 2;
+    const rollover = Boolean(rolloverOf(containerWorkload(rawConfig)));
     const effect = rollover
         ? 'A replacement starts alongside the current container and takes over once it signals readiness.'
         : 'The current container stops and a replacement starts. The workload is unavailable in between.';

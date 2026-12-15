@@ -1,10 +1,8 @@
 type NixStoreReset@R20 {
     id@1: u64 [key]
-    repo@2: string
+    repo@2: NonEmptyString
     laws value {
-        repo_not_empty@1 {
-            assert repo.len() >= 1
-        }
+        reserve @1
         repo_max_length@2 {
             assert repo.len() <= 512
         }

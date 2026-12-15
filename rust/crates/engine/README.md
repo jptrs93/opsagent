@@ -179,11 +179,13 @@ fn add_space(
 
 ## Cross-space moves
 
-Only human cluster administrators can submit the four [move operations](src/submission/moves.rs).
+The four [move operations](src/submission/moves.rs) ask for a cluster
+administrator and no other permission. A move rewrites deployments, network
+policies and grants beyond the entity it moves, so it asks for the author who
+can reach all of them.
 The client computes any preview locally and sends one authored write.
 For a deployment, first update or delete any grants or grant templates
-that name its old ID. These optional leading mutations use the existing
-grant permissions. An unchanged reference blocks the move.
+that name its old ID. An unchanged reference blocks the move.
 
 Next clone the source with ID zero and its new space, update each referring
 deployment or network policy exactly once, then delete the original.
@@ -228,8 +230,19 @@ individual operation signatures remains future work.
 
 The [grant index](src/permissions/index.rs) stores enabled grant IDs by
 user, service account and the all-users selector. The evaluator loads the
-matching grants and templates once per operation. Deny takes precedence.
-Agents need delegated allows. The [write checks](src/permissions/writes.rs)
+matching grants and templates once per operation. A [rule](src/permissions/rules.rs)
+is an effect and the rule of one entity kind, with the permissions of that
+kind and the scope that the kind has: spaces or exact deployments for a
+deployment, spaces for a secret, a plain value and an asset, and all or
+exact service accounts. The evaluator has one question per kind. A rule with exact
+deployments or accounts does not cover a create. Deny takes precedence.
+A space is visible to whoever holds, after the denies, any permission on
+anything in it or on what is made there later, or holds `space.manage`. A
+rule on exact deployments shows the space of each deployment it names.
+Agents need delegated allows. A cluster administrator is a user who holds
+`access.write`, in person or through an agent session with a delegated allow
+of it. The two
+[built-in templates](src/permissions/builtin.rs) list their permissions. The [write checks](src/permissions/writes.rs)
 use the saved entity for ownership and the proposed values for new access.
 A grant can affect the next operation in the same block. It cannot authorize
 its own creation. The complete proposed state must preserve an existing
@@ -243,12 +256,16 @@ point is unavailable through connection requests.
 ## Cluster identity
 
 [Cluster provisioning](src/cluster.rs) runs after `start_primary`. System 9
-creates the system space and configured primary if needed and installs six
-sealed secrets in one write. The cluster CA, primary and independent
+creates the configured primary if needed and installs six
+sealed secrets in one write. They are system secrets: secrets with no space,
+under `cluster.view` and `cluster.configure` in place of the permissions of
+a secret. There is no space 0. The cluster CA, primary and independent
 workload CA each have a certificate and key. Each secret is sealed under its
 assigned ID. System 10 replaces only the primary certificate. User writes, reveal,
-deployment pins and system settings cannot use system-space `internal.*`
-secrets.
+deployment pins and system settings cannot use the `internal.*` system
+secrets. A system secret with another name is the cluster admin's: the
+settings may pin it and a holder of `cluster.configure` may reveal it. No
+deployment pins a system secret and none moves.
 
 `enrollment_state` resolves the public key identifier through the existing
 committed node index. Approval and rejection are ordinary node updates.
@@ -271,7 +288,7 @@ nothing produce no event.
 ## Invites, approval and recovery
 
 Create links with `ENTITY_WRITES` and revoke them with `VIEWED_UPDATES`. The engine checks the authenticated link or session and
-requires a human cluster administrator for user approval.
+requires a cluster administrator for user approval.
 
 Each [invite request](src/submission/invites.rs) states one create with
 ID zero. The event author and the new entity's invite field identify the
@@ -289,7 +306,7 @@ primary event before the next request. Rejection during admission consumes
 nothing. Rejecting the resulting user, node or session leaves the use spent.
 
 [User approval](src/submission/users.rs) takes one user update
-from a human administrator and any chosen grant creates for that user
+from a cluster administrator and any chosen grant creates for that user
 alone. The engine
 preserves hidden credentials, assigns grant IDs and keeps the supplied
 signature on the single approver event. Rejecting an invited user and

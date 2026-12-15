@@ -132,12 +132,12 @@ pub enum OperationRule {
     MoveSameSpace = 21,
     MoveReferrersDiffer = 22,
     MoveMutationsDiffer = 23,
-    MoveToSystemSpace = 24,
+    MoveToSystemSecret = 24,
     MoveNotStopped = 26,
     MoveReferrerPinsOldVersion = 27,
     MoveNamedBySettings = 28,
     MoveContentNotLocal = 29,
-    MoveSecretOfSystemSpace = 30,
+    MoveOfSystemSecret = 30,
     SettingsLargeAssetsNotLocal = 42,
     SecretsLocked = 43,
     SettingsWebCertificate = 44,
@@ -192,8 +192,24 @@ pub struct AccessRejection {
 pub struct AccessRejectionItem {
     pub mutation: u32,
     pub paths: Vec<Path>,
-    pub verb: core::AuthzVerb,
-    pub kind: core::AuthzEntityKind,
+    pub permission: AccessRejectionItemPermission,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum AccessRejectionItemPermission {
+    AuthzDeploymentPermission(core::AuthzDeploymentPermission),
+    AuthzSecretPermission(core::AuthzSecretPermission),
+    AuthzPlainValuePermission(core::AuthzPlainValuePermission),
+    AuthzAssetPermission(core::AuthzAssetPermission),
+    AuthzNetworkPolicyPermission(core::AuthzNetworkPolicyPermission),
+    AuthzServiceAccountPermission(core::AuthzServiceAccountPermission),
+    AuthzNodePermission(core::AuthzNodePermission),
+    AuthzSpacePermission(core::AuthzSpacePermission),
+    AuthzNodeAccessPolicyPermission(core::AuthzNodeAccessPolicyPermission),
+    AuthzSpaceDomainPolicyPermission(core::AuthzSpaceDomainPolicyPermission),
+    AuthzClusterPermission(core::AuthzClusterPermission),
+    AuthzUserPermission(core::AuthzUserPermission),
+    AuthzAccessPermission(core::AuthzAccessPermission),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

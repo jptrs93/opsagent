@@ -55,7 +55,9 @@ fn restart(rollover: bool) -> Mutation {
     d.scheduling.restart_generation = 1;
     if rollover {
         let DeploymentSpecWorkload::ContainerSpec(c) = &mut d.spec.workload;
-        c.upgrade_strategy = ContainerUpgradeStrategy::Rollover;
+        c.upgrade_strategy = ContainerSpecUpgradeStrategy::Rollover(Rollover {
+            readiness_signal: None,
+        });
     }
     Mutation::Update {
         entity: d.into(),
@@ -70,7 +72,7 @@ fn rotating_a_secret_and_repinning_a_deployment_schedules_after_both_changes() -
     bootstrap(&mut b, node())?;
     let mut secret = Secret {
         id: 0,
-        space_id: SpaceNumber(1),
+        space_id: Some(SpaceNumber(1)),
         fs: SecretFs {
             key: FileName("token".into()),
             directory_id: None,
@@ -380,11 +382,20 @@ fn capacity_and_finalization_wake_pending_deployments_in_id_order() -> Result<()
         b.view().require::<Instance>(3)?.pending_resource,
         Some(PendingResource::Cpu)
     );
+    let mut stopped = reserved(2, "a");
+    stopped.scheduling.running = false;
+    b.submit(
+        op(vec![Mutation::Update {
+            entity: stopped.into(),
+            version: 2,
+        }]),
+        |_, _| Ok(()),
+    )?;
     b.submit(
         op(vec![Mutation::Delete {
             entity_type: EntityType::Deployment,
             id: 2,
-            version: 2,
+            version: 3,
         }]),
         |_, _| Ok(()),
     )?;
@@ -469,33 +480,14 @@ fn a_drain_with_no_changed_routes_can_end_in_the_next_block() -> Result<()> {
 
 #[test]
 fn a_pending_rollover_reserves_nothing_and_is_retired_when_superseded() -> Result<()> {
-    let (_file, mut e) = File::create("rollover-gpu");
+    let (_file, mut e) = File::create("rollover-memory");
     let mut b = e.open_block(1, 100)?;
-    let mut host = capacity(4096, 4);
-    host.reported
-        .capacity
-        .as_mut()
-        .unwrap()
-        .devices
-        .push(NodeDevice {
-            kind: DeviceKind::NvidiaGpu,
-            id: NonEmptyString("gpu-0".into()),
-            model: NonEmptyString("device".into()),
-            memory_bytes: None,
-        });
-    bootstrap(&mut b, host)?;
-    let mut d = reserved(0, "gpu");
+    bootstrap(&mut b, capacity(1200, 4))?;
+    let mut d = reserved(0, "large");
     let DeploymentSpecWorkload::ContainerSpec(c) = &mut d.spec.workload;
-    c.upgrade_strategy = ContainerUpgradeStrategy::Rollover;
-    c.runtime
-        .resources
-        .as_mut()
-        .unwrap()
-        .devices
-        .push(DeviceRequest {
-            kind: DeviceKind::NvidiaGpu,
-            count: PositiveU32(1),
-        });
+    c.upgrade_strategy = ContainerSpecUpgradeStrategy::Rollover(Rollover {
+        readiness_signal: None,
+    });
     b.submit(op(vec![Mutation::Create(d.clone().into())]), |_, _| Ok(()))?;
     d.id = 2;
     d.scheduling.restart_generation = 1;
@@ -508,11 +500,11 @@ fn a_pending_rollover_reserves_nothing_and_is_retired_when_superseded() -> Resul
     )?;
     assert_eq!(
         b.view().require::<Instance>(3)?.pending_resource,
-        Some(PendingResource::NvidiaGpu)
+        Some(PendingResource::Memory)
     );
     assert_eq!(b.view().laws().deployments.reservations(1).count(), 1);
     let DeploymentSpecWorkload::ContainerSpec(c) = &mut d.spec.workload;
-    c.runtime.resources.as_mut().unwrap().devices.clear();
+    c.runtime.resources.as_mut().unwrap().memory_bytes = Some(PositiveU64(128 << 20));
     b.submit(
         op(vec![Mutation::Update {
             entity: d.into(),
@@ -558,6 +550,15 @@ fn eviction_waits_for_the_whole_proposal_and_skips_rejected_writes() -> Result<(
         op(vec![Mutation::Create(deployment(0, 1, 7).into())]),
         |_, _| Ok(()),
     )?;
+    let mut stopped = deployment(2, 1, 7);
+    stopped.scheduling.running = false;
+    b.submit(
+        op(vec![Mutation::Update {
+            entity: stopped.into(),
+            version: 2,
+        }]),
+        |_, _| Ok(()),
+    )?;
     b.commit(&mut Log::default())?;
 
     worker.status = NodeLifecycleStatus::MemberEvicted;
@@ -579,7 +580,7 @@ fn eviction_waits_for_the_whole_proposal_and_skips_rejected_writes() -> Result<(
     let delete = Mutation::Delete {
         entity_type: EntityType::Deployment,
         id: 2,
-        version: 2,
+        version: 3,
     };
     e.submit_fixture(102, op(vec![evict, delete]), |_, _| Ok(()))?;
     let block = e.commit(&mut Log::default())?.unwrap();
@@ -588,7 +589,7 @@ fn eviction_waits_for_the_whole_proposal_and_skips_rejected_writes() -> Result<(
     assert_eq!(core[1].mutations.len(), 1);
     assert_eq!(block.reported.unwrap().events.len(), 1);
     let instance = e.latest::<Instance>(2)?.unwrap();
-    assert_eq!(instance.metadata.authorship.version, PositiveU32(2));
+    assert_eq!(instance.metadata.authorship.version, PositiveU32(3));
     assert_eq!(
         instance.value.unwrap().ending,
         Some(InstanceEnding::NodeEvicted)
@@ -610,11 +611,20 @@ fn eviction_finalizes_placements_even_after_deployment_deletion() -> Result<()> 
         ],
     )?;
     b.schedule_all()?;
+    let mut stopped = deployment(2, 1, 7);
+    stopped.scheduling.running = false;
+    b.submit(
+        op(vec![Mutation::Update {
+            entity: stopped.into(),
+            version: 2,
+        }]),
+        |_, _| Ok(()),
+    )?;
     b.submit(
         op(vec![Mutation::Delete {
             entity_type: EntityType::Deployment,
             id: 2,
-            version: 2,
+            version: 3,
         }]),
         |_, _| Ok(()),
     )?;

@@ -47,10 +47,7 @@ type WorkloadFilter {
     version@3: ?u32
     instance_id@4: ?u64
     run@5: ?u32
-    component@6: ?enum NodeComponent {
-        Agent@1
-        Net@2
-    }
+    component@6: ?enum NodeComponent { Agent@1 | Net@2 }
 }
 
 type TimeRange {
@@ -112,14 +109,20 @@ type LogResults {
 }
 
 type MetricsQuery {
-    scope@1: WorkloadFilter@1 | type Nodes {
-        node_id@1: ?u64
-    }@2
-    mode@2: type Latest {
-    }@1 | type Range {
-        time@1: TimeRange
-        step_ms@2: u64
-    }@2
+    scope@1: oneof {
+        WorkloadFilter@1
+        type Nodes {
+            node_id@1: ?u64
+        }@2
+    }
+    mode@2: oneof {
+        type Latest {
+        }@1
+        type Range {
+            time@1: TimeRange
+            step_ms@2: u64
+        }@2
+    }
     fields@3: []string
 }
 
@@ -134,36 +137,39 @@ type MetricSource {
 }
 
 type MetricResults {
-    data@1: type Latest {
-        samples@1: []type Sample {
-            source@1: MetricSource
-            time@2: i64
-            terminal@3: bool
-            counters@4: map<string, i64>
-            gauges@5: map<string, f64>
-            rates_per_second@6: map<string, f64>
-        }
-        volumes@2: []type Volume {
-            deployment_id@1: u64
-            node_id@2: u64
-            time@3: i64
-            size_bytes@4: u64
-            inodes@5: u64
-            walk_ms@6: u32
-        }
-    }@1 | type Range {
-        start@1: i64
-        step_ms@2: u64
-        buckets@3: u32
-        series@4: []type Series {
-            source@1: MetricSource
-            field@2: string
-            kind@3: i32
-            values@4: []?f64
-        }
-        scanned_rows@5: u64
-        took_ms@6: u32
-    }@2
+    data@1: oneof {
+        type Latest {
+            samples@1: []type Sample {
+                source@1: MetricSource
+                time@2: i64
+                terminal@3: bool
+                counters@4: map<string, i64>
+                gauges@5: map<string, f64>
+                rates_per_second@6: map<string, f64>
+            }
+            volumes@2: []type Volume {
+                deployment_id@1: u64
+                node_id@2: u64
+                time@3: i64
+                size_bytes@4: u64
+                inodes@5: u64
+                walk_ms@6: u32
+            }
+        }@1
+        type Range {
+            start@1: i64
+            step_ms@2: u64
+            buckets@3: u32
+            series@4: []type Series {
+                source@1: MetricSource
+                field@2: string
+                kind@3: i32
+                values@4: []?f64
+            }
+            scanned_rows@5: u64
+            took_ms@6: u32
+        }@2
+    }
     warnings@3: []string
 }
 

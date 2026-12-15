@@ -207,7 +207,44 @@ type ReportedStateChange@C5 {
 /// - Numbers 34 to 38 and 41 are the counts of an entity type, one leaf for
 /// each type (projections/viewer_core.dm).
 type CoreStateLeaf {
-    value@1: reserve @9, @10, @18, @29, @46 | projections.Wrapper<core.SystemConfig>@1 | projections.Wrapper<core.Node>@2 | projections.Wrapper<core.NetworkPolicy>@3 | projections.Wrapper<core.SpaceDomainPolicy>@4 | projections.Wrapper<core.NodeAccessPolicy>@5 | projections.Wrapper<core.AuthzGrantTemplate>@6 | projections.Wrapper<core.AuthzGrant>@7 | projections.Wrapper<core.NixStoreReset>@8 | projections.Wrapper<core.AcmeIssuanceAttempt>@11 | projections.Wrapper<core.Space>@12 | projections.Wrapper<?core.Deployment>@13 | projections.Wrapper<core.Instance>@14 | projections.Wrapper<core.Secret>@15 | projections.Wrapper<core.PlainValue>@16 | projections.Wrapper<core.VaultDirectory>@17 | projections.Wrapper<core.AssetDirectory>@19 | projections.Wrapper<core.User>@20 | projections.Wrapper<core.AgentSession>@21 | projections.Wrapper<core.UserSession>@22 | u64@28 | string@30 | projections.Wrapper<core.UserInvite>@31 | projections.Wrapper<core.UserRecovery>@32 | ListDescriptor@33 | projections.ViewerCore.CoreCounts.CoreEntityCounts@34 | projections.ViewerCore.CoreCounts.DeploymentCounts@35 | projections.ViewerCore.CoreCounts.InstanceCounts@36 | projections.ViewerCore.CoreCounts.NodeCounts@37 | projections.ViewerCore.CoreCounts.ValueCounts@38 | projections.ViewerCore.CoreCounts.ReconcilingEntityCounts@41 | projections.Wrapper<core.NodeInvite>@42 | projections.Wrapper<core.NodeProfile>@43 | projections.Wrapper<core.ServiceAccount>@45 | projections.Wrapper<core.AgentSessionInvite>@47 | projections.Wrapper<projections.AssetView>@48
+    value@1: oneof {
+        reserve @9, @10, @18, @29, @46
+        projections.Wrapper<core.SystemConfig>@1
+        projections.Wrapper<core.Node>@2
+        projections.Wrapper<core.NetworkPolicy>@3
+        projections.Wrapper<core.SpaceDomainPolicy>@4
+        projections.Wrapper<core.NodeAccessPolicy>@5
+        projections.Wrapper<core.AuthzGrantTemplate>@6
+        projections.Wrapper<core.AuthzGrant>@7
+        projections.Wrapper<core.NixStoreReset>@8
+        projections.Wrapper<core.AcmeIssuanceAttempt>@11
+        projections.Wrapper<core.Space>@12
+        projections.Wrapper<?core.Deployment>@13
+        projections.Wrapper<core.Instance>@14
+        projections.Wrapper<core.Secret>@15
+        projections.Wrapper<core.PlainValue>@16
+        projections.Wrapper<core.VaultDirectory>@17
+        projections.Wrapper<core.AssetDirectory>@19
+        projections.Wrapper<core.User>@20
+        projections.Wrapper<core.AgentSession>@21
+        projections.Wrapper<core.UserSession>@22
+        u64@28
+        string@30
+        projections.Wrapper<core.UserInvite>@31
+        projections.Wrapper<core.UserRecovery>@32
+        ListDescriptor@33
+        projections.ViewerCore.CoreCounts.CoreEntityCounts@34
+        projections.ViewerCore.CoreCounts.DeploymentCounts@35
+        projections.ViewerCore.CoreCounts.InstanceCounts@36
+        projections.ViewerCore.CoreCounts.NodeCounts@37
+        projections.ViewerCore.CoreCounts.ValueCounts@38
+        projections.ViewerCore.CoreCounts.ReconcilingEntityCounts@41
+        projections.Wrapper<core.NodeInvite>@42
+        projections.Wrapper<core.NodeProfile>@43
+        projections.Wrapper<core.ServiceAccount>@45
+        projections.Wrapper<core.AgentSessionInvite>@47
+        projections.Wrapper<projections.AssetView>@48
+    }
 }
 
 /// One leaf of the reported tree as a frame carries it. The numbers are
@@ -224,7 +261,17 @@ type CoreStateLeaf {
 /// - Numbers 34, 39 and 40 are the counts of an entity type, one leaf for
 /// each type (projections/viewer_reported.dm).
 type ReportedStateLeaf {
-    value@1: reserve @25, @26, @27 | reported.InstanceStatus@23 | reported.NodeObservedStatus@24 | u64@28 | ListDescriptor@33 | projections.ViewerReported.ReportedCounts.ReportedEntityCounts@34 | projections.ViewerReported.ReportedCounts.InstanceStatusCounts@39 | projections.ViewerReported.ReportedCounts.NodeStatusCounts@40 | reported.NodeReportedStatus@44
+    value@1: oneof {
+        reserve @25, @26, @27
+        reported.InstanceStatus@23
+        reported.NodeObservedStatus@24
+        u64@28
+        ListDescriptor@33
+        projections.ViewerReported.ReportedCounts.ReportedEntityCounts@34
+        projections.ViewerReported.ReportedCounts.InstanceStatusCounts@39
+        projections.ViewerReported.ReportedCounts.NodeStatusCounts@40
+        reported.NodeReportedStatus@44
+    }
 }
 
 /// Stands in a frame for a list of a state tree that the frame does not

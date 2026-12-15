@@ -187,7 +187,7 @@ fn a_worker_reaches_the_primary_over_mutual_tls_and_http2() -> Result<()> {
         let body = futures_util::stream::once(async move { bytes::Bytes::copy_from_slice(&count) })
             .chain(rest)
             .map(|bytes| Ok::<_, io::Error>(hyper::body::Frame::data(bytes)));
-        let mut by_address = dial(direct, "127.0.0.1", tls).await.unwrap();
+        let mut by_address = dial(direct, "127.0.0.1", tls.clone()).await.unwrap();
         let request = hyper::Request::post("https://primary/renewal")
             .body(http_body_util::BodyExt::boxed_unsync(
                 http_body_util::StreamBody::new(body),
@@ -225,15 +225,11 @@ fn a_worker_reaches_the_primary_over_mutual_tls_and_http2() -> Result<()> {
         update(rt.application(0), alice, &node, 3).unwrap();
         assert!(matches!(timeout(WAIT, control.next()).await.unwrap().unwrap(), msg::Connect::Evicted(_)));
         timeout(WAIT, tunnel).await.unwrap().unwrap().unwrap();
-        let (_client, driver) = ClusterClient::pair();
-        assert_eq!(
-            http2::tunnel(&mut sender, "/tunnel", driver, |_| {})
-                .await
-                .err()
-                .unwrap()
-                .kind(),
-            io::ErrorKind::PermissionDenied
-        );
+        // A worker that was offline while it was evicted opens a fresh TLS
+        // connection. It must still distinguish eviction from access denial.
+        let denied = http2::connect(direct, "primary", tls, |_| {}).await.err().unwrap();
+        assert_eq!(denied.kind(), io::ErrorKind::PermissionDenied);
+        assert!(http2::is_evicted(&denied));
         for server in servers {
             server.abort();
         }
@@ -255,7 +251,7 @@ fn a_worker_reaches_the_primary_over_mutual_tls_and_http2() -> Result<()> {
     Ok(())
 }
 
-fn settings(cluster: &str, password_login: bool, backup: bool) -> SystemConfig {
+fn settings(cluster: &str, require_passkey: bool, backup: bool) -> SystemConfig {
     let flag = |value| BoolSetting {
         value: BoolSettingValue::Bool(value),
     };
@@ -302,8 +298,7 @@ fn settings(cluster: &str, password_login: bool, backup: bool) -> SystemConfig {
                 keep_local_copy: flag(false),
             },
             auth: AuthSettings {
-                password_login_enabled: flag(password_login),
-                require_passkey: flag(false),
+                require_passkey: flag(require_passkey),
             },
             archive: ArchiveSettings {
                 enabled: flag(false),
@@ -339,28 +334,28 @@ fn a_self_hosted_primary_restarts_for_its_listeners_and_a_managed_host_fixes_the
         }),
         changed: restart.clone(),
     });
-    host.settings = Some(settings(":9443", false, false));
+    host.settings = Some(settings(":9443", true, false));
     let (mut rt, worker) = start(&dir, host, true)?;
     let app = rt.application(0);
     let alice = admin(app, A)?;
     let pending = || restart.notified().now_or_never().is_some();
 
-    change(app, alice, settings(":9443", true, false), 2)?;
+    change(app, alice, settings(":9443", false, false), 2)?;
     assert!(!pending());
-    change(app, alice, settings(":9444", true, false), 3)?;
+    change(app, alice, settings(":9444", false, false), 3)?;
     assert!(pending());
 
     managed.store(true, Ordering::Relaxed);
     for fixed in [
-        settings(":9445", true, false),
-        settings(":9444", true, true),
+        settings(":9445", false, false),
+        settings(":9444", false, true),
     ] {
         assert!(matches!(
             change(app, alice, fixed, 4),
             Err(Error::Invalid("setting is fixed by the host"))
         ));
     }
-    change(app, alice, settings(":9444", false, false), 4)?;
+    change(app, alice, settings(":9444", true, false), 4)?;
     rt.shutdown()?;
     worker.join().unwrap();
     Ok(())
@@ -374,7 +369,7 @@ fn only_a_dedicated_log_follows_the_tenants_backup_settings() -> Result<()> {
     for ids in [&[A][..], &[A, B][..]] {
         let dir = directory("backup-settings")?;
         let mut host = host_with(Master::generate(PositiveU32(1)).unwrap());
-        host.settings = Some(settings(":9443", false, false));
+        host.settings = Some(settings(":9443", true, false));
         let (mut rt, worker) = start_for(&dir, host, true, Default::default(), ids)?;
         let target = rt.backup.config.clone();
         let app = rt.application(0);
@@ -386,13 +381,13 @@ fn only_a_dedicated_log_follows_the_tenants_backup_settings() -> Result<()> {
             3,
             Exchange::GenerateSecret(runtime::GenerateSecret {
                 key: "bucket".into(),
-                space: 1,
+                space: Some(1),
                 directory_id: None,
                 length: 20,
                 include_symbols: false,
             }),
         )?;
-        let mut config = settings(":9443", false, true);
+        let mut config = settings(":9443", true, true);
         let b = &mut config.settings.backup;
         b.s3_secret_access_key = Some(SecretRef {
             secret_id: 7,
@@ -407,12 +402,12 @@ fn only_a_dedicated_log_follows_the_tenants_backup_settings() -> Result<()> {
             let Config::Enabled(first) = target.borrow().clone() else {
                 panic!("expected tenant backup")
             };
-            config.settings.auth.password_login_enabled.value = BoolSettingValue::Bool(true);
+            config.settings.auth.require_passkey.value = BoolSettingValue::Bool(false);
             change(app, alice, config, 3)?;
             assert!(
                 matches!(&*target.borrow(), Config::Enabled(store) if Arc::ptr_eq(&first, store))
             );
-            change(app, alice, settings(":9443", true, false), 4)?;
+            change(app, alice, settings(":9443", false, false), 4)?;
         }
         assert!(matches!(*target.borrow(), Config::Disabled));
         rt.shutdown()?;

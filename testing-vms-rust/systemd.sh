@@ -63,7 +63,7 @@ workload() {
   OPD_TUNNEL_PORT=$port CARGO_TARGET_DIR=../rust/target cargo "+$toolchain" run --locked --example workload -- "$@"
 }
 curl -fsS --retry 5 --retry-connrefused "http://127.0.0.1:$port/health"
-inside sed -n 's/^Root key: //p' /root/installation.log | workload setup
+inside sed -n 's/^Root key: //p' /root/installation.log | workload setup "$(inside hostname -I | awk '{print $1}')"
 inside bash /tmp/guest-systemd.sh session | workload recreate
 inside bash /tmp/guest-systemd.sh verify
 inside bash /tmp/guest-systemd.sh reject-upgrade "$next"
@@ -71,3 +71,6 @@ workload upgrade "$next" </dev/null
 inside bash /tmp/guest-systemd.sh check-upgrade "$next"
 inside bash /tmp/guest-systemd.sh session | workload post-upgrade
 inside bash /tmp/guest-systemd.sh verify
+if [[ ${OPD_BROWSER_CHECK:-false} == true ]]; then
+  node e2e/workload.mjs "$port"
+fi

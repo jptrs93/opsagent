@@ -8,6 +8,7 @@ use datamodel::{
     entities::core::*,
 };
 pub mod account;
+pub mod builtin;
 pub(crate) mod grants;
 mod index;
 pub mod root;
@@ -16,9 +17,14 @@ mod writes;
 pub(crate) use index::GrantIndex;
 use index::Subject;
 pub use rules::Permissions;
+pub(crate) use rules::{Spaces, rule_spaces};
+
+pub(crate) fn granted(held: bool) -> Result<()> {
+    if held { Ok(()) } else { Err(Error::Denied) }
+}
 
 pub(crate) fn internal_secret(secret: &Secret) -> bool {
-    secret.space_id.0 == 0 && secret.fs.key.0.starts_with("internal.")
+    secret.space_id.is_none() && secret.fs.key.0.starts_with("internal.")
 }
 
 /// Trusted input from credential verification, independent of the request header.
@@ -128,14 +134,10 @@ impl Engine {
         let (subject, _) = state.session(caller, now)?;
         let permissions =
             Permissions::load(&state, subject, matches!(caller, Caller::AgentSession(_)))?;
-        if self
-            .live(crate::series::SPACE)
-            .any(|id| permissions.can(AuthzVerb::Create, AuthzEntityKind::Deployment, id, 0))
-        {
-            Ok(())
-        } else {
-            Err(Error::Denied)
-        }
+        granted(
+            self.live(crate::series::SPACE)
+                .any(|id| permissions.deployment(AuthzDeploymentPermission::Write, id, None)),
+        )
     }
 
     /// Only changes to records consulted by session() can invalidate a connection
@@ -259,12 +261,11 @@ impl Engine {
         id: u64,
     ) -> Result<ContainerSpecSource> {
         let deployment = State::Committed(self).require::<Deployment>(id)?;
-        self.permissions(caller, now)?.require(
-            AuthzVerb::View,
-            AuthzEntityKind::Deployment,
+        granted(self.permissions(caller, now)?.deployment(
+            AuthzDeploymentPermission::View,
             deployment.space_id.0,
-            id,
-        )?;
+            Some(id),
+        ))?;
         let DeploymentSpecWorkload::ContainerSpec(container) = deployment.spec.workload;
         Ok(container.source)
     }
@@ -280,8 +281,10 @@ impl Engine {
         self.write(now, |w| {
             let state = State::Writer(w);
             let (subject, _) = state.session(caller, now)?;
-            Permissions::load(&state, subject, matches!(caller, Caller::AgentSession(_)))?
-                .require(AuthzVerb::Update, AuthzEntityKind::Cluster, 0, 0)?;
+            granted(
+                Permissions::load(&state, subject, matches!(caller, Caller::AgentSession(_)))?
+                    .cluster(AuthzClusterPermission::Configure),
+            )?;
             let (author_kind, author, session) = match (subject, caller) {
                 (Subject::User(user), Caller::UserSession(id)) => (
                     AuthorKind::User,
@@ -309,7 +312,7 @@ impl Engine {
                 .unwrap_or_else(|| w.next_id(series::NIX_STORE_RESET));
             let reset = NixStoreReset {
                 id,
-                repo: repo.to_owned(),
+                repo: NonEmptyString(repo.to_owned()),
             };
             let delta = w.prepare_changes([w.put(reset)?])?;
             w.apply(
@@ -331,11 +334,9 @@ impl Engine {
             .version::<Asset>(r.asset_id, r.version.0)?
             .and_then(|v| v.value)
             .ok_or(Error::Denied)?;
-        self.permissions(caller, now)?.require(
-            AuthzVerb::View,
-            AuthzEntityKind::Asset,
-            asset.space_id.0,
-            asset.id,
+        granted(
+            self.permissions(caller, now)?
+                .asset(AuthzAssetPermission::View, asset.space_id.0),
         )?;
         Ok(asset)
     }
@@ -345,14 +346,11 @@ impl Engine {
             .version::<Secret>(r.secret_id, r.version.0)?
             .and_then(|v| v.value)
             .ok_or(Error::Denied)?;
-        if internal_secret(&secret) {
-            return Err(Error::Denied);
-        }
-        self.permissions(caller, now)?.require(
-            AuthzVerb::Reveal,
-            AuthzEntityKind::Secret,
-            secret.space_id.0,
-            secret.id,
+        granted(
+            !internal_secret(&secret)
+                && self
+                    .permissions(caller, now)?
+                    .secret(AuthzSecretPermission::Reveal, secret.space_id.map(|s| s.0)),
         )?;
         secret.sealed.ok_or(Error::Denied)
     }
@@ -368,9 +366,7 @@ impl State<'_> {
             Self::Writer(w) => &*w.engine,
         };
         for space in engine.live(series::SPACE) {
-            if [AuthzVerb::Create, AuthzVerb::Update]
-                .into_iter()
-                .any(|verb| permissions.can(verb, AuthzEntityKind::Asset, space, 0))
+            if permissions.asset(AuthzAssetPermission::Write, space)
                 && self.latest::<Space>(space)?.value.is_some()
             {
                 return Ok(expiry);

@@ -16,7 +16,7 @@ type DeploymentMetricsChunk@R25 {
         deployment_metrics_chunk_time_range@1 {
             assert min_time <= max_time
         }
-        // a node holds the id of a deployment in 31 bits
+        /// a node holds the id of a deployment in 31 bits
         deployment_id_fits_31_bits@3 {
             assert deployment_id <= 2147483647
         }

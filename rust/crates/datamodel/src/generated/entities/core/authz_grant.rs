@@ -1,8 +1,8 @@
 // @generated from datamodel/entities/core/authz_grant.dm. Do not edit.
 
 use super::{
-    AuthzEntityValues, AuthzPermissionValues, AuthzReferenceValues, AuthzRule, AuthzSpaceValues,
-    Identifier, PositiveU32,
+    AuthzDeploymentValues, AuthzRules, AuthzServiceAccountValues, AuthzSpaceValues, Identifier,
+    PositiveU32,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -11,13 +11,13 @@ pub struct AuthzGrant {
     pub name: Option<Identifier>,
     pub disabled: bool,
     pub builtin: AuthzGrantBuiltin,
-    pub users: AuthzUserSelector,
+    pub users: AuthzGrantUsers,
     pub grant: AuthzGrantGrant,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum AuthzGrantGrant {
-    AuthzRule(AuthzRule),
+    AuthzRules(AuthzRules),
     AuthzTemplateGrant(AuthzTemplateGrant),
 }
 
@@ -29,10 +29,25 @@ pub enum AuthzGrantBuiltin {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct AuthzUserSelector {
-    pub exact_users: Option<Vec<u64>>,
-    pub all_users_excluding: Option<Vec<u64>>,
-    pub exact_service_accounts: Option<Vec<u64>>,
+pub enum AuthzGrantUsers {
+    AuthzExactUsers(AuthzExactUsers),
+    AuthzAllUsers(AuthzAllUsers),
+    AuthzExactServiceAccounts(AuthzExactServiceAccounts),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct AuthzExactUsers {
+    pub users: Vec<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct AuthzAllUsers {
+    pub excluding: Vec<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct AuthzExactServiceAccounts {
+    pub service_accounts: Vec<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -49,8 +64,7 @@ pub struct AuthzArgumentBinding {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum AuthzArgumentBindingValues {
-    AuthzPermissionValues(AuthzPermissionValues),
     AuthzSpaceValues(AuthzSpaceValues),
-    AuthzEntityValues(AuthzEntityValues),
-    AuthzReferenceValues(AuthzReferenceValues),
+    AuthzDeploymentValues(AuthzDeploymentValues),
+    AuthzServiceAccountValues(AuthzServiceAccountValues),
 }

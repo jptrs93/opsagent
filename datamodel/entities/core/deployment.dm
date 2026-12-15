@@ -1,170 +1,167 @@
-// A version of a Deployment is in use when it is the current version of the
-// deployment, or an Instance that is not Finalized runs it. A deleted
-// deployment has no current version, and a version of it stays in use until
-// its instances are Finalized.
+/// A version of a Deployment is in use when it is the current version of the
+/// deployment, or an Instance that is not Finalized runs it. A deleted
+/// deployment has no current version, and a version of it stays in use until
+/// its instances are Finalized.
 type Deployment@R1 {
     id@1: u64 [key]
     name@2: NonEmptyString
     space_id@3: Space.id
     spec@4: type DeploymentSpec@C59 {
-        workload@1: type ContainerSpec@C16 {
-            source@1: type NixImageBuild@C39 {
-                repo@1: string
-                flake@2: string
-                target@3: string
+        workload@1: oneof {
+            type ContainerSpec@C16 {
+                reserve @3, @5
+                source@1: oneof {
+                    type NixImageBuild@C39 {
+                        repo@1: NonEmptyString
+                        flake@2: string
+                        /// absent: the flake is built with no target stated
+                        target@3: ?NixTarget
+                        /// the commit to build. absent: none is chosen yet
+                        version@4: ?NixCommit
+                        laws value {
+                            reserve @1, @3
+                            flake_path@2 {
+                                prose "flake is a clean path relative to the repository, with no NUL and no line break, whose last component is flake.nix."
+                            }
+                        }
+                    }@1
+                    type RemoteImage {
+                        image@1: NonEmptyString
+                        /// the version of the image to run. absent: none is
+                        /// chosen yet
+                        version@2: ?NonEmptyString
+                    }@2
+                }
+                runtime@2: type ContainerRuntime@C41 {
+                    /// absent: the user of the image
+                    user@1: ?NonEmptyString
+                    env_vars@2: map<EnvKey, oneof {
+                        type LiteralEnv {
+                            value@1: string
+                        }@1
+                        type SecretEnv {
+                            secret@1: SecretRef
+                        }@2
+                        type PlainValueEnv {
+                            plain_value@1: PlainValueRef
+                        }@3
+                        type AssetEnv {
+                            asset@2: AssetRef
+                        }@4
+                        type AddressEnv@C17 {
+                            deployment_id@1: Deployment.id
+                            space_id@2: Space.id
+                        }@5
+                    }>
+                    override_command@3: []string
+                    /// absent: the working directory of the image
+                    override_working_dir@4: ?NonEmptyString
+                    default_volume@5: type DefaultVolumeMount@C42 {
+                        container_path@1: string
+                        disabled@2: bool
+                        laws value {
+                            container_path_clean@1 {
+                                prose "container_path is empty, which is the default path, or a path as ContainerPath states it."
+                            }
+                        }
+                    }
+                    cross_deployment_mounts@6: []type CrossDeploymentMount@C18 {
+                        deployment_id@1: Deployment.id
+                        container_path@2: ContainerPath
+                        permission@3: FilePermission
+                        laws value {
+                            permission_read_write_or_read_only@1 {
+                                assert permission in [ReadWrite, ReadOnly]
+                            }
+                        }
+                    }
+                    host_mounts@7: []type HostMount@C43 {
+                        host_path@1: HostPath
+                        container_path@2: ContainerPath
+                        permission@3: FilePermission
+                        laws value {
+                            permission_read_write_or_read_only@1 {
+                                assert permission in [ReadWrite, ReadOnly]
+                            }
+                        }
+                    }
+                    asset_mounts@8: []type AssetMount@C44 {
+                        asset@1: AssetRef
+                        container_path@2: ContainerPath
+                        permission@3: FilePermission
+                        laws value {
+                            permission_read_only_or_execute@1 {
+                                assert permission in [ReadOnly, ReadExecute]
+                            }
+                        }
+                    }
+                    dev_shm_size_kb@9: ?PositiveU32
+                    file_descriptor_limit@10: ?PositiveU32
+                    /// What an instance reserves and is limited to. A runtime
+                    /// that states none of it states no resources.
+                    resources@12: ?type ContainerResources@C60 {
+                        /// the reservation, which is also the limit
+                        memory_bytes@1: ?PositiveU64
+                        /// the reservation, in thousandths of a CPU
+                        cpu_millis@2: ?PositiveU32
+                        /// the hard limit, in thousandths of a CPU
+                        cpu_limit_millis@3: ?PositiveU32
+                        devices@4: []type DeviceRequest {
+                            kind@1: DeviceKind
+                            count@2: PositiveU32
+                        }
+                        laws value {
+                            states_a_resource@1 {
+                                prose "memory_bytes, cpu_millis or cpu_limit_millis is present, or devices is not empty."
+                            }
+                            memory_at_least_4_mib@2 {
+                                prose "memory_bytes is absent or at least 4194304."
+                            }
+                            cpu_limit_at_least_reservation@3 {
+                                prose "A cpu_limit_millis stated together with cpu_millis is at least cpu_millis."
+                            }
+                            devices_sorted_unique@4 {
+                                prose "devices are in ascending order of kind, and no kind is there twice."
+                            }
+                        }
+                    }
+                    laws value {
+                        command_args_normal@1 {
+                            prose "The first element of override_command, the executable, is not empty and has no surrounding white space. Every later element is an argument and is taken as it is."
+                        }
+                    }
+                }
+                upgrade_strategy@4: oneof {
+                    type Recreate {
+                    }@1
+                    type Rollover {
+                        readiness_signal@1: ?type ContainerReadinessSignal {
+                            timeout_seconds@1: ?PositiveU32
+                        }
+                    }@2
+                }
                 laws value {
-                    repo_not_empty@1 {
-                        assert repo.len() >= 1
+                    reserve @2, @4
+                    readiness_env_key_reserved@3 {
+                        forbid upgrade_strategy is Rollover && runtime.env_vars.contains_key("OPENDEPLOY_READINESS_SOCK_PATH")
                     }
-                    flake_path@2 {
-                        prose "flake is a clean path relative to the repository, with no NUL and no line break, whose last component is flake.nix."
-                    }
-                    target_is_local_selector@3 {
-                        prose "target is empty, or starts with .# and has no surrounding white space."
-                    }
-                }
-            }@1 | type RemoteImage@C40 {
-                image@1: string
-                laws value {
-                    image_not_empty@1 {
-                        assert image.len() >= 1
+                    /// A rollover runs two instances at once, and a device is held
+                    /// by one.
+                    devices_need_recreate@5 {
+                        prose "A spec whose runtime states a device states the upgrade strategy Recreate."
                     }
                 }
-            }@2
-            runtime@2: type ContainerRuntime@C41 {
-                user@1: string
-                env_vars@2: map<EnvKey, type LiteralEnv {
-                    value@1: string
-                }@1 | type SecretEnv {
-                    secret@1: SecretRef
-                }@2 | type PlainValueEnv {
-                    plain_value@1: PlainValueRef
-                }@3 | type AssetEnv {
-                    asset@2: AssetRef
-                }@4 | type AddressEnv@C17 {
-                    deployment_id@1: Deployment.id
-                    space_id@2: Space.id
-                }@5>
-                override_command@3: []string
-                override_working_dir@4: string
-                default_volume@5: type DefaultVolumeMount@C42 {
-                    container_path@1: string
-                    disabled@2: bool
-                    laws value {
-                        container_path_clean@1 {
-                            prose "container_path is empty, which is the default path, or a path as ContainerPath states it."
-                        }
-                    }
-                }
-                cross_deployment_mounts@6: []type CrossDeploymentMount@C18 {
-                    deployment_id@1: Deployment.id
-                    container_path@2: ContainerPath
-                    permission@3: FilePermission
-                    laws value {
-                        permission_read_write_or_read_only@1 {
-                            assert permission in [ReadWrite, ReadOnly]
-                        }
-                    }
-                }
-                mounts@7: []type HostMount@C43 {
-                    host_path@1: HostPath
-                    container_path@2: ContainerPath
-                    permission@3: FilePermission
-                    laws value {
-                        permission_read_write_or_read_only@1 {
-                            assert permission in [ReadWrite, ReadOnly]
-                        }
-                    }
-                }
-                asset_mounts@8: []type AssetMount@C44 {
-                    asset@1: AssetRef
-                    container_path@2: ContainerPath
-                    permission@3: FilePermission
-                    laws value {
-                        permission_read_only_or_execute@1 {
-                            assert permission in [ReadOnly, ReadExecute]
-                        }
-                    }
-                }
-                dev_shm_size_kb@9: ?PositiveU32
-                file_descriptor_limit@10: ?PositiveU32
-                // What an instance reserves and is limited to. A runtime
-                // that states none of it states no resources.
-                resources@12: ?type ContainerResources@C60 {
-                    // the reservation, which is also the limit
-                    memory_bytes@1: ?PositiveU64
-                    // the reservation, in thousandths of a CPU
-                    cpu_millis@2: ?PositiveU32
-                    // the hard limit, in thousandths of a CPU
-                    cpu_limit_millis@3: ?PositiveU32
-                    devices@4: []type DeviceRequest {
-                        kind@1: DeviceKind
-                        count@2: PositiveU32
-                    }
-                    laws value {
-                        states_a_resource@1 {
-                            prose "memory_bytes, cpu_millis or cpu_limit_millis is present, or devices is not empty."
-                        }
-                        memory_at_least_4_mib@2 {
-                            prose "memory_bytes is absent or at least 4194304."
-                        }
-                        cpu_limit_at_least_reservation@3 {
-                            prose "A cpu_limit_millis stated together with cpu_millis is at least cpu_millis."
-                        }
-                        devices_sorted_unique@4 {
-                            prose "devices are in ascending order of kind, and no kind is there twice."
-                        }
-                    }
-                }
-                laws value {
-                    command_args_normal@1 {
-                        prose "The first element of override_command, the executable, is not empty and has no surrounding white space. Every later element is an argument and is taken as it is."
-                    }
-                }
-            }
-            version@3: string
-            upgrade_strategy@4: enum ContainerUpgradeStrategy {
-                Recreate@1
-                Rollover@2
-            }
-            readiness_signal@5: ?type ContainerReadinessSignal {
-                timeout_seconds@1: ?PositiveU32
-            }
-            laws value {
-                nix_version_is_commit@2 {
-                    assert !(source is NixImageBuild) || version == "" || version.matches("^[0-9a-fA-F]{40}$")
-                }
-                readiness_env_key_reserved@3 {
-                    forbid upgrade_strategy == Rollover && runtime.env_vars.contains_key("OPENDEPLOY_READINESS_SOCK_PATH")
-                }
-                readiness_only_with_rollover@4 {
-                    forbid upgrade_strategy != Rollover && readiness_signal is present
-                }
-                // A rollover runs two instances at once, and a device is held
-                // by one.
-                devices_need_recreate@5 {
-                    prose "A spec whose runtime states a device states the upgrade strategy Recreate."
-                }
-            }
-        }@1
+            }@1
+        }
         networking@2: type NetworkingConfig@C19 {
-            mode@1: enum NetworkingMode {
-                Virtual@1
-                Host@2
-            }
+            mode@1: enum NetworkingMode { Virtual@1 | Host@2 }
             port_forwarding@2: []type PortForward@C46 {
-                protocol@1: enum PortForwardProtocol {
-                    Tcp@1
-                    Udp@2
-                }
+                protocol@1: enum PortForwardProtocol { Tcp@1 | Udp@2 }
                 host_port@2: Port
                 container_port@3: Port
                 ip_filter@4: []type IpFilter@C47 {
-                    mode@1: enum IpFilterMode {
-                        Allow@1
-                        Deny@2
-                    }
-                    prefix@2: IPv4Prefix@1 | IPv6Prefix@2
+                    mode@1: enum IpFilterMode { Allow@1 | Deny@2 }
+                    prefix@2: oneof { IPv4Prefix@1 | IPv6Prefix@2 }
                     laws value {
                         deny_not_supported@1 {
                             forbid mode == Deny
@@ -180,49 +177,52 @@ type Deployment@R1 {
             ingress@3: []type Ingress {
                 hostname@1: Hostname
                 listen@2: []type IngressListen@C48 {
-                    node@1: ?(type AnyNode {
-                    }@1 | type SpecificNode@C20 {
-                        node_id@1: Node.id
-                    }@2)
-                    addresses@2: [](IPv4Prefix@1 | IPv6Prefix@2)
+                    node@1: ?oneof {
+                        type AnyNode {
+                        }@1
+                        type SpecificNode@C20 {
+                            node_id@1: Node.id
+                        }@2
+                    }
+                    addresses@2: []oneof { IPv4Prefix@1 | IPv6Prefix@2 }
                     laws value {
                         addresses_distinct@1 {
                             prose "No entry of addresses is there twice."
                         }
                     }
                 }
-                config@3: type TlsPassthroughConfig@C49 {
-                    host_port@1: ?Port
-                    container_port@2: Port
-                    laws value {
-                        host_port_not_reserved@1 {
-                            forbid host_port == 53 || host_port == 80
+                config@3: oneof {
+                    type TlsPassthroughConfig@C49 {
+                        host_port@1: ?Port
+                        container_port@2: Port
+                        laws value {
+                            host_port_not_reserved@1 {
+                                forbid host_port == 53 || host_port == 80
+                            }
                         }
-                    }
-                }@1 | type HttpsConfig@C50 {
-                    container_port@1: Port
-                    path_prefix@2: string
-                    strip_prefix@3: bool
-                    backend_protocol@4: enum HttpBackendProtocol {
-                        H2c@1
-                        Http1@2
-                    }
-                    max_request_body_bytes@5: ?PositiveU64
-                    flush_interval_ms@6: ?PositiveU32
-                    cert_source@7: ?(type AcmeCertSource {
-                        challenge@1: enum AcmeChallenge {
-                            Http01@1
-                            TlsAlpn01@2
+                    }@1
+                    type HttpsConfig@C50 {
+                        container_port@1: Port
+                        path_prefix@2: string
+                        strip_prefix@3: bool
+                        backend_protocol@4: enum HttpBackendProtocol { H2c@1 | Http1@2 }
+                        max_request_body_bytes@5: ?PositiveU64
+                        flush_interval_ms@6: ?PositiveU32
+                        cert_source@7: ?oneof {
+                            type AcmeCertSource {
+                                challenge@1: enum AcmeChallenge { Http01@1 | TlsAlpn01@2 }
+                            }@1
+                            type SecretCertSource {
+                                secret@1: SecretRef
+                            }@2
                         }
-                    }@1 | type SecretCertSource {
-                        secret@1: SecretRef
-                    }@2)
-                    laws value {
-                        path_prefix_normal@1 {
-                            prose "path_prefix is /, or a clean absolute path with no trailing slash, query, fragment, backslash, white space or control character."
+                        laws value {
+                            path_prefix_normal@1 {
+                                prose "path_prefix is /, or a clean absolute path with no trailing slash, query, fragment, backslash, white space or control character."
+                            }
                         }
-                    }
-                }@2
+                    }@2
+                }
             }
             laws value {
                 port_forwarding_needs_virtual@1 {
@@ -248,26 +248,28 @@ type Deployment@R1 {
                 }
             }
         }
-        // The service account the workload acts on the cluster as. With
-        // none, the workload is given no session. A write of a deployment
-        // whose saved or stated spec names an account needs run_as on it.
+        /// The service account the workload acts on the cluster as. With
+        /// none, the workload is given no session. A write of a deployment
+        /// whose saved or stated spec names an account needs run_as on it.
         service_account@3: ?ServiceAccount.id
     }
     scheduling@5: type Scheduling@C51 {
         running@1: bool
-        placement@2: type DedicatedNodesScheduling@C21 {
-            nodes@1: []Node.id
-            laws value {
-                exactly_one_node@1 {
-                    assert nodes.len() == 1
+        placement@2: oneof {
+            type DedicatedNodesScheduling@C21 {
+                nodes@1: []Node.id
+                laws value {
+                    exactly_one_node@1 {
+                        assert nodes.len() == 1
+                    }
                 }
-            }
-            laws instance {
-                fixed_after_creation@2 on update {
-                    immutable (nodes)
+                laws instance {
+                    fixed_after_creation@2 on update {
+                        immutable (nodes)
+                    }
                 }
-            }
-        }@1
+            }@1
+        }
         restart_generation@3: u32
         laws instance {
             restart_moves_by_one@1 on update {
@@ -278,11 +280,12 @@ type Deployment@R1 {
             }
         }
     }
-    // absent: the volume is named by this deployment's id
+    /// absent: the volume is named by this deployment's id
     volume_id@6: ?u64
     laws value {
+        reserve @25
         running_needs_version@5 {
-            forbid scheduling.running && spec.workload is ContainerSpec c && c.version == ""
+            forbid scheduling.running && spec.workload is ContainerSpec c && (c.source is NixImageBuild n && n.version is absent || c.source is RemoteImage r && r.version is absent)
         }
         listen_node_is_own_node@7 {
             prose "Every ingress listen selector that names a node names the node of the placement."
@@ -290,17 +293,16 @@ type Deployment@R1 {
         protected_host_paths_reserved@24 {
             prose "No host mount is of a protected path of a node, of a path under one or of a parent of one."
         }
-        reserve @25
     }
     laws instance {
+        reserve @10
         fixed_after_creation@1 on update {
             immutable (name, space_id, volume_id)
         }
-        // The instances of the deployment need not have ended.
+        /// The instances of the deployment need not have ended.
         delete_needs_stopped@27 on delete {
             forbid before.scheduling.running
         }
-        reserve @10
     }
     laws entity {
         address_refs_resolve@2 where spec.workload is ContainerSpec c {
@@ -347,11 +349,11 @@ type Deployment@R1 {
         pinned_values_in_reach@22 {
             prose "Every secret, plain value and asset the spec pins is in the space of this deployment or in the default space."
         }
-        // The total capacity the node states at the time of the write. What
-        // runs on the node is not read, and an instance that does not fit
-        // when it is scheduled is Pending. An update that leaves the
-        // resources as they were is not checked, so a deployment on a node
-        // whose capacity fell can be stopped.
+        /// The total capacity the node states at the time of the write. What
+        /// runs on the node is not read, and an instance that does not fit
+        /// when it is scheduled is Pending. An update that leaves the
+        /// resources as they were is not checked, so a deployment on a node
+        /// whose capacity fell can be stopped.
         resources_within_node_capacity@26 on change {
             prose "Creating a Deployment that states resources, or updating one so that they change, requires each to be no greater than the capacity its node states: memory_bytes its memory, cpu_millis 1000 times its CPUs, and the count of a kind its devices of the kind. A node that states no capacity takes no deployment that states resources."
         }

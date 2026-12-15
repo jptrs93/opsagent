@@ -2,7 +2,7 @@ import van from "vanjs-core";
 import {caretRightIcon, chevronDownIcon, editIcon, eyeOpenIcon, refreshIcon, xIcon} from "../lib/icons.js";
 import {groupEnvRows, isBooleanRow, isTruthyEnvValue} from "../lib/envVarGrouping.js";
 import {nodeAllowsSpace} from "../lib/nodeSpaces.js";
-import {containerWorkload, deploymentDeleted, deploymentId, deploymentOf, placementNodeId} from "../lib/deployment.js";
+import {containerWorkload, deploymentDeleted, deploymentId, deploymentOf, placementNodeId, rolloverOf} from "../lib/deployment.js";
 import {formatIpPrefix, IPV4_ANY_PREFIX, IPV6_ANY_PREFIX, parseIpPrefix} from "../lib/ipaddr.js";
 import {assetEditorOverlay} from "./assetEditor.js";
 import {referencePicker} from "./referencePicker.js";
@@ -107,7 +107,6 @@ export function emptyDeploymentForm() {
         containerReadinessTimeoutSeconds: DEFAULT_READINESS_TIMEOUT_SECONDS,
         assetMounts: [],
         volumeMounts: [],
-        issuedTlsMount: null,
         serviceAccountId: 0,
     });
 }
@@ -162,8 +161,8 @@ export function deploymentToForm(record) {
         containerCpuLimitValue: stated(resources.cpuLimitMillis) ? cpusText(resources.cpuLimitMillis) : '',
         containerGpuOverride: gpuCount(resources) > 0,
         containerGpuCount: gpuCount(resources) > 0 ? String(gpuCount(resources)) : '',
-        containerUpgradeStrategy: String(container.upgradeStrategy || CONTAINER_UPGRADE_RECREATE),
-        containerReadinessTimeoutSeconds: container.readinessSignal?.timeoutSeconds || DEFAULT_READINESS_TIMEOUT_SECONDS,
+        containerUpgradeStrategy: String(rolloverOf(container) ? CONTAINER_UPGRADE_ROLLOVER : CONTAINER_UPGRADE_RECREATE),
+        containerReadinessTimeoutSeconds: rolloverOf(container)?.readinessSignal?.timeoutSeconds || DEFAULT_READINESS_TIMEOUT_SECONDS,
         envVars: envVarsToFormRows(runtime.envVars),
         assetMounts: (runtime.assetMounts || []).map(m => {
             const row = {id: nextAssetMountID++, assetId: Number(m.asset?.assetId || 0), version: Number(m.asset?.version || 0), path: m.containerPath || '', executable: m.permission === FILE_PERMISSION_READ_EXECUTE};
@@ -171,9 +170,8 @@ export function deploymentToForm(record) {
         }),
         volumeMounts: [
             ...(runtime.crossDeploymentMounts || []).map(m => crossDeploymentMountToFormRow(m)),
-            ...(runtime.mounts || []).map(m => mountToFormRow(m)),
+            ...(runtime.hostMounts || []).map(m => mountToFormRow(m)),
         ],
-        issuedTlsMount: runtime.issuedTlsMount || null,
         serviceAccountId: Number(spec.serviceAccount || 0),
     });
 }
@@ -332,7 +330,6 @@ const DEPLOYMENT_FORM_DOCUMENT_FIELDS = [
     'envVars',
     'assetMounts',
     'volumeMounts',
-    'issuedTlsMount',
     'serviceAccountId',
 ];
 
@@ -356,19 +353,21 @@ export function formToSpec(form, workloadState = {}) {
         source.value.nixImageBuild = {
             repo: form.nixRepo.val.trim(),
             flake: form.nixFlake.val.trim(),
-            target: form.nixTarget.val.trim(),
         };
+        const target = form.nixTarget.val.trim();
+        if (target) source.value.nixImageBuild.target = target;
+        if (workloadState.version) source.value.nixImageBuild.version = workloadState.version;
     } else if (form.sourceType.val === SOURCE_CONTAINER_IMAGE) {
         source.value.remoteImage = {
             image: imageRepositoryFromReference(form.containerImage.val),
         };
+        if (workloadState.version) source.value.remoteImage.version = workloadState.version;
     }
 
     const container = {
         source,
         runtime,
-        version: workloadState.version || '',
-        upgradeStrategy: Number(form.containerUpgradeStrategy.val || CONTAINER_UPGRADE_RECREATE),
+        upgradeStrategy: {value: {recreate: {}}},
     };
     const spec = {workload: {value: {container}}};
     const serviceAccount = Number(form.serviceAccountId.val || 0);
@@ -383,7 +382,7 @@ export function formToSpec(form, workloadState = {}) {
     if (Number(form.containerUpgradeStrategy.val) === CONTAINER_UPGRADE_ROLLOVER) {
         // An absent timeout is the server default.
         const timeoutSeconds = Number(form.containerReadinessTimeoutSeconds.val || 0);
-        container.readinessSignal = timeoutSeconds > 0 ? {timeoutSeconds} : {};
+        container.upgradeStrategy = {value: {rollover: {readinessSignal: timeoutSeconds > 0 ? {timeoutSeconds} : {}}}};
     }
     const user = form.containerUser.val.trim();
     if (user) runtime.user = user;
@@ -401,10 +400,9 @@ export function formToSpec(form, workloadState = {}) {
     if (Object.keys(env).length) runtime.envVars = env;
     const {crossDeploymentMounts, mounts} = formVolumeMounts(form);
     if (crossDeploymentMounts.length) runtime.crossDeploymentMounts = crossDeploymentMounts;
-    if (mounts.length) runtime.mounts = mounts;
+    if (mounts.length) runtime.hostMounts = mounts;
     const assetMounts = formAssetMounts(form);
     if (assetMounts.length) runtime.assetMounts = assetMounts;
-    if (form.issuedTlsMount.val) runtime.issuedTlsMount = form.issuedTlsMount.val;
 
     return spec;
 }
@@ -489,7 +487,6 @@ function makeFormState(values) {
         envVars: van.state(values.envVars || []),
         assetMounts: van.state(values.assetMounts || []),
         volumeMounts: van.state(values.volumeMounts || []),
-        issuedTlsMount: van.state(values.issuedTlsMount || null),
         serviceAccountId: van.state(Number(values.serviceAccountId || 0)),
         identityLockNotice: van.state(''),
         identityLockNoticeTimer: null,

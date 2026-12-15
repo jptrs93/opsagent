@@ -245,7 +245,10 @@ impl Pass<'_, '_> {
         let desired = current.value.as_ref().filter(|d| d.scheduling.running);
         let recreate = desired.as_ref().is_some_and(|d| {
             let DeploymentSpecWorkload::ContainerSpec(c) = &d.spec.workload;
-            c.upgrade_strategy == ContainerUpgradeStrategy::Recreate
+            matches!(
+                c.upgrade_strategy,
+                ContainerSpecUpgradeStrategy::Recreate(_)
+            )
         });
         loop {
             let before = self.event.mutations.len();

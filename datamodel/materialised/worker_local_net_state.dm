@@ -1,6 +1,6 @@
 import "entities/core"
 
-// The file the node writes for its netproxy. The format outlives an agent upgrade, so every tag is kept.
+/// The file the node writes for its netproxy. The format outlives an agent upgrade, so every tag is kept.
 type WorkerLocalNetState@M {
     seq@1: i64
     ula_prefix@2: [6]u8
@@ -12,21 +12,14 @@ type WorkerLocalNetState@M {
             reserve @3, @5
             ordinal@1: u32
             address@2: core.IPv6Address
-            // the writer sets Ready; the netproxy resolves no other state
-            state@4: enum EndpointState {
-                Ready@1
-                Draining@2
-                Down@3
-            }
+            /// the writer sets Ready; the netproxy resolves no other state
+            state@4: enum EndpointState { Ready@1 | Draining@2 | Down@3 }
         }
     }
     upstream_resolvers@5: []string
     ingress@6: []type NetIngress {
-        // says which of the two bodies is set
-        kind@1: enum IngressKind {
-            TlsPassthrough@1
-            Https@2
-        }
+        /// says which of the two bodies is set
+        kind@1: enum IngressKind { TlsPassthrough@1 | Https@2 }
         hostname@2: string
         tls_passthrough@3: ?type TlsPassthroughNetIngress {
             host_port@1: core.Port
@@ -54,7 +47,7 @@ type IngressBackend {
     port@2: core.Port
 }
 
-// The certificate file beside WorkerLocalNetState.
+/// The certificate file beside WorkerLocalNetState.
 type CertBundle {
     seq@1: i64
     certs@2: []type CertBundleEntry {

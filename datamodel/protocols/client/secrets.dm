@@ -3,11 +3,14 @@ import "wire"
 
 type GeneratePassword {
     key@1: string
-    // SystemSpace: a system secret, which has no space
-    space@2: type SystemSpace {
-    }@1 | type NamedSpace {
-        id@1: u64
-    }@2
+    /// SystemSpace: a system secret, which has no space
+    space@2: oneof {
+        type SystemSpace {
+        }@1
+        type NamedSpace {
+            id@1: u64
+        }@2
+    }
     directory_id@3: ?u64
     length@4: u32
     include_symbols@5: bool

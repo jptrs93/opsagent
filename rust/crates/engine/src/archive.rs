@@ -348,7 +348,7 @@ impl Engine {
     pub fn archive_status(&self, caller: Caller, now: i64) -> Result<Summary> {
         if !self
             .permissions(caller, now)?
-            .can(AuthzVerb::View, AuthzEntityKind::Node, 0, 0)
+            .cluster(AuthzClusterPermission::View)
         {
             return Err(Error::Denied);
         }

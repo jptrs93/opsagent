@@ -84,12 +84,10 @@ pub(super) fn reply(op: u32, r: Reply) -> io::Result<M> {
         Reply::LoggedOut => m::Logout::LoggedOut(empty).into(),
         Reply::Methods {
             local_ca_available,
-            password_enabled,
             passkey_required,
             passkey_enabled,
         } => m::AuthMethods::Result(p::LoginMethods {
             local_ca_available,
-            password_enabled,
             passkey_required,
             passkey_enabled,
         })

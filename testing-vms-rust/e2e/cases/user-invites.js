@@ -1,3 +1,4 @@
+import {accessEditor, chooseTemplate, startRule} from '../helpers/access.js';
 import {observeTunnel} from '../helpers/tunnel.js';
 import {expect, test} from '@playwright/test';
 import {signInWithPassword} from '../helpers/ui.js';
@@ -60,7 +61,7 @@ function linkEntityId(url, segment) {
   return token.slice(2).split('.')[0];
 }
 
-async function createInvite(page, {maxUses} = {}) {
+async function createInvite(page, {maxUses, offer} = {}) {
   await openUsers(page);
   await page.getByTestId('invite-users-button').click();
   await page.getByTestId('link-choice-invite').click();
@@ -68,6 +69,14 @@ async function createInvite(page, {maxUses} = {}) {
   await expect(overlay).toBeVisible({timeout: LONG_UI_TIMEOUT});
   await overlay.getByTestId('invite-label-input').fill(INVITE_LABEL);
   if (maxUses) await overlay.getByTestId('invite-max-uses-input').fill(String(maxUses));
+  if (offer) {
+    await overlay.getByTestId('user-link-add-grant-open').click();
+    const editor = accessEditor(page, 'Add privilege');
+    const rule = await startRule(page, editor, offer);
+    await rule.getByRole('button', {name: 'Add rule', exact: true}).click();
+    await editor.getByRole('button', {name: 'Add privilege', exact: true}).click();
+    await expect(overlay).toContainText('Direct grant');
+  }
   await overlay.getByTestId('invite-create').click();
   return readLink(overlay, 'invite');
 }
@@ -107,12 +116,13 @@ async function expectLinkRefused(ctx, url) {
   }
 }
 
-async function approve(page, userName) {
+async function approve(page, userName, offeredGrant) {
   await openUsers(page);
   const row = userRow(page, userName);
   await row.locator('[data-testid^="user-approve-"]').click();
   const overlay = page.getByTestId('approve-overlay');
   await expect(overlay).toBeVisible({timeout: LONG_UI_TIMEOUT});
+  if (offeredGrant) await expect(overlay).toContainText(offeredGrant);
   await overlay.getByTestId('approve-confirm').click();
   await expect(overlay).toBeHidden({timeout: LONG_UI_TIMEOUT});
   await expect(row.locator('[data-testid^="user-approve-"]')).toHaveCount(0, {timeout: LONG_UI_TIMEOUT});
@@ -125,7 +135,7 @@ export const userInviteCases = [
     description: 'The admin creates an invite from the Users page that may make one user and takes its link; the Invites tab lists the invite as open with no users made and never returns its key again.',
     requires: ['password-login'],
     async run(ctx) {
-      ctx.inviteLink = await createInvite(ctx.page, {maxUses: 1});
+      ctx.inviteLink = await createInvite(ctx.page, {maxUses: 1, offer: 'cluster.view'});
       const id = linkEntityId(ctx.inviteLink, 'invite');
       await openInvites(ctx.page);
       const row = ctx.page.getByTestId(`invite-row-${id}`);
@@ -174,10 +184,10 @@ export const userInviteCases = [
   {
     id: 'invite-approved',
     title: 'approve the invited user',
-    description: 'The admin approves the user with no grants. The user can now sign in.',
+    description: 'The admin approves the user with the offered cluster.view grant. The user can now sign in.',
     requires: ['invite-accepted-locked'],
     async run(ctx) {
-      await approve(ctx.page, INVITEE);
+      await approve(ctx.page, INVITEE, 'Direct grant');
       await expect(userRow(ctx.page, INVITEE).getByText('awaiting approval', {exact: true})).toHaveCount(0);
       await expect(ctx.invitee.page.getByTestId('login-username-input')).toBeVisible({timeout: LONG_UI_TIMEOUT});
     },
@@ -193,7 +203,7 @@ export const userInviteCases = [
       await expect(page.getByTestId('nav-sign-out')).toBeVisible({timeout: LONG_UI_TIMEOUT});
       await test.step('grant and revoke space access on a live viewer', async () => {
         await page.getByTestId('nav-spaces').click();
-        await expect(page.getByTestId('space-row-0')).toBeVisible({timeout: LONG_UI_TIMEOUT});
+        await expect(page.getByText('No spaces yet.', {exact: false})).toBeVisible({timeout: LONG_UI_TIMEOUT});
         const globalSpace = page.getByTestId('space-row-1');
         await expect(globalSpace).toHaveCount(0);
 
@@ -202,16 +212,20 @@ export const userInviteCases = [
         const row = userRow(admin, INVITEE);
         const label = `Grant access to ${INVITEE}`;
         await row.getByRole('button', {name: label, exact: true}).click();
-        const overlay = confirmDialog(admin, label);
-        await overlay.locator('select').selectOption({label: 'space_admin'});
-        await overlay.getByRole('button', {name: 'global', exact: true}).click();
-        await overlay.getByRole('button', {name: 'Grant', exact: true}).click();
+        const overlay = accessEditor(admin);
+        await chooseTemplate(admin, 'space_admin', 'global');
+        await overlay.getByRole('button', {name: 'Create grant'}).click();
         await expect(overlay).toBeHidden({timeout: LONG_UI_TIMEOUT});
         await expect(globalSpace).toBeVisible({timeout: LONG_UI_TIMEOUT});
 
+        await row.getByRole('button', {name: 'Explain access for ' + INVITEE}).click();
+        const permissions = admin.getByRole('dialog', {name: 'Permissions of ' + INVITEE});
+        await expect(permissions.getByText('cluster.view', {exact: true}).first()).toBeVisible();
+        await expect(permissions.getByText('deployment.view', {exact: true}).first()).toBeVisible();
+        await permissions.getByRole('button', {name: 'Close', exact: true}).click();
         await row.getByRole('button', {name: /^Revoke space_admin/}).click();
         await expect(globalSpace).toHaveCount(0, {timeout: LONG_UI_TIMEOUT});
-        await expect(page.getByTestId('space-row-0')).toBeVisible();
+        await expect(page.getByText('No spaces yet.', {exact: false})).toBeVisible();
       });
     },
   },

@@ -4,7 +4,11 @@ Notes for operators upgrading a cluster, newest release first. Each entry
 covers what changes on disk and on the wire, what to check before upgrading,
 and what to expect during and after the rollout.
 
-## Unreleased upgrade from v0.0.655
+## v0.0.656 (released 2026-12-15)
+
+The agent now retries container lookups after transient failures during
+reattachment. It treats a paused task as live. An agent upgrade can leave
+the existing NetProxy release running.
 
 This release changes the primary database from format 7 to 8 and the
 cluster protocol from 21 to 22. Secondary databases keep their format.

@@ -497,7 +497,8 @@ export function logsPage(selectedDeploymentId) {
             filters,
             timeStart: new Date(startTs),
             timeEnd: new Date(endTs),
-            limit: -1,
+            // Field statistics cover all matches. Request the minimum row count.
+            limit: 1,
             histogramBuckets: 0,
         });
         const stats = (resp.fields || []).find(f => f.field === 'run');

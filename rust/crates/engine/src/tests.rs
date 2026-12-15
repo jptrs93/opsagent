@@ -37,26 +37,24 @@ pub(super) fn deployment(id: u64, space: u64, node: u64) -> Deployment {
             },
             workload: DeploymentSpecWorkload::ContainerSpec(ContainerSpec {
                 source: ContainerSpecSource::RemoteImage(RemoteImage {
-                    image: "nginx".into(),
+                    image: NonEmptyString("nginx".into()),
+                    version: Some(NonEmptyString("1".into())),
                 }),
-                version: "1".into(),
-                upgrade_strategy: ContainerUpgradeStrategy::Recreate,
-                readiness_signal: None,
+                upgrade_strategy: ContainerSpecUpgradeStrategy::Recreate(Recreate {}),
                 runtime: ContainerRuntime {
-                    user: String::new(),
+                    user: None,
                     env_vars: Default::default(),
                     override_command: vec![],
-                    override_working_dir: String::new(),
+                    override_working_dir: None,
                     default_volume: DefaultVolumeMount {
                         container_path: "/data".into(),
                         disabled: false,
                     },
                     cross_deployment_mounts: vec![],
-                    mounts: vec![],
+                    host_mounts: vec![],
                     asset_mounts: vec![],
                     dev_shm_size_kb: None,
                     file_descriptor_limit: None,
-                    issued_tls_mount: None,
                     resources: None,
                 },
             }),
@@ -241,7 +239,7 @@ fn element(series: u32, name: Option<&str>) -> Vec<u8> {
             }),
             SECRET => Entity::from(Secret {
                 id: 9,
-                space_id,
+                space_id: Some(space_id),
                 fs: SecretFs {
                     key,
                     directory_id: None,
@@ -286,6 +284,7 @@ fn committed_claims_survive_history_pruning_and_rebuild_from_the_latest_version(
     w.commit(vec![]).unwrap();
     let sibling = (SpaceNumber(2), None, FileName("config".into()));
     assert_eq!(db.indexes.laws.files.assets[&sibling], AssetEntry::Asset(7));
+    let sibling = (Some(SpaceNumber(2)), None, FileName("config".into()));
     assert_eq!(
         db.indexes.laws.files.vault[&sibling],
         VaultEntry::PlainValue(7)
@@ -379,7 +378,7 @@ fn committed_claims_survive_history_pruning_and_rebuild_from_the_latest_version(
     w.commit(vec![]).unwrap();
     assert_eq!(db.indexes.laws.files.vault.len(), 1);
     assert_eq!(
-        db.indexes.laws.files.vault[&(SpaceNumber(2), None, FileName("last".into()))],
+        db.indexes.laws.files.vault[&(Some(SpaceNumber(2)), None, FileName("last".into()))],
         VaultEntry::Secret(9)
     );
     let mut w = db.begin_write();
@@ -395,7 +394,7 @@ fn committed_claims_survive_history_pruning_and_rebuild_from_the_latest_version(
     w.commit(vec![]).unwrap();
     assert_eq!(db.indexes.laws.files.vault.len(), 1);
     assert_eq!(
-        db.indexes.laws.files.vault[&(SpaceNumber(2), None, FileName("moved".into()))],
+        db.indexes.laws.files.vault[&(Some(SpaceNumber(2)), None, FileName("moved".into()))],
         VaultEntry::Secret(9)
     );
     db.sync().unwrap();
@@ -411,11 +410,7 @@ fn grant_changes_can_find_the_users_template_and_spaces_to_recheck() {
         name: None,
         disabled: false,
         builtin: AuthzGrantBuiltin::None,
-        users: AuthzUserSelector {
-            exact_users: Some(vec![7]),
-            all_users_excluding: None,
-            exact_service_accounts: None,
-        },
+        users: AuthzGrantUsers::AuthzExactUsers(AuthzExactUsers { users: vec![7] }),
         grant: AuthzGrantGrant::AuthzTemplateGrant(AuthzTemplateGrant {
             template_id: 2,
             args: vec![AuthzArgumentBinding {
@@ -580,10 +575,11 @@ fn matdb_callback_ignores_accepted_and_unaccepted_staging() {
     assert_eq!(db.indexes.laws.deployments, Deployments::default());
     assert_eq!(db.indexes.laws.referring_to(NODE, 1).count(), 0);
     assert_eq!(
-        db.indexes
-            .laws
-            .files
-            .vault_entry(&(SpaceNumber(2), None, FileName("committed".into()))),
+        db.indexes.laws.files.vault_entry(&(
+            Some(SpaceNumber(2)),
+            None,
+            FileName("committed".into())
+        )),
         Some(VaultEntry::PlainValue(7))
     );
     db.sync().unwrap();
