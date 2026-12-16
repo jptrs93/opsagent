@@ -58,6 +58,10 @@ export const linkToken = (kind, entity) => entity?.linkKey ? `${kind}${Number(en
 export const userInviteToken = (invite) => linkToken("i_", invite);
 export const recoveryToken = (recovery) => linkToken("r_", recovery);
 
-export const linkUrl = (kind, token, origin) => `${origin}/${kind === "recovery" ? "recover" : "invite"}/${token}`;
+export const linkUrl = (kind, token, origin) => {
+    const path = kind === "recovery" ? "recover" : "invite";
+    const suffix = token.startsWith("signed.") ? "signed#" + token.slice(7) : token;
+    return `${origin}/${path}/${suffix}`;
+};
 
 export const daysLeft = (expiresAt, now = Date.now()) => Math.max(1, Math.round((new Date(expiresAt).getTime() - now) / 864e5));

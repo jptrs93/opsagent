@@ -1,13 +1,13 @@
-type SpaceDomainPolicy@R22 {
+type SpaceDomainPolicy@R21 {
     id@1: u64 [key]
     name@2: Name
     disabled@3: bool
     rule@4: type SpaceDomainRule {
         effect@1: enum SpaceDomainEffect { Allow@1 | Deny@2 }
-        selector@2: type SpaceDomainSelector@C53 {
+        selector@2: type SpaceDomainSelector@C35 {
             spaces@1: oneof { AuthzSpaceValues@1 | AuthzAllSpaces@2 }
             domains@2: oneof {
-                type ExactDomains@C74 {
+                type ExactDomains@C53 {
                     domains@1: []DomainPattern
                     laws value {
                         not_empty@1 {
@@ -21,7 +21,7 @@ type SpaceDomainPolicy@R22 {
                         }
                     }
                 }@1
-                type AllDomains@C75 {
+                type AllDomains@C54 {
                     /// Every domain but these.
                     excluding@1: []DomainPattern
                     laws value {

@@ -11,6 +11,8 @@
 import van from "vanjs-core";
 import {USER_INVITE, USER_RECOVERY} from "../state/tree.js";
 import {rejectUser, revokeLink as revokeLinkWrite} from "../state/write.js";
+import {api} from "../browser/index.js";
+import {linkUrl} from "../lib/userLinks.js";
 import {loginS} from "../state/login.js";
 import {authzGrantsS, authzTemplatesS, serviceAccountsS, userInvitesS, userRecoveriesS, usersMapS} from "../state/deployments.js";
 import {
@@ -332,6 +334,20 @@ export function usersPage({account, isAdmin = () => false, access = liveAccess()
         },
     });
 
+    const copySigned = (kind, id, userId = 0) => loginS.val?.signedWrites ? rowAction({
+        label: "Copy",
+        name: "Copy a new signed link",
+        testid: `${kind}-copy-${id}`,
+        onclick: async () => {
+            try {
+                const token = await api.copySignedLink({id, userId});
+                await navigator.clipboard.writeText(linkUrl(kind, token, window.location.origin));
+            } catch (error) {
+                window.alert(error.message);
+            }
+        },
+    }) : "";
+
     const inviteRow = (invite) => {
         const status = inviteStatus(invite);
         const name = invite.label || `invite ${invite.id}`;
@@ -344,6 +360,7 @@ export function usersPage({account, isAdmin = () => false, access = liveAccess()
             statusCell(status, span({"data-testid": `invite-status-${invite.id}`}, status.label)),
             tdCell("w-px",
                 status.open ? rowActions(
+                    copySigned("invite", invite.id),
                     revokeLink(`the invite ${name}`, () => revokeLinkWrite(USER_INVITE, invite.id), `invite-revoke-${invite.id}`)) : ""),
         );
     };
@@ -360,6 +377,7 @@ export function usersPage({account, isAdmin = () => false, access = liveAccess()
             statusCell(status, span({"data-testid": `recovery-status-${recovery.id}`}, status.label)),
             tdCell("w-px",
                 status.open ? rowActions(
+                    copySigned("recovery", recovery.id, recovery.userId),
                     revokeLink(`the recovery link of ${who}`, () => revokeLinkWrite(USER_RECOVERY, recovery.id), `recovery-revoke-${recovery.id}`)) : ""),
         );
     };

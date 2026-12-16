@@ -1,16 +1,24 @@
 //! Tenant key custody. Wrapping and opening a root key belong on the
 //! blocking pool. Ordinary records use the resident master key.
 use crate::credentials::Credential;
-use argon2::{Algorithm, Argon2, Params, Version};
+use admin_key::{administrative_key, root_secret};
 use chacha20poly1305::{
     KeyInit, XChaCha20Poly1305, XNonce,
     aead::{Aead, Payload},
 };
-use datamodel::entities::core::{NonEmptyBytes, PositiveU32, RootKey, SealedSecret};
+use custody::Share;
+use datamodel::{
+    Record,
+    entities::core::*,
+    protocols::{CustodialWriteParts, CustodyKeyContext, DataKeyWrap},
+};
 use std::sync::{Arc, Mutex};
 use zeroize::Zeroizing;
 
-const ROOT: &[u8] = b"opendeploy-keyslot:recovery";
+mod local;
+mod recovery;
+use local::LocalKeys;
+pub use recovery::{UnwrappedRoot, accept_mint, administrator, mint_recovery};
 
 #[derive(Debug, Default)]
 pub struct Vault(Mutex<Option<Arc<Master>>>);
@@ -18,7 +26,12 @@ pub struct Vault(Mutex<Option<Arc<Master>>>);
 #[derive(Debug)]
 pub struct Master {
     pub version: PositiveU32,
+    pub suite: CustodySuite,
     key: Credential,
+    keeper: Credential,
+    machine: Credential,
+    identity: Credential,
+    local: Mutex<LocalKeys>,
 }
 
 impl Vault {
@@ -28,21 +41,6 @@ impl Vault {
     pub fn unlock(&self, key: Master) {
         *self.0.lock().unwrap() = Some(Arc::new(key))
     }
-}
-
-fn cipher(code: &[u8], salt: &[u8]) -> Option<XChaCha20Poly1305> {
-    let mut normalized = Credential(Vec::new());
-    for b in std::str::from_utf8(code).ok()?.trim().bytes() {
-        if !matches!(b, b'-' | b' ') {
-            normalized.0.push(b.to_ascii_uppercase())
-        }
-    }
-    let params = Params::new(64 * 1024, 3, 4, Some(32)).unwrap();
-    let mut key = Zeroizing::new([0; 32]);
-    Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
-        .hash_password_into(&normalized.0, salt, key.as_mut())
-        .ok()?;
-    Some(XChaCha20Poly1305::new((&*key).into()))
 }
 
 fn seal(
@@ -63,100 +61,165 @@ fn open(cipher: XChaCha20Poly1305, aad: &[u8], nonce: &[u8], msg: &[u8]) -> Opti
         .ok()
 }
 
+fn keeper_context(id: u64, key_id: u64, value: &[u8], wrap_hash: [u8; 32]) -> Vec<u8> {
+    [
+        b"OpenDeploy/keeper/v2".as_slice(),
+        &id.to_be_bytes(),
+        &custody::content_hash(key_id, value, wrap_hash),
+    ]
+    .concat()
+}
 impl Master {
-    pub fn generate(version: PositiveU32) -> Result<Self, getrandom::Error> {
+    pub fn generate(version: PositiveU32, suite: CustodySuite) -> Result<Self, getrandom::Error> {
         Ok(Self {
+            suite,
             version,
             key: Credential::generate()?,
+            keeper: Credential::generate()?,
+            machine: Credential::generate()?,
+            identity: Credential::generate()?,
+            local: Mutex::default(),
         })
     }
 
-    /// File format for a self-hosted primary. This is private machine
-    /// state and must never be included in a log backup.
     pub fn local_file(&self) -> Credential {
-        let mut bytes = self.version.0.to_le_bytes().to_vec();
-        bytes.extend_from_slice(&self.key.0);
-        Credential(bytes)
+        Credential(self.machine.0.clone())
     }
 
-    pub fn from_local_file(bytes: Credential) -> Option<Self> {
-        if bytes.0.len() != 36 {
+    pub fn signer(&self) -> ring::signature::Ed25519KeyPair {
+        signing_key(&self.identity, b"node signature")
+    }
+
+    pub fn member_seed(&self) -> Credential {
+        Credential(derive(&self.identity.0, b"self-hosted member identity").to_vec())
+    }
+
+    pub fn protect(&self, id: u64, parts: &CustodialWriteParts) -> Option<SecretSealed> {
+        if parts.custody.suite != self.suite || !custody::valid(parts) {
             return None;
         }
-        let version = PositiveU32(u32::from_le_bytes(bytes.0[..4].try_into().unwrap()));
-        Some(Self {
-            version,
-            key: Credential(bytes.0[4..].to_vec()),
-        })
-    }
-
-    pub fn recover(root: &RootKey, code: &Credential) -> Option<Self> {
-        let cipher = cipher(&code.0, &root.kdf_salt.0)?;
-        let key = Credential(open(cipher, ROOT, &root.nonce.0, &root.wrapped_smk.0)?);
-        (key.0.len() == 32).then_some(Self {
-            version: root.smk_version,
-            key,
-        })
-    }
-
-    pub fn wrap(&self) -> Option<(RootKey, Credential)> {
-        let raw = Credential::generate().ok()?;
-        let encoded = Zeroizing::new(data_encoding::BASE32_NOPAD.encode(&raw.0));
-        let code = Credential(encoded.as_bytes().chunks(5).collect::<Vec<_>>().join(&b'-'));
-        let mut salt = vec![0; 16];
-        getrandom::fill(&mut salt).ok()?;
-        let (wrapped_smk, nonce) = seal(cipher(&code.0, &salt)?, ROOT, &self.key.0)?;
-        Some((
-            RootKey {
-                id: 0,
-                smk_version: self.version,
-                wrapped_smk,
+        let key_id = parts.custody.key.id;
+        let wrap_hash = custody::wrap_hash(parts);
+        let aad = keeper_context(id, key_id, &parts.encrypted_value.0, wrap_hash);
+        let (ciphertext, nonce) = seal(
+            XChaCha20Poly1305::new_from_slice(&self.keeper.0).ok()?,
+            &aad,
+            &parts.wrap.encoded(),
+        )?;
+        Some(SecretSealed::CustodialSealed(CustodialSealed {
+            key_id,
+            encrypted_value: parts.encrypted_value.clone(),
+            wrap_hash,
+            sealed_dek_wrap: KeeperSeal {
+                keeper_key_version: self.version,
+                ciphertext,
                 nonce,
-                kdf_salt: NonEmptyBytes(salt),
-                revoked_at: None,
             },
-            code,
-        ))
+        }))
     }
-    pub fn seal(&self, id: u64, bytes: &[u8]) -> Option<SealedSecret> {
+    pub fn unwrap_key(
+        &self,
+        id: u64,
+        custody: CustodyKeyContext,
+        c: &CustodialSealed,
+    ) -> Option<CustodialWriteParts> {
+        let seal = &c.sealed_dek_wrap;
+        if self.version != seal.keeper_key_version
+            || custody.key.id != c.key_id
+            || self.suite != custody.suite
+        {
+            return None;
+        }
+        let aad = keeper_context(id, c.key_id, &c.encrypted_value.0, c.wrap_hash);
+        let bytes = Zeroizing::new(open(
+            XChaCha20Poly1305::new_from_slice(&self.keeper.0).ok()?,
+            &aad,
+            &seal.nonce.0,
+            &seal.ciphertext.0,
+        )?);
+        let parts = CustodialWriteParts {
+            custody,
+            encrypted_value: c.encrypted_value.clone(),
+            wrap: DataKeyWrap::decode(&bytes).ok()?,
+        };
+        (custody::wrap_hash(&parts) == c.wrap_hash).then_some(parts)
+    }
+    pub fn seal(&self, id: u64, bytes: &[u8]) -> Option<SecretSealed> {
         let (ciphertext, nonce) = seal(
             XChaCha20Poly1305::new_from_slice(&self.key.0).ok()?,
             format!("opendeploy-secret:s{id}").as_bytes(),
             bytes,
         )?;
-        Some(SealedSecret {
-            smk_version: self.version,
+        Some(SecretSealed::PrimarySealed(PrimarySealed {
+            master_key_version: self.version,
             ciphertext,
             nonce,
-        })
+        }))
     }
-    pub fn unseal(&self, id: u64, secret: &SealedSecret) -> Option<Vec<u8>> {
-        if self.version != secret.smk_version {
+    pub fn unseal(&self, id: u64, secret: &SecretSealed) -> Option<Vec<u8>> {
+        let SecretSealed::PrimarySealed(s) = secret else {
+            return None;
+        };
+        if s.master_key_version != self.version {
             return None;
         }
         open(
             XChaCha20Poly1305::new_from_slice(&self.key.0).ok()?,
             format!("opendeploy-secret:s{id}").as_bytes(),
-            &secret.nonce.0,
-            &secret.ciphertext.0,
+            &s.nonce.0,
+            &s.ciphertext.0,
         )
     }
 }
+fn derive(secret: &[u8], info: &[u8]) -> Zeroizing<[u8; 32]> {
+    let mut key = Zeroizing::new([0u8; 32]);
+    hkdf::Hkdf::<sha2::Sha256>::new(Some(b"OpenDeploy/vault/v1"), secret)
+        .expand(info, &mut *key)
+        .unwrap();
+    key
+}
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn cannot_open_another_record_or_another_tenant() {
-        let master = Master::generate(PositiveU32(1)).unwrap();
-        let secret = master.seal(7, b"value").unwrap();
-        assert_eq!(master.unseal(7, &secret).unwrap(), b"value");
-        assert!(master.unseal(8, &secret).is_none());
-        assert!(
-            Master::generate(PositiveU32(1))
-                .unwrap()
-                .unseal(7, &secret)
-                .is_none()
-        );
+mod tests;
+
+fn signing_key(secret: &Credential, domain: &[u8]) -> ring::signature::Ed25519KeyPair {
+    ring::signature::Ed25519KeyPair::from_seed_unchecked(&*derive(&secret.0, domain)).unwrap()
+}
+
+pub fn node_signer(secret: &Credential) -> ring::signature::Ed25519KeyPair {
+    signing_key(secret, b"node signature")
+}
+
+pub fn node_public_key(secret: &Credential) -> NonEmptyBytes {
+    use ring::signature::KeyPair;
+    NonEmptyBytes(
+        signing_key(secret, b"node signature")
+            .public_key()
+            .as_ref()
+            .to_vec(),
+    )
+}
+
+pub fn founder(code: &Credential) -> ring::signature::Ed25519KeyPair {
+    signing_key(code, b"control founder")
+}
+
+impl Master {
+    pub fn signing_public_key(&self) -> NonEmptyBytes {
+        node_public_key(&self.identity)
     }
 }
+
+pub fn valid_signature(key: &NonEmptyBytes, digest: &[u8; 32], signature: &NonEmptyBytes) -> bool {
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, &key.0)
+        .verify(digest, &signature.0)
+        .is_ok()
+}
+
+pub fn valid_offer(offer: &MintOffer, leader: &ControlMember) -> bool {
+    offer
+        .signature
+        .as_ref()
+        .is_some_and(|s| valid_signature(&leader.signing_public_key, &offer.terms.digest(), s))
+}
+pub mod replication;

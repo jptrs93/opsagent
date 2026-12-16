@@ -41,13 +41,20 @@ async fn exercise() -> Result<()> {
     fs::create_dir(&web)?;
     fs::write(web.join("index.html"), "ui")?;
     fs::write(web.join("test.wasm"), b"wasm")?;
+    let public = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let members = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let addresses = [
+        public.local_addr()?.to_string(),
+        members.local_addr()?.to_string(),
+    ];
+    drop((public, members));
     let init = Command::new(PRIMARY)
         .args([
             "init",
             "--http",
-            "127.0.0.1:0",
+            &addresses[0],
             "--cluster",
-            "127.0.0.1:0",
+            &addresses[1],
             "--data",
         ])
         .arg(&data)
@@ -220,10 +227,22 @@ fn verify_genesis(data: &Path, worker: bool) -> Result<()> {
         data.join("verify.mat"),
         matstate::PageSize::new(16384).unwrap(),
     )?;
-    engine.recover_log(&reader, id, |_, _| Ok(()))?;
+    engine.recover_controlled(&reader, id)?;
+    assert_eq!(engine.control()?.unwrap().statement.leader.node_id, 1);
+    assert_eq!(
+        engine
+            .latest::<datamodel::entities::core::SystemConfig>(1)?
+            .unwrap()
+            .value
+            .unwrap()
+            .unredacted
+            .settings
+            .retention,
+        datamodel::entities::core::RetentionPolicy::forever()
+    );
     let node = engine.latest::<Node>(1)?.unwrap().value.unwrap();
-    assert!(node.operator.roles.contains(&NodeRole::Primary));
-    assert_eq!(node.operator.roles.contains(&NodeRole::Secondary), worker);
+    assert_eq!(node.unredacted.signing_public_key.0.len(), 32);
+    assert_eq!(node.unredacted.operator.worker, worker);
     assert_eq!(
         engine
             .latest::<AuthzGrantTemplate>(1)?
@@ -273,7 +292,26 @@ fn verify_genesis(data: &Path, worker: bool) -> Result<()> {
         engine.latest::<Space>(1)?.unwrap().value.unwrap().name.0,
         "global"
     );
-    assert_eq!(engine.root_records()?.len(), 1);
+    let root = engine.root_records()?.pop().unwrap();
+    let copies = engine.recovery_copies(root)?;
+    assert_eq!(copies.slots.len(), 2);
+    assert!(copies.custody.is_empty());
+    let epochs = engine.records::<CustodialKey>()?;
+    assert_eq!(epochs.len(), 2);
+    assert_eq!(epochs[0].space_id, None);
+    assert_eq!(epochs[1].space_id, Some(SpaceNumber(1)));
+    assert!(
+        epochs
+            .iter()
+            .all(|k| k.epoch.0 == 1 && k.public_key().is_none())
+    );
+    assert_eq!(engine.records::<SecretKeyslot>()?.len(), 4);
+    let assignment = engine.assignment(1)?.unwrap();
+    assert!(assignment.covers(None) && assignment.covers(Some(SpaceNumber(1))));
+    let status = node.redacted.reported.key_material.unwrap();
+    assert_eq!(status.machine_slots.len(), 2);
+    assert!(status.private_keys.is_empty());
+    assert!(engine.records::<CustodianPair>()?.is_empty());
     engine.close()?;
     Ok(())
 }

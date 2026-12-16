@@ -2,7 +2,7 @@ import "entities/core"
 import "materialised"
 
 /// Physical encoding used by Rust. See The layers of the storage in
-/// docs/future-work/refining-the-engine.md.
+/// docs/engineering/refining-the-engine.md.
 ///
 /// What the engine of a tenant keeps in its state file. The storage holds
 /// each of these as bytes that it does not read (state_file.dm,
@@ -68,4 +68,8 @@ type Element@M {
     /// the entity, as it was encoded at the write. Absent in a version that
     /// deleted its entity
     value@2: ?core.NonEmptyBytes
+    /// Required exactly when the immediately following version has been
+    /// pruned. Its original acceptance time in ms is then a state root
+    /// input. Never substitute the time of the next surviving version.
+    superseded_at@3: ?i64
 }

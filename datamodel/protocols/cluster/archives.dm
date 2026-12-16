@@ -40,7 +40,7 @@ type UploadWork {
 protocol Cluster@2 {
     /// Reconcile the supplied inventories in the day range. An omitted kind is
     /// unchanged. A present empty list states the node holds none.
-    operation ChunksSync@7 {
+    operation ChunksSync@5 {
         messages {
             Request@1: ChunkInventory
             Result@2: SyncCounts
@@ -61,7 +61,7 @@ protocol Cluster@2 {
     }
 
     /// Assign uploads for eligible chunks excluding work already in progress.
-    operation ChunksUploadWork@8 {
+    operation ChunksUploadWork@6 {
         messages {
             Request@1: WorkRequest
             Result@2: UploadWork
@@ -82,7 +82,7 @@ protocol Cluster@2 {
     }
 
     /// Record completed uploads and return the number archived.
-    operation ChunksUploaded@9 {
+    operation ChunksUploaded@7 {
         messages {
             Request@1: []ChunkRef
             Result@2: u32

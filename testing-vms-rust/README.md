@@ -23,6 +23,28 @@ Choose `./run.sh native` or `./run.sh browser` to run one part. With
 `OPD_PREBUILT=true` the native binaries and the browser distribution must
 already match the checkout. Set `OPD_BIN_DIR` to select another binary directory.
 
+With the node and browser already built, `node browser.mjs --signed`
+pins the local worker to the genesis digest from initialization and
+enables verification of invitation proofs. A standalone worker rejects
+a changed CA pin, enrols from a fresh signed link, receives approval
+and replays the signed history. Chromium virtual
+authenticators cover administrator creation, signing activation, workload
+secret creation and reveal, a second browser cancelling the first passkey
+prompt and retrying both invitation and recovery, both approvals,
+rejection of the old passkey and spent recovery
+link, login with the replacement, rename, passkey registration and
+revocation, logout and refusal of the old bearer. The test checks that the worker stored
+both the registration and revocation of the new key and advanced after
+logout. Use `OPD_TEST_CUSTODY=tdh2a` to exercise the threshold option.
+
+Run `./run.sh custody` for the complete custody matrix. It builds once and
+runs the native tests followed by Chromium for `standard` and
+`tdh2a`. For one browser configuration, run
+`OPD_TEST_CUSTODY=tdh2a ./run.sh browser`. The default browser run uses
+`standard`. The native suite exercises both modes, including reconnect,
+loss of local custody material, refusal of a suite change, eviction,
+historical reads and backup recovery after root rotation.
+
 Each test starts fresh processes and uses temporary local storage and loopback
 ports. The native client verifies login and live state, enrollment approval,
 mTLS and reconnection, rejection of reused upload tickets, secret and asset
@@ -30,7 +52,9 @@ recovery after a hard stop, and a separate restore of a physical backup with
 only the root proof. The browser exercises real WebAuthn using a virtual
 authenticator, the WASM client, invite approval, recovery, live permissions,
 agent links, service-account edits, secrets, a 17 MiB browser upload,
-deployment history and an upgrade request for an offline member.
+deployment history and an upgrade request for an offline member. It
+publishes HTTPS for a stopped deployment, switches the hostname to TLS
+passthrough, then withdraws it and checks the deployment is still at v1.
 The worker in observation mode follows the cluster stream without launching a Linux child.
 The host release list contains fixture files for UI discovery only.
 
@@ -108,7 +132,7 @@ client and the same Unix socket probe in a Nix image via the disposable
 local Git snapshot. Both the container and the post-stop check use the
 WebSocket tunnel. The fixture requires the local test mirror and builds for
 the architecture of the guest. Several cases still depend on Go-specific
-validation messages, upgrade flows or infrastructure assumptions.
+validation messages, inline ingress editors, upgrade flows or infrastructure assumptions.
 The complete matrix has not been verified against Rust.
 
 ```sh

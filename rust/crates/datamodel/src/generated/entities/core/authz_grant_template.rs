@@ -10,10 +10,12 @@ pub struct AuthzGrantTemplate {
     pub spec: AuthzGrantTemplateSpec,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct AuthzGrantTemplateSpec {
-    pub arguments: Vec<AuthzTemplateArgument>,
-    pub rules: Vec<AuthzTemplateRule>,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u32)]
+pub enum AuthzArgumentKind {
+    Space = 1,
+    Deployment = 2,
+    ServiceAccount = 3,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -23,10 +25,8 @@ pub struct AuthzTemplateArgument {
     pub kind: AuthzArgumentKind,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[repr(u32)]
-pub enum AuthzArgumentKind {
-    Space = 1,
-    Deployment = 2,
-    ServiceAccount = 3,
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct AuthzGrantTemplateSpec {
+    pub arguments: Vec<AuthzTemplateArgument>,
+    pub rules: Vec<AuthzTemplateRule>,
 }

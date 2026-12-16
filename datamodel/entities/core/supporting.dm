@@ -6,7 +6,7 @@ type IPv6Address {
     octets@1: [16]u8
 }
 
-type IPv4Prefix@C32 {
+type IPv4Prefix@C17 {
     address@1: IPv4Address
     prefix_length@2: u8
     laws value {
@@ -19,7 +19,7 @@ type IPv4Prefix@C32 {
     }
 }
 
-type IPv6Prefix@C33 {
+type IPv6Prefix@C18 {
     address@1: IPv6Address
     prefix_length@2: u8
     laws value {
@@ -35,7 +35,7 @@ type IPv6Prefix@C33 {
     }
 }
 
-type SecretRef@C34 {
+type SecretRef@C19 {
     secret_id@1: Secret.id
     version@2: PositiveU32
     laws global {
@@ -45,7 +45,7 @@ type SecretRef@C34 {
     }
 }
 
-type PlainValueRef@C35 {
+type PlainValueRef@C20 {
     plain_value_id@1: PlainValue.id
     version@2: PositiveU32
     laws global {
@@ -55,7 +55,7 @@ type PlainValueRef@C35 {
     }
 }
 
-type AssetRef@C36 {
+type AssetRef@C21 {
     asset_id@1: Asset.id
     version@2: PositiveU32
     laws global {
@@ -68,7 +68,4 @@ type AssetRef@C36 {
 enum FilePermission { ReadWrite@1 | ReadOnly@2 | ReadExecute@3 }
 
 /// A kind of device of a node that a deployment may ask for.
-enum DeviceKind {
-    reserve @0
-    NvidiaGpu@1
-}
+enum DeviceKind { NvidiaGpu@1 }

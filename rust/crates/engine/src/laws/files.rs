@@ -46,39 +46,61 @@ impl Files {
     }
     pub(super) fn stage_mutation(&mut self, v: &Entity, add: bool) {
         match v {
-            Entity::AssetContent(v) => self
-                .content_changes
-                .entries
-                .push((v.storage_key.clone(), add.then_some(v.id))),
+            Entity::AssetContent(v) => self.content_changes.entries.push((
+                v.redacted.storage_key.clone(),
+                add.then_some(v.unredacted.id),
+            )),
             Entity::Secret(v) => self.vault_changes.entries.push((
-                (v.space_id, v.fs.directory_id, v.fs.key.clone()),
-                add.then_some(VaultEntry::Secret(v.id)),
+                (
+                    v.unredacted.space_id,
+                    v.unredacted.directory_id,
+                    v.unredacted.key.clone(),
+                ),
+                add.then_some(VaultEntry::Secret(v.unredacted.id)),
             )),
             Entity::PlainValue(v) => self.vault_changes.entries.push((
-                (Some(v.space_id), v.fs.directory_id, v.fs.key.clone()),
-                add.then_some(VaultEntry::PlainValue(v.id)),
+                (
+                    Some(v.unredacted.space_id),
+                    v.unredacted.directory_id,
+                    v.redacted.key.clone(),
+                ),
+                add.then_some(VaultEntry::PlainValue(v.unredacted.id)),
             )),
             Entity::Asset(v) => self.asset_changes.entries.push((
-                (v.space_id, v.fs.directory_id, v.fs.key.clone()),
-                add.then_some(AssetEntry::Asset(v.id)),
+                (
+                    v.unredacted.space_id,
+                    v.unredacted.directory_id,
+                    v.redacted.key.clone(),
+                ),
+                add.then_some(AssetEntry::Asset(v.unredacted.id)),
             )),
             Entity::VaultDirectory(v) => {
                 self.vault_changes.entries.push((
-                    (Some(v.space_id), v.parent_id, v.key.clone()),
-                    add.then_some(VaultEntry::Directory(v.id)),
+                    (
+                        Some(v.unredacted.space_id),
+                        v.unredacted.parent_id,
+                        v.redacted.key.clone(),
+                    ),
+                    add.then_some(VaultEntry::Directory(v.unredacted.id)),
                 ));
-                self.vault_moves
-                    .entries
-                    .push((v.id, add.then_some((v.space_id, v.parent_id))));
+                self.vault_moves.entries.push((
+                    v.unredacted.id,
+                    add.then_some((v.unredacted.space_id, v.unredacted.parent_id)),
+                ));
             }
             Entity::AssetDirectory(v) => {
                 self.asset_changes.entries.push((
-                    (v.space_id, v.parent_id, v.key.clone()),
-                    add.then_some(AssetEntry::Directory(v.id)),
+                    (
+                        v.unredacted.space_id,
+                        v.unredacted.parent_id,
+                        v.redacted.key.clone(),
+                    ),
+                    add.then_some(AssetEntry::Directory(v.unredacted.id)),
                 ));
-                self.asset_moves
-                    .entries
-                    .push((v.id, add.then_some((v.space_id, v.parent_id))));
+                self.asset_moves.entries.push((
+                    v.unredacted.id,
+                    add.then_some((v.unredacted.space_id, v.unredacted.parent_id)),
+                ));
             }
             _ => {}
         }

@@ -3,63 +3,92 @@
   import { base } from '$app/paths';
 
   const typeDefinition = `type SystemConfig root {
-    id: u8
+    id: SingletonId
     settings: type ClusterSettings {
-        http_web: type HttpWebSettings {
-            enabled: BoolSetting
-            listen: StringSetting
-        }
-        https_web: type HttpsWebSettings {
-            enabled: BoolSetting
-            listen: StringSetting
-            tls_self_managed: BoolSetting
-            tls_cert_pem: ?SecretRef
-            acme_hosts: StringSetting
-            acme_email: StringSetting
-        }
-        cluster: type ClusterListenSettings {
-            listen: StringSetting
-        }
         repo: type RepoSettings {
             github_token: ?SecretRef
         }
-        backup: type BackupSettings {
-            enabled: BoolSetting
-            s3_access_key_id: StringSetting
-            s3_secret_access_key: ?SecretRef
-            s3_bucket: StringSetting
-            s3_path: StringSetting
-            s3_region: StringSetting
-            s3_endpoint: StringSetting
-        }
-        large_assets: type LargeAssetsSettings {
-            use_separate_s3: BoolSetting
-            s3_access_key_id: StringSetting
-            s3_secret_access_key: ?SecretRef
-            s3_bucket: StringSetting
-            s3_path: StringSetting
-            s3_region: StringSetting
-            s3_endpoint: StringSetting
-            keep_local_copy: BoolSetting
-        }
+        assets: oneof { HostStore | S3Target }
         auth: type AuthSettings {
-            password_login_enabled: BoolSetting
             require_passkey: BoolSetting
         }
-        archive: type ArchiveSettings {
-            enabled: BoolSetting
-            s3_path: StringSetting
+        archive: oneof {
+            type ArchiveOff {
+            }
+            type ArchiveOn {
+                store: oneof { HostStore | S3Target }
+            }
+        }
+        host: oneof {
+            type ManagedHost {
+            }
+            type SelfHosted {
+                public: type PublicListener {
+                    listen: ListenAddress
+                    hostnames: StringSetting
+                    tls: oneof {
+                        type PlainHttp {
+                        }
+                        type LocalCa {
+                        }
+                        type CertificateSecret {
+                            bundle: SecretRef
+                        }
+                        type Acme {
+                            email: StringSetting
+                        }
+                    }
+                }
+                cluster: type ClusterListener {
+                    listen: ListenAddress
+                }
+                backup: oneof {
+                    type BackupOff {
+                    }
+                    type BackupOn {
+                        target: S3Target
+                        assets_path: StringSetting
+                        archive_path: StringSetting
+                    }
+                }
+                keep_local_copy: BoolSetting
+            }
         }
     }
     network_ula_prefix: [6]u8
+    custody_suite: CustodySuite
+}
+
+enum CustodySuite { Standard | Tdh2a }
+
+type ListenAddress {
+    address: oneof {
+        type AnyAddress {
+        }
+        IPv4Address
+        IPv6Address
+    }
+    port: Port
+}
+
+type HostStore {
+}
+
+type S3Target {
+    access_key_id: StringSetting
+    secret_access_key: ?SecretRef
+    bucket: StringSetting
+    path: StringSetting
+    region: StringSetting
+    endpoint: StringSetting
 }
 
 type StringSetting {
-    value: string | PlainValueRef
+    value: oneof { string | PlainValueRef }
 }
 
 type BoolSetting {
-    value: bool | PlainValueRef
+    value: oneof { bool | PlainValueRef }
 }
 `;
 </script>
@@ -71,11 +100,17 @@ type BoolSetting {
 <h1 class="page-title">System settings</h1>
 
 <section id="content" class="page">
-<p>System settings are the single record of cluster-wide configuration, and have the following type definition:</p>
+<p>Cluster configuration lives in one versioned record. Some options depend on the host.</p>
 
-<CodeBlock code={typeDefinition} language="typedef" title="SystemConfig" />
+<p>Choose <a href="{base}/design/values-and-assets/#custody">secret custody</a> when you create the cluster. Both <code>install primary</code> and <code>init</code> accept <code>--custody standard</code> (the default) or <code>--custody tdh2a</code>. The choice applies to every space and the system ingress key. It stays fixed across restarts and restores.</p>
 
-<p>There is exactly one record, with id 1, and it is never deleted. Each setting is either a literal or a reference to a <a href="{base}/reference/config-value/">plain value</a>, and anything sensitive, a TLS certificate bundle, a GitHub token, or an S3 secret key, is a reference to a <a href="{base}/reference/secret/">secret</a>. The web settings control the HTTP and HTTPS listeners of the Web UI: TLS is self-managed with a locally generated CA, issued through ACME for the listed hosts, or taken from a supplied PEM bundle. The cluster settings are the listeners nodes and enrolling machines connect to. The GitHub token is used for private repositories and container images. Backup, when enabled, copies the cluster state and asset content to the S3 bucket, and the large asset settings can send asset content to a separate bucket and keep a local copy beside it. The archive settings send each node's sealed log and metrics files to the backup bucket under a path of their own, and apply only while backup is enabled; see <a href="{base}/guides/back-up-and-restore/">back up and restore</a>.</p>
+<CodeBlock code={typeDefinition} language="typedef" title="Target model · SystemConfig" />
 
-<p>Requiring a passkey turns password sign-in off for every user; the older password login flag is kept for the configuration history and no longer read. The ULA prefix is the IPv6 /48 the cluster's virtual network is numbered from, generated once at installation and never changed.</p>
+<p>Genesis fixes the host kind and the network prefix. A managed service supplies its own listeners and storage. A self-hosted primary has one public listener and one cluster listener for mutual TLS. They can share a port only on disjoint addresses. Public hostnames also determine passkey origins. For HTTPS the Rust primary can load a pinned certificate secret. The local CA and ACME modes still need a certificate and key supplied at startup.</p>
+
+<p>String and boolean settings can refer to a <a href="{base}/reference/config-value/">plain value</a>. For a GitHub token, certificate bundle or bucket key, use an administrator-managed <a href="{base}/reference/secret/#system-space">system secret</a>. The primary can open these credentials directly. Settings cannot reference a space secret or an internal platform key.</p>
+
+<p>With self-hosted backup enabled, the host store uses the backup bucket with distinct prefixes for assets and archived chunks. Otherwise assets stay on the primary and logs and metrics stay on the nodes that produced them. Assets and an enabled archive can each use a separate bucket independently of backup. Existing copies retain the settings version that locates them.</p>
+
+<p>See the <a href="{base}/guides/back-up-and-restore/">backup guide</a> for the recovery procedure.</p>
 </section>

@@ -39,7 +39,7 @@ type Release {
 protocol Client@1 {
     /// Check the supplied source and requested selections. A configured
     /// repository token stays on the server.
-    operation ValidateRepository@39 {
+    operation ValidateRepository@34 {
         messages {
             Request@1: SourceCheck
             Result@2: SourceFindings
@@ -60,7 +60,7 @@ protocol Client@1 {
     }
 
     /// List available software releases for a version.
-    operation Releases@40 {
+    operation Releases@35 {
         messages {
             Request@1: string
             Result@2: []Release

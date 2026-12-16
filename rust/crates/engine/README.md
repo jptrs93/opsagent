@@ -4,6 +4,42 @@ One writer owns the engine, its pending block and MatDB. The application
 owns the event loop, timer, key custody, durable block log and the decisions
 to cut a block and sync the materialisation.
 
+## Redacted core state
+
+[CoreVerifier](src/verifier.rs) accepts consecutive core frames from
+genesis, including frames with no core writes. Each write sees the
+previous write's result. References and unique names or ports are checked
+against the complete write, so an atomic swap works. Scheduler events
+record ordered instance transitions. If any check fails, the verifier
+restores all rows and indexes touched by the frame.
+
+- [Mutation checks](src/verifier/change.rs) share the writer's version
+  rules. Fully disclosed entities use the same value validators and
+  reference walk as the primary. Split entities use their generated
+  public types and the rules that can run on those fields alone.
+- [Operation shapes](src/verifier/operation.rs) constrain mutation kinds
+  and order. The verifier checks visible move substitutions, immutable
+  fields and [session transitions](src/verifier/sessions.rs).
+- [Proposal checks](src/verifier/proposal.rs) use current public rows,
+  tombstone versions, reverse references and claims. An instance retains
+  its original file pins and service account binding until finalization.
+  A deployment edit cannot change those inputs retroactively.
+
+The default verifier checks consistency of the supplied history.
+`CoreVerifier::authenticated` adds [pinned control and seals](src/verifier/chain.rs),
+[author proofs](src/verifier/authority.rs) and [visible rights](src/verifier/access.rs).
+A verifier at the exact committed head can also use
+[`commit_signed`](src/verifier/submit.rs) with a synchronous log. It
+preflights a single prepared operation and its consequences against the
+same rules, always verifying invitation proofs. This is a native API.
+In the asynchronous path each author is checked against the pending
+state [before application](src/verifier/admission.rs). The writer uses
+the existing record and reference indexes. Only accepted writes reach
+the appender. Signed browser operations use the same proposal digest.
+
+Neither mode proves freshness, reproduces scheduling or validates
+undisclosed contents. See the [scope and tests](../../../docs/engineering/signed-core.md).
+
 ## Shared log
 
 Use one [blocklog](../blocklog/src/lib.rs) appender per log directory.
@@ -80,7 +116,9 @@ fn service<R>(
   `try_accept` before taking new input. Each call applies one block to MatDB
   and returns the block, entity changes and replies. Refresh the tenant's
   timer and project the committed block before processing its next batch.
-  Replication and any required standby acknowledgements belong to the host.
+  `require_replica` adds a signed receipt from a named standby before
+  MatDB application and publication. The host provides the route. See
+  [planned handover](../../../docs/future-work/primary-replication-and-acceptance-rule.md#rust-implementation).
 - At shutdown, stop admitting work and drain `wait()?` until it returns
   `None`. Process the completions, `detach` and `close` each engine, drop
   every committer and appender handle, then join the appender thread.
@@ -157,9 +195,11 @@ fn add_space(
   operation handler checks the request shape. The [engine](src/permissions.rs) checks
   the author, session and permissions against the state before the operation.
   It then checks version order, ownership of reports and entity laws.
-- `submit_secret` also takes a sealer. The sealer receives the assigned
-  secret ID and plaintext. Only the sealed value reaches a mutation.
-  Placement updates reuse the stored ciphertext.
+- `submit_secret` takes a sealer for primary credentials. Space writes use
+  `submit_protected`. The client supplies encrypted parts and the keeper
+  seals the inner wrap under the assigned ID. Only sealed values reach
+  storage. Placement updates reuse the stored ciphertext. The
+  [custody suites](../custody/README.md) share these entry points.
 - Specialist engine methods use the crate-private `Engine::write` directly.
   The closure sees the latest accepted writes through `&mut WriteContext`.
   It can return without writing if there is no work.
@@ -168,6 +208,9 @@ fn add_space(
   at 2 because the node proxy uses 1. Status creates use the subject ID.
   Internal operations supply explicit IDs and can peek at
   `context.next_id(series)`.
+- `EntityWrites` can batch independent creates. References must target
+  entities already live before the write, including earlier writes in
+  the open block. Pins may use a version updated in the same write.
 - `Update { entity, version }` and `Delete { entity_type, id, version }`
   specify the version they produce. A rename writes a new version under
   the same ID. At commit the index reads the previous committed version
@@ -179,13 +222,14 @@ fn add_space(
 
 ## Cross-space moves
 
-The four [move operations](src/submission/moves.rs) ask for a cluster
-administrator and no other permission. A move rewrites deployments, network
-policies and grants beyond the entity it moves, so it asks for the author who
-can reach all of them.
+The four [move operations](src/submission/moves.rs) require a cluster
+administrator. Moving a secret used for HTTPS also requires permission to
+manage that ingress and view secrets in the destination. Update each
+affected certificate pin to the clone in the same operation.
 The client computes any preview locally and sends one authored write.
 For a deployment, first update or delete any grants or grant templates
-that name its old ID. An unchanged reference blocks the move.
+that name its old ID. Delete or retarget each ingress in the original
+space before the move. An unchanged reference blocks the move.
 
 Next clone the source with ID zero and its new space, update each referring
 deployment or network policy exactly once, then delete the original.
@@ -200,10 +244,11 @@ against the staged reverse-reference index before accepting any mutation.
 Use `submit` for deployment, plain value and asset moves. Asset moves
 preserve the source content ID. A new asset or a content replacement
 claims one [registered upload](src/assets.rs) in the same block. The
-upload belongs to one session until its deadline. Use `submit_secret_move`
-with a host resealer for secrets. Supply neither plaintext nor ciphertext
-in the clone. The host opens the stored ciphertext under the source ID
-and seals it under the assigned ID. Replay uses the resulting ciphertext.
+upload belongs to one session until its deadline. For `submit_secret_move`
+the authorized client opens the source and encrypts under the destination
+space key. The clone carries placement. Encrypted parts travel beside the
+operation. The keeper seals the new inner wrap under the assigned ID.
+Replay uses the stored result.
 
 ## Entity validation
 
@@ -218,6 +263,14 @@ values and transitions. `validate_proposal` checks uniqueness and
 relationships against the complete staged operation. Both dispatch on
 the generated entity union. The [deployment module](src/validation/deployment.rs)
 lists the checks for a deployment and the checks on its dependants.
+
+Split records carry both partitions directly. For a deployment the
+[local check](../datamodel/src/dependencies.rs) validates the private
+indexes against `deployment.unredacted.dependencies`. The second pass
+checks those targets against the proposed state. Permission checks,
+reverse references, pin indexes and worker input grants use the same
+declaration. An environment variable and a mount can share an asset pin.
+Changing a target during a move preserves the private indexes.
 
 ## Authorization
 
@@ -287,18 +340,24 @@ nothing produce no event.
 
 ## Invites, approval and recovery
 
-Create links with `ENTITY_WRITES` and revoke them with `VIEWED_UPDATES`. The engine checks the authenticated link or session and
-requires a cluster administrator for user approval.
+Node invitations use `ENTITY_WRITES` for the policy and `VIEWED_UPDATES`
+for revocation. In the [signed flow](../../../docs/engineering/signed-core.md#node-invitations)
+each copy carries an independent `NodeInviteKey` create. Registering
+it assigns an ID without consuming a use. The copy signs the node
+request using that ID. The [primary](src/permissions/links.rs) and
+[authenticated verifier](src/verifier/authority/links.rs) recheck
+the issuer’s live signing authority, `node.enrol` and the parent policy.
+Approving the pending node requires a separate user write.
 
-Each [invite request](src/submission/invites.rs) states one create with
-ID zero. The event author and the new entity's invite field identify the
-same link. The caller supplies no invite version or counter.
+The pending entity in an [invite request](src/submission/invites.rs)
+has ID zero. The event author and the new entity's invite field identify
+the same parent. The caller supplies no invite version or counter.
 
 | Operation | Author | Created entity |
 |---|---|---|
 | `ENROLLMENT_REQUEST` | Node invite | Node requesting enrolment |
 | `REQUEST_AGENT_SESSION` | Agent session invite | Pending session for the link owner |
-| `ACCEPT_INVITE` | User invite | Locked user awaiting approval |
+| `ACCEPT_INVITE` | User invite | Locked user awaiting approval and, on the signed path, the initial user key |
 
 The engine checks the link at the request time.
 After admission the responsible operator increments `uses` in a separate
@@ -321,6 +380,23 @@ For `recover_with_root_key` the engine checks that the target is an
 administrator and leaves the account active. Both clear passkeys. The
 [session operator](src/operators/sessions.rs) then closes sessions and
 revokes open agent invites in a primary event when needed.
+
+## Ingress
+
+[Ingress](../../../datamodel/entities/core/ingress.dm) is a separate core
+record. Create its target first. The [validator](src/validation/ingress.rs)
+checks ownership, space, ports, selectors and certificate pins against
+the staged proposal. Each hostname has a single owner in
+`names.ingresses`. Reverse references from the target deployment locate
+its publications. Domain policy edits check all current owners.
+
+The [certificate operator](src/operators/certificates/routes.rs) follows
+current ingress and node inventory changes independently of scheduling.
+A stopped target can still publish. Ingress updates never keep old routes
+alive through pinned instances. [Member input access](src/resources.rs)
+uses the exact custom pin or the last successful ACME issuance only while
+the node publishes the name. A replacement issuer or challenge method
+invalidates reports for the old order immediately.
 
 ## Scheduling
 
@@ -374,8 +450,9 @@ A wakeup shares the same batch policy as other operations.
   state changes. Issuers perform ACME I/O outside the writer.
 - Submit challenge, readiness and failure reports through `submit`.
   Use `submit_certificate` to record the certificate and its secret in
-  one operation. The application callback must verify the hostname,
-  certificate, key and validity interval and seal the supplied bytes.
+  one operation. The issuer checks the key and encrypts it under system
+  custody. The primary checks the public chain, hostname and validity
+  interval. Each publisher checks the recovered key against the chain.
   For a new secret the authored reference uses the first mutation's
   placeholder ID `1 << 52`. The engine assigns the actual secret ID.
 
@@ -425,7 +502,7 @@ result without invoking authorization, sealing secrets or appending again.
 The group hash uses the provisional additive SHA-256 calculation from the
 replay benchmark. Each series digest additionally binds the next entity ID
 and the counts of pruned entities and versions. A series with only these
-facts still contributes to its stream root. See the [hash scheme](../../../docs/future-work/refining-the-engine.md#the-hash-of-the-minimum-materialised-state)
+facts still contributes to its stream root. See the [hash scheme](../../../docs/engineering/refining-the-engine.md#the-hash-of-the-minimum-materialised-state)
 for the byte order and input selection. Logs sealed with the previous
 element-only roots require rewriting and rebuilding their checkpoints.
 The production set hash and signature protocol remain open.
@@ -450,7 +527,7 @@ space. Retention must keep that version while the deletion is listed.
 
 The [minimum materialised state](../../../datamodel/materialised/min_materialised_state.dm)
 describes the information needed to recompute each stream root. Its
-[hash scheme](../../../docs/future-work/refining-the-engine.md#the-hash-of-the-minimum-materialised-state)
+[hash scheme](../../../docs/engineering/refining-the-engine.md#the-hash-of-the-minimum-materialised-state)
 fixes how the inputs combine. The physical layout and indexes are local
 choices. The [projection crate](../projection) derives viewer and node
 forests from published state. The engine never constructs full nested
@@ -458,9 +535,11 @@ trees or uses presentation paths for validation or hashing.
 
 ## Scope
 
-All [36 entity series](../datamodel/src/operations.rs) have typed storage and replay. The authored operations
+The [entity series](src/series.rs) have typed storage and replay. The authored operations
 implemented here are entity writes, cross-space moves, instance statuses, secret values,
 secret placements, repository store resets, node reports, node statuses, ACME attempt writes,
 instance sessions, invite requests, viewed updates and user approval.
-Other authored operations are rejected. Remaining specialist operations, full model validation and retention still need ports. The engine currently retains every written
-version. MatDB compaction is independent of retention.
+Other authored operations are rejected. Remaining specialist operations
+and full model validation still need ports. Genesis records a
+`RetentionPolicy` with every class set to `Forever`. The engine rejects
+finite retention and keeps every version. MatDB compaction is independent of retention.

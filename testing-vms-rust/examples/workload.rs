@@ -64,7 +64,11 @@ async fn deploy() -> Result {
             })
             .ok_or("service account missing")?;
         let mut deployment = workload();
-        deployment.spec.service_account = Some(id);
+        deployment
+            .unredacted
+            .spec
+            .as_container_mut()
+            .service_account = Some(id);
         client
             .entity_writes(
                 login
@@ -77,10 +81,10 @@ async fn deploy() -> Result {
     let mut deployment = stream
         .viewer
         .deployments_in_space(1)
-        .find(|x| x.name.0 == "loadgen")
+        .find(|x| x.unredacted.name.0 == "loadgen")
         .ok_or("missing loadgen")?
         .clone();
-    let id = deployment.id;
+    let id = deployment.unredacted.id;
     let initial = running(&mut stream, id).await?;
     query(&client, id).await?;
     match mode.as_str() {
@@ -88,7 +92,7 @@ async fn deploy() -> Result {
             let Some(Leaf::NodeWrapper(node)) = stream.viewer.latest(EntityType::Node, 1) else {
                 return Err("missing local node".into());
             };
-            let address = match &node.value.reported.underlay_address {
+            let address = match &node.value.unredacted.reported.underlay_address {
                 NodeReportedUnderlayAddress::IPv4Address(ip) => std::net::IpAddr::from(ip.octets),
                 NodeReportedUnderlayAddress::IPv6Address(ip) => std::net::IpAddr::from(ip.octets),
             };
@@ -113,14 +117,16 @@ async fn deploy() -> Result {
         secret: secret.trim().as_bytes().to_vec(),
     };
     let account = deployment
+        .unredacted
         .spec
+        .as_container()
         .service_account
         .ok_or("unassigned service account")?;
     if mode == "post-upgrade" {
         loop {
             if let Some(Leaf::NodeWrapper(node)) = stream.viewer.latest(EntityType::Node, 1)
-                && let Some(actual) = &node.value.reported.agent
-                && let Some(want) = &node.value.software
+                && let Some(actual) = &node.value.unredacted.reported.agent
+                && let Some(want) = &node.value.unredacted.software
                 && actual.version == want.agent.version
             {
                 assert_eq!(Some(actual.sha256), want.agent.sha256);
@@ -146,7 +152,7 @@ async fn deploy() -> Result {
     }
     service_access(&client, &login.session, account, &port, token.clone()).await?;
     let (version, _) = stream.viewer.edit_base(EntityType::Deployment, id).unwrap();
-    deployment.scheduling.running = false;
+    deployment.unredacted.scheduling.running = false;
     println!("Stopping the deployment");
     client
         .entity_writes(login.session.write(
@@ -171,11 +177,31 @@ async fn deploy() -> Result {
     ));
     println!("Finalization invalidated the session");
     println!("Recreating with pinned secret, plain value and asset");
-    deployment.scheduling.running = true;
-    let DeploymentSpecWorkload::ContainerSpec(spec) = &mut deployment.spec.workload;
-    spec.runtime
-        .env_vars
-        .extend(inputs(&client, &login.session, &port).await?);
+    deployment.unredacted.scheduling.running = true;
+    deployment.unredacted.dependencies = inputs(&client, &login.session, &port).await?;
+    let env = &mut deployment
+        .redacted
+        .spec
+        .as_container_mut()
+        .container
+        .runtime
+        .env_vars;
+    env.extend([
+        (
+            EnvKey("LOADGEN_MEM_MIB".into()),
+            ContainerRuntimeEnvVars::SecretEnv(SecretEnv { secret_index: 0 }),
+        ),
+        (
+            EnvKey("LOADGEN_CPU_PERCENT".into()),
+            ContainerRuntimeEnvVars::PlainValueEnv(PlainValueEnv {
+                plain_value_index: 0,
+            }),
+        ),
+        (
+            EnvKey("CONFIG_PATH".into()),
+            ContainerRuntimeEnvVars::AssetEnv(AssetEnv { asset_index: 0 }),
+        ),
+    ]);
     client
         .entity_writes(login.session.write(
             now(),
@@ -279,13 +305,13 @@ async fn upgrade(
     let pair = release
         .binaries
         .iter()
-        .find(|b| Some(b.architecture) == node.reported.architecture)
+        .find(|b| Some(b.architecture) == node.unredacted.reported.architecture)
         .ok_or("missing release pair for node")?;
     let software = |digest| SoftwareRelease {
         version: NonEmptyString(target.clone()),
         sha256: Some(digest),
     };
-    node.software = Some(NodeSoftware {
+    node.unredacted.software = Some(NodeSoftware {
         agent: software(pair.sha256),
         reconciler: software(pair.reconciler_sha256),
     });
@@ -315,17 +341,15 @@ async fn inputs(
     client: &Client,
     session: &p::SessionInfo,
     port: &str,
-) -> Result<[(EnvKey, ContainerRuntimeEnvVars); 3]> {
-    let secret = Secret {
+) -> Result<DeploymentDependencies> {
+    let secret = Secret::from(datamodel::entities::core::LogicalSecret {
         id: 0,
         space_id: Some(SpaceNumber(1)),
-        fs: SecretFs {
-            key: FileName("memory".into()),
-            directory_id: None,
-        },
+        key: FileName("memory".into()),
+        directory_id: None,
         sealed: None,
         value: Some(NonEmptyBytes(b"8".to_vec())),
-    };
+    });
     let receipt = client
         .secret_value(session.write(now(), [Mutation::Create(secret.into())]))
         .await?;
@@ -335,7 +359,7 @@ async fn inputs(
         .changes
         .into_iter()
         .find_map(|c| match c.leaf?.value {
-            Leaf::SecretWrapper(w) => Some(w.value.id),
+            Leaf::SecretWrapper(w) => Some(w.value.unredacted.id),
             _ => None,
         })
         .unwrap();
@@ -356,24 +380,20 @@ async fn inputs(
     let msg::UploadAsset::Stored(saved) = upload.next().await? else {
         return Err("no asset content".into());
     };
-    let asset = Asset {
+    let asset = Asset::from(datamodel::entities::core::LogicalAsset {
         id: 0,
         space_id: SpaceNumber(1),
-        fs: AssetFs {
-            key: FileName("config.txt".into()),
-            directory_id: None,
-        },
+        key: FileName("config.txt".into()),
+        directory_id: None,
         content_id: saved.content_id,
-    };
-    let plain = PlainValue {
+    });
+    let plain = PlainValue::from(datamodel::entities::core::LogicalPlainValue {
         id: 0,
         space_id: SpaceNumber(1),
-        fs: PlainValueFs {
-            key: FileName("cpu".into()),
-            directory_id: None,
-        },
+        key: FileName("cpu".into()),
+        directory_id: None,
         value: "7".into(),
-    };
+    });
     let receipt = client
         .entity_writes(session.write(
             now(),
@@ -393,38 +413,24 @@ async fn inputs(
         .filter_map(|c| c.leaf)
     {
         match leaf.value {
-            Leaf::AssetViewWrapper(w) => asset_id = Some(w.value.asset.id),
-            Leaf::PlainValueWrapper(w) => plain_value_id = Some(w.value.id),
+            Leaf::AssetViewWrapper(w) => asset_id = Some(w.value.asset.unredacted.id),
+            Leaf::PlainValueWrapper(w) => plain_value_id = Some(w.value.unredacted.id),
             _ => (),
         }
     }
     let version = PositiveU32(1);
-    Ok([
-        (
-            EnvKey("LOADGEN_MEM_MIB".into()),
-            ContainerRuntimeEnvVars::SecretEnv(SecretEnv {
-                secret: SecretRef { secret_id, version },
-            }),
-        ),
-        (
-            EnvKey("LOADGEN_CPU_PERCENT".into()),
-            ContainerRuntimeEnvVars::PlainValueEnv(PlainValueEnv {
-                plain_value: PlainValueRef {
-                    plain_value_id: plain_value_id.unwrap(),
-                    version,
-                },
-            }),
-        ),
-        (
-            EnvKey("CONFIG_PATH".into()),
-            ContainerRuntimeEnvVars::AssetEnv(AssetEnv {
-                asset: AssetRef {
-                    asset_id: asset_id.unwrap(),
-                    version,
-                },
-            }),
-        ),
-    ])
+    Ok(DeploymentDependencies {
+        secrets: vec![SecretRef { secret_id, version }],
+        plain_values: vec![PlainValueRef {
+            plain_value_id: plain_value_id.unwrap(),
+            version,
+        }],
+        assets: vec![AssetRef {
+            asset_id: asset_id.unwrap(),
+            version,
+        }],
+        ..Default::default()
+    })
 }
 
 async fn running(stream: &mut Following, deployment: u64) -> Result<u64> {
@@ -432,20 +438,26 @@ async fn running(stream: &mut Following, deployment: u64) -> Result<u64> {
     loop {
         for (_, leaf) in stream.viewer.reported_leaves(&[]) {
             if let Report::InstanceStatus(status) = leaf {
-                if !stream
-                    .viewer
-                    .instances_for_deployment(deployment)
-                    .any(|i| i.id == status.instance_id && i.state == InstanceTarget::RunServing)
-                    || previous.as_ref() == Some(status)
+                if !stream.viewer.instances_for_deployment(deployment).any(|i| {
+                    i.id == status.unredacted.instance_id && i.state == InstanceTarget::RunServing
+                }) || previous.as_ref() == Some(status)
                 {
                     continue;
                 }
                 println!("Loadgen {status:?}");
-                if let Some(runner) = &status.runner {
+                if let Some(runner) = &status.unredacted.runner {
                     assert_ne!(runner.status, RunningStatus::Crashed);
                     if runner.status == RunningStatus::Running {
-                        assert!(runner.running_pid.is_some());
-                        return Ok(status.instance_id);
+                        assert!(
+                            status
+                                .redacted
+                                .runner
+                                .as_ref()
+                                .unwrap()
+                                .running_pid
+                                .is_some()
+                        );
+                        return Ok(status.unredacted.instance_id);
                     }
                 }
                 previous = Some(status.clone());
@@ -511,9 +523,9 @@ async fn query(client: &client::Client, deployment: u64) -> Result {
 }
 
 fn workload() -> Deployment {
-    Deployment {
+    Deployment::from(datamodel::entities::core::LogicalDeployment {
         id: 0,
-        name: NonEmptyString("loadgen".into()),
+        name: DeploymentName("loadgen".into()),
         space_id: SpaceNumber(1),
         volume_id: None,
         scheduling: Scheduling {
@@ -523,19 +535,19 @@ fn workload() -> Deployment {
             }),
             restart_generation: 0,
         },
-        spec: DeploymentSpec {
+        spec: DeploymentSpec::ContainerSpec(ContainerSpec {
+            uses_host_mounts: false,
             service_account: None,
             networking: NetworkingConfig {
                 mode: NetworkingMode::Host,
                 port_forwarding: vec![],
-                ingress: vec![],
             },
-            workload: DeploymentSpecWorkload::ContainerSpec(ContainerSpec {
-                source: ContainerSpecSource::RemoteImage(RemoteImage {
+            upgrade_strategy: ContainerSpecUpgradeStrategy::Recreate(Recreate {}),
+            container: Container {
+                source: ContainerSource::RemoteImage(RemoteImage {
                     image: NonEmptyString("127.0.0.1:5000/loadgen".into()),
                     version: Some(NonEmptyString("1".into())),
                 }),
-                upgrade_strategy: ContainerSpecUpgradeStrategy::Recreate(Recreate {}),
                 runtime: ContainerRuntime {
                     user: None,
                     env_vars: [("LOADGEN_PORT", "18080"), ("LOADGEN_CPU_PERCENT", "5")]
@@ -551,18 +563,18 @@ fn workload() -> Deployment {
                         .collect(),
                     override_command: vec![],
                     override_working_dir: None,
-                    default_volume: DefaultVolumeMount {
-                        container_path: "/data".into(),
-                        disabled: false,
-                    },
+                    default_volume: ContainerRuntimeDefaultVolume::AtPath(AtPath {
+                        container_path: ContainerPath("/data".into()),
+                    }),
                     cross_deployment_mounts: vec![],
                     host_mounts: vec![],
                     asset_mounts: vec![],
-                    dev_shm_size_kb: None,
+                    dev_shm_size_bytes: None,
                     file_descriptor_limit: None,
                     resources: None,
                 },
-            }),
-        },
-    }
+            },
+        }),
+        dependencies: Default::default(),
+    })
 }

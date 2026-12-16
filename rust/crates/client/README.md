@@ -28,6 +28,12 @@ The client runs up to eight independently authorized requests at a time.
 The result includes live samples, volumes and warnings for inaccessible
 or unavailable targets. Range queries still use `client.metrics` directly.
 
+`viewer.ingresses_for_deployment(id)` lists the visible ingress records
+for a deployment. Each has its own ID and version. Use
+`viewer.edit_base(EntityType::Ingress, ingress_id)` for an edit. A change
+of target moves the record between the two deployments' indexes when the
+subscription advances.
+
 For a caller with a running driver, a typical session looks like this.
 
 ```rust
@@ -74,11 +80,26 @@ stream. The host receives [typed reverse requests](src/cluster.rs) for
 logs, metrics and preparation output. Move the responder into a task
 when the work would delay the receive loop.
 
-- `member.client.follow_node_state().await` starts a fresh projection.
-  Each `advance().await` applies one complete update. Use
-  `advance_entries().await` to get the number of changed paths, including
-  zero for a block with no local changes. The projection holds encoded
-  leaves by path, including empty serving leaves.
+- `member.client.connect(hello)?` opens one exchange. Supply the last
+  durable cursor of each available history, or `None`. Set `hello.entities`
+  to request scoped records as a worker. Read `Welcome` with
+  `next().await` to learn the selected mode and initial published head.
+- For each `Replay(batch)`, call `batch.redacted_frames(cursor)` or
+  `batch.full_blocks(cursor)` according to that mode. Both check that the
+  range starts at the next block. Persist the records and `batch.through`
+  together. Redacted and Entities receive one core frame per block,
+  including an empty event list for reported-only blocks.
+- Projection and Redacted receive `Snapshot`. Apply it with
+  `cluster::NodeProjection::apply(frame, true)`. In Redacted mode its
+  sequence must equal the durable replay cursor. Each live `Update`
+  includes the projection for the next block. Redacted also gets the
+  same block's core. Apply the projection with `apply(frame, false)`.
+- Entities receives `EntitySnapshot` at the replay cursor. Replace the
+  scoped set keyed by entity type, ID and version. Apply each live
+  `EntityUpdate` as one unit with the next core block. A missing payload
+  removes that version. A present payload supplies the full record.
+- A Full replica receives `CaughtUp(head)` at its replay cursor, then a
+  typed `Full(block)` for each subsequent publication.
 - Send `member.client.network_status(progress).await` when the worker
   knows the persisted and applied sequences. Receiving a frame alone
   advances neither watermark.

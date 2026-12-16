@@ -7,16 +7,15 @@ type TransferTicket {
 }
 
 type StoredContent {
-    reserve @1
-    sha256@2: [32]u8
-    size_bytes@3: u64
-    content_id@4: u64
-    expires_at@5: i64
+    sha256@1: [32]u8
+    size_bytes@2: u64
+    content_id@3: u64
+    expires_at@4: i64
 }
 
 protocol Client@1 {
     /// Deliver a pinned version in order. Only Finished completes the download.
-    operation DownloadAsset@46 {
+    operation DownloadAsset@41 {
         messages {
             Request@1: core.AssetRef
             Ready@2: TransferTicket
@@ -42,12 +41,12 @@ protocol Client@1 {
     /// Begin declares the exact byte count. Stored acknowledges
     /// committed registration. Claim content_id in a separate asset write
     /// by the same session before expires_at (Unix milliseconds).
-    operation UploadAsset@47 {
+    operation UploadAsset@42 {
         messages {
             Begin@1: u64
             Ready@2: TransferTicket
-            Stored@5: StoredContent
-            Refused@6: Failure
+            Stored@3: StoredContent
+            Refused@4: Failure
         }
 
         transitions {
@@ -60,7 +59,7 @@ protocol Client@1 {
 
         laws access {
             may_write_assets@1 {
-                prose "Uploading content requires asset.write in at least one live space. The content is registered by the caller that prepared the upload."
+                prose "Uploading content requires asset.write in at least one live space. The leader registers the content under System.RegisterAssetContent. Only the session that prepared the upload can claim it before expiry."
             }
         }
     }

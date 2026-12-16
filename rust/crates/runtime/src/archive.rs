@@ -47,6 +47,9 @@ impl Action {
             (Self::Check(node), Reply::Candidates(rows)) => (node, None, rows),
             _ => unreachable!(),
         };
+        let Some((version, chunks)) = chunks else {
+            return Ok(finish(uploads, 0));
+        };
         let tenant = dispatch.tenant;
         let Some(store) = dispatch.services.archives.get(&tenant).cloned() else {
             return Ok(finish(uploads, 0));
@@ -92,7 +95,7 @@ impl Action {
                     return Ok(finish(uploads, 0));
                 }
                 Ok(Step::Call(
-                    Request::Node(Call::confirm(node, present)),
+                    Request::Node(Call::confirm(node, version, present)),
                     Some(Task::Archive(Self::Finish(uploads))),
                 ))
             })

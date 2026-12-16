@@ -122,150 +122,118 @@ listen {
 
 export const deploymentType = `type Deployment root {
     id: u64
-    name: string
+    name: DeploymentName
     space_id: Space.id
-    spec: type DeploymentSpec {
-        workload: type ContainerSpec {
-            source: type NixImageBuild {
-                repo: string
-                flake: string
-                target: string
-            } | type RemoteImage {
-                image: string
-            }
-            runtime: type ContainerRuntime {
-                user: string
-                env_vars: map<string, type LiteralEnv {
-                    value: string
-                } | type SecretEnv {
-                    secret: SecretRef
-                } | type PlainValueEnv {
-                    plain_value: PlainValueRef
-                } | type AssetEnv {
-                    key: string
-                    asset: AssetRef
-                } | type AddressEnv {
-                    deployment_id: Deployment.id
-                    space_id: Space.id
-                }>
-                override_command: []string
-                override_working_dir: string
-                default_volume: type DefaultVolumeMount {
-                    container_path: string
-                    disabled: bool
-                }
-                cross_deployment_mounts: []type CrossDeploymentMount {
-                    deployment_id: Deployment.id
-                    container_path: string
-                    permission: FilePermission
-                }
-                mounts: []type HostMount {
-                    host_path: string
-                    container_path: string
-                    permission: FilePermission
-                }
-                asset_mounts: []type AssetMount {
-                    asset: AssetRef
-                    container_path: string
-                    permission: FilePermission
-                }
-                dev_shm_size_kb: ?u32
-                file_descriptor_limit: ?u32
-                resources: ?type ContainerResources {
-                    // the reservation, which is also the limit
-                    memory_bytes: ?u64
-                    // the reservation, in thousandths of a CPU
-                    cpu_millis: ?u32
-                    // the hard limit, in thousandths of a CPU
-                    cpu_limit_millis: ?u32
-                    devices: []type DeviceRequest {
-                        kind: DeviceKind
-                        count: u32
+    spec: oneof {
+        type ContainerSpec {
+            container: type Container {
+                source: oneof {
+                    type NixImageBuild {
+                        repo: NonEmptyString
+                        flake: string
+                        target: ?NixTarget
+                        version: ?NixCommit
+                    }
+                    type RemoteImage {
+                        image: NonEmptyString
+                        version: ?NonEmptyString
                     }
                 }
-            }
-            version: string
-            upgrade_strategy: enum ContainerUpgradeStrategy {
-                Recreate
-                Rollover
-            }
-            readiness_signal: ?type ContainerReadinessSignal {
-                timeout_seconds: ?u32
-            }
-        }
-        networking: type NetworkingConfig {
-            mode: enum NetworkingMode {
-                Virtual
-                Host
-            }
-            port_forwarding: []type PortForward {
-                protocol: enum PortForwardProtocol {
-                    Tcp
-                    Udp
-                }
-                host_port: u32
-                container_port: u32
-                ip_filter: []type IpFilter {
-                    mode: enum IpFilterMode {
-                        Allow
-                        Deny
-                    }
-                    prefix: IPv4Prefix | IPv6Prefix
-                }
-            }
-            ingress: []type Ingress {
-                hostname: string
-                listen: []type IngressListen {
-                    node: ?(type AnyNode {
-                    } | type SpecificNode {
-                        node_id: Node.id
-                    })
-                    addresses: [](IPv4Prefix | IPv6Prefix)
-                }
-                config: type TlsPassthroughConfig {
-                    host_port: ?u32
-                    container_port: u32
-                } | type HttpsConfig {
-                    container_port: u32
-                    path_prefix: string
-                    strip_prefix: bool
-                    backend_protocol: enum HttpBackendProtocol {
-                        Http1
-                        H2c
-                    }
-                    max_request_body_bytes: ?u64
-                    flush_interval_ms: ?u32
-                    cert_source: ?(type AcmeCertSource {
-                        challenge: enum AcmeChallenge {
-                            Http01
-                            TlsAlpn01
+                runtime: type ContainerRuntime {
+                    user: ?NonEmptyString
+                    env_vars: map<EnvKey, oneof {
+                        type LiteralEnv {
+                            value: string
                         }
-                    } | type SecretCertSource {
-                        secret: SecretRef
-                    })
+                        type SecretEnv {
+                            secret: SecretRef
+                        }
+                        type PlainValueEnv {
+                            plain_value: PlainValueRef
+                        }
+                        type AssetEnv {
+                            asset: AssetRef
+                        }
+                        type AddressEnv {
+                            deployment_id: Deployment.id
+                            space_id: Space.id
+                        }
+                        type OwnAddressEnv {
+                        }
+                    }>
+                    override_command: []string
+                    override_working_dir: ?NonEmptyString
+                    default_volume: oneof {
+                        type NoVolume {
+                        }
+                        type DefaultPath {
+                        }
+                        type AtPath {
+                            container_path: ContainerPath
+                        }
+                    }
+                    cross_deployment_mounts: []type CrossDeploymentMount {
+                        deployment_id: Deployment.id
+                        container_path: ContainerPath
+                        permission: FilePermission
+                    }
+                    host_mounts: []type HostMount {
+                        host_path: HostPath
+                        container_path: ContainerPath
+                        permission: FilePermission
+                    }
+                    asset_mounts: []type AssetMount {
+                        asset: AssetRef
+                        container_path: ContainerPath
+                        permission: FilePermission
+                    }
+                    dev_shm_size_bytes: ?PositiveU64
+                    file_descriptor_limit: ?PositiveU32
+                    resources: ?type ContainerResources {
+                        memory_bytes: ?PositiveU64
+                        cpu_millis: ?PositiveU32
+                        cpu_limit_millis: ?PositiveU32
+                        devices: []type DeviceRequest {
+                            kind: DeviceKind
+                            count: PositiveU32
+                        }
+                    }
                 }
             }
+            upgrade_strategy: oneof {
+                type Recreate {
+                }
+                type Rollover {
+                    readiness_signal: ?type ContainerReadinessSignal {
+                        timeout_seconds: ?PositiveU32
+                    }
+                }
+            }
+            networking: type NetworkingConfig {
+                mode: enum NetworkingMode { Virtual | Host }
+                port_forwarding: []type PortForward {
+                    protocol: enum PortForwardProtocol { Tcp | Udp }
+                    host_port: Port
+                    container_port: Port
+                    ip_filter: []type IpFilter {
+                        mode: enum IpFilterMode { Allow | Deny }
+                        prefix: oneof { IPv4Prefix | IPv6Prefix }
+                    }
+                }
+            }
+            service_account: ?ServiceAccount.id
         }
     }
     scheduling: type Scheduling {
         running: bool
-        placement: type DedicatedNodesScheduling {
-            nodes: []Node.id
+        placement: oneof {
+            type DedicatedNodesScheduling {
+                nodes: []Node.id
+            }
         }
         restart_generation: u32
     }
-    // absent: the volume is named by this deployment's id
     volume_id: ?u64
-}
-
-enum FilePermission {
-    ReadWrite
-    ReadOnly
-    ReadExecute
-}
-
-enum DeviceKind {
-    NvidiaGpu
 }
 
 type IPv4Address {
@@ -288,17 +256,23 @@ type IPv6Prefix {
 
 type SecretRef {
     secret_id: Secret.id
-    version: u32
+    version: PositiveU32
 }
 
 type PlainValueRef {
     plain_value_id: PlainValue.id
-    version: u32
+    version: PositiveU32
 }
 
 type AssetRef {
     asset_id: Asset.id
-    version: u32
+    version: PositiveU32
+}
+
+enum FilePermission { ReadWrite | ReadOnly | ReadExecute }
+
+enum DeviceKind {
+    NvidiaGpu
 }
 `;
 
@@ -314,3 +288,39 @@ export const gpuExample = `container {
   }
 }
 `;
+
+export const ingressType = `type Ingress root {
+    id: u64
+    hostname: Hostname
+    listen: []type IngressListen {
+        node: ?oneof { AnyNode | SpecificNode }
+        addresses: []oneof { IPv4Prefix | IPv6Prefix }
+    }
+    config: oneof {
+        type TlsPassthroughConfig {
+            host_port: ?Port
+            target: IngressTarget
+        }
+        type HttpsConfig {
+            cert_source: ?oneof { AcmeCertSource | SecretCertSource }
+            routes: []type HttpsRoute {
+                path_prefix: string
+                target: IngressTarget
+                strip_prefix: bool
+                backend_protocol: enum HttpBackendProtocol { H2c | Http1 }
+                max_request_body_bytes: ?PositiveU64
+                flush_interval_ms: ?PositiveU32
+            }
+        }
+    }
+}
+
+type IngressTarget {
+    deployment_id: Deployment.id
+    container_port: Port
+}
+
+type SpecificNode { node_id: Node.id }
+type AnyNode {}
+type AcmeCertSource { challenge: enum AcmeChallenge { Http01 | TlsAlpn01 } }
+type SecretCertSource { secret: SecretRef }`;

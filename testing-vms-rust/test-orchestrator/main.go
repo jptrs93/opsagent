@@ -2655,6 +2655,11 @@ func (c *config) runPlaywrightFlows() error {
 	for key, value := range tlsIngressEnv {
 		envPairs[key] = value
 	}
+	for _, key := range []string{"OPD_KEEP_GOING", "OPD_TEST_TIMEOUT_MINUTES"} {
+		if value := os.Getenv(key); value != "" {
+			envPairs[key] = value
+		}
+	}
 	if err := c.step("playwright container preparation", "Docker runner and E2E dependencies", func() error {
 		if err := c.substep("prepare", "output directories and Docker access", c.preparePlaywrightE2E); err != nil {
 			return err

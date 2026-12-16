@@ -4,18 +4,16 @@
 
   const typeDefinition = `type PlainValue root {
     id: u64
-    fs: type PlainValueFs {
-        key: string
-        directory_id: ?VaultDirectory.id
-    }
+    key: FileName
     space_id: Space.id
     value: string
+    directory_id: ?VaultDirectory.id
 }
 
 type VaultDirectory root {
     id: u64
     space_id: Space.id
-    key: string
+    key: FileName
     parent_id: ?VaultDirectory.id
 }
 `;
@@ -30,9 +28,9 @@ type VaultDirectory root {
 <section id="content" class="page">
 <p>Plain values are text values stored in the clear that deployments receive as environment variables, and have the following type definition:</p>
 
-<CodeBlock code={typeDefinition} language="typedef" title="PlainValue" />
+<CodeBlock code={typeDefinition} language="typedef" title="Target model · PlainValue" />
 
-<p>A plain value shares the folder tree of its space with secrets: the key is a file name of up to 255 characters without slashes, unique among the values and folders beside it, and an absent directory means the root of the space. Unlike a secret, the value is stored and shown in the clear to anyone who can view it, which makes it the right place for settings that are not sensitive. Every change appends a new version rather than editing in place, and a deployment reference pins one version, so a later change reaches a container only when the deployment is saved again. Plain values can also back <a href="{base}/reference/system-settings/">system settings</a>.</p>
+<p>A plain value shares the folder tree of its space with secrets: the key is a file name of up to 255 UTF-8 bytes without slashes, unique among the values and folders beside it, and an absent directory means the root of the space. Unlike a secret, the value is stored and shown in the clear to anyone who can view it, which makes it the right place for settings that are not sensitive. Every change appends a new version rather than editing in place, and a deployment reference pins one version, so a later change reaches a container only when the deployment is saved again. Plain values can also back <a href="{base}/reference/system-settings/">system settings</a>.</p>
 
 <p>Renaming a plain value or moving it to another folder of its space keeps its id, so references keep working. Deleting a referenced plain value is refused. See <a href="{base}/guides/manage-secrets-and-config/">manage secrets and plain values</a> for the workflow.</p>
 
@@ -46,7 +44,7 @@ type VaultDirectory root {
   <li>It deletes the old plain value.</li>
 </ol>
 
-<p>The id, the older versions, and the history are not carried. A grant that names the old plain value by id does not apply to the new one.</p>
+<p>The id, the older versions, and the history are not carried.</p>
 
 <p>The move is refused as a whole, and changes nothing, in each of these cases.</p>
 
@@ -55,7 +53,7 @@ type VaultDirectory root {
   <li>A deployment that references the plain value is not in the destination space, unless the destination is the global space.</li>
   <li>A <a href="{base}/reference/system-settings/">system setting</a> names the plain value.</li>
   <li>The destination folder already holds a secret, plain value, or folder with the same key.</li>
-  <li>The user may not delete the plain value, create a plain value in the destination, or update one of the deployments that is rewritten.</li>
+  <li>The caller is not a cluster administrator.</li>
 </ul>
 
 <p>The <a href="{base}/guides/manage-secrets-and-config/#move">guide</a> shows the move in the Web UI.</p>

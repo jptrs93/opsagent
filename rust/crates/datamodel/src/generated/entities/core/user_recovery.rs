@@ -2,6 +2,12 @@
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct UserRecovery {
+    pub redacted: crate::partitions::redacted::UserRecovery,
+    pub unredacted: crate::partitions::unredacted::UserRecovery,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct LogicalUserRecovery {
     pub id: u64,
     pub user_id: u64,
     pub expires_at: i64,

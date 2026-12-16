@@ -22,8 +22,8 @@ func TestApplyNetReportsWhatItApplied(t *testing.T) {
 		programmed = append(programmed, remote)
 		return nil
 	}
-	netAt := func(blockSeq int64, prefix network.Prefix, port uint32) *apigen.NodeNet {
-		return &apigen.NodeNet{BlockSeq: blockSeq, Prefix: prefix.Bytes(), LocalWgPort: port}
+	netAt := func(blockSeq int64, prefix network.Prefix, port uint32) *netmapstate.Snapshot {
+		return &netmapstate.Snapshot{NodeNet: &apigen.NodeNet{BlockSeq: blockSeq, Prefix: prefix.Bytes(), LocalWgPort: port}}
 	}
 
 	first := netAt(1, prefix, 51833)

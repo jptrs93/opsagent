@@ -11,9 +11,7 @@ import {
     closeIcon, eyeOpenIcon, infoIcon, plusIcon, searchIcon, secretKeyIcon,
 } from "../lib/icons.js";
 import {secretRefsS, secretsStatusS, systemConfigS, plainValueRefsS} from "../state/deployments.js";
-
-// The space a secret made from a setting is created in.
-const DEFAULT_SPACE_ID = 1;
+import {SYSTEM_SPACE_ID} from "../lib/valueExplorer.js";
 
 const {button, col, colgroup, div, h2, input, label: labelEl, option, p, select, span, table, tbody, td, tr} = van.tags;
 
@@ -75,10 +73,6 @@ const settingPayload = (setting, item) => {
 };
 const applyTo = (group, field) => (doc, item, setting) => { (doc[group] ||= {})[field] = settingPayload(setting, item); };
 const emptySettings = () => ({
-    httpWeb: {
-        enabled: boolSetting(false),
-        listen: stringSetting(":8080"),
-    },
     httpsWeb: {
         enabled: boolSetting(true),
         listen: stringSetting(":443"),
@@ -91,7 +85,6 @@ const emptySettings = () => ({
         listen: stringSetting(":9443"),
     },
     auth: {
-        passwordLoginEnabled: boolSetting(false),
         requirePasskey: boolSetting(false),
     },
     repo: {
@@ -103,6 +96,8 @@ const emptySettings = () => ({
         s3SecretAccessKey: secretSetting(),
         s3Bucket: stringSetting(""),
         s3Path: stringSetting("opendeploy/primary"),
+        assetsPath: stringSetting("opendeploy/assets"),
+        archivePath: stringSetting("opendeploy/archive"),
         s3Region: stringSetting("us-east-1"),
         s3Endpoint: stringSetting(""),
     },
@@ -118,7 +113,13 @@ const emptySettings = () => ({
     },
     archive: {
         enabled: boolSetting(false),
+        useSeparateS3: boolSetting(false),
+        s3AccessKeyId: stringSetting(""),
+        s3SecretAccessKey: secretSetting(),
+        s3Bucket: stringSetting(""),
         s3Path: stringSetting("opendeploy/archive"),
+        s3Region: stringSetting("us-east-1"),
+        s3Endpoint: stringSetting(""),
     },
 });
 
@@ -186,13 +187,11 @@ const settingsSections = [
         title: "Web UI",
         settings: [
             {label: "Web UI HTTPS enabled", key: "WEB_HTTPS_ENABLED", type: "bool", setting: (cfg) => cfg.httpsWeb?.enabled, apply: applyTo("httpsWeb", "enabled")},
-            {label: "Web UI HTTPS listen", key: "WEB_HTTPS_LISTEN", type: "text", setting: (cfg) => cfg.httpsWeb?.listen, apply: applyTo("httpsWeb", "listen")},
+            {label: "Public listen address", key: "WEB_HTTPS_LISTEN", type: "text", setting: (cfg) => cfg.httpsWeb?.listen, apply: applyTo("httpsWeb", "listen")},
             {label: "Web UI use self managed TLS cert", key: "WEB_TLS_SELF_MANAGED", type: "bool", setting: (cfg) => cfg.httpsWeb?.tlsSelfManaged, apply: applyTo("httpsWeb", "tlsSelfManaged")},
             {label: "Web UI TLS cert PEM", key: "WEB_TLS_CERT_PEM", type: "secret", secret: (cfg) => cfg.httpsWeb?.tlsCertPem, apply: applyTo("httpsWeb", "tlsCertPem"), defaultSecretName: "opendeploy.config.web_tls_cert_pem", visible: (draft) => effectiveDraftBoolValue(draft?.WEB_TLS_SELF_MANAGED)},
-            {label: "Web UI hostnames (also ACME hosts)", key: "ACME_HOSTS", type: "text", setting: (cfg) => cfg.httpsWeb?.acmeHosts, apply: applyTo("httpsWeb", "acmeHosts")},
+            {label: "Public hostnames", key: "ACME_HOSTS", type: "text", setting: (cfg) => cfg.httpsWeb?.acmeHosts, apply: applyTo("httpsWeb", "acmeHosts")},
             {label: "Web UI ACME email", key: "ACME_EMAIL", type: "text", setting: (cfg) => cfg.httpsWeb?.acmeEmail, apply: applyTo("httpsWeb", "acmeEmail")},
-            {label: "Web UI HTTP enabled", key: "WEB_HTTP_ENABLED", type: "bool", setting: (cfg) => cfg.httpWeb?.enabled, apply: applyTo("httpWeb", "enabled")},
-            {label: "Web UI HTTP listen", key: "WEB_HTTP_LISTEN", type: "text", setting: (cfg) => cfg.httpWeb?.listen, apply: applyTo("httpWeb", "listen"), visible: (draft) => effectiveDraftBoolValue(draft?.WEB_HTTP_ENABLED)},
         ],
     },
     {
@@ -228,22 +227,47 @@ const settingsSections = [
             {label: "Backup S3 path", key: "BACKUP_S3_PATH", type: "text", setting: (cfg) => cfg.backup?.s3Path, apply: applyTo("backup", "s3Path")},
             {label: "Backup S3 region", key: "BACKUP_S3_REGION", type: "text", setting: (cfg) => cfg.backup?.s3Region, apply: applyTo("backup", "s3Region")},
             {label: "Backup S3 endpoint", key: "BACKUP_S3_ENDPOINT", type: "text", setting: (cfg) => cfg.backup?.s3Endpoint, apply: applyTo("backup", "s3Endpoint")},
-            {label: "Keep local copies of large assets", key: "LARGE_ASSETS_KEEP_LOCAL_COPY", type: "bool", setting: (cfg) => cfg.largeAssets?.keepLocalCopy, apply: applyTo("largeAssets", "keepLocalCopy"), visible: (draft) => effectiveDraftBoolValue(draft?.BACKUP_ENABLED)},
-            {label: "Large asset S3 path", key: "LARGE_ASSET_S3_PATH", type: "text", setting: (cfg) => cfg.largeAssets?.s3Path, apply: applyTo("largeAssets", "s3Path")},
+            {label: "Asset prefix in the backup bucket", key: "BACKUP_ASSETS_PATH", type: "text", setting: (cfg) => cfg.backup?.assetsPath, apply: applyTo("backup", "assetsPath")},
+            {label: "Archive prefix in the backup bucket", key: "BACKUP_ARCHIVE_PATH", type: "text", setting: (cfg) => cfg.backup?.archivePath, apply: applyTo("backup", "archivePath")},
+        ],
+    },
+    {
+        key: "assets",
+        title: "Large assets",
+        settings: [
+            {label: "Keep local copies of large assets", key: "LARGE_ASSETS_KEEP_LOCAL_COPY", type: "bool", setting: (cfg) => cfg.largeAssets?.keepLocalCopy, apply: applyTo("largeAssets", "keepLocalCopy"), visible: (draft) => effectiveDraftBoolValue(draft?.BACKUP_ENABLED) || effectiveDraftBoolValue(draft?.LARGE_ASSETS_USE_SEPARATE_S3)},
+            {label: "Large asset S3 path", key: "LARGE_ASSET_S3_PATH", type: "text", setting: (cfg) => cfg.largeAssets?.s3Path, apply: applyTo("largeAssets", "s3Path"), visible: (draft) => effectiveDraftBoolValue(draft?.LARGE_ASSETS_USE_SEPARATE_S3)},
             {label: "Use separate large assets S3", key: "LARGE_ASSETS_USE_SEPARATE_S3", type: "bool", setting: (cfg) => cfg.largeAssets?.useSeparateS3, apply: applyTo("largeAssets", "useSeparateS3")},
             {label: "Large asset S3 access key ID", key: "LARGE_ASSET_S3_ACCESS_KEY_ID", type: "text", setting: (cfg) => cfg.largeAssets?.s3AccessKeyId, apply: applyTo("largeAssets", "s3AccessKeyId"), visible: (draft) => effectiveDraftBoolValue(draft?.LARGE_ASSETS_USE_SEPARATE_S3)},
             {label: "Large asset S3 secret access key", key: "LARGE_ASSET_S3_SECRET_ACCESS_KEY", type: "secret", secret: (cfg) => cfg.largeAssets?.s3SecretAccessKey, apply: applyTo("largeAssets", "s3SecretAccessKey"), defaultSecretName: "opendeploy.config.large_asset_s3_secret_access_key", visible: (draft) => effectiveDraftBoolValue(draft?.LARGE_ASSETS_USE_SEPARATE_S3)},
             {label: "Large asset S3 bucket", key: "LARGE_ASSET_S3_BUCKET", type: "text", setting: (cfg) => cfg.largeAssets?.s3Bucket, apply: applyTo("largeAssets", "s3Bucket"), visible: (draft) => effectiveDraftBoolValue(draft?.LARGE_ASSETS_USE_SEPARATE_S3)},
             {label: "Large asset S3 region", key: "LARGE_ASSET_S3_REGION", type: "text", setting: (cfg) => cfg.largeAssets?.s3Region, apply: applyTo("largeAssets", "s3Region"), visible: (draft) => effectiveDraftBoolValue(draft?.LARGE_ASSETS_USE_SEPARATE_S3)},
             {label: "Large asset S3 endpoint", key: "LARGE_ASSET_S3_ENDPOINT", type: "text", setting: (cfg) => cfg.largeAssets?.s3Endpoint, apply: applyTo("largeAssets", "s3Endpoint"), visible: (draft) => effectiveDraftBoolValue(draft?.LARGE_ASSETS_USE_SEPARATE_S3)},
+        ],
+    },
+    {
+        key: "archive",
+        title: "Logs and metrics",
+        enabledKey: "ARCHIVE_ENABLED",
+        settings: [
             {label: "Archive logs and metrics", key: "ARCHIVE_ENABLED", type: "bool", setting: (cfg) => cfg.archive?.enabled, apply: applyTo("archive", "enabled")},
-            {label: "Archive S3 path", key: "ARCHIVE_S3_PATH", type: "text", setting: (cfg) => cfg.archive?.s3Path, apply: applyTo("archive", "s3Path"), visible: (draft) => effectiveDraftBoolValue(draft?.ARCHIVE_ENABLED)},
+            {label: "Use separate archive S3", key: "ARCHIVE_USE_SEPARATE_S3", type: "bool", setting: (cfg) => cfg.archive?.useSeparateS3, apply: applyTo("archive", "useSeparateS3")},
+            {label: "Archive S3 access key ID", key: "ARCHIVE_S3_ACCESS_KEY_ID", type: "text", setting: (cfg) => cfg.archive?.s3AccessKeyId, apply: applyTo("archive", "s3AccessKeyId"), visible: (draft) => effectiveDraftBoolValue(draft?.ARCHIVE_USE_SEPARATE_S3)},
+            {label: "Archive S3 secret access key", key: "ARCHIVE_S3_SECRET_ACCESS_KEY", type: "secret", secret: (cfg) => cfg.archive?.s3SecretAccessKey, apply: applyTo("archive", "s3SecretAccessKey"), defaultSecretName: "opendeploy.config.archive_s3_secret_access_key", visible: (draft) => effectiveDraftBoolValue(draft?.ARCHIVE_USE_SEPARATE_S3)},
+            {label: "Archive S3 bucket", key: "ARCHIVE_S3_BUCKET", type: "text", setting: (cfg) => cfg.archive?.s3Bucket, apply: applyTo("archive", "s3Bucket"), visible: (draft) => effectiveDraftBoolValue(draft?.ARCHIVE_USE_SEPARATE_S3)},
+            {label: "Archive S3 region", key: "ARCHIVE_S3_REGION", type: "text", setting: (cfg) => cfg.archive?.s3Region, apply: applyTo("archive", "s3Region"), visible: (draft) => effectiveDraftBoolValue(draft?.ARCHIVE_USE_SEPARATE_S3)},
+            {label: "Archive S3 endpoint", key: "ARCHIVE_S3_ENDPOINT", type: "text", setting: (cfg) => cfg.archive?.s3Endpoint, apply: applyTo("archive", "s3Endpoint"), visible: (draft) => effectiveDraftBoolValue(draft?.ARCHIVE_USE_SEPARATE_S3)},
+            {label: "Archive S3 path", key: "ARCHIVE_S3_PATH", type: "text", setting: (cfg) => cfg.archive?.s3Path, apply: applyTo("archive", "s3Path"), visible: (draft) => effectiveDraftBoolValue(draft?.ARCHIVE_USE_SEPARATE_S3)},
         ],
     },
 ];
 
 const settings = settingsSections.flatMap((section) => section.settings);
-const settingUsesPlainValueRef = (setting) => setting.type !== "secret";
+const literalOnly = new Set([
+    "WEB_HTTPS_ENABLED", "WEB_HTTPS_LISTEN", "WEB_TLS_SELF_MANAGED", "CLUSTER_LISTEN",
+    "BACKUP_ENABLED", "LARGE_ASSETS_USE_SEPARATE_S3", "ARCHIVE_ENABLED", "ARCHIVE_USE_SEPARATE_S3",
+]);
+const settingUsesPlainValueRef = (setting) => setting.type !== "secret" && !literalOnly.has(setting.key);
 
 const draftValue = (setting, cfg) => {
     if (setting.type === "secret") {
@@ -329,7 +353,7 @@ const iconButton = (icon, title, onclick, attrs = {}) => button({
 const focusLater = (el) => { setTimeout(() => el.focus(), 0); return el; };
 
 // Built once by the dashboard, outside its page-switch binding, and kept
-// mounted but hidden while other pages show (see docs/engineering/frontend.md).
+// mounted but hidden while other pages show.
 // The rows read `draft` in their bindings, so building the page inside the
 // switch would make every draft edit rebuild the whole page; and caching a
 // detached node instead loses its derives to VanJS's collector, which left the
@@ -409,7 +433,7 @@ export function settingsPage() {
         if (!target) throw new Error("No setting selected for the new secret");
         try {
             error.val = null;
-            const saved = await createSecret({spaceId: DEFAULT_SPACE_ID, key: name, value});
+            const saved = await createSecret({spaceId: SYSTEM_SPACE_ID, key: name, value});
             const secret = written(saved, SECRET);
             patchDraft(target.settingKey, {secretKey: refKey(secret?.id, secret?.meta?.valueVersion)});
         } catch (e) {
@@ -550,8 +574,11 @@ export function settingsPage() {
 
     const settingVisible = (section, setting) => {
         if (setting.visible && !setting.visible(draft.val)) return false;
-        if (section.key === "web" && ["ACME_HOSTS", "ACME_EMAIL"].includes(setting.key)) {
-            return !effectiveDraftBoolValue(draft.val?.WEB_TLS_SELF_MANAGED);
+        if (currentSettings()?.host.value.managedHost &&
+            (["web", "cluster", "backup"].includes(section.key) || setting.key === "LARGE_ASSETS_KEEP_LOCAL_COPY")) return false;
+        if (section.key === "web" && ["WEB_TLS_SELF_MANAGED", "WEB_TLS_CERT_PEM", "ACME_EMAIL"].includes(setting.key)) {
+            if (!effectiveDraftBoolValue(draft.val?.WEB_HTTPS_ENABLED)) return false;
+            if (setting.key === "ACME_EMAIL") return !effectiveDraftBoolValue(draft.val?.WEB_TLS_SELF_MANAGED);
         }
         return !section.enabledKey
             || setting.key === section.enabledKey
@@ -625,7 +652,11 @@ export function settingsPage() {
 
     const secretControl = (setting, item, patch) => div({class: "flex min-w-0 items-center gap-0.5"},
         div({class: "mr-1 w-[26rem] max-w-full min-w-0"}, referencePicker({
-            refs: () => latestRefs(secretRefsS.val || [], item()?.secretKey || ""),
+            refs: () => latestRefs(
+                secretRefsS.val.filter(ref => (ref.spaceId ?? SYSTEM_SPACE_ID) === SYSTEM_SPACE_ID
+                    && !ref.name.startsWith("internal.")),
+                item()?.secretKey || "",
+            ),
             selectedKey: () => item()?.secretKey || "",
             selectedLabel: "",
             getKey: catalogRefKey,

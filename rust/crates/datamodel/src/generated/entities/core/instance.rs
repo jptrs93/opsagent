@@ -16,12 +16,12 @@ pub struct Instance {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u32)]
 pub enum InstanceTarget {
-    RunServing = 0,
-    Terminate = 1,
-    Finalized = 2,
-    RunStandby = 3,
-    RunDraining = 4,
-    Pending = 5,
+    RunServing = 1,
+    Terminate = 2,
+    Finalized = 3,
+    RunStandby = 4,
+    RunDraining = 5,
+    Pending = 6,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

@@ -152,7 +152,6 @@ impl Exchanges {
         match op {
             client::SUBSCRIBE => Some(msg::Subscribe::Stop(empty).into()),
             client::SUBSCRIBE_STATE => Some(msg::SubscribeState::Stop(empty).into()),
-            cluster::FOLLOW_PROJECTION => Some(msg::FollowProjection::Stop(empty).into()),
             _ => None,
         }
     }

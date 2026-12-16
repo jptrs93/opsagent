@@ -3,10 +3,10 @@ type NetworkPolicy@R7 {
     action@2: enum NetworkPolicyAction { Allow@1 }
     source@3: type NetworkPolicyPeer {
         target@1: oneof {
-            type SpacePeer@C23 {
+            type SpacePeer@C14 {
                 space_id@1: Space.id
             }@1
-            type DeploymentPeer@C24 {
+            type DeploymentPeer@C15 {
                 deployment_id@1: Deployment.id
             }@2
         }
@@ -14,7 +14,7 @@ type NetworkPolicy@R7 {
     destination@4: NetworkPolicy.NetworkPolicyPeer
     ports@5: []type NetPortMatch {
         protocol@1: enum NetProtocol { Tcp@1 | Udp@2 }
-        range@2: type PortRange@C25 {
+        range@2: type PortRange@C16 {
             start@1: Port
             end@2: Port
             laws value {

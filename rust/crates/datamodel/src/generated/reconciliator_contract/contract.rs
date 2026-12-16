@@ -21,6 +21,7 @@ pub struct DesiredState {
     pub software: Option<core::NodeSoftware>,
     pub profile: Option<DesiredProfile>,
     pub node_version: u32,
+    pub ingress: Vec<projections::NodeIngress>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -40,6 +41,7 @@ pub struct DesiredAcme {
 pub struct NixStoreReset {
     pub repo: String,
     pub requested_at: i64,
+    pub version: core::PositiveU32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

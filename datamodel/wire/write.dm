@@ -11,10 +11,11 @@ import "entities/core"
 /// 2. RuleRejection, for a rule that reads the request alone.
 /// 3. LawViolations of the value level. The three so far are found before
 /// the operation is queued.
-/// 4. AccessRejection, the first check inside the operation.
-/// 5. Stale.
-/// 6. RuleRejection, for a rule that reads the state.
-/// 7. LawViolations: the instance laws, then the entity and global laws.
+/// 4. Busy: the primary did not queue the operation, or did not run it.
+/// 5. AccessRejection, the first check inside the operation.
+/// 6. Stale.
+/// 7. RuleRejection, for a rule that reads the state.
+/// 8. LawViolations: the instance laws, then the entity and global laws.
 type OperationError {
     rejection@1: oneof {
         Malformed@1
@@ -22,7 +23,15 @@ type OperationError {
         AccessRejection@3
         Stale@4
         LawViolations@5
+        Busy@6
     }
+}
+
+/// The primary has no room for the write, or its author is over a limit.
+/// The refusal judges nothing of the write and none of it was applied. The
+/// same write can be sent again later. The limits are those of the running
+/// primary. They are no law of the state, and a replay never applies them.
+type Busy {
 }
 
 enum LawLevel {
@@ -117,7 +126,6 @@ type RuleRejection {
     /// The same ID as in the proposed event header.
     operation_id@1: u32
     rule@2: enum OperationRule {
-        reserve @25
         /// The operation for entity writes.
         NotWritable@1
         BuiltinStated@2
@@ -127,8 +135,8 @@ type RuleRejection {
         NodeFieldsFixed@6
         NodeStatusChange@7
         DeploymentNotStopped@8
-        /// The create of a node invite states the hash of its token, no
-        /// use and no revocation.
+        /// A new node invite states no use or revocation. Signed
+        /// invitations have an empty link_key and deferred NodeInviteKey creates.
         NodeInviteForm@9
         /// A node is evicted once no deployment is placed on it. entities is
         /// those deployments.
@@ -140,89 +148,90 @@ type RuleRejection {
         /// token, no use and no revocation.
         AgentSessionInviteForm@12
         /// Move operations.
-        MoveShape@20
-        MoveSameSpace@21
-        MoveReferrersDiffer@22
-        MoveMutationsDiffer@23
+        MoveShape@13
+        MoveSameSpace@14
+        MoveReferrersDiffer@15
+        MoveMutationsDiffer@16
         /// No secret becomes a system secret.
-        MoveToSystemSecret@24
-        MoveNotStopped@26
-        MoveReferrerPinsOldVersion@27
-        MoveNamedBySettings@28
-        MoveContentNotLocal@29
+        MoveToSystemSecret@17
+        MoveNotStopped@18
+        MoveReferrerPinsOldVersion@19
+        MoveNamedBySettings@20
+        MoveContentNotLocal@21
         /// A system secret does not move.
-        MoveOfSystemSecret@30
+        MoveOfSystemSecret@22
         /// Rules of a write of the cluster settings that read what is
         /// outside the state, which the caller of the engine checks before
         /// the write is queued. The operation for the certificate of an ACME
         /// attempt, the operation for secret values and the move of a secret
         /// have SecretsLocked too, checked inside the operation.
-        SettingsLargeAssetsNotLocal@42
-        SecretsLocked@43
-        SettingsWebCertificate@44
-        SettingsListeners@45
+        SettingsLargeAssetsNotLocal@23
+        SecretsLocked@24
+        SettingsWebCertificate@25
+        /// The machine of the primary cannot bind a listen address.
+        SettingsListeners@26
         /// The operation for instance statuses.
-        StatusVersionsNotInOrder@60
+        StatusVersionsNotInOrder@27
         /// The operation for the failure of an ACME attempt.
-        AcmeFailureShape@70
-        AcmeFailureChangesMore@71
+        AcmeFailureShape@28
+        AcmeFailureChangesMore@29
         /// The operation for the reports a node states of an ACME attempt.
-        AcmeReportShape@80
-        AcmeReportChangesMore@81
-        AcmeReportRetryTooLate@82
+        AcmeReportShape@30
+        AcmeReportChangesMore@31
+        AcmeReportRetryTooLate@32
         /// The operation for the certificate a node states of an ACME attempt.
-        AcmeCertificateShape@90
-        AcmeCertificateChangesMore@91
-        AcmeCertificateInvalid@92
+        AcmeCertificateShape@33
+        AcmeCertificateChangesMore@34
+        AcmeCertificateInvalid@35
         /// The operation for the request of a node for enrolment.
-        NodeEnrollmentShape@100
-        NodeEnrollmentForm@101
-        NodeEnrollmentInviteClosed@102
-        NodeEnrollmentUnderlayFamily@103
+        NodeEnrollmentShape@36
+        NodeEnrollmentForm@37
+        NodeEnrollmentInviteClosed@38
+        NodeEnrollmentUnderlayFamily@39
         /// The operation for secret values: one secret that states its value,
-        /// and the deployments updated with it.
-        SecretValueShape@110
+        /// and the deployments and ingress certificate pins updated with it.
+        SecretValueShape@40
         /// The operation for secret placement: updates of secrets that state no
         /// value.
-        SecretPlacementShape@120
+        SecretPlacementShape@41
         /// The operation for viewed updates: updates of entities that hold
         /// fields no viewer receives, each stated without them and each the
         /// one change its type takes.
-        ViewedUpdatesShape@130
-        ViewedUpdateChangesMore@131
-        ViewedUpdateForm@132
-        AgentSessionRequestExpired@133
+        ViewedUpdatesShape@42
+        ViewedUpdateChangesMore@43
+        ViewedUpdateForm@44
+        AgentSessionRequestExpired@45
         /// The operation for user approval: a locked user made active, and the
         /// grants given with the approval.
-        UserApprovalShape@140
-        UserApprovalChangesMore@141
+        UserApprovalShape@46
+        UserApprovalChangesMore@47
         /// The operation for the report of a node: one update of the node of the
         /// author that changes what the node reads of itself alone.
-        NodeReportShape@150
-        NodeReportChangesMore@151
-        NodeReportForm@152
-        NodeReportUnderlayFamily@153
+        NodeReportShape@48
+        NodeReportChangesMore@49
+        NodeReportForm@50
+        NodeReportUnderlayFamily@51
         /// The operation for the status of a node: one version of the status the
         /// node of the author states of its reconciliation, in its normal
         /// form: its failures in the order of their parts with no part
         /// twice, and the accounts its profile misses in order with none
         /// twice. A status that is the one the state holds is Unchanged.
-        NodeStatusShape@160
-        NodeStatusForm@161
+        NodeStatusShape@52
+        NodeStatusForm@53
         /// The operation for the session of an instance: one create of an
         /// instance session that states the node of its author and the
         /// service account that the version of the deployment its instance
         /// runs names.
-        InstanceSessionShape@170
-        InstanceSessionAccount@171
+        InstanceSessionShape@54
+        InstanceSessionAccount@55
         /// The operation for the request of an agent for a session: one create
         /// of a pending agent session that names the invite which authors
         /// the write and the user of that invite, while the invite is open
         /// and the user has no other request that has not expired.
-        AgentSessionRequestShape@180
-        AgentSessionRequestForm@181
-        AgentSessionRequestInviteClosed@182
-        AgentSessionRequestPending@183
+        AgentSessionRequestShape@56
+        AgentSessionRequestForm@57
+        AgentSessionRequestInviteClosed@58
+        AgentSessionRequestPending@59
     }
     mutations@3: []u32
     entities@4: []type EntityRef {
@@ -235,10 +244,9 @@ type RuleRejection {
 /// or adds a reference to does not exist. It does not say which of the two.
 type AccessRejection {
     items@1: []type AccessRejectionItem {
-        reserve @3, @4
         mutation@1: u32
         paths@2: []Path
-        permission@5: oneof {
+        permission@3: oneof {
             core.AuthzDeploymentPermission@1
             core.AuthzSecretPermission@2
             core.AuthzPlainValuePermission@3

@@ -1,84 +1,72 @@
 // @generated from datamodel/entities/core/system_config.dm. Do not edit.
 
-use super::{PlainValueRef, SecretRef, SingletonId};
+use super::{IPv4Address, IPv6Address, PlainValueRef, Port, PositiveU32, SecretRef, SingletonId};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SystemConfig {
+    pub redacted: crate::partitions::redacted::SystemConfig,
+    pub unredacted: crate::partitions::unredacted::SystemConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct LogicalSystemConfig {
     pub id: SingletonId,
     pub settings: ClusterSettings,
     pub network_ula_prefix: [u8; 6],
+    pub custody_suite: CustodySuite,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct ClusterSettings {
-    pub http_web: HttpWebSettings,
-    pub https_web: HttpsWebSettings,
-    pub cluster: ClusterListenSettings,
-    pub repo: RepoSettings,
-    pub backup: BackupSettings,
-    pub large_assets: LargeAssetsSettings,
-    pub auth: AuthSettings,
-    pub archive: ArchiveSettings,
+pub struct RetentionPolicy {
+    pub configuration: Retention,
+    pub instances: Retention,
+    pub statuses: Retention,
+    pub logs: Retention,
+    pub metrics: Retention,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct HttpWebSettings {
-    pub enabled: BoolSetting,
-    pub listen: StringSetting,
+pub struct Retention {
+    pub keep: RetentionKeep,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct HttpsWebSettings {
-    pub enabled: BoolSetting,
-    pub listen: StringSetting,
-    pub tls_self_managed: BoolSetting,
-    pub tls_cert_pem: Option<SecretRef>,
-    pub acme_hosts: StringSetting,
-    pub acme_email: StringSetting,
+pub enum RetentionKeep {
+    Forever(Forever),
+    Days(Days),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u32)]
+pub enum CustodySuite {
+    Standard = 1,
+    Tdh2a = 2,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct ClusterListenSettings {
-    pub listen: StringSetting,
+pub struct ListenAddress {
+    pub address: ListenAddressAddress,
+    pub port: Port,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct RepoSettings {
-    pub github_token: Option<SecretRef>,
+pub enum ListenAddressAddress {
+    AnyAddress(AnyAddress),
+    IPv4Address(IPv4Address),
+    IPv6Address(IPv6Address),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct BackupSettings {
-    pub enabled: BoolSetting,
-    pub s3_access_key_id: StringSetting,
-    pub s3_secret_access_key: Option<SecretRef>,
-    pub s3_bucket: StringSetting,
-    pub s3_path: StringSetting,
-    pub s3_region: StringSetting,
-    pub s3_endpoint: StringSetting,
-}
+pub struct HostStore {}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct LargeAssetsSettings {
-    pub use_separate_s3: BoolSetting,
-    pub s3_access_key_id: StringSetting,
-    pub s3_secret_access_key: Option<SecretRef>,
-    pub s3_bucket: StringSetting,
-    pub s3_path: StringSetting,
-    pub s3_region: StringSetting,
-    pub s3_endpoint: StringSetting,
-    pub keep_local_copy: BoolSetting,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct AuthSettings {
-    pub require_passkey: BoolSetting,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct ArchiveSettings {
-    pub enabled: BoolSetting,
-    pub s3_path: StringSetting,
+pub struct S3Target {
+    pub access_key_id: StringSetting,
+    pub secret_access_key: Option<SecretRef>,
+    pub bucket: StringSetting,
+    pub path: StringSetting,
+    pub region: StringSetting,
+    pub endpoint: StringSetting,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -102,3 +90,129 @@ pub enum BoolSettingValue {
     Bool(bool),
     PlainValueRef(PlainValueRef),
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct RepoSettings {
+    pub github_token: Option<SecretRef>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct AuthSettings {
+    pub require_passkey: BoolSetting,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ArchiveOff {}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ArchiveOn {
+    pub store: ArchiveOnStore,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ArchiveOnStore {
+    HostStore(HostStore),
+    S3Target(S3Target),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ManagedHost {}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PlainHttp {}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct LocalCa {}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CertificateSecret {
+    pub bundle: SecretRef,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Acme {
+    pub email: StringSetting,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PublicListener {
+    pub listen: ListenAddress,
+    pub hostnames: StringSetting,
+    pub tls: PublicListenerTls,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum PublicListenerTls {
+    PlainHttp(PlainHttp),
+    LocalCa(LocalCa),
+    CertificateSecret(CertificateSecret),
+    Acme(Acme),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ClusterListener {
+    pub listen: ListenAddress,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct BackupOff {}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct BackupOn {
+    pub target: S3Target,
+    pub assets_path: StringSetting,
+    pub archive_path: StringSetting,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SelfHosted {
+    pub public: PublicListener,
+    pub cluster: ClusterListener,
+    pub backup: SelfHostedBackup,
+    pub keep_local_copy: BoolSetting,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum SelfHostedBackup {
+    BackupOff(BackupOff),
+    BackupOn(BackupOn),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ClusterSettings {
+    pub repo: RepoSettings,
+    pub assets: ClusterSettingsAssets,
+    pub auth: AuthSettings,
+    pub archive: ClusterSettingsArchive,
+    pub host: ClusterSettingsHost,
+    pub retention: RetentionPolicy,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ClusterSettingsAssets {
+    HostStore(HostStore),
+    S3Target(S3Target),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ClusterSettingsArchive {
+    ArchiveOff(ArchiveOff),
+    ArchiveOn(ArchiveOn),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ClusterSettingsHost {
+    ManagedHost(ManagedHost),
+    SelfHosted(SelfHosted),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Forever {}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Days {
+    pub days: PositiveU32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct AnyAddress {}

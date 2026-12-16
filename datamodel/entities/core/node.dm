@@ -1,5 +1,6 @@
-/// A node is created by its request for enrolment and is a member once a user
-/// accepts the request. See docs/engineering/api.md, Node enrolment.
+/// A worker joins by enrolment. Genesis and a signed ControlRecord can
+/// admit a control-only member directly. A control member can also be
+/// an existing worker. See docs/engineering/api.md, Node enrolment.
 ///
 /// - The request is a write of the operation of enrolment requests,
 /// authored by the node invite whose link the machine followed. It states
@@ -10,29 +11,19 @@
 /// enrolled and makes it a member, or rejects it, which leaves it
 /// EnrollmentCancelled for good. Each is an update of the node through the
 /// one write.
-/// - Status 3 was EnrollmentRequestExpired, which releases up to v0.0.643
-/// wrote after ten minutes. Storage format 7 restates it as cancelled.
-/// - Tags 3 and 6 were the time of the open request and of the newest
-/// request. A request is the create of the node, and its time is the time
-/// of that write.
-/// - reported is what the node states about itself. It holds what a law, the
-/// projection or the write of another author reads: facts that change with
-/// the machine. It holds nothing that follows the use of the machine, which
-/// node metrics hold, and nothing of how the node stands against what the
-/// state wants of it, which reported.NodeReportedStatus holds. What the
-/// primary observes of the node is in reported.NodeObservedStatus. The
-/// node writes reported when it differs from what its
-/// projection holds, and states the value its projection holds for a fact
-/// it fails to read. Tag 5 of NodeReported was host_addresses_unknown,
-/// which that rule replaces.
+/// - Health and connectivity are observations. Losing contact does not
+/// change membership, placement eligibility or draining status.
+/// - reported holds the machine's own facts, including which key material
+/// it can use locally. The node writes these when they differ from its
+/// projection. It keeps the previous value for a hardware or network fact
+/// it cannot read. It withdraws its key material report if it cannot check
+/// the store. Usage belongs in metrics, software and profile outcomes in
+/// reported.NodeReportedStatus and connectivity in reported.NodeObservedStatus.
 /// - A device is listed once, by its kind and the stable id its vendor gives
 /// it, so an index that changes after a restart is no change. The count of
 /// a kind is the number of its devices.
-/// - architecture and capacity are stated by every request for enrolment and
-/// every report, so a node holds them from its request on. The installer
-/// reads them and stops when it cannot. They are absent on a node of a
-/// release up to v0.0.643 until its first report. A node that fails to
-/// read them later states the values it holds.
+/// - The installer reads architecture and capacity for worker enrolment.
+/// A control-only member has no worker capacity requirement.
 /// - software pins one worker release for a member. Both the Rust agent
 /// and its Go reconciler have a required hash on a new software write.
 /// The node installs the pair together. The Go executable also supplies
@@ -42,39 +33,29 @@
 /// machine. With none, the node configures nothing beyond itself.
 /// - Whether the node runs the software and applied the profile is in its
 /// reported status, which names the version of this entity it is of.
-/// - Tag 9 of NodeReported was the profile the node applied, which no
-/// release wrote.
 type Node@R3 {
-    reserve @3, @6
     id@1: u64 [key]
     status@2: enum NodeLifecycleStatus {
-        reserve @0, @3
         EnrollmentRequested@1
         EnrollmentCancelled@2
-        MemberNormal@4
-        MemberUnhealthy@5
-        MemberDraining@6
-        MemberMissing@7
-        MemberEvicted@8
+        MemberActive@3
+        MemberDraining@4
+        MemberEvicted@5
     }
-    operator@4: type NodeOperator {
-        reserve @3
+    operator@3: type NodeOperator {
         name@1: Label
-        roles@2: []enum NodeRole { Primary@0 | Secondary@1 }
-        enrolled_time@4: ?i64
+        /// Workload participation. Derive primary and keeper membership
+        /// solely from the current ControlStatement.
+        worker@2: bool
+        enrolled_time@3: ?i64
     }
-    reported@5: type NodeReported {
-        reserve @5, @9
+    reported@4: type NodeReported {
         identifier@1: string
         underlay_address@2: oneof { IPv4Address@1 | IPv6Address@2 }
         wg_public_key@3: string
         host_addresses@4: []oneof { IPv4Address@1 | IPv6Address@2 }
-        architecture@6: ?enum CpuArchitecture {
-            reserve @0
-            Amd64@1
-            Arm64@2
-        }
-        capacity@7: ?type NodeCapacity@C56 {
+        architecture@5: ?enum CpuArchitecture { Amd64@1 | Arm64@2 }
+        capacity@6: ?type NodeCapacity@C37 {
             /// the logical CPUs online
             cpu_count@1: PositiveU32
             /// MemTotal of /proc/meminfo
@@ -96,15 +77,34 @@ type Node@R3 {
             }
         }
         /// the release of the agent that runs
-        agent@8: ?type RunningRelease {
+        agent@7: ?type RunningRelease {
             version@1: NonEmptyString
             /// of the binary that runs
             sha256@2: [32]u8
         }
+        /// The complete inventory of locally usable material, by ID only.
+        /// Absent on enrolment, before a successful check and on a node
+        /// with neither duties nor material. A holder that checked its
+        /// store and found nothing reports four empty lists.
+        key_material@8: ?type KeyMaterialStatus@C57 {
+            /// Locally usable PrimaryMaster and Keeper slots for this node.
+            machine_slots@1: []SecretKeyslot.id
+            /// Standard custody. Each ID names an established key held locally.
+            private_keys@2: []CustodialKey.id
+            /// Every primary replica needs its side of every live TDH2a
+            /// pair. Custodian shares require a separate assignment.
+            primary_shares@3: []CustodianPair.id
+            custodian_shares@4: []CustodianPair.id
+            laws value {
+                sorted_unique@1 {
+                    prose "Each list holds its IDs in strictly increasing order."
+                }
+            }
+        } [redact]
     }
     /// the invite whose link the request of the node followed
-    invite@7: ?NodeInvite.id
-    software@8: ?type NodeSoftware {
+    invite@5: ?NodeInvite.id
+    software@6: ?type NodeSoftware {
         agent@1: type SoftwareRelease {
             version@1: NonEmptyString
             /// of the release binary of the architecture of the node
@@ -114,26 +114,51 @@ type Node@R3 {
         /// version. The two hashes pin the pair for this architecture.
         reconciler@2: SoftwareRelease
     }
-    profile@9: ?NodeProfile.id
+    profile@7: ?NodeProfile.id
+    /// Public key for node-authored events and mint offers. A verifier
+    /// uses the key from the accepted node history. Certificate renewal
+    /// preserves it. The node generates the signing key separately from
+    /// its transport credentials and any custody material.
+    signing_public_key@8: NonEmptyBytes
     laws value {
-        primary_not_drained@1 {
-            forbid operator.roles.contains(Primary) && status in [MemberDraining, MemberEvicted]
+        enrollment_is_worker@2 {
+            forbid status == EnrollmentRequested && !operator.worker
+        }
+        control_only@3 where !operator.worker {
+            assert invite is absent && software is absent && profile is absent
+            assert status in [MemberActive, MemberEvicted]
+        }
+    }
+    laws instance {
+        worker_fixed@4 on update {
+            immutable (operator.worker)
+        }
+        signing_identity@7 on update {
+            immutable (signing_public_key)
         }
     }
     laws entity {
-        node_name@2 {
+        node_name@5 {
             unique (operator.name)
         }
-        node_identifier@3 {
+        node_identifier@6 {
             unique (reported.identifier)
+        }
+    }
+    laws global {
+        primary_not_drained@1 {
+            prose "Keep the current leader and standbys active. Remove a node from control before draining or evicting it. Evict a departing control-only member in the same control change. A departing worker retains its worker membership."
+        }
+        membership@8 {
+            prose "An active node with worker false must be the leader or a standby in the current control statement. Admission binds the new node ID and signing key to the statement and verifies the machine identity. This path creates no worker, grant or custody assignment."
         }
     }
     laws access {
         permissions@1 {
-            prose "Viewing or updating a Node requires the node to be visible: the author holds node.view, or the node access policies let a space that is visible to the author run on the node."
+            prose "Viewing or updating a Node requires node.view or deployment.view in at least one space allowed to run on that node. A deployment.view grant for an exact deployment counts in its space. Both decisions use effective permissions after denies. A client viewer receives reported.key_material only with cluster.view."
         }
         changes@2 on update {
-            prose "Accepting or rejecting the enrolment request of a Node requires node.enrol. Evicting one requires node.evict. Any other update requires node.update. Changing its software also requires node.upgrade. Changing its profile also requires cluster.configure."
+            prose "Control-only admission and removal follow ControlRecord. For ordinary worker writes accepting or rejecting an enrolment request requires node.enrol. Evicting a worker requires node.evict. Any other update requires node.update. Changing its software also requires node.upgrade. Changing its profile also requires cluster.configure."
         }
     }
 }

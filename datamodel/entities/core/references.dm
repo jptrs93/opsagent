@@ -15,13 +15,14 @@
 /// - named_exists_when_written, below, is the rule for the write that names
 /// a root.
 ///
-/// A Node, a User, an Instance and a link are never deleted, so nothing that
-/// names one is left without it.
+/// A Node, a User, an Instance and a link are never deleted. System.Prune
+/// can remove a finalized Instance. Its ID in a historical InstanceSession
+/// then identifies an instance that is no longer retained.
 ///
 /// Outside the core entities a reference is a type alone. A message, a
 /// projection and a report may name what is no longer there.
 laws global references@G5 {
     named_exists_when_written@1 {
-        prose "Writing a core entity as an author requires every root that the entity names to exist. Two fields differ: the deployment of an Instance is checked at the create of the instance, and the grants of a UserInvite are checked at the write that states them."
+        prose "Writing a core entity as an author requires every root that the entity names to exist. Check the deployment of an Instance only at creation and the grants of a UserInvite only when stated. Node.reported.key_material records local holdings and may name retired slots, keys and pairs."
     }
 }

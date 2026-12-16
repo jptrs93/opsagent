@@ -241,11 +241,6 @@ catalog! {
         Storing Server Stored => end,
         Storing Server Refused => end,
     }
-    GenerateSecret = client::GENERATE_SECRET {
-        start Client Request => Processing,
-        Processing Server Result => end,
-        Processing Server Refused => end,
-    }
     RevealSecret = client::REVEAL_SECRET {
         start Client Request => Processing,
         Processing Server Result => end,
@@ -319,6 +314,61 @@ catalog! {
         Processing Server Written => end,
         Processing Server Refused => end,
     }
+    CustodialKey = client::CUSTODIAL_KEY {
+        start Client Request => Processing,
+        Processing Server Result => end,
+        Processing Server Refused => end,
+    }
+    PrepareReveal = client::PREPARE_REVEAL {
+        start Client Request => Processing,
+        Processing Server Result => end,
+        Processing Server Refused => end,
+    }
+    EnableWrites = client::ENABLE_WRITES {
+        start Client Request => Processing,
+        Processing Server Written => end,
+        Processing Server Refused => end,
+    }
+    RevokeSigningSession = client::REVOKE_SIGNING_SESSION {
+        start Client Request => Processing,
+        Processing Server Result => end,
+        Processing Server Refused => end,
+    }
+    RevokeUserKey = client::REVOKE_USER_KEY {
+        start Client Request => Processing,
+        Processing Server Written => end,
+        Processing Server Refused => end,
+    }
+    RegisterUserKey = client::REGISTER_USER_KEY {
+        start Client Request => Processing,
+        Processing Server Written => end,
+        Processing Server Refused => end,
+    }
+    AdmitAdmin = client::ADMIT_ADMIN {
+        start Client Request => Processing,
+        Processing Server Result => end,
+        Processing Server Refused => end,
+    }
+    CheckSignedLink = client::CHECK_SIGNED_LINK {
+        start Client Request => Processing,
+        Processing Server Result => end,
+        Processing Server Refused => end,
+    }
+    CreateSignedLink = client::CREATE_SIGNED_LINK {
+        start Client Request => Processing,
+        Processing Server Result => end,
+        Processing Server Refused => end,
+    }
+    SubmitSignedLink = client::SUBMIT_SIGNED_LINK {
+        start Client Request => Processing,
+        Processing Server Result => end,
+        Processing Server Refused => end,
+    }
+    RegisterLinkKey = client::REGISTER_LINK_KEY {
+        start Client Request => Processing,
+        Processing Server Result => end,
+        Processing Server Refused => end,
+    }
     GithubCredentials = cluster::GITHUB_CREDENTIALS {
         start Client Request => Processing,
         Processing Server Result => end,
@@ -360,19 +410,17 @@ catalog! {
         start Client Hello => Opening,
         Opening Server Welcome => Connected,
         Opening Server Refused => end,
+        Opening Server Rebase => end,
         Connected Server Resets => Connected,
+        Connected Server Replay => Connected,
+        Connected Server Snapshot => Connected,
+        Connected Server Update => Connected,
+        Connected Server CaughtUp => Connected,
+        Connected Server Full => Connected,
+        Connected Server EntitySnapshot => Connected,
+        Connected Server EntityUpdate => Connected,
         Connected Server Evicted => end,
         Connected Server Closed => end,
-    }
-    FollowProjection = cluster::FOLLOW_PROJECTION {
-        start Client Request => Opening,
-        Opening Server Snapshot => Following,
-        Opening Server Refused => end,
-        Following Server Update => Following,
-        Following Client Stop => Stopping,
-        Following Server Stopped => end,
-        Stopping Server Update => Stopping,
-        Stopping Server Stopped => end,
     }
     InstanceStatuses = cluster::INSTANCE_STATUSES {
         start Client Request => Processing,
@@ -429,6 +477,42 @@ catalog! {
         start Client Request => Processing,
         Processing Server Written => end,
         Processing Server Refused => end,
+    }
+    AcquireCustody = cluster::ACQUIRE_CUSTODY {
+        start Client Request => Negotiating,
+        Negotiating Server Mint => Minting,
+        Negotiating Server Join => Joining,
+        Negotiating Server RetryAfter => end,
+        Negotiating Server Refused => end,
+        Minting Client ConfirmMint => Committing,
+        Joining Client ConfirmJoin => Committing,
+        Committing Server Acquired => end,
+        Committing Server Refused => end,
+    }
+    TransferCustody = cluster::TRANSFER_CUSTODY {
+        start Server Request => Processing,
+        Processing Client Result => end,
+        Processing Client Refused => end,
+    }
+    Contribute = cluster::CONTRIBUTE {
+        start Server Request => Processing,
+        Processing Client Result => end,
+        Processing Client Refused => end,
+    }
+    IngressKey = cluster::INGRESS_KEY {
+        start Client Request => Processing,
+        Processing Server Result => end,
+        Processing Server Refused => end,
+    }
+    AcquirePrimaryMaterial = cluster::ACQUIRE_PRIMARY_MATERIAL {
+        start Client Request => Checking,
+        Checking Server MasterKey => Wrapping,
+        Checking Server PrimaryShare => end,
+        Checking Server RetryAfter => end,
+        Checking Server Refused => end,
+        Wrapping Client InstallSlot => Installing,
+        Installing Server Installed => end,
+        Installing Server Refused => end,
     }
 }
 impl Message {
@@ -511,9 +595,6 @@ impl Message {
             client::METRICS => Some(Self::Metrics(msg::Metrics::Refused(error))),
             client::DOWNLOAD_ASSET => Some(Self::DownloadAsset(msg::DownloadAsset::Failed(error))),
             client::UPLOAD_ASSET => Some(Self::UploadAsset(msg::UploadAsset::Refused(error))),
-            client::GENERATE_SECRET => {
-                Some(Self::GenerateSecret(msg::GenerateSecret::Refused(error)))
-            }
             client::REVEAL_SECRET => Some(Self::RevealSecret(msg::RevealSecret::Refused(error))),
             client::CHECK_CERTIFICATE => Some(Self::CheckCertificate(
                 msg::CheckCertificate::Refused(error),
@@ -525,6 +606,24 @@ impl Message {
             client::ENROLLMENT_STATUS => Some(Self::EnrollmentStatus(
                 msg::EnrollmentStatus::Refused(error),
             )),
+            client::CUSTODIAL_KEY => Some(Self::CustodialKey(msg::CustodialKey::Refused(error))),
+            client::PREPARE_REVEAL => Some(Self::PrepareReveal(msg::PrepareReveal::Refused(error))),
+            client::REVOKE_SIGNING_SESSION => Some(Self::RevokeSigningSession(
+                msg::RevokeSigningSession::Refused(error),
+            )),
+            client::ADMIT_ADMIN => Some(Self::AdmitAdmin(msg::AdmitAdmin::Refused(error))),
+            client::CHECK_SIGNED_LINK => {
+                Some(Self::CheckSignedLink(msg::CheckSignedLink::Refused(error)))
+            }
+            client::CREATE_SIGNED_LINK => Some(Self::CreateSignedLink(
+                msg::CreateSignedLink::Refused(error),
+            )),
+            client::SUBMIT_SIGNED_LINK => Some(Self::SubmitSignedLink(
+                msg::SubmitSignedLink::Refused(error),
+            )),
+            client::REGISTER_LINK_KEY => {
+                Some(Self::RegisterLinkKey(msg::RegisterLinkKey::Refused(error)))
+            }
             cluster::GITHUB_CREDENTIALS => Some(Self::GithubCredentials(
                 msg::GithubCredentials::Refused(error),
             )),
@@ -543,9 +642,6 @@ impl Message {
                 Some(Self::ChunksUploaded(msg::ChunksUploaded::Refused(error)))
             }
             cluster::CONNECT => Some(Self::Connect(msg::Connect::Refused(error))),
-            cluster::FOLLOW_PROJECTION => Some(Self::FollowProjection(
-                msg::FollowProjection::Refused(error),
-            )),
             cluster::NETWORK_STATUS => {
                 Some(Self::NetworkStatus(msg::NetworkStatus::Refused(error)))
             }
@@ -553,6 +649,17 @@ impl Message {
             cluster::QUERY_METRICS => Some(Self::QueryMetrics(msg::QueryMetrics::Refused(error))),
             cluster::PREPARE_OUTPUT => Some(Self::ClusterPrepareOutput(
                 msg::ClusterPrepareOutput::Failed(error),
+            )),
+            cluster::ACQUIRE_CUSTODY => {
+                Some(Self::AcquireCustody(msg::AcquireCustody::Refused(error)))
+            }
+            cluster::TRANSFER_CUSTODY => {
+                Some(Self::TransferCustody(msg::TransferCustody::Refused(error)))
+            }
+            cluster::CONTRIBUTE => Some(Self::Contribute(msg::Contribute::Refused(error))),
+            cluster::INGRESS_KEY => Some(Self::IngressKey(msg::IngressKey::Refused(error))),
+            cluster::ACQUIRE_PRIMARY_MATERIAL => Some(Self::AcquirePrimaryMaterial(
+                msg::AcquirePrimaryMaterial::Refused(error),
             )),
             _ => None,
         }
@@ -577,6 +684,13 @@ impl Message {
             client::SECRET_MOVE => Some(Self::SecretMove(msg::SecretMove::Refused(error))),
             client::VIEWED_UPDATES => Some(Self::ViewedUpdates(msg::ViewedUpdates::Refused(error))),
             client::USER_APPROVAL => Some(Self::UserApproval(msg::UserApproval::Refused(error))),
+            client::ENABLE_WRITES => Some(Self::EnableWrites(msg::EnableWrites::Refused(error))),
+            client::REVOKE_USER_KEY => {
+                Some(Self::RevokeUserKey(msg::RevokeUserKey::Refused(error)))
+            }
+            client::REGISTER_USER_KEY => {
+                Some(Self::RegisterUserKey(msg::RegisterUserKey::Refused(error)))
+            }
             cluster::INSTANCE_STATUSES => Some(Self::InstanceStatuses(
                 msg::InstanceStatuses::Refused(error),
             )),

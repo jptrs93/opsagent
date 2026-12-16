@@ -1,5 +1,5 @@
 //! Member-facing operations on a tunnel authenticated by the transport.
-use crate::{ClusterClient, Error, Exchange, ExchangeId, Frame, Message, msg, payload};
+use crate::{ClusterClient, Error, ExchangeId, Frame, Message, msg, payload};
 use datamodel::wire::{ProjectionFrame, ProjectionNode, ProjectionNodeKind};
 use std::{collections::BTreeMap, marker::PhantomData};
 
@@ -29,6 +29,14 @@ impl<M: Into<Message>> Responder<M> {
 
 #[derive(Debug)]
 pub enum ReverseRequest {
+    Transfer(
+        Box<payload::TransferRequest>,
+        Responder<msg::TransferCustody>,
+    ),
+    Contribute(
+        Box<payload::ContributionRequest>,
+        Responder<msg::Contribute>,
+    ),
     Logs(payload::LogQuery, Responder<msg::QueryLogs>),
     Metrics(payload::MetricsQuery, Responder<msg::QueryMetrics>),
     PrepareOutput(
@@ -50,6 +58,12 @@ impl ClusterClient {
     pub fn reverse(&self, frame: Frame) -> Result<ReverseRequest, Error> {
         let id = frame.id;
         Ok(match frame.message {
+            Message::TransferCustody(msg::TransferCustody::Request(call)) => {
+                ReverseRequest::Transfer(call, self.responder(id))
+            }
+            Message::Contribute(msg::Contribute::Request(call)) => {
+                ReverseRequest::Contribute(call, self.responder(id))
+            }
             Message::QueryLogs(msg::QueryLogs::Request(query)) => {
                 ReverseRequest::Logs(query, self.responder(id))
             }
@@ -62,62 +76,6 @@ impl ClusterClient {
             _ => return Err(protocol::Error::UnexpectedMessage.into()),
         })
     }
-
-    /// A fresh member or distributor connection always starts from a snapshot.
-    /// Only the worker knows when it can acknowledge persistence or application.
-    pub async fn follow_node_state(&self) -> Result<Following, Error> {
-        let mut stream = self.follow_projection()?;
-        match stream.next().await? {
-            msg::FollowProjection::Snapshot(frame) => {
-                let mut projection = NodeProjection::default();
-                projection.apply(frame, true)?;
-                Ok(Following { projection, stream })
-            }
-            msg::FollowProjection::Refused(e) => Err(e.into()),
-            _ => unreachable!("opening completes with a snapshot or a refusal"),
-        }
-    }
-}
-
-#[derive(Debug)]
-pub struct Following {
-    pub projection: NodeProjection,
-    stream: Exchange<msg::FollowProjection>,
-}
-
-impl Following {
-    pub async fn advance(&mut self) -> Result<bool, Error> {
-        Ok(self.advance_entries().await?.is_some())
-    }
-
-    /// Apply the next frame and return the number of changed leaves, or
-    /// None at the end. An unrelated block advances the sequence without
-    /// requiring any work from the machine reconciler.
-    pub async fn advance_entries(&mut self) -> Result<Option<usize>, Error> {
-        match self.stream.next().await? {
-            msg::FollowProjection::Update(frame) => {
-                let entries = frame.entries.len();
-                self.projection.apply(frame, false)?;
-                Ok(Some(entries))
-            }
-            msg::FollowProjection::Stopped(_) => Ok(None),
-            _ => unreachable!("only updates and a stop follow the snapshot"),
-        }
-    }
-
-    pub async fn stop(mut self) -> Result<NodeProjection, Error> {
-        if !self.stream.ended {
-            match self
-                .stream
-                .send(msg::FollowProjection::Stop(payload::Empty {}))
-            {
-                Ok(()) | Err(Error::Ended) => {}
-                Err(e) => return Err(e),
-            }
-            while self.advance().await? {}
-        }
-        Ok(self.projection)
-    }
 }
 
 /// Wire leaf values keyed by their full path. An empty leaf is meaningful,
@@ -129,17 +87,20 @@ pub struct NodeProjection {
 }
 
 impl NodeProjection {
-    fn apply(&mut self, frame: ProjectionFrame, snapshot: bool) -> Result<(), Error> {
+    pub fn apply(&mut self, frame: ProjectionFrame, snapshot: bool) -> Result<(), Error> {
         // Validate the whole external update before changing the current view.
-        // Invisible blocks can leave gaps between successive frames.
+        // Every live frame advances one block, including an empty delta.
         if frame.snapshot != snapshot
-            || (!snapshot && frame.block_seq <= self.block_seq)
+            || (!snapshot && self.block_seq.checked_add(1) != Some(frame.block_seq))
             || frame
                 .entries
                 .iter()
                 .any(|entry| entry.removed != entry.node.is_none())
         {
             return Err(protocol::Error::Malformed.into());
+        }
+        if snapshot {
+            self.leaves.clear()
         }
         for entry in frame.entries {
             let path = entry.path.elements;

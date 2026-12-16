@@ -73,12 +73,12 @@ test("resources are checked against the total capacity of the node, and not when
 });
 
 const field = n => ({kind: 1, n});
-const specPath = (...last) => ({steps: [field(4), field(1), {kind: 4, n: 1}, field(2), field(12), ...last.map(field)]});
+const specPath = (...last) => ({steps: [field(4), {kind: 4, n: 1}, field(1), field(2), field(11), ...last.map(field)]});
 const refused = (...violations) => ({refusal: refusalOf({rejection: {value: {laws: {mutations: [{violations}]}}}})});
 const law = (level, owner, ownerN, n) => ({module: 2, level, owner, ownerN, kind: 1, n});
 
 test("a write refused over the capacity of the node names the resource", () => {
-    const capacity = law(4, 1, 1, 26);
+    const capacity = law(4, 1, 1, 22);
     assert.equal(resourcesRefusalText(refused({law: capacity, paths: [specPath(1)]}), "worker-1"), "Memory is more than worker-1 has in total.");
     assert.equal(resourcesRefusalText(refused({law: capacity, paths: [specPath(2), specPath(4)]}), "worker-1"),
         "The CPU reservation is more than worker-1 has in total. The number of GPUs is more than worker-1 has in total.");
@@ -86,8 +86,8 @@ test("a write refused over the capacity of the node names the resource", () => {
 });
 
 test("a write refused by a value law of the resources reads as its sentence, and any other refusal as none", () => {
-    assert.equal(resourcesRefusalText(refused({law: law(1, 2, 60, 2), paths: [specPath(1)]})), "Memory must be at least 4 MiB.");
-    assert.equal(resourcesRefusalText(refused({law: law(1, 2, 16, 5), paths: []})), "A deployment with a GPU needs the Re-create upgrade strategy: a rollover would hold the GPU twice.");
+    assert.equal(resourcesRefusalText(refused({law: law(1, 2, 40, 2), paths: [specPath(1)]})), "Memory must be at least 4 MiB.");
+    assert.equal(resourcesRefusalText(refused({law: law(1, 2, 7, 2), paths: []})), "A deployment with a GPU needs the Re-create upgrade strategy: a rollover would hold the GPU twice.");
     assert.equal(resourcesRefusalText(refused({law: law(3, 1, 1, 13), paths: []})), "");
     assert.equal(resourcesRefusalText(new Error("offline")), "");
 });

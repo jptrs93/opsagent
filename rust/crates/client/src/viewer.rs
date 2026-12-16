@@ -2,7 +2,7 @@
 //! view. Receipts can inform a subsequent edit before its update arrives.
 use datamodel::{
     codec::Malformed,
-    entities::core::{Deployment, Instance},
+    entities::core::{Deployment, Ingress, Instance},
     materialised::BlockMeta,
     operations::EntityType as Type,
     protocols as p,
@@ -22,6 +22,7 @@ struct Indexes {
     versions: BTreeMap<Subject, BTreeMap<u32, Path>>,
     deployments: BTreeSet<(u64, u64)>,
     instances: BTreeSet<(u64, u64)>,
+    ingresses: BTreeSet<(u64, u64)>,
     vault: BTreeMap<(Option<u64>, Option<u64>, String), Subject>,
 }
 
@@ -42,48 +43,49 @@ pub struct Viewer {
 fn subject(path: &[u64], leaf: &Core) -> Option<(Subject, u32)> {
     use Core::*;
     macro_rules! entity {
-        ($v:ident, $kind:ident) => {
-            ((Type::$kind, $v.value.id), $v.metadata.authorship.version.0)
+        ($v:ident, $kind:ident $(, $part:ident)?) => {
+            ((Type::$kind, $v.value.$($part.)?id), $v.metadata.authorship.version.0)
         };
     }
     Some(match leaf {
         SystemConfigWrapper(v) => (
-            (Type::SystemConfig, v.value.id.0.into()),
+            (Type::SystemConfig, v.value.unredacted.id.0.into()),
             v.metadata.authorship.version.0,
         ),
         SpaceWrapper(v) => ((Type::Space, v.value.id.0), v.metadata.authorship.version.0),
         OptionalDeploymentWrapper(v) => {
-            let [2, _, 2, id, 3, _] = path else {
+            let [2, _, 2, id, 2, _] = path else {
                 return None;
             };
             ((Type::Deployment, *id), v.metadata.authorship.version.0)
         }
-        NodeWrapper(v) => entity!(v, Node),
+        NodeWrapper(v) => entity!(v, Node, unredacted),
         NetworkPolicyWrapper(v) => entity!(v, NetworkPolicy),
         SpaceDomainPolicyWrapper(v) => entity!(v, SpaceDomainPolicy),
         NodeAccessPolicyWrapper(v) => entity!(v, NodeAccessPolicy),
         AuthzGrantTemplateWrapper(v) => entity!(v, AuthzGrantTemplate),
         AuthzGrantWrapper(v) => entity!(v, AuthzGrant),
-        NixStoreResetWrapper(v) => entity!(v, NixStoreReset),
+        NixStoreGenerationWrapper(v) => entity!(v, NixStoreGeneration),
         AcmeIssuanceAttemptWrapper(v) => entity!(v, AcmeIssuanceAttempt),
         InstanceWrapper(v) => entity!(v, Instance),
-        SecretWrapper(v) => entity!(v, Secret),
-        PlainValueWrapper(v) => entity!(v, PlainValue),
-        VaultDirectoryWrapper(v) => entity!(v, VaultDirectory),
+        IngressWrapper(v) => entity!(v, Ingress),
+        SecretWrapper(v) => entity!(v, Secret, unredacted),
+        PlainValueWrapper(v) => entity!(v, PlainValue, unredacted),
+        VaultDirectoryWrapper(v) => entity!(v, VaultDirectory, unredacted),
         AssetViewWrapper(v) => (
-            (Type::Asset, v.value.asset.id),
+            (Type::Asset, v.value.asset.unredacted.id),
             v.metadata.authorship.version.0,
         ),
-        AssetDirectoryWrapper(v) => entity!(v, AssetDirectory),
-        UserWrapper(v) => entity!(v, User),
-        AgentSessionWrapper(v) => entity!(v, AgentSession),
-        UserSessionWrapper(v) => entity!(v, UserSession),
-        UserInviteWrapper(v) => entity!(v, UserInvite),
-        UserRecoveryWrapper(v) => entity!(v, UserRecovery),
-        NodeInviteWrapper(v) => entity!(v, NodeInvite),
-        NodeProfileWrapper(v) => entity!(v, NodeProfile),
+        AssetDirectoryWrapper(v) => entity!(v, AssetDirectory, unredacted),
+        UserWrapper(v) => entity!(v, User, unredacted),
+        AgentSessionWrapper(v) => entity!(v, AgentSession, unredacted),
+        UserSessionWrapper(v) => entity!(v, UserSession, unredacted),
+        UserInviteWrapper(v) => entity!(v, UserInvite, unredacted),
+        UserRecoveryWrapper(v) => entity!(v, UserRecovery, unredacted),
+        NodeInviteWrapper(v) => entity!(v, NodeInvite, unredacted),
+        NodeProfileWrapper(v) => entity!(v, NodeProfile, unredacted),
         ServiceAccountWrapper(v) => entity!(v, ServiceAccount),
-        AgentSessionInviteWrapper(v) => entity!(v, AgentSessionInvite),
+        AgentSessionInviteWrapper(v) => entity!(v, AgentSessionInvite, unredacted),
         _ => return None,
     })
 }
@@ -99,7 +101,7 @@ impl Indexes {
         let vault = match leaf {
             Core::OptionalDeploymentWrapper(v) => {
                 if let Some(d) = &v.value {
-                    let entry = (d.space_id.0, d.id);
+                    let entry = (d.unredacted.space_id.0, d.unredacted.id);
                     if add {
                         self.deployments.insert(entry);
                     } else {
@@ -117,20 +119,31 @@ impl Indexes {
                 }
                 return;
             }
+            Core::IngressWrapper(v) => {
+                if let Some(d) = v.value.deployment_id() {
+                    let entry = (d, v.value.id);
+                    if add {
+                        self.ingresses.insert(entry);
+                    } else {
+                        self.ingresses.remove(&entry);
+                    }
+                }
+                return;
+            }
             Core::SecretWrapper(v) => (
-                v.value.space_id.map(|s| s.0),
-                v.value.fs.directory_id,
-                v.value.fs.key.0.clone(),
+                v.value.unredacted.space_id.map(|s| s.0),
+                v.value.unredacted.directory_id,
+                v.value.unredacted.key.0.clone(),
             ),
             Core::PlainValueWrapper(v) => (
-                Some(v.value.space_id.0),
-                v.value.fs.directory_id,
-                v.value.fs.key.0.clone(),
+                Some(v.value.unredacted.space_id.0),
+                v.value.unredacted.directory_id,
+                v.value.redacted.key.0.clone(),
             ),
             Core::VaultDirectoryWrapper(v) => (
-                Some(v.value.space_id.0),
-                v.value.parent_id,
-                v.value.key.0.clone(),
+                Some(v.value.unredacted.space_id.0),
+                v.value.unredacted.parent_id,
+                v.value.redacted.key.0.clone(),
             ),
             _ => return,
         };
@@ -271,6 +284,15 @@ impl Viewer {
             return Err(Malformed);
         }
         if let Some(core) = frame.core {
+            // Cluster counts are always present while cluster.view is held.
+            if core
+                .changes
+                .iter()
+                .any(|c| c.leaf.is_none() && c.path.starts_with(&[5]))
+            {
+                self.secrets_status = None;
+                self.backup_status = None;
+            }
             self.indexes.apply(&mut self.core, core.changes);
         }
         if let Some(reported) = frame.reported {
@@ -399,6 +421,18 @@ impl Viewer {
             })
     }
 
+    pub fn ingresses_for_deployment(&self, id: u64) -> impl Iterator<Item = &Ingress> {
+        self.indexes
+            .ingresses
+            .range((id, 0)..=(id, u64::MAX))
+            .map(|&(_, i)| {
+                let Core::IngressWrapper(v) = self.latest(Type::Ingress, i).unwrap() else {
+                    unreachable!()
+                };
+                &v.value
+            })
+    }
+
     /// No space: a system secret.
     pub fn vault_entry(&self, space: Option<u64>, dir: Option<u64>, name: &str) -> Option<&Core> {
         let key = self.indexes.vault.get(&(space, dir, name.into()))?;
@@ -436,10 +470,7 @@ impl Viewer {
             let Some(Core::NodeWrapper(node)) = self.latest(kind, id) else {
                 unreachable!()
             };
-            if matches!(
-                node.value.status,
-                MemberNormal | MemberUnhealthy | MemberDraining
-            ) {
+            if matches!(node.value.unredacted.status, MemberActive | MemberDraining) {
                 targets.push(p::WorkloadFilter {
                     node_id: Some(id),
                     component: Some(p::NodeComponent::Net),

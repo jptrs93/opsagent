@@ -26,7 +26,7 @@ pub(super) fn report(operation_id: u32, mutations: Vec<Mutation>) -> Operation {
 }
 
 pub(super) fn status(id: u64, version: u32, state: RunningStatus) -> Mutation {
-    let entity = InstanceStatus {
+    let entity = InstanceStatus::from(datamodel::entities::reported::LogicalInstanceStatus {
         instance_id: id,
         updated_at: i64::from(version),
         preparer: None,
@@ -41,7 +41,7 @@ pub(super) fn status(id: u64, version: u32, state: RunningStatus) -> Mutation {
             crash_reason: None,
             devices: vec![],
         }),
-    }
+    })
     .into();
     if version == 1 {
         Mutation::Create(entity)
@@ -52,9 +52,9 @@ pub(super) fn status(id: u64, version: u32, state: RunningStatus) -> Mutation {
 
 fn restart(rollover: bool) -> Mutation {
     let mut d = deployment(2, 1, 1);
-    d.scheduling.restart_generation = 1;
+    d.unredacted.scheduling.restart_generation = 1;
     if rollover {
-        let DeploymentSpecWorkload::ContainerSpec(c) = &mut d.spec.workload;
+        let c = d.unredacted.spec.as_container_mut();
         c.upgrade_strategy = ContainerSpecUpgradeStrategy::Rollover(Rollover {
             readiness_signal: None,
         });
@@ -70,37 +70,35 @@ fn rotating_a_secret_and_repinning_a_deployment_schedules_after_both_changes() -
     let (_file, mut e) = File::create("secret-repin");
     let mut b = e.open_block(1, 100)?;
     bootstrap(&mut b, node())?;
-    let mut secret = Secret {
+    let mut secret = Secret::from(LogicalSecret {
         id: 0,
         space_id: Some(SpaceNumber(1)),
-        fs: SecretFs {
-            key: FileName("token".into()),
-            directory_id: None,
-        },
+        key: FileName("token".into()),
+        directory_id: None,
         value: Some(NonEmptyBytes(vec![1])),
         sealed: None,
-    };
+    });
     let seal = |_, bytes: &[u8]| {
-        Ok(SealedSecret {
-            smk_version: PositiveU32(1),
-            ciphertext: NonEmptyBytes(vec![!bytes[0]]),
-            nonce: NonEmptyBytes(vec![4]),
-        })
+        let mut sealed = crate::tests::content(Some(SpaceNumber(1)));
+        let SecretSealed::CustodialSealed(c) = &mut sealed else {
+            unreachable!()
+        };
+        c.encrypted_value = NonEmptyBytes(bytes.to_vec());
+        Ok(sealed)
     };
     let mut create = op(vec![Mutation::Create(secret.clone().into())]);
     create.header.operation_id = submission::SECRET_VALUE;
     b.submit_secret(create, |_, _| Ok(()), seal)?;
     let pinned = |id, version| {
         let mut d = deployment(id, 1, 1);
-        let DeploymentSpecWorkload::ContainerSpec(spec) = &mut d.spec.workload;
-        spec.runtime.env_vars.insert(
+        d.unredacted.dependencies.secrets.push(SecretRef {
+            secret_id: 1,
+            version: PositiveU32(version),
+        });
+        let spec = d.redacted.spec.as_container_mut();
+        spec.container.runtime.env_vars.insert(
             EnvKey("TOKEN".into()),
-            ContainerRuntimeEnvVars::SecretEnv(SecretEnv {
-                secret: SecretRef {
-                    secret_id: 1,
-                    version: PositiveU32(version),
-                },
-            }),
+            ContainerRuntimeEnvVars::SecretEnv(SecretEnv { secret_index: 0 }),
         );
         d
     };
@@ -108,8 +106,8 @@ fn rotating_a_secret_and_repinning_a_deployment_schedules_after_both_changes() -
         Ok(())
     })?;
     assert_eq!(b.view().require::<Instance>(2)?.state, RunServing);
-    secret.id = 1;
-    secret.value = Some(NonEmptyBytes(vec![2]));
+    secret.unredacted.id = 1;
+    secret.redacted.value = Some(NonEmptyBytes(vec![2]));
     let mut rotate = op(vec![
         Mutation::Update {
             entity: secret.into(),
@@ -284,7 +282,7 @@ fn startup_keeps_an_unready_replacement_on_standby() -> Result<()> {
 
 fn capacity(memory_mb: u64, cpus: u32) -> Node {
     let mut host = node();
-    host.reported.capacity = Some(NodeCapacity {
+    host.unredacted.reported.capacity = Some(NodeCapacity {
         memory_bytes: PositiveU64(memory_mb << 20),
         disk_bytes: PositiveU64(1 << 30),
         cpu_count: PositiveU32(cpus),
@@ -295,9 +293,9 @@ fn capacity(memory_mb: u64, cpus: u32) -> Node {
 
 fn reserved(id: u64, name: &str) -> Deployment {
     let mut d = deployment(id, 1, 1);
-    d.name = NonEmptyString(name.into());
-    let DeploymentSpecWorkload::ContainerSpec(c) = &mut d.spec.workload;
-    c.runtime.resources = Some(ContainerResources {
+    d.unredacted.name = DeploymentName(name.into());
+    let c = d.unredacted.spec.as_container_mut();
+    c.container.runtime.resources = Some(ContainerResources {
         memory_bytes: Some(PositiveU64(512 << 20)),
         cpu_millis: Some(PositiveU32(600)),
         cpu_limit_millis: None,
@@ -313,7 +311,7 @@ fn reversed_deployment_updates_compete_in_one_scheduler_pass() -> Result<()> {
     bootstrap(&mut b, capacity(1024, 1))?;
     let stopped = |name| {
         let mut d = reserved(0, name);
-        d.scheduling.running = false;
+        d.unredacted.scheduling.running = false;
         Mutation::Create(d.into())
     };
     b.submit(op(vec![stopped("a"), stopped("b")]), |_, _| Ok(()))?;
@@ -383,7 +381,7 @@ fn capacity_and_finalization_wake_pending_deployments_in_id_order() -> Result<()
         Some(PendingResource::Cpu)
     );
     let mut stopped = reserved(2, "a");
-    stopped.scheduling.running = false;
+    stopped.unredacted.scheduling.running = false;
     b.submit(
         op(vec![Mutation::Update {
             entity: stopped.into(),
@@ -444,7 +442,7 @@ fn failed_internal_write_aborts_block_and_releases_all_claims() -> Result<()> {
         )
     })?;
     let mut d = deployment(0, 1, 1);
-    d.name = NonEmptyString("overflow".into());
+    d.unredacted.name = DeploymentName("overflow".into());
     assert!(matches!(
         e.submit_fixture(101,op(vec![Mutation::Create(d.into())]), |_, _| Ok(())),
         Err(Error::Operator(cause)) if matches!(*cause, Error::Invalid("ID space exhausted"))
@@ -484,13 +482,13 @@ fn a_pending_rollover_reserves_nothing_and_is_retired_when_superseded() -> Resul
     let mut b = e.open_block(1, 100)?;
     bootstrap(&mut b, capacity(1200, 4))?;
     let mut d = reserved(0, "large");
-    let DeploymentSpecWorkload::ContainerSpec(c) = &mut d.spec.workload;
+    let c = d.unredacted.spec.as_container_mut();
     c.upgrade_strategy = ContainerSpecUpgradeStrategy::Rollover(Rollover {
         readiness_signal: None,
     });
     b.submit(op(vec![Mutation::Create(d.clone().into())]), |_, _| Ok(()))?;
-    d.id = 2;
-    d.scheduling.restart_generation = 1;
+    d.unredacted.id = 2;
+    d.unredacted.scheduling.restart_generation = 1;
     b.submit(
         op(vec![Mutation::Update {
             entity: d.clone().into(),
@@ -503,8 +501,8 @@ fn a_pending_rollover_reserves_nothing_and_is_retired_when_superseded() -> Resul
         Some(PendingResource::Memory)
     );
     assert_eq!(b.view().laws().deployments.reservations(1).count(), 1);
-    let DeploymentSpecWorkload::ContainerSpec(c) = &mut d.spec.workload;
-    c.runtime.resources.as_mut().unwrap().memory_bytes = Some(PositiveU64(128 << 20));
+    let c = d.unredacted.spec.as_container_mut();
+    c.container.runtime.resources.as_mut().unwrap().memory_bytes = Some(PositiveU64(128 << 20));
     b.submit(
         op(vec![Mutation::Update {
             entity: d.into(),
@@ -532,10 +530,10 @@ fn a_pending_rollover_reserves_nothing_and_is_retired_when_superseded() -> Resul
 
 fn secondary() -> Node {
     let mut worker = node();
-    worker.id = 7;
-    worker.operator.roles = vec![NodeRole::Secondary];
-    worker.operator.name = Label("worker".into());
-    worker.reported.identifier = "worker".into();
+    worker.unredacted.id = 7;
+    worker.unredacted.operator.worker = true;
+    worker.unredacted.operator.name = Label("worker".into());
+    worker.unredacted.reported.identifier = "worker".into();
     worker
 }
 
@@ -551,7 +549,7 @@ fn eviction_waits_for_the_whole_proposal_and_skips_rejected_writes() -> Result<(
         |_, _| Ok(()),
     )?;
     let mut stopped = deployment(2, 1, 7);
-    stopped.scheduling.running = false;
+    stopped.unredacted.scheduling.running = false;
     b.submit(
         op(vec![Mutation::Update {
             entity: stopped.into(),
@@ -561,7 +559,7 @@ fn eviction_waits_for_the_whole_proposal_and_skips_rejected_writes() -> Result<(
     )?;
     b.commit(&mut Log::default())?;
 
-    worker.status = NodeLifecycleStatus::MemberEvicted;
+    worker.unredacted.status = NodeLifecycleStatus::MemberEvicted;
     let evict = Mutation::Update {
         entity: worker.into(),
         version: 2,
@@ -612,7 +610,7 @@ fn eviction_finalizes_placements_even_after_deployment_deletion() -> Result<()> 
     )?;
     b.schedule_all()?;
     let mut stopped = deployment(2, 1, 7);
-    stopped.scheduling.running = false;
+    stopped.unredacted.scheduling.running = false;
     b.submit(
         op(vec![Mutation::Update {
             entity: stopped.into(),
@@ -629,42 +627,57 @@ fn eviction_finalizes_placements_even_after_deployment_deletion() -> Result<()> 
         |_, _| Ok(()),
     )?;
     assert_eq!(b.view().require::<Instance>(2)?.state, Terminate);
-    let chunk = |id, archive| LogChunk {
-        id,
-        node_id: 7,
-        deployment_id: 2,
-        day: 12,
-        level: 1,
-        seq: id as i64,
-        min_time: 0,
-        max_time: 1,
-        row_count: ChunkRows(1),
-        size_bytes: ChunkBytes(20),
-        sha256: [0; 32],
-        location: ChunkLocation {
-            local: true,
-            archive,
-        },
+    let chunk = |id, archive| {
+        LogChunk::from(datamodel::entities::reported::LogicalLogChunk {
+            id,
+            node_id: 7,
+            deployment_id: 2,
+            day: 12,
+            level: 1,
+            seq: id as i64,
+            min_time: 0,
+            max_time: 1,
+            row_count: ChunkRows(1),
+            size_bytes: ChunkBytes(20),
+            sha256: [0; 32],
+            location: ChunkLocation {
+                local: true,
+                archive,
+            },
+        })
     };
     fixture(
         &mut b,
         vec![
             status(2, 1, RunningStatus::Running),
             Mutation::Create(
-                SecretKeyslot {
+                SecretKeyslot::from(LogicalSecretKeyslot {
                     id: 1,
-                    smk_version: PositiveU32(1),
-                    wrapped_smk: NonEmptyBytes(vec![1]),
-                    nonce: NonEmptyBytes(vec![2]),
-                    wrapping: SecretKeyslotWrapping::MachineKey(MachineKey { node_id: 7 }),
-                }
+                    purpose: KeyPurpose::PrimaryMaster,
+                    key_version: PositiveU32(1),
+                    recipient: SecretKeyslotRecipient::Machine(Machine {
+                        node_id: 7,
+                        wrap: SymmetricWrap {
+                            ciphertext: NonEmptyBytes(vec![1]),
+                            nonce: NonEmptyBytes(vec![2]),
+                        },
+                    }),
+                })
                 .into(),
             ),
             Mutation::Create(chunk(1, None).into()),
-            Mutation::Create(chunk(2, Some(ChunkLocationArchive::S3Archive(S3Archive {}))).into()),
+            Mutation::Create(
+                chunk(
+                    2,
+                    Some(ChunkArchive {
+                        settings_version: PositiveU32(1),
+                    }),
+                )
+                .into(),
+            ),
         ],
     )?;
-    worker.status = NodeLifecycleStatus::MemberEvicted;
+    worker.unredacted.status = NodeLifecycleStatus::MemberEvicted;
     b.submit(
         op(vec![Mutation::Update {
             entity: worker.into(),
@@ -678,10 +691,21 @@ fn eviction_finalizes_placements_even_after_deployment_deletion() -> Result<()> 
     );
     assert!(!b.exists(SECRET_KEYSLOT, 1));
     assert!(!b.exists(LOG_CHUNK, 1));
-    let location = b.view().require::<LogChunk>(2)?.location;
+    let location = b.view().require::<LogChunk>(2)?.redacted.location;
     assert!(!location.local && location.archive.is_some());
-    assert!(b.view().require::<InstanceStatus>(2)?.runner.is_none());
-    assert!(!b.view().require::<NodeObservedStatus>(7)?.is_connected);
+    assert!(
+        b.view()
+            .require::<InstanceStatus>(2)?
+            .unredacted
+            .runner
+            .is_none()
+    );
+    assert!(
+        !b.view()
+            .require::<NodeObservedStatus>(7)?
+            .unredacted
+            .is_connected
+    );
     b.commit(&mut Log::default())?;
     assert!(e.indexes().laws.deployments.placed.is_empty());
     Ok(())

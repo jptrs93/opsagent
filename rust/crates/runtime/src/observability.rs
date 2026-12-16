@@ -64,12 +64,16 @@ pub enum Observation {
 }
 #[derive(Debug, Clone)]
 pub enum NodeQuery {
+    Transfer(Box<datamodel::protocols::TransferRequest>),
+    Contribute(Box<datamodel::protocols::ContributionRequest>),
     QueryLogs(LogQuery),
     QueryMetrics(MetricsQuery),
     PrepareOutput(DeploymentRef),
 }
 #[derive(Debug)]
 pub enum NodeReply {
+    Transfer(datamodel::protocols::CustodyTransfer),
+    Contribution(datamodel::protocols::EncryptedContribution),
     Logs(LogResults),
     Metrics(MetricResults),
     Chunk(Vec<u8>),
@@ -93,6 +97,8 @@ pub enum ServerRequest {
 impl NodeQuery {
     pub fn operation_id(&self) -> u32 {
         match self {
+            Self::Contribute(_) => cluster::CONTRIBUTE,
+            Self::Transfer(..) => cluster::TRANSFER_CUSTODY,
             Self::QueryLogs(_) => cluster::QUERY_LOGS,
             Self::QueryMetrics(_) => cluster::QUERY_METRICS,
             Self::PrepareOutput(_) => cluster::PREPARE_OUTPUT,
@@ -100,11 +106,20 @@ impl NodeQuery {
     }
 }
 
+/// State held by the calling application. Only the query crosses to
+/// another member, so a donor never receives the requester's offset.
+#[derive(Debug)]
+pub(super) enum Completion {
+    Direct,
+    Report(Report),
+    Acquisition(datamodel::protocols::AcquireRequest),
+}
+
 #[derive(Debug)]
 pub struct Plan {
     pub(super) nodes: Vec<u64>,
     pub(super) query: NodeQuery,
-    pub(super) report: Option<Report>,
+    pub(super) completion: Completion,
 }
 
 impl Observation {
@@ -118,7 +133,7 @@ impl Observation {
     }
 
     pub(super) fn resolve(self, engine: &Engine, caller: Caller, now: i64) -> Result<Reply> {
-        let mut report = None;
+        let mut completion = Completion::Direct;
         let (nodes, query) = match self {
             Self::DeploymentLogs(q) => {
                 q.time.validate()?;
@@ -172,14 +187,14 @@ impl Observation {
                     ..Default::default()
                 };
                 let nodes = vec![r.node_id];
-                report = Some(r);
+                completion = Completion::Report(r);
                 (nodes, NodeQuery::QueryLogs(query))
             }
         };
         Ok(Reply::Plan(Box::new(Plan {
             nodes,
             query,
-            report,
+            completion,
         })))
     }
 }
@@ -190,7 +205,7 @@ impl Plan {
             return combine(q.mode, replies).map(|rows| Reply::Metrics(Box::new(rows)));
         }
         let result = replies.into_values().next().unwrap();
-        if let Some(mut r) = self.report {
+        if let Completion::Report(mut r) = self.completion {
             if let NodeReply::Logs(rows) = result {
                 r.warnings.extend(rows.warnings);
                 for row in rows.records.into_iter().take(20).rev() {

@@ -3,11 +3,13 @@ mod reverse;
 pub(crate) mod transfer;
 pub mod wire;
 use crate::{
-    ConnectionId, Continuation, Exchange, ExchangeId, Host, Incoming, Input, Message, Output,
-    Reply, RequestId, Services, TenantConfig, backup,
+    Charge, ConnectionId, Continuation, Exchange, ExchangeId, Host, Incoming, Input, Message,
+    Output, Reply, RequestId, Services, TenantConfig,
+    admission::{Admission, Class},
+    backup,
     engine_thread::EngineThread,
     exchange::{Exchanges, Service},
-    router::{EngineSender, OutboundRouter},
+    router::{EngineMessage, EngineSender, OutboundRouter},
     services::{Dispatch, Step},
 };
 use ::application::work::Executor;
@@ -50,9 +52,10 @@ pub(super) enum Event {
         tokio::sync::OwnedSemaphorePermit,
     ),
     Graceful(ConnectionId),
+    Drained(ConnectionId, usize),
     Transfer(Box<transfer::Event>),
     Route(Box<reverse::Route>),
-    Open(ConnectionId, ExchangeId, Exchange),
+    Open(ConnectionId, ExchangeId, Exchange, usize),
     Continue(ConnectionId, ExchangeId, Continuation),
     Disconnect(ConnectionId),
     Engine(Output),
@@ -64,7 +67,7 @@ pub(super) enum Event {
 /// and supplies decoded openings. Engine request IDs stay inside the runtime.
 #[derive(Debug)]
 pub struct Application {
-    routes: Arc<HashMap<TenantId, usize>>,
+    admission: Arc<Admission>,
     inbox: Sender<Event>,
     pub node_requests: Receiver<crate::ServerRequest>,
     pub outputs: Receiver<Output<ExchangeId>>,
@@ -104,7 +107,8 @@ impl Application {
         peer: Peer,
         source: Option<IpAddr>,
     ) -> io::Result<ConnectionId> {
-        let &engine = self.routes.get(&tenant).ok_or(io::ErrorKind::NotFound)?;
+        let route = self.admission.tenants.get(&tenant);
+        let engine = route.ok_or(io::ErrorKind::NotFound)?.engine;
         let (tx, rx) = mpsc::channel();
         self.enqueue(Event::Connect(tenant, engine, peer, source, tx))?;
         rx.recv().map_err(|_| io::ErrorKind::BrokenPipe.into())
@@ -116,7 +120,7 @@ impl Application {
         id: ExchangeId,
         exchange: Exchange,
     ) -> io::Result<()> {
-        self.enqueue(Event::Open(connection, id, exchange))
+        self.enqueue(Event::Open(connection, id, exchange, 0))
     }
 
     /// Send the next client message on a live exchange.
@@ -142,6 +146,7 @@ struct ApplicationThread {
     transfers: transfer::Transfers,
     directory: Arc<std::sync::Mutex<reverse::Directory>>,
     router: OutboundRouter,
+    admission: Arc<Admission>,
     reverse: reverse::Reverse,
     node_output: Sender<crate::ServerRequest>,
     inbox: Receiver<Event>,
@@ -157,7 +162,22 @@ struct ApplicationThread {
 }
 
 impl ApplicationThread {
-    fn emit(&mut self, output: Output<ExchangeId>) -> io::Result<()> {
+    fn emit(&mut self, mut output: Output<ExchangeId>) -> io::Result<()> {
+        if let Output::Send {
+            connection,
+            message:
+                Message::Reply {
+                    result: Ok(Reply::NodeData(delivery)),
+                    ..
+                },
+        } = &mut output
+        {
+            delivery.credit = Some(wire::DeliveryCredit {
+                connection: *connection,
+                inbox: self.sender.clone(),
+                charge: delivery.charge,
+            });
+        }
         let connection = match &output {
             Output::Send { connection, .. } | Output::Close { connection } => connection,
         };
@@ -200,11 +220,13 @@ impl ApplicationThread {
         tenant: TenantId,
         engine: usize,
         message: Incoming,
+        charge: Option<Charge>,
     ) -> io::Result<()> {
         if let Err(error) = self.engines[engine].send(Input {
             tenant,
             connection,
             message,
+            charge,
         }) && !self.stopping.load(Ordering::Acquire)
         {
             return Err(error);
@@ -247,6 +269,7 @@ impl ApplicationThread {
                     tenant,
                     engine,
                     Incoming::Request { id, request },
+                    None,
                 );
             }
             Ok(Step::Wait(reply, waiting)) => {
@@ -400,7 +423,7 @@ impl ApplicationThread {
                 return Ok(connection);
             }
         }
-        self.send(connection, tenant, engine, Incoming::Register)?;
+        self.send(connection, tenant, engine, Incoming::Register, None)?;
         Ok(connection)
     }
 
@@ -446,8 +469,8 @@ impl ApplicationThread {
                 self.handle_route(*route)?;
                 return Ok(());
             }
-            Event::Open(connection, exchange, opening) => {
-                let Some(&(tenant, engine, _)) = self.connections.get(&connection) else {
+            Event::Open(connection, exchange, opening, bytes) => {
+                let Some(&(tenant, engine, source)) = self.connections.get(&connection) else {
                     return Ok(());
                 };
                 // A reply on a reused live ID would be ambiguous.
@@ -465,13 +488,18 @@ impl ApplicationThread {
                     self.emit(Output::Close { connection })?;
                     (connection, tenant, engine, message)
                 } else {
-                    match self.exchanges.open(connection, exchange, opening) {
-                        Ok((id, request)) => (
-                            connection,
-                            tenant,
-                            engine,
-                            Incoming::Request { id, request },
-                        ),
+                    let opened = self
+                        .admit(connection, tenant, source, &opening, bytes)
+                        .and_then(|charge| {
+                            let (id, request) =
+                                self.exchanges.open(connection, exchange, opening)?;
+                            Ok((id, request, charge))
+                        });
+                    match opened {
+                        Ok((id, request, charge)) => {
+                            let message = Incoming::Request { id, request };
+                            return self.send(connection, tenant, engine, message, Some(charge));
+                        }
                         Err(error) => {
                             self.emit(Output::Send {
                                 connection,
@@ -486,7 +514,10 @@ impl ApplicationThread {
                 }
             }
             Event::Continue(connection, exchange, message) => {
-                if !matches!(message, Continuation::Stop) {
+                if !matches!(
+                    message,
+                    Continuation::Stop | Continuation::Acquire(_) | Continuation::InstallSlot(_)
+                ) {
                     self.resume(connection, exchange, message)?;
                     return Ok(());
                 }
@@ -508,6 +539,12 @@ impl ApplicationThread {
                     engine,
                     Incoming::Request { id, request },
                 )
+            }
+            Event::Drained(connection, bytes) => {
+                let Some(&(tenant, engine, _)) = self.connections.get(&connection) else {
+                    return Ok(());
+                };
+                (connection, tenant, engine, Incoming::Drained(bytes))
             }
             Event::Disconnect(connection) => {
                 let Some((tenant, engine, _)) = self.connections.remove(&connection) else {
@@ -540,7 +577,7 @@ impl ApplicationThread {
                 return Ok(());
             }
             Event::Engine(Output::Close { connection }) => {
-                // A queued terminal member message closes the wire in order.
+                // A queued terminal message closes the wire in order.
                 // Dropping its handle sends Disconnect after the last flush.
                 if self.wires.get(&connection).is_some_and(|wire| wire.closing) {
                     return Ok(());
@@ -553,7 +590,34 @@ impl ApplicationThread {
             }
             Event::Stop => unreachable!(),
         };
-        self.send(connection, tenant, engine, message)
+        self.send(connection, tenant, engine, message, None)
+    }
+
+    // A refusal here leaves nothing behind: no exchange and no engine request.
+    fn admit(
+        &self,
+        connection: ConnectionId,
+        tenant: TenantId,
+        source: Option<IpAddr>,
+        opening: &Exchange,
+        bytes: usize,
+    ) -> Result<Charge> {
+        if let Some(source) = source
+            && opening.credential_attempt()
+            && !self.admission.credential_attempt(source)
+        {
+            return Err(Error::Busy);
+        }
+        let class = if self.exchanges.members.contains_key(&connection) {
+            Class::Member
+        } else if self.wires.get(&connection).is_some_and(|w| w.session()) {
+            Class::Session
+        } else {
+            Class::Guest
+        };
+        self.admission
+            .reserve(tenant, class, bytes)
+            .ok_or(Error::Busy)
     }
 }
 
@@ -646,13 +710,17 @@ impl Runtime {
                 .tenants()
                 .iter()
                 .all(|id| routes.contains_key(id));
-        let routes = Arc::new(routes);
+        let admission = Arc::new(Admission::new(services.limits, routes.into_iter()));
         let (senders, inboxes): (Vec<_>, Vec<_>) =
             (0..applications.get()).map(|_| mpsc::channel()).unzip();
         let stopping = Arc::new(AtomicBool::new(false));
         let router = OutboundRouter {
             inboxes: senders,
             stopping: stopping.clone(),
+            replay: crate::node_subscription::ReplayPool::new(
+                io.clone(),
+                services.expensive_limit.get(),
+            ),
         };
         let mut engines = Vec::new();
         for tenants in assignments {
@@ -711,6 +779,7 @@ impl Runtime {
                 transfers: Default::default(),
                 directory: directory.clone(),
                 router: router.clone(),
+                admission: admission.clone(),
                 reverse: Default::default(),
                 node_output,
                 inbox,
@@ -727,7 +796,7 @@ impl Runtime {
             workers.push(thread::spawn(move || owner.run()));
             applications.push(Application {
                 node_requests,
-                routes: routes.clone(),
+                admission: admission.clone(),
                 inbox: router.inboxes[id].clone(),
                 outputs,
             });
@@ -742,6 +811,44 @@ impl Runtime {
             workers,
             engines,
         })
+    }
+
+    fn owner(&self, tenant: &TenantId) -> Result<&EngineSender> {
+        let route = self.applications[0].admission.tenants.get(tenant);
+        Ok(&self.engines[route.ok_or(Error::Unavailable)?.engine].0)
+    }
+
+    /// The reply follows durable publication of the new membership or policy.
+    pub async fn apply_control(
+        &self,
+        tenant: TenantId,
+        decision: datamodel::entities::core::ControlRecord,
+        admit: Vec<datamodel::entities::core::Node>,
+    ) -> Result<()> {
+        let (reply, completion) = oneshot::channel();
+        self.owner(&tenant)?.post(EngineMessage::Control {
+            tenant,
+            decision: Box::new(decision),
+            admit,
+            reply,
+        })?;
+        completion.await.map_err(|_| Error::Unavailable)?
+    }
+
+    /// Withdraw external routing first. Busy means a turn is still queued or
+    /// in flight. The decision must cover the final head after it drains.
+    pub async fn retire(
+        &self,
+        tenant: TenantId,
+        decision: datamodel::entities::core::ControlRecord,
+    ) -> Result<engine::Engine> {
+        let (reply, completion) = oneshot::channel();
+        self.owner(&tenant)?.post(EngineMessage::Retire {
+            tenant,
+            decision: Box::new(decision),
+            reply,
+        })?;
+        completion.await.map_err(|_| Error::Unavailable)?
     }
 
     pub fn application(&mut self, id: usize) -> &mut Application {

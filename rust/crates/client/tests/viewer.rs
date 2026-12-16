@@ -67,15 +67,13 @@ fn wrapper<V>(value: V, ver: u32) -> Wrapper<V> {
 
 fn value(id: u64, name: &str, ver: u32) -> wire::CoreStateChange {
     let leaf = C::PlainValueWrapper(wrapper(
-        PlainValue {
+        PlainValue::from(LogicalPlainValue {
             id,
             space_id: SpaceNumber(1),
-            fs: PlainValueFs {
-                key: FileName(name.into()),
-                directory_id: None,
-            },
+            key: FileName(name.into()),
+            directory_id: None,
             value: "test".into(),
-        },
+        }),
         ver,
     ));
     wire::CoreStateChange {
@@ -90,6 +88,47 @@ fn gone(path: Vec<u64>) -> wire::CoreStateChange {
         removed: true,
         leaf: None,
     }
+}
+
+#[test]
+fn ingress_retarget_and_access_loss_replace_the_visible_index() {
+    let path = vec![2, 1, 9, 7];
+    let ingress = |deployment_id, version| {
+        let value = Ingress {
+            id: 7,
+            hostname: Hostname("api.example".into()),
+            listen: vec![],
+            config: IngressConfig::TlsPassthroughConfig(TlsPassthroughConfig {
+                host_port: None,
+                target: IngressTarget {
+                    deployment_id,
+                    container_port: Port(8443),
+                },
+            }),
+        };
+        wire::CoreStateChange {
+            path: path.clone(),
+            removed: false,
+            leaf: Some(wire::CoreStateLeaf {
+                value: C::IngressWrapper(wrapper(value, version)),
+            }),
+        }
+    };
+    let mut viewer = Viewer::snapshot(message(frame(1, vec![ingress(3, 1)]))).unwrap();
+    assert_eq!(viewer.ingresses_for_deployment(3).next().unwrap().id, 7);
+    let moved = frame(2, vec![ingress(5, 2)]);
+    viewer.receipt(moved.clone()).unwrap();
+    assert_eq!(viewer.edit_base(T::Ingress, 7).unwrap().0, 2);
+    assert!(viewer.ingresses_for_deployment(5).next().is_none());
+    viewer.apply_block(moved).unwrap();
+    assert!(viewer.ingresses_for_deployment(3).next().is_none());
+    assert!(viewer.version(T::Ingress, 7, 1).is_none());
+    assert_eq!(viewer.ingresses_for_deployment(5).next().unwrap().id, 7);
+    viewer.rebuild_indexes();
+    assert_eq!(viewer.ingresses_for_deployment(5).next().unwrap().id, 7);
+    viewer.apply_block(frame(3, vec![gone(path)])).unwrap();
+    assert!(viewer.latest(T::Ingress, 7).is_none());
+    assert!(viewer.ingresses_for_deployment(5).next().is_none());
 }
 
 #[test]

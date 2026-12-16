@@ -6,7 +6,7 @@ export const legend = [
   { key: 'wg', label: 'WireGuard tunnel', swatch: 'wg' },
   { key: 'virtual', label: 'Virtual private network', swatch: 'virtual' },
   { key: 'flow:ew', label: 'East-west traffic', swatch: 'ew' },
-  { key: 'flow:ingress', label: 'Public ingress', swatch: 'ingress' },
+  { key: 'flow:ingress', label: 'Public ingress (planned cross-node path)', swatch: 'ingress' },
   { key: 'flow:egress', label: 'Egress (masqueraded)', swatch: 'egress' },
 ];
 
@@ -23,13 +23,13 @@ export function buildDetails(nodes: NodeText[]): Record<string, DetailText> {
       title: 'Underlay network',
       body: [
         'The network the nodes already have: LAN, VPC, or internet.',
-        'OpenDeploy only needs one UDP port open between nodes.',
+        'The tunnel endpoints must be able to reach each other over UDP.',
       ],
     },
     wg: {
       title: 'WireGuard tunnels',
       body: [
-        'One device per node, one peer per remote node. Keys never leave the node.',
+        'Each node has a peer for each remote node in its network map. Private keys stay local.',
         'A peer may only send from the prefixes routed to it, so nodes cannot spoof each other.',
       ],
     },
@@ -45,7 +45,7 @@ export function buildDetails(nodes: NodeText[]): Record<string, DetailText> {
     details[n.id] = {
       title: n.name,
       body: [
-        `Host address ${n.host} on the underlay, with a WireGuard peer for each other node.`,
+        `Host address ${n.host} on the underlay, with WireGuard peers from its network map.`,
         `Runs ${n.workloads.join(' and ')} in isolated network namespaces on the virtual network.`,
       ],
     };

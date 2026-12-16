@@ -27,9 +27,9 @@
   const NEXT_CX = cellX(nextCell) + CELL.w / 2;
 
   const identities: Identity[] = [
-    { id: 'B', name: 'Node B', role: 'secondary node', kind: 'node', x: 60, port: -60,
+    { id: 'B', name: 'Node B', role: 'worker node', kind: 'node', x: 60, port: -60,
       holds: ['its instances', 'its network map'], tags: ['node', 'B', 'flow:update', 'flow:status'] },
-    { id: 'C', name: 'Node C', role: 'secondary node', kind: 'node', x: 290, port: -20,
+    { id: 'C', name: 'Node C', role: 'worker node', kind: 'node', x: 290, port: -20,
       holds: ['its instances', 'its network map'], tags: ['node', 'C', 'flow:status'] },
     { id: 'alice', name: 'Alice', role: 'user · browser', kind: 'user', x: 536, port: 20,
       holds: ['everything in spaces 1 and 2', 'her grants allow both'], tags: ['user', 'alice', 'flow:update', 'flow:status'] },
@@ -117,7 +117,7 @@
   const legend = [
     { key: 'log', label: 'Event log', swatch: 'log' },
     { key: 'primary', label: 'Primary node', swatch: 'primary' },
-    { key: 'node', label: 'Secondary node', swatch: 'identity' },
+    { key: 'node', label: 'Worker node', swatch: 'identity' },
     { key: 'user', label: 'User', swatch: 'identity' },
     { key: 'projection', label: 'Projection', swatch: 'projection' },
     { key: 'flow:update', label: 'A user saves a change', swatch: 'ew' },
@@ -126,17 +126,17 @@
   ];
 
   const details: Record<string, { title: string; body: string[] }> = {
-    _: { title: 'Cluster state at a glance', body: ['The cluster state is a set of resource instances. Changes are appended as events to a log held by the primary, and every other identity holds only the part of the state that concerns it.', 'Hover or click an item to explore it.'] },
-    log: { title: 'Event log', body: ['An append-only record of every change ever made, holding the full version history of every resource. One event holds all the changes made together. The current state is the log folded forward, and any earlier version can be read back.', 'This is the version control for your deployment configuration. Nothing is edited in place and nothing is lost.'] },
-    primary: { title: 'Primary node', body: ['The one identity that stores the whole log. Every change from any identity arrives here, is checked against that identity\'s permissions and the current state, and is appended in order.', 'It pushes each connected identity the part of the state relevant to it, and every later change to that part as it is committed.'] },
-    session: { title: 'Sessions', body: ['Every identity holds one long-lived session with the primary.', 'Changes travel up a session and projections are pushed down it. A dropped session is reopened with a fresh projection.'] },
-    node: { title: 'Secondary node', body: ['A machine that runs workloads. It holds only its projection: the instances scheduled on it, the configuration those instances need, and its network map.', 'It never stores the log. A node also makes changes, reporting the status of its instances, within what its role allows.'] },
-    B: { title: 'Node B', body: ['A secondary node holding only its own projection: its instances and its network map.', 'It runs Alice\'s deployment, so a change to that deployment is pushed to it, as is anything that changes its network map.'] },
-    C: { title: 'Node C', body: ['A secondary node holding only its own projection: its instances and its network map.', 'It reports the status of the instances it runs, and those reports are changes to the state like any other.'] },
-    user: { title: 'User', body: ['A person using the web UI or the API. Their browser holds the entities their grants allow them to view and is pushed each later change to those entities as it happens.', 'Changes they make go to the primary and are accepted only when their grants allow them.'] },
-    alice: { title: 'Alice', body: ['Her grants cover spaces 1 and 2, so her browser holds everything in both and hears every change to them.'] },
-    bob: { title: 'Bob', body: ['His grants cover space 2 only. His browser holds nothing from space 1 and hears nothing about it, and a change he tries to make there is refused.'] },
-    projection: { title: 'Projection', body: ['What a non-primary identity holds: a partial copy of the state scoped to that identity. Nodes get the instances and network map for their machine; users get the entities their grants allow.', 'A projection is replaced from the primary whenever the identity reconnects or its permissions change, so losing it costs nothing.'] },
+    _: { title: 'Cluster state at a glance', body: ['The primary records changes as events and delivers scoped views to users and workers. Remote custodians also receive redacted core history.', 'Hover or click an item to explore it.'] },
+    log: { title: 'Event log', body: ['One event contains the mutations accepted together. Blocks group events in the core and reported streams.', 'Replaying the durable log reconstructs committed state. A dashboard snapshot alone cannot restore a cluster.'] },
+    primary: { title: 'Primary node', body: ['The primary checks permissions and validates each change against the current state.', 'After a block is durable, the primary publishes updates to subscribers.'] },
+    session: { title: 'Sessions', body: ['Users and workers exchange requests and updates with the primary.', 'Reconnecting starts a fresh projection. A remote custodian first catches up from its saved history position.'] },
+    node: { title: 'Worker node', body: ['A worker receives the assignments, pinned references and network map it needs. It reports the status of the instances it runs.', 'A remote custodian also stores redacted core history to reconcile its keys.'] },
+    B: { title: 'Node B', body: ['Node B runs the deployment Alice edited. Its projection changes when the assignment or network map changes.'] },
+    C: { title: 'Node C', body: ['Node C reports the status of its instances. Those events advance the reported stream.'] },
+    user: { title: 'User', body: ['The browser receives a view limited by current permissions. Seeing a secret in the list does not reveal its value.'] },
+    alice: { title: 'Alice', body: ['Her grants allow her to see deployments in spaces 1 and 2. Her browser receives updates for both.'] },
+    bob: { title: 'Bob', body: ['His grants cover space 2 only. The primary refuses his attempt to change a deployment in space 1.'] },
+    projection: { title: 'Projection', body: ['A view selected for one recipient. Workers get assignments and network information. Users get the paths their grants allow.', 'A reconnect starts with a snapshot. A permission change can add or remove paths even when the underlying entities stay unchanged.'] },
   };
 
   let hover = $state<string | null>(null);
@@ -154,7 +154,7 @@
 
 <div class="nd">
   <div class="nd-stage">
-    <svg viewBox="0 20 1016 456" role="img" aria-label="The event log drawn as a strip of numbered events across the top, with the primary node below it holding the log. Beneath the primary are two secondary nodes and two users, each connected to the primary by a session and each holding a small projection of the state. A change travels from a user up to the primary, is appended to the log, and is pushed back down to the node and user it concerns; a node reporting that a rollover candidate is ready takes the same path and reaches the other node; a change the user is not allowed to make is turned back at the primary.">
+    <svg viewBox="0 20 1016 456" role="img" aria-label="The event log drawn as a strip of numbered events across the top, with the primary node below it holding the log. Beneath the primary are two worker nodes and two users, each connected to the primary by a session and each holding a small projection of the state. A change travels from a user up to the primary, is appended to the log, and is pushed back down to the node and user it concerns; a node reporting that a rollover candidate is ready takes the same path and reaches the other node; a change the user is not allowed to make is turned back at the primary.">
       <defs>
         <filter id="ndc-glow" x="-50%" y="-50%" width="200%" height="200%">
           <feGaussianBlur stdDeviation="2.5" result="b" />

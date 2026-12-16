@@ -157,6 +157,26 @@ impl NodeKey {
 
     pub fn from_request(pem: &[u8]) -> Option<Self> {
         let request = X509Req::from_pem(pem).ok()?;
+        Self::verified_request(&request)
+    }
+
+    /// The TLS key signs the worker signing key as part of the CSR subject.
+    /// The identifier remains the SHA-256 digest of the TLS SPKI.
+    pub fn from_enrollment_request(pem: &[u8], signing_key: &[u8]) -> Option<Self> {
+        let request = X509Req::from_pem(pem).ok()?;
+        let mut units = request
+            .subject_name()
+            .entries_by_nid(Nid::ORGANIZATIONALUNITNAME);
+        if signing_key.len() != 32
+            || units.next()?.data().as_slice() != hex::encode(signing_key).as_bytes()
+            || units.next().is_some()
+        {
+            return None;
+        }
+        Self::verified_request(&request)
+    }
+
+    fn verified_request(request: &X509Req) -> Option<Self> {
         let key = request.public_key().ok()?;
         if key.id() != Id::ED25519 || !request.verify(&key).ok()? {
             return None;
@@ -244,6 +264,23 @@ pub struct Secondary {
 }
 
 impl Secondary {
+    pub fn enrollment_request(&self, signing_key: &[u8]) -> Option<Vec<u8>> {
+        let pair = key_pair(&self.key)?;
+        let mut params = CertificateParams::default();
+        params.distinguished_name = name(&self.identifier);
+        params
+            .distinguished_name
+            .push(DnType::OrganizationalUnitName, hex::encode(signing_key));
+        Some(
+            params
+                .serialize_request(&pair)
+                .ok()?
+                .pem()
+                .ok()?
+                .into_bytes(),
+        )
+    }
+
     pub fn generate() -> Option<Self> {
         Self::from_key(private_key()?)
     }
@@ -277,6 +314,16 @@ impl Secondary {
 mod tests {
     use super::*;
     const NOW: i64 = 1_800_000_000_000;
+
+    #[test]
+    fn enrollment_binds_signing_key_without_changing_identifier() {
+        let machine = Secondary::generate().unwrap();
+        let request = machine.enrollment_request(&[7; 32]).unwrap();
+        let key = NodeKey::from_enrollment_request(&request, &[7; 32]).unwrap();
+        assert_eq!(key.identifier(), machine.identifier);
+        assert!(NodeKey::from_enrollment_request(&request, &[8; 32]).is_none());
+        assert!(NodeKey::from_enrollment_request(&machine.request, &[7; 32]).is_none());
+    }
 
     #[test]
     fn signed_identity_is_bound_to_the_key_ca_role_and_lifetime() {

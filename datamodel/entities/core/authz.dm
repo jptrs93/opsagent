@@ -1,6 +1,6 @@
 /// The rule types that a grant and a grant template share, and the space
 /// selector that the policies use too.
-type AuthzRule@C3 {
+type AuthzRule@C2 {
     effect@1: oneof { AuthzAllow@1 | AuthzDeny@2 }
     kind@2: oneof {
         AuthzDeploymentRule@1
@@ -29,7 +29,7 @@ type AuthzRule@C3 {
 
 /// A rule of a template. A kind with a scope has a form in which the scope
 /// may be an argument of the template. The permissions are fixed.
-type AuthzTemplateRule@C4 {
+type AuthzTemplateRule@C3 {
     effect@1: oneof { AuthzAllow@1 | AuthzDeny@2 }
     kind@2: oneof {
         AuthzDeploymentTemplateRule@1
@@ -65,7 +65,7 @@ type AuthzDeny {
 }
 
 /// The rules of a grant that is made without a template.
-type AuthzRules@C62 {
+type AuthzRules@C42 {
     rules@1: []AuthzRule
     laws value {
         rules_not_empty@1 {
@@ -79,7 +79,7 @@ type AuthzRules@C62 {
 /// deployment in them, those made later too, and a create in them. A scope
 /// of deployments covers those deployments alone and no create. A deployment
 /// is in one space for life, so a rule that names deployments names no space.
-type AuthzDeploymentRule@C65 {
+type AuthzDeploymentRule@C45 {
     permissions@1: []AuthzDeploymentPermission
     scope@2: oneof { AuthzSpaceValues@1 | AuthzAllSpaces@2 | AuthzDeploymentValues@3 }
 }
@@ -190,7 +190,7 @@ type AuthzAllSpaces {
 type AuthzAllServiceAccounts {
 }
 
-type AuthzSpaceValues@C10 {
+type AuthzSpaceValues@C4 {
     values@1: []Space.id
     laws value {
         values_not_empty@1 {
@@ -199,7 +199,7 @@ type AuthzSpaceValues@C10 {
     }
 }
 
-type AuthzDeploymentValues@C63 {
+type AuthzDeploymentValues@C43 {
     values@1: []Deployment.id
     laws value {
         values_not_empty@1 {
@@ -208,7 +208,7 @@ type AuthzDeploymentValues@C63 {
     }
 }
 
-type AuthzServiceAccountValues@C64 {
+type AuthzServiceAccountValues@C44 {
     values@1: []ServiceAccount.id
     laws value {
         values_not_empty@1 {
@@ -274,7 +274,9 @@ type AuthzServiceAccountValues@C64 {
 /// rule that names no exact entities covers it: a grant on one deployment
 /// lets its holder write that deployment and create none. An entity with
 /// no kind of its own asks a permission of another kind: a directory one
-/// of the files of its space, an instance one of its deployment.
+/// of the files of its space, an instance one of its deployment. An
+/// Ingress uses the permissions of each existing target deployment,
+/// even when the Ingress itself is being created.
 /// - The author holds a permission, with no target and no space. The form
 /// for a kind whose permissions are held for the cluster, and for the
 /// create of a service account, which only a rule that names no exact
@@ -294,8 +296,7 @@ type AuthzServiceAccountValues@C64 {
 /// deny that leaves the author no permission in a space hides the space. A
 /// deny of space.manage takes space.manage away, as for any permission. A
 /// space has no view permission.
-/// - A member node. A node whose status is MemberNormal, MemberMissing,
-/// MemberUnhealthy or MemberDraining.
+/// - A member node has status MemberActive or MemberDraining.
 /// - Viewing. What an access law requires for viewing a root decides to whom
 /// the state stream shows it. A stream applies it at each block, with the
 /// grants of the author at that block. What a law requires for creating,
@@ -308,8 +309,8 @@ type AuthzServiceAccountValues@C64 {
 /// and not through an agent session of that user.
 /// - A node is visible to the author as the permissions law of Node states.
 enum AuthzDeploymentPermission {
-    /// the deployment, its versions, instances, statuses, history and
-    /// certificate attempts
+    /// the deployment, its versions, instances, statuses, history,
+    /// ingress and certificate attempts
     View@1
     /// its logs, metrics, run reports and build output
     ViewLogs@2
@@ -319,21 +320,22 @@ enum AuthzDeploymentPermission {
     UseHostMounts@5
     UseHostNetwork@6
     UsePrivilegedPorts@7
+    /// create, edit or delete ingress targeting the deployment
+    ManageIngress@8
 }
 
 enum AuthzSecretPermission {
-    reserve @3, @5
     /// that the secret exists, its path and its versions, and pin the secret
-    /// into a deployment. The workload then receives the value. The author
-    /// does not read it.
+    /// into a deployment or use it as an ingress certificate. The workload
+    /// or publisher then receives the value. The author does not read it.
     View@1
     /// read the value
     Reveal@2
     /// add a secret with a value that is set or generated, add a new value
     /// of a secret, rename it, and add or change a directory of the vault.
     /// A value of a secret is never changed: a write adds the next version.
-    Write@4
-    Delete@6
+    Write@3
+    Delete@4
 }
 
 enum AuthzPlainValuePermission {

@@ -1,5 +1,6 @@
 //! One committer per engine thread. The shared appender receives only framed
 //! bytes. Prepared MatDB records and caller replies stay on this thread.
+use crate::replica::{Replicate, Replication, receipt_digest};
 use crate::{Engine, Error, Proposal, Result, writer::Sealed};
 use blocklog::{Appender, Durable, Notices, Record, TenantId};
 use datamodel::{
@@ -7,13 +8,21 @@ use datamodel::{
     block_codec::{decode_block, encode_block},
     entities::core::NonEmptyBytes,
 };
-use std::{collections::BTreeMap, io};
+use std::{
+    collections::BTreeMap,
+    io,
+    sync::{Arc, mpsc},
+    thread,
+};
+type Receipt = (TenantId, Result<NonEmptyBytes>);
 
-const VERSION: u16 = 0;
+// Version 3 stores split entity bodies and commits both partitions.
+pub(crate) const BLOCK_VERSION: u16 = 3;
 
 #[derive(Debug)]
 struct Tenant<R> {
     engine: Engine,
+    replica: Option<(Replication, NonEmptyBytes)>,
     in_flight: Option<Box<(Sealed, R, u64)>>,
 }
 
@@ -25,6 +34,7 @@ pub struct Committer<R> {
     tenants: BTreeMap<TenantId, Tenant<R>>,
     notices: Notices,
     outstanding: usize,
+    replies: (mpsc::Sender<Receipt>, mpsc::Receiver<Receipt>),
 }
 
 #[derive(Debug)]
@@ -76,6 +86,7 @@ impl<R> Committer<R> {
             tenants: BTreeMap::new(),
             notices: Notices::default(),
             outstanding: 0,
+            replies: mpsc::channel(),
         }
     }
 
@@ -93,11 +104,17 @@ impl<R> Committer<R> {
             ));
         }
         engine.recover_log(&self.appender.reader, id, verify)?;
+        if let Some(head) = engine.head()
+            && self.appender.reader.fenced(&id, head.epoch)?
+        {
+            return Err(Error::Chain("local writer retired for this epoch"));
+        }
         self.tenants.insert(
             id,
             Tenant {
                 engine,
                 in_flight: None,
+                replica: None,
             },
         );
         Ok(())
@@ -133,8 +150,35 @@ impl<R> Committer<R> {
         let Some(mut writer) = tenant.engine.pending_writer()? else {
             return Ok(Some(replies));
         };
+        // Check the configured signer before appending, including the first
+        // seal after a promotion. A retired target cannot receive this block.
+        let control = writer
+            .view()
+            .latest::<datamodel::entities::core::ControlRecord>(writer.epoch)?;
         let sealed = writer.seal(sign)?;
-        let record = Record::encode(id, sealed.block.block_seq.0, VERSION, |out| {
+        if let Some(record) = control {
+            let s = record.statement;
+            if let Some((route, key)) = &tenant.replica
+                && !s
+                    .standbys
+                    .iter()
+                    .any(|m| m.node_id == route.node && m.signing_public_key == *key)
+            {
+                return Err(Error::Invalid(
+                    "replace the durability peer before removing it",
+                ));
+            }
+            let b = &sealed.block;
+            crate::control::verify(
+                &s.leader.signing_public_key,
+                &crate::control::seal_digest(
+                    &id,
+                    &crate::control::reference(b.epoch, b.block_seq, &b.seal),
+                ),
+                &b.seal.signature,
+            )?;
+        }
+        let record = Record::encode(id, sealed.block.block_seq.0, BLOCK_VERSION, |out| {
             encode_block(&sealed.block, out)
         })?;
         let size = record.encoded_len() as u64;
@@ -145,22 +189,85 @@ impl<R> Committer<R> {
         Ok(None)
     }
 
-    /// The appender unparks the submitting thread once per sync group.
-    /// Drain notices before parking the engine thread again.
-    pub fn try_accept(&mut self) -> Result<Option<Committed<R>>> {
-        self.notices
-            .try_recv()
-            .map(|notice| self.accept(notice))
-            .transpose()
+    /// Configure after catch-up, between blocks. There is no automatic
+    /// fallback to local durability when this peer disconnects.
+    pub fn require_replica(&mut self, id: TenantId, route: Replication) -> Result<()> {
+        let engine = self.ready(&id).ok_or(Error::Busy)?;
+        let control = engine.control()?.ok_or(Error::Denied)?;
+        let member = control
+            .statement
+            .standbys
+            .into_iter()
+            .find(|m| m.node_id == route.node)
+            .ok_or(Error::Denied)?;
+        self.tenants.get_mut(&id).unwrap().replica = Some((route, member.signing_public_key));
+        Ok(())
     }
 
-    /// For an idle writer or graceful shutdown. Returns None when drained.
+    /// Consume local and remote completions without blocking another tenant.
+    pub fn try_accept(&mut self) -> Result<Option<Committed<R>>> {
+        while let Some(notice) = self.notices.try_recv() {
+            let t = &self.tenants[&notice.tenant];
+            let Some((route, _)) = &t.replica else {
+                return self.accept(notice).map(Some);
+            };
+            let block = &t.in_flight.as_ref().unwrap().0.block;
+            route
+                .sender
+                .send(Replicate {
+                    tenant: notice.tenant,
+                    node: route.node,
+                    block: Arc::new(block.clone()),
+                    reply: Some(self.replies.0.clone()),
+                    owner: thread::current(),
+                })
+                .map_err(|_| Error::Unavailable)?;
+        }
+        if let Ok((id, signature)) = self.replies.1.try_recv() {
+            let t = &self.tenants[&id];
+            let (route, key) = t.replica.as_ref().unwrap();
+            let block = &t.in_flight.as_ref().unwrap().0.block;
+            crate::control::verify(key, &receipt_digest(&id, route.node, block), &signature?)?;
+            return self
+                .accept(Durable {
+                    tenant: id,
+                    seq: block.block_seq.0,
+                })
+                .map(Some);
+        }
+        Ok(None)
+    }
+
     pub fn wait(&mut self) -> Result<Option<Committed<R>>> {
         if self.outstanding == 0 {
             return Ok(None);
         }
-        let notice = self.notices.recv();
-        self.accept(notice).map(Some)
+        loop {
+            if let Some(done) = self.try_accept()? {
+                return Ok(Some(done));
+            }
+            thread::park();
+        }
+    }
+
+    /// Called only after admission stops and all accepted turns have drained.
+    pub fn retire(
+        &mut self,
+        id: TenantId,
+        decision: &datamodel::entities::core::ControlRecord,
+    ) -> Result<Engine> {
+        let engine = self.ready(&id).ok_or(Error::Busy)?;
+        let current = engine.control()?.ok_or(Error::Denied)?.statement;
+        engine.check_successor(&id, Some(&current), decision)?;
+        if !current.standbys.contains(&decision.statement.leader) {
+            return Err(Error::Denied);
+        }
+        let epoch = current.sequence.0;
+        self.tenants.get_mut(&id).unwrap().engine.sync()?;
+        self.appender.reader.fence(&id, epoch)?;
+        let mut engine = self.detach(&id);
+        engine.scheduler = None;
+        Ok(engine)
     }
 
     fn accept(&mut self, notice: Durable) -> Result<Committed<R>> {
@@ -195,6 +302,40 @@ impl Engine {
         id: TenantId,
         mut verify: impl FnMut(&TenantId, &Block) -> Result<()>,
     ) -> Result<()> {
+        self.recover(log, id, |_, id, b| verify(id, b))
+    }
+
+    pub fn recover_controlled(&mut self, log: &blocklog::Reader, id: TenantId) -> Result<()> {
+        if let Some(head) = self.head() {
+            let c = self
+                .control()?
+                .ok_or(Error::Chain("missing control record"))?;
+            let genesis = self
+                .latest::<datamodel::entities::core::ControlRecord>(1)?
+                .and_then(|v| v.value)
+                .ok_or(Error::Chain("missing control genesis"))?;
+            crate::control::verify_record(&id, None, &genesis)?;
+            crate::control::verify(
+                &c.statement.leader.signing_public_key,
+                &crate::control::seal_digest(&id, &self.block_reference().unwrap()),
+                &head.seal.signature,
+            )?;
+        }
+        self.recover(log, id, |e, id, b| {
+            if e.head().is_some_and(|h| h.block_seq == b.block_seq) {
+                Ok(())
+            } else {
+                e.authenticate(id, b)
+            }
+        })
+    }
+
+    fn recover(
+        &mut self,
+        log: &blocklog::Reader,
+        id: TenantId,
+        mut verify: impl FnMut(&Engine, &TenantId, &Block) -> Result<()>,
+    ) -> Result<()> {
         let head = log.head(&id);
         let anchor = self.head().map_or(0, |b| b.block_seq.0);
         if anchor > head {
@@ -202,14 +343,14 @@ impl Engine {
         }
         for seq in anchor.max(1)..=head {
             let record = log.get(id, seq)?;
-            if record.version() != VERSION {
+            if record.version() != BLOCK_VERSION {
                 return Err(Error::Chain("unsupported tenant block version"));
             }
             let block = decode_block(record.payload())?;
             if block.block_seq.0 != seq {
                 return Err(Error::Chain("outer header and block sequence disagree"));
             }
-            verify(&id, &block)?;
+            verify(self, &id, &block)?;
             if seq == anchor {
                 self.catch_up([&block])?;
             } else {

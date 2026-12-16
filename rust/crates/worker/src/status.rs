@@ -115,35 +115,39 @@ fn node_status(node: u64, v: &Value) -> Result<NodeReportedStatus> {
             reason: text(&failure["reason"]),
         });
     }
-    Ok(NodeReportedStatus {
-        node_id: node,
-        node_version: positive(&v["node_version"])?,
-        profile: optional(&v["profile"], |p| {
-            Ok(AppliedProfile {
-                profile_id: number(&p["profile_id"])?,
-                version: number(&p["version"])?,
-                missing_accounts: strings(&p["missing_accounts"]),
-            })
-        })?,
-        failures,
-        proxy: optional(&v["proxy"], |p| {
-            Ok(ProxyStatus {
-                version: text(&p["version"]),
-                preparer: optional(&p["preparer"], preparer)?,
-                runner: optional(&p["runner"], runner)?,
-            })
-        })?,
-        runtime_versions: text(&v["runtime_versions"]),
-    })
+    Ok(NodeReportedStatus::from(
+        datamodel::entities::reported::LogicalNodeReportedStatus {
+            node_id: node,
+            node_version: positive(&v["node_version"])?,
+            profile: optional(&v["profile"], |p| {
+                Ok(AppliedProfile {
+                    profile_id: number(&p["profile_id"])?,
+                    version: number(&p["version"])?,
+                    missing_accounts: strings(&p["missing_accounts"]),
+                })
+            })?,
+            failures,
+            proxy: optional(&v["proxy"], |p| {
+                Ok(ProxyStatus {
+                    version: text(&p["version"]),
+                    preparer: optional(&p["preparer"], preparer)?,
+                    runner: optional(&p["runner"], runner)?,
+                })
+            })?,
+            runtime_versions: text(&v["runtime_versions"]),
+        },
+    ))
 }
 
 fn instance_status(id: u64, v: &Value) -> Result<InstanceStatus> {
-    Ok(InstanceStatus {
-        instance_id: id,
-        updated_at: optional(&v["updated_at"], millis)?.unwrap_or_else(now),
-        preparer: optional(&v["preparer"], preparer)?,
-        runner: optional(&v["runner"], runner)?,
-    })
+    Ok(InstanceStatus::from(
+        datamodel::entities::reported::LogicalInstanceStatus {
+            instance_id: id,
+            updated_at: optional(&v["updated_at"], millis)?.unwrap_or_else(now),
+            preparer: optional(&v["preparer"], preparer)?,
+            runner: optional(&v["runner"], runner)?,
+        },
+    ))
 }
 
 fn mutation(entity: Entity, version: u32) -> Mutation {
@@ -205,7 +209,11 @@ fn capacity(v: &Value) -> Result<NodeCapacity> {
     })
 }
 
-fn facts(n: &mut NodeReported, v: &Value, release: &RunningRelease) -> Result<()> {
+fn facts(
+    n: &mut datamodel::partitions::unredacted::NodeReported,
+    v: &Value,
+    release: &RunningRelease,
+) -> Result<()> {
     if let Some(addr) = optional(&v["underlay_address"], address)? {
         n.underlay_address = enrollment::underlay(addr)
     }
@@ -274,7 +282,7 @@ pub(crate) async fn ingest(
         "instance" => {
             let id = number(&v["instance_id"])?;
             let status = instance_status(id, &v)?;
-            logs.preparing(id, status.preparer.as_ref().is_some_and(preparing));
+            logs.preparing(id, status.redacted.preparer.as_ref().is_some_and(preparing));
             store.record(id, &v)?;
             Action::Status(id)
         }
@@ -302,21 +310,35 @@ pub(crate) async fn ingest(
 
 pub(crate) async fn send_facts(
     client: &ClusterClient,
-    store: &Store,
+    store: &mut Store,
     p: &NodeProjection,
     release: &RunningRelease,
 ) -> Result<()> {
-    let Some(v) = &store.facts else { return Ok(()) };
     let own = desired::self_node(p, store.node)?;
     let mut node = own.node;
-    let prev = node.reported.clone();
-    facts(&mut node.reported, v, release)?;
-    if prev != node.reported {
+    let prev = node.unredacted.reported.clone();
+    let previous_keys = node.redacted.reported.clone();
+    if own.version < store.sent_version {
+        return Ok(());
+    }
+    if let Some(v) = &store.facts {
+        facts(&mut node.unredacted.reported, v, release)?;
+    }
+    if let Some(status) = &store.inventory {
+        node.redacted.reported.key_material = Some(status.clone());
+    }
+    if prev != node.unredacted.reported || previous_keys != node.redacted.reported {
         let change = Mutation::Update {
             entity: node.into(),
             version: own.version + 1,
         };
-        client.node_report(write(store.node, change)).await?;
+        let mut op = write(store.node, change);
+        if let Some(s) = &store.signer {
+            s.sign(datamodel::operation_id::cluster::NODE_REPORT, &mut op, None)
+                .ok_or("signing node report")?;
+        }
+        client.node_report(op).await?;
+        store.sent_version = own.version + 1;
     }
     Ok(())
 }
@@ -340,7 +362,7 @@ pub(crate) async fn send(
                 })
                 .await?;
         }
-        Action::Status(id) if id == 0 || p.leaves.contains_key(&[3, store.node, 4, id][..]) => {
+        Action::Status(id) if id == 0 || p.leaves.contains_key(&[2, store.node, 2, id][..]) => {
             flush(client, store, id).await?
         }
         Action::Facts => send_facts(client, store, p, release).await?,
@@ -383,6 +405,7 @@ fn attempt(v: &Value) -> Result<AcmeIssuanceAttempt> {
         })?,
         certificate: optional(&v["certificate"], |x| {
             Ok(AcmeIssuedCertificate {
+                certificate_chain: Vec::new(),
                 secret: SecretRef {
                     secret_id: number(&x["secret"]["secret_id"])?,
                     version: positive(&x["secret"]["version"])?,
@@ -401,34 +424,72 @@ fn attempt(v: &Value) -> Result<AcmeIssuanceAttempt> {
     })
 }
 
-pub(crate) async fn acme(client: &ClusterClient, node: u64, input: &Value) -> Result<Value> {
+pub(crate) async fn acme(
+    client: &ClusterClient,
+    node: u64,
+    input: &Value,
+    signer: Option<&auth::authority::NodeSigner>,
+) -> Result<Value> {
+    use datamodel::operation_id::cluster;
     let (last, rest) = list(input).split_last().ok_or("empty ACME report")?;
     let payload = |v: &Value| v["body"]["payload"]["value"].clone();
     let version = |v: &Value| positive(&v["header"]["version"]).map(|n| n.0);
-    let a = attempt(&payload(last)["acme_issuance_attempt"])?;
+    let mut a = attempt(&payload(last)["acme_issuance_attempt"])?;
     let state = a.state;
-    let mut op = write(node, mutation(a.into(), version(last)?));
     let receipt = if let [s] = rest {
         let v = &payload(s)["secret"];
-        let secret = Secret {
+        let bundle = application::Credential(decode_block(
+            v["value"].as_str().ok_or("missing certificate")?,
+        )?);
+        let (chain, key) = application::certificate::split(&bundle.0)
+            .ok_or("invalid issued certificate or key")?;
+        a.certificate
+            .as_mut()
+            .ok_or("missing certificate reference")?
+            .certificate_chain = chain;
+        let public = client.ingress_key().await?;
+        if public.key.space_id.is_some() {
+            return Err("expected system custody key".into());
+        }
+        let secret = Secret::from(LogicalSecret {
             id: number(&v["id"])?,
             space_id: None,
-            fs: SecretFs {
-                key: FileName(text(&v["fs"]["key"])),
-                directory_id: None,
-            },
-            value: Some(NonEmptyBytes(decode_block(
-                v["value"].as_str().ok_or("missing certificate")?,
-            )?)),
+            key: FileName(text(&v["fs"]["key"])),
+            directory_id: None,
+            value: None,
             sealed: None,
-        };
+        });
+        let mut op = write(node, mutation(a.into(), version(last)?));
         op.mutations
             .insert(0, mutation(secret.into(), version(s)?).into());
-        client.acme_attempt_certificate(op).await?
-    } else if rest.is_empty() && state == AcmeIssuanceState::Failed {
-        client.acme_attempt_failure(op).await?
+        let origin = op
+            .custody_origin(datamodel::operation_id::cluster::ACME_ATTEMPT_CERTIFICATE)
+            .unwrap();
+        let parts =
+            custody::encrypt(public, origin, &key.0).ok_or("failed to encrypt ingress key")?;
+        if let Some(s) = signer {
+            s.sign(cluster::ACME_ATTEMPT_CERTIFICATE, &mut op, Some(&parts))
+                .ok_or("signing certificate")?;
+        }
+        client
+            .acme_attempt_certificate(client::payload::CertificateWrite { write: op, parts })
+            .await?
     } else if rest.is_empty() {
-        client.acme_attempt_report(op).await?
+        let mut op = write(node, mutation(a.into(), version(last)?));
+        if let Some(s) = signer {
+            let id = if state == AcmeIssuanceState::Failed {
+                cluster::ACME_ATTEMPT_FAILURE
+            } else {
+                cluster::ACME_ATTEMPT_REPORT
+            };
+            s.sign(id, &mut op, None)
+                .ok_or("signing certificate report")?;
+        }
+        if state == AcmeIssuanceState::Failed {
+            client.acme_attempt_failure(op).await?
+        } else {
+            client.acme_attempt_report(op).await?
+        }
     } else {
         return Err("unexpected ACME mutations".into());
     };

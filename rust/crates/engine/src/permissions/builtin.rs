@@ -175,6 +175,7 @@ pub fn templates() -> [AuthzGrantTemplate; 2] {
                     UseHostMounts,
                     UseHostNetwork,
                     UsePrivilegedPorts,
+                    ManageIngress,
                 ]
             },
             every_secret_permission(),
@@ -189,7 +190,7 @@ pub fn templates() -> [AuthzGrantTemplate; 2] {
             Spaces::Argument,
             {
                 use AuthzDeploymentPermission::*;
-                vec![View, ViewLogs, Write, Delete]
+                vec![View, ViewLogs, Write, Delete, ManageIngress]
             },
             every_secret_permission(),
         ),

@@ -1,5 +1,5 @@
-//! Resource access is the union of inputs required by this node's running
-//! targets, including old deployment versions pinned during a rollout.
+//! Running targets retain inputs from their pinned deployment versions.
+//! Ingress certificate access always follows the latest publication.
 use crate::{Engine, Error, Result, deployments, series::*};
 use datamodel::entities::core::*;
 use std::collections::BTreeSet;
@@ -11,8 +11,8 @@ pub fn wants_running(state: InstanceTarget) -> bool {
 
 pub(crate) fn member(node: &Node) -> Result<()> {
     use NodeLifecycleStatus::*;
-    match node.status {
-        MemberNormal | MemberMissing | MemberUnhealthy | MemberDraining => Ok(()),
+    match node.unredacted.status {
+        MemberActive | MemberDraining => Ok(()),
         _ => Err(Error::Denied),
     }
 }
@@ -25,7 +25,8 @@ pub struct InputRefs {
 
 #[derive(Debug)]
 pub struct Inputs {
-    pub secrets: Vec<(SecretRef, SealedSecret)>,
+    pub secrets: Vec<(SecretRef, SecretSealed)>,
+    pub certificates: std::collections::BTreeMap<(u64, PositiveU32), Vec<u8>>,
     pub plain_values: Vec<(PlainValueRef, String)>,
 }
 
@@ -85,20 +86,21 @@ impl Engine {
                 .unwrap()
                 .value
                 .unwrap();
-            deployments::pins(&d, |kind, id, v| {
+            deployments::pins(&d.unredacted.dependencies, |kind, id, v| {
                 result.pins.insert((kind, id, v));
             });
-            let DeploymentSpecWorkload::ContainerSpec(c) = d.spec.workload;
-            result.github |= match c.source {
-                ContainerSpecSource::NixImageBuild(_) => true,
-                ContainerSpecSource::RemoteImage(image) => image
-                    .image
-                    .0
-                    .split_once('/')
-                    .is_some_and(|(registry, path)| {
-                        registry.eq_ignore_ascii_case("ghcr.io") && !path.is_empty()
-                    }),
-            };
+            let datamodel::partitions::redacted::DeploymentSpec::ContainerSpec(c) = d.redacted.spec;
+            result.github |=
+                match c.container.source {
+                    ContainerSource::NixImageBuild(_) => true,
+                    ContainerSource::RemoteImage(image) => image
+                        .image
+                        .0
+                        .split_once('/')
+                        .is_some_and(|(registry, path)| {
+                            registry.eq_ignore_ascii_case("ghcr.io") && !path.is_empty()
+                        }),
+                };
         }
         Ok(result)
     }
@@ -108,8 +110,12 @@ impl Engine {
             return Err(Error::Invalid("empty input batch"));
         }
         let mut allowed = self.resources(node)?.pins;
+        let mut certificates = std::collections::BTreeMap::new();
         if !refs.secrets.is_empty() {
-            self.published_certificates(node, |r| {
+            self.published_certificates(node, |r, chain| {
+                if let Some(chain) = chain {
+                    certificates.insert((r.secret_id, r.version), chain);
+                }
                 allowed.insert((SECRET, r.secret_id, r.version));
             })?;
         }
@@ -125,13 +131,14 @@ impl Engine {
             return Err(Error::Denied);
         }
         let mut inputs = Inputs {
+            certificates,
             secrets: vec![],
             plain_values: vec![],
         };
         for r in refs.secrets {
             let sealed = self
                 .version::<Secret>(r.secret_id, r.version.0)?
-                .and_then(|s| s.value?.sealed)
+                .and_then(|s| s.value?.redacted.sealed)
                 .ok_or(Error::Unavailable)?;
             inputs.secrets.push((r, sealed));
         }
@@ -140,7 +147,7 @@ impl Engine {
                 .version::<PlainValue>(r.plain_value_id, r.version.0)?
                 .and_then(|s| s.value)
                 .ok_or(Error::Unavailable)?;
-            inputs.plain_values.push((r, value.value));
+            inputs.plain_values.push((r, value.redacted.value));
         }
         Ok(inputs)
     }
@@ -158,13 +165,13 @@ impl Engine {
             .ok_or(Error::Unavailable)
     }
 
-    pub fn node_github(&self, node: u64) -> Result<Option<(u64, SealedSecret, i64)>> {
+    pub fn node_github(&self, node: u64) -> Result<Option<(u64, SecretSealed, i64)>> {
         if !self.resources(node)?.github {
             return Err(Error::Denied);
         }
         let Some(r) = self
             .latest::<SystemConfig>(1)?
-            .and_then(|v| v.value?.settings.repo.github_token)
+            .and_then(|v| v.value?.unredacted.settings.repo.github_token)
         else {
             return Ok(None);
         };
@@ -174,7 +181,7 @@ impl Engine {
         let sealed = row
             .value
             .filter(|s| !crate::permissions::internal_secret(s))
-            .and_then(|s| s.sealed)
+            .and_then(|s| s.redacted.sealed)
             .ok_or(Error::Denied)?;
         Ok(Some((r.secret_id, sealed, row.metadata.acceptance.time)))
     }

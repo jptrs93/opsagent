@@ -16,6 +16,13 @@ pub struct AuthzGrant {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum AuthzGrantUsers {
+    AuthzExactUsers(AuthzExactUsers),
+    AuthzAllUsers(AuthzAllUsers),
+    AuthzExactServiceAccounts(AuthzExactServiceAccounts),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum AuthzGrantGrant {
     AuthzRules(AuthzRules),
     AuthzTemplateGrant(AuthzTemplateGrant),
@@ -24,15 +31,8 @@ pub enum AuthzGrantGrant {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u32)]
 pub enum AuthzGrantBuiltin {
-    None = 0,
-    UserVisibility = 1,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum AuthzGrantUsers {
-    AuthzExactUsers(AuthzExactUsers),
-    AuthzAllUsers(AuthzAllUsers),
-    AuthzExactServiceAccounts(AuthzExactServiceAccounts),
+    None = 1,
+    UserVisibility = 2,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -51,12 +51,6 @@ pub struct AuthzExactServiceAccounts {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct AuthzTemplateGrant {
-    pub template_id: u64,
-    pub args: Vec<AuthzArgumentBinding>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AuthzArgumentBinding {
     pub argument_id: PositiveU32,
     pub values: AuthzArgumentBindingValues,
@@ -67,4 +61,10 @@ pub enum AuthzArgumentBindingValues {
     AuthzSpaceValues(AuthzSpaceValues),
     AuthzDeploymentValues(AuthzDeploymentValues),
     AuthzServiceAccountValues(AuthzServiceAccountValues),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct AuthzTemplateGrant {
+    pub template_id: u64,
+    pub args: Vec<AuthzArgumentBinding>,
 }

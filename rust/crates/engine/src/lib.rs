@@ -4,12 +4,15 @@ pub mod archive;
 pub mod assets;
 pub mod cluster;
 mod commit;
+pub mod control;
+pub mod custody;
 mod delta;
 mod deployments;
 mod entity_index;
 mod error;
 mod history;
 pub mod hosting;
+mod ingress;
 mod laws;
 pub mod observability;
 mod operations;
@@ -19,12 +22,14 @@ mod policies;
 mod query;
 mod references;
 mod replay;
+pub mod replica;
 pub mod resources;
 pub mod series;
 mod staging;
 mod store;
 pub mod submission;
 mod validation;
+pub mod verifier;
 mod writer;
 
 pub use commit::{Committed, Committer, EntityChange, EntityChanges};
@@ -38,8 +43,8 @@ pub use error::{Error, Result};
 pub use history::{
     DeletedDeployment, DeletedFilter, DeletedPage, DeploymentChange, DeploymentChanges,
 };
+pub use ingress::{ingress_pins, publish_addresses, publishes};
 pub use laws::{Access, AssetEntry, Files, LawIndexes, Names, Reports, VaultEntry};
-pub use operators::certificates::routes::addresses_match;
 pub use permissions::{Caller, Identity, Permissions, account, builtin, root};
 pub use policies::run_decision;
 pub use query::{Query, QueryReply};
@@ -138,7 +143,7 @@ impl TenantIndexes {
                 let deleted = WriteMetadata::decode(&element.metadata.0).expect("stored deletion");
                 self.entities.deleted_deployments.insert(
                     (Reverse(deleted.acceptance.write_seq), entity),
-                    deployment.space_id.0,
+                    deployment.unredacted.space_id.0,
                 );
             }
         }

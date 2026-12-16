@@ -51,20 +51,21 @@ fn delete(entity_type: EntityType, id: u64) -> Mutation {
 
 fn stopped(id: u64, space: u64) -> Deployment {
     let mut d = deployment(id, space, 1);
-    d.scheduling.running = false;
+    d.unredacted.scheduling.running = false;
     d
 }
 
 fn address(id: u64, space: u64) -> Deployment {
     let mut d = stopped(3, 2);
-    d.name = NonEmptyString("caller".into());
-    let DeploymentSpecWorkload::ContainerSpec(c) = &mut d.spec.workload;
-    c.runtime.env_vars.insert(
+    d.unredacted.dependencies.addresses.push(DeploymentAddress {
+        deployment_id: id,
+        space_id: SpaceNumber(space),
+    });
+    d.unredacted.name = DeploymentName("caller".into());
+    let c = d.redacted.spec.as_container_mut();
+    c.container.runtime.env_vars.insert(
         EnvKey("HOST".into()),
-        ContainerRuntimeEnvVars::AddressEnv(AddressEnv {
-            deployment_id: id,
-            space_id: SpaceNumber(space),
-        }),
+        ContainerRuntimeEnvVars::AddressEnv(AddressEnv { address_index: 0 }),
     );
     d
 }
@@ -110,7 +111,7 @@ fn grant() -> AuthzGrant {
 
 fn moved_deployment(space: u64) -> Mutation {
     let mut clone = stopped(0, space);
-    clone.volume_id = Some(2);
+    clone.unredacted.volume_id = Some(2);
     copy(2, clone)
 }
 
@@ -160,7 +161,7 @@ fn deployment_move_checks_grants_and_all_referrers_atomically_and_replays() -> R
     assert!(matches!(e.submit(2, ADMIN, wrong), Err(Error::Invalid(_))));
     let mut extra = proposal(true);
     let mut caller = address(PLACEHOLDER + 1, 2);
-    caller.scheduling.running = true;
+    caller.unredacted.scheduling.running = true;
     extra.changes[2] = update(caller);
     assert!(matches!(e.submit(2, ADMIN, extra), Err(Error::Invalid(_))));
     let mut wrong_volume = proposal(true);
@@ -224,32 +225,66 @@ fn deployment_move_accepts_an_explicit_grant_edit_but_rechecks_peer_spaces() -> 
 }
 
 fn plain(id: u64, space: u64) -> PlainValue {
-    PlainValue {
+    PlainValue::from(LogicalPlainValue {
         id,
         space_id: SpaceNumber(space),
-        fs: PlainValueFs {
-            key: FileName("host".into()),
-            directory_id: None,
-        },
+        key: FileName("host".into()),
+        directory_id: None,
         value: "example.org".into(),
-    }
+    })
 }
 
 fn pinned(id: u64, version: u32) -> Deployment {
     let mut d = stopped(2, 2);
-    let DeploymentSpecWorkload::ContainerSpec(c) = &mut d.spec.workload;
+    d.unredacted.dependencies.plain_values.push(PlainValueRef {
+        plain_value_id: id,
+        version: PositiveU32(version),
+    });
+    let c = d.redacted.spec.as_container_mut();
     for key in ["HOST", "ALIAS"] {
-        c.runtime.env_vars.insert(
+        c.container.runtime.env_vars.insert(
             EnvKey(key.into()),
             ContainerRuntimeEnvVars::PlainValueEnv(PlainValueEnv {
-                plain_value: PlainValueRef {
-                    plain_value_id: id,
-                    version: PositiveU32(version),
-                },
+                plain_value_index: 0,
             }),
         );
     }
     d
+}
+
+#[test]
+fn entity_writes_can_repin_an_update_but_not_a_create() -> Result<()> {
+    let (_file, mut e) = setup(
+        "entity-write-pins",
+        vec![plain(1, 2).into(), pinned(1, 1).into()],
+    )?;
+    let mut new = plain(0, 2);
+    new.redacted.key = FileName("other".into());
+    let create = Mutation::Create(new.into());
+    // Exercise the operation check directly. Authorisation also rejects
+    // a pin whose target has no visible space yet.
+    let guessed = op(vec![create.clone(), update(pinned(2, 1))]);
+    assert!(matches!(
+        e.submit_fixture(2, guessed, |_, _| Ok(())),
+        Err(Error::Missing {
+            series: PLAIN_VALUE,
+            id: 2
+        })
+    ));
+
+    let mut existing = plain(1, 2);
+    existing.redacted.value = "updated.example.org".into();
+    e.submit(
+        2,
+        ADMIN,
+        op(vec![create, update(existing), update(pinned(1, 2))]),
+    )?;
+    e.commit(&mut Log::default())?;
+    assert_eq!(
+        e.latest::<Deployment>(2)?.unwrap().value,
+        Some(pinned(1, 2))
+    );
+    Ok(())
 }
 
 #[test]
@@ -288,7 +323,8 @@ fn a_move_asks_for_a_cluster_admin_in_person_or_through_an_agent() -> Result<()>
         Err(Error::Denied)
     ));
 
-    let agent = AgentSession {
+    let agent = AgentSession::from(LogicalAgentSession {
+        requested_signing_key: None,
         id: 7,
         user_id: 9,
         session_id: NonEmptyString("agent".into()),
@@ -302,7 +338,7 @@ fn a_move_asks_for_a_cluster_admin_in_person_or_through_an_agent() -> Result<()>
             expires_at: 30,
         }),
         invite: None,
-    };
+    });
     e.write(2, |w| fixture(w, vec![Mutation::Create(agent.into())]))?;
     let through_agent = || proposal(9, EventHeaderSession::AgentSessionId(7));
     assert!(matches!(
@@ -349,7 +385,7 @@ fn value_move_requires_exact_content_and_complete_repinning() -> Result<()> {
     ));
     let mut changed = proposal();
     let mut value = plain(0, 2);
-    value.value = "different".into();
+    value.redacted.value = "different".into();
     changed.changes[0] = copy(1, value);
     assert!(matches!(
         e.submit(2, ADMIN, changed),
@@ -382,10 +418,10 @@ fn moving_a_value_cannot_upgrade_a_historical_pin() -> Result<()> {
         vec![plain(1, 1).into(), pinned(1, 1).into()],
     )?;
     let mut changed = plain(1, 1);
-    changed.value = "new".into();
+    changed.redacted.value = "new".into();
     e.submit(2, ADMIN, op(vec![update(changed.clone())]))?;
-    changed.id = 0;
-    changed.space_id = SpaceNumber(2);
+    changed.unredacted.id = 0;
+    changed.unredacted.space_id = SpaceNumber(2);
     let proposal = request(
         PLAIN_VALUE_MOVE,
         vec![
@@ -448,7 +484,12 @@ fn deployment_must_be_stopped_in_configuration_and_on_the_node() -> Result<()> {
     e.submit(6, ADMIN, proposal(3))?;
     e.commit(&mut Log::default())?;
     assert_eq!(
-        e.latest::<Deployment>(3)?.unwrap().value.unwrap().volume_id,
+        e.latest::<Deployment>(3)?
+            .unwrap()
+            .value
+            .unwrap()
+            .unredacted
+            .volume_id,
         Some(2)
     );
     Ok(())
@@ -461,18 +502,18 @@ fn move_requires_a_fresh_source_and_a_legal_destination() -> Result<()> {
         vec![
             plain(1, 1).into(),
             plain(2, 2).into(),
-            VaultDirectory {
+            VaultDirectory::from(LogicalVaultDirectory {
                 id: 1,
                 space_id: SpaceNumber(2),
                 parent_id: None,
                 key: FileName("dir".into()),
-            }
+            })
             .into(),
         ],
     )?;
     let proposal = |space, directory_id| {
         let mut clone = plain(0, space);
-        clone.fs.directory_id = directory_id;
+        clone.unredacted.directory_id = directory_id;
         request(
             PLAIN_VALUE_MOVE,
             vec![copy(1, clone), delete(EntityType::PlainValue, 1)],
@@ -514,20 +555,16 @@ fn move_requires_a_fresh_source_and_a_legal_destination() -> Result<()> {
 
 #[test]
 fn failed_resealing_and_client_ciphertext_leave_the_source_intact() -> Result<()> {
-    let ciphertext = SealedSecret {
-        smk_version: PositiveU32(1),
-        ciphertext: NonEmptyBytes(vec![2; 32]),
-        nonce: NonEmptyBytes(vec![3; 12]),
-    };
-    let secret = |id, space, sealed| Secret {
-        id,
-        space_id: Some(SpaceNumber(space)),
-        fs: SecretFs {
+    let ciphertext = crate::tests::content(Some(SpaceNumber(1)));
+    let secret = |id, space, sealed| {
+        Secret::from(LogicalSecret {
+            id,
+            space_id: Some(SpaceNumber(space)),
             key: FileName("token".into()),
             directory_id: None,
-        },
-        sealed,
-        value: None,
+            sealed,
+            value: None,
+        })
     };
     let source = secret(1, 1, Some(ciphertext.clone()));
     let (_file, mut e) = setup("move-locked", vec![source.clone().into()])?;
@@ -554,7 +591,7 @@ fn failed_resealing_and_client_ciphertext_leave_the_source_intact() -> Result<()
         Err(Error::Unavailable)
     ));
     let mut system = secret(0, 2, None);
-    system.space_id = None;
+    system.unredacted.space_id = None;
     let to_the_cluster = request(
         SECRET_MOVE,
         vec![copy(1, system), delete(EntityType::Secret, 1)],
@@ -565,5 +602,82 @@ fn failed_resealing_and_client_ciphertext_leave_the_source_intact() -> Result<()
     ));
     assert!(!e.has_pending_writes());
     assert_eq!(e.latest::<Secret>(1)?.unwrap().value, Some(source));
+    Ok(())
+}
+
+#[test]
+fn moving_an_ingress_certificate_requires_the_exact_pin_and_keeps_the_deployment() -> Result<()> {
+    let secret = Secret::from(LogicalSecret {
+        id: 1,
+        space_id: Some(SpaceNumber(1)),
+        directory_id: None,
+        key: FileName("cert".into()),
+        value: None,
+        sealed: Some(crate::tests::content(Some(SpaceNumber(1)))),
+    });
+    let mut policy = domain_policy(1);
+    policy.rule.selector.spaces = SpaceDomainSelectorSpaces::AuthzSpaceValues(AuthzSpaceValues {
+        values: vec![SpaceNumber(2)],
+    });
+    let (_file, mut e) = setup(
+        "move-ingress",
+        vec![stopped(2, 2).into(), secret.clone().into(), policy.into()],
+    )?;
+    let ingress = |id, secret_id| {
+        let mut i = crate::tests::https(2, "/");
+        i.id = id;
+        let IngressConfig::HttpsConfig(h) = &mut i.config else {
+            unreachable!()
+        };
+        h.cert_source = Some(HttpsConfigCertSource::SecretCertSource(SecretCertSource {
+            secret: SecretRef {
+                secret_id,
+                version: PositiveU32(1),
+            },
+        }));
+        i
+    };
+    e.submit(2, ADMIN, op(vec![Mutation::Create(ingress(0, 1).into())]))?;
+    e.commit(&mut Log::default())?;
+    let mut new = secret;
+    new.unredacted.id = 0;
+    new.unredacted.space_id = Some(SpaceNumber(2));
+    new.redacted.sealed = None;
+    let move_op = |pin| {
+        request(
+            SECRET_MOVE,
+            vec![
+                copy(1, new.clone()),
+                update(pin),
+                delete(EntityType::Secret, 1),
+            ],
+        )
+    };
+    let mut wrong = ingress(1, PLACEHOLDER);
+    wrong.listen.push(IngressListen {
+        node: None,
+        addresses: vec![],
+    });
+    assert!(
+        e.submit_secret_move(3, ADMIN, move_op(wrong), |_, _, _| unreachable!())
+            .is_err()
+    );
+    let op = move_op(ingress(1, PLACEHOLDER));
+    e.submit_secret_move(3, ADMIN, op, |old, id, _| {
+        assert_eq!((old, id), (1, 2));
+        Ok(crate::tests::content(Some(SpaceNumber(2))))
+    })?;
+    e.commit(&mut Log::default())?;
+    assert_eq!(e.latest::<Ingress>(1)?.unwrap().value, Some(ingress(1, 2)));
+    assert_eq!(e.indexes().entities.versions[&(DEPLOYMENT, 2)], 1);
+    let input = |secret_id| crate::resources::InputRefs {
+        secrets: vec![SecretRef {
+            secret_id,
+            version: PositiveU32(1),
+        }],
+        plain_values: vec![],
+    };
+    assert!(matches!(e.node_inputs(1, input(1)), Err(Error::Denied)));
+    assert_eq!(e.node_inputs(1, input(2))?.secrets.len(), 1);
     Ok(())
 }

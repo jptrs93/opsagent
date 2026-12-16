@@ -9,16 +9,28 @@ use runtime::{
     vault::Master,
 };
 
+fn hello() -> datamodel::protocols::NodeHello {
+    datamodel::protocols::NodeHello {
+        software_version: "test".into(),
+        cluster_protocol_version: PROTOCOL_VERSION,
+        redacted_through: None,
+        full_through: None,
+        entities: false,
+    }
+}
+
 fn node(identifier: &str) -> Node {
-    Node {
+    Node::from(LogicalNode {
+        signing_public_key: auth::vault::node_public_key(&Credential(vec![1; 32])),
         id: 0,
         status: NodeLifecycleStatus::EnrollmentRequested,
         operator: NodeOperator {
             name: Label(identifier.into()),
-            roles: vec![NodeRole::Secondary],
+            worker: true,
             enrolled_time: None,
         },
         reported: NodeReported {
+            key_material: None,
             identifier: identifier.into(),
             underlay_address: NodeReportedUnderlayAddress::IPv4Address(IPv4Address {
                 octets: [10, 0, 0, 2],
@@ -40,35 +52,36 @@ fn node(identifier: &str) -> Node {
         invite: Some(1),
         software: None,
         profile: None,
-    }
+    })
 }
 
 fn primary() -> Node {
     let mut n = node("primary");
-    n.id = 1;
-    n.invite = None;
-    n.status = NodeLifecycleStatus::MemberNormal;
-    n.operator.roles = vec![NodeRole::Primary, NodeRole::Secondary];
-    n.operator.enrolled_time = Some(0);
+    n.unredacted.id = 1;
+    n.unredacted.invite = None;
+    n.unredacted.status = NodeLifecycleStatus::MemberActive;
+    n.unredacted.operator.worker = true;
+    n.unredacted.operator.enrolled_time = Some(0);
     n
 }
 
 fn invite() -> NodeInvite {
-    NodeInvite {
+    NodeInvite::from(LogicalNodeInvite {
         id: 0,
-        label: "workers".into(),
+        label: Some(Label("workers".into())),
         link_key: "x".repeat(32),
         uses: 0,
         max_uses: Some(PositiveU32(2)),
         revoked_at: None,
         expires_at: None,
-    }
+    })
 }
 
 fn submit(machine: &Secondary, invite: u64) -> Enrollment {
     let mut n = node(&machine.identifier);
-    n.invite = Some(invite);
+    n.unredacted.invite = Some(invite);
     Enrollment {
+        worker_signature: None,
         invite: Credential(format!("n_{invite}.{}", "x".repeat(32)).into_bytes()),
         write: Operation {
             header: EventHeader {
@@ -114,7 +127,7 @@ fn enroll(app: &Application, c: ConnectionId, data: Enrollment) -> Result<Node> 
         panic!()
     };
     assert_eq!(row.metadata.authorship.author_kind, AuthorKind::NodeInvite);
-    assert_eq!(change.path, [1, 2, row.value.id]);
+    assert_eq!(change.path, [1, 2, row.value.unredacted.id]);
     Ok(row.value.clone())
 }
 
@@ -186,6 +199,15 @@ fn start_with(
     start_for(dir, host, initial, services, &[A, B])
 }
 
+pub(super) fn with_custody(name: &str) -> Result<(Directory, Runtime, thread::JoinHandle<()>)> {
+    let dir = directory(name)?;
+    let mut host = host_with(Master::generate(PositiveU32(1), CustodySuite::Tdh2a).unwrap());
+    host.bootstrap_custody = true;
+    host.settings = Some(cluster::settings(":9443", false, false));
+    let (rt, worker) = start_for(&dir, host, true, Default::default(), &[A])?;
+    Ok((dir, rt, worker))
+}
+
 fn start_for(
     dir: &Directory,
     host: TestHost,
@@ -208,7 +230,7 @@ fn start_for(
                     let mut access = initial_access();
                     for entity in &mut access {
                         if let engine::Entity::UserSession(session) = entity {
-                            session.expires_at = i64::MAX;
+                            session.unredacted.expires_at = i64::MAX;
                         }
                     }
                     let engine::Entity::AuthzGrant(grant) = access.last_mut().unwrap() else {
@@ -217,11 +239,26 @@ fn start_for(
                     grant.grant = AuthzGrantGrant::AuthzRules(AuthzRules {
                         rules: access_rules(true),
                     });
+                    if host.bootstrap_custody {
+                        let (root, _) = host.vault.current().unwrap().wrap(id, 1).unwrap();
+                        host.recovery.get_or_init(|| root.root.clone());
+                        access.push(root.root.into());
+                        for (i, mut s) in root.slots.into_iter().enumerate() {
+                            s.unredacted.id = i as u64 + 1;
+                            access.push(s.into());
+                        }
+                    }
                     engine.bootstrap_access(0, access)?;
                     if let Some(config) = &host.settings {
                         engine.provision_settings(0, config.clone())?;
                     }
-                    enrollment::bootstrap(engine, id, &host, primary())
+                    let mut leader = primary();
+                    if host.bootstrap_custody {
+                        leader.unredacted.signing_public_key =
+                            host.vault.current().unwrap().signing_public_key();
+                    }
+                    enrollment::bootstrap(engine, id, &host, leader)?;
+                    Ok(())
                 },
                 |p| host.sign(id, p),
             )?;
@@ -241,7 +278,7 @@ fn start_for(
             assert!(!cluster_ca.public_key().unwrap().public_eq(&key));
             for secret_id in 1..=6 {
                 let s = e.latest::<Secret>(secret_id)?.unwrap().value.unwrap();
-                assert!(s.value.is_none() && s.sealed.is_some());
+                assert!(s.redacted.value.is_none() && s.redacted.sealed.is_some());
             }
             assert!(matches!(
                 enrollment::bootstrap(&mut e, id, &host, primary()),
@@ -284,9 +321,16 @@ fn directory(name: &str) -> Result<Directory> {
 #[test]
 fn enrollment_survives_replay_and_only_current_members_can_collect_or_renew() -> Result<()> {
     let dir = directory("cluster-pki")?;
-    let master = Master::generate(PositiveU32(1)).unwrap();
-    let (root, code) = master.wrap().unwrap();
-    let (mut runtime, worker) = start(&dir, host_with(master), true)?;
+    let master = Master::generate(
+        PositiveU32(1),
+        datamodel::entities::core::CustodySuite::Tdh2a,
+    )
+    .unwrap();
+    let machine_key = master.local_file();
+    let slots = master.machine_slots(A, 1).unwrap();
+    let mut host = host_with(master);
+    host.settings = Some(cluster::settings(":9443", false, false));
+    let (mut runtime, worker) = start(&dir, host, true)?;
     let app = runtime.application(0);
     let alice = admin(app, A)?;
     let fingerprint = pin(app, alice)?;
@@ -307,7 +351,7 @@ fn enrollment_survives_replay_and_only_current_members_can_collect_or_renew() ->
                 app,
                 alice,
                 3,
-                Exchange::RevealSecret(SecretRef {
+                Exchange::PrepareReveal(SecretRef {
                     secret_id,
                     version: PositiveU32(1)
                 })
@@ -324,7 +368,7 @@ fn enrollment_survives_replay_and_only_current_members_can_collect_or_renew() ->
     let machine = Secondary::generate().unwrap();
     assert!(matches!(poll(app, c, &machine)?, Status::Unknown));
     let mut pending = enroll(app, c, submit(&machine, 1))?;
-    assert_eq!(pending.id, 2);
+    assert_eq!(pending.unredacted.id, 2);
     assert!(matches!(poll(app, c, &machine)?, Status::Pending));
     assert!(enroll(app, c, submit(&machine, 1)).is_err());
     runtime.shutdown()?;
@@ -332,20 +376,21 @@ fn enrollment_survives_replay_and_only_current_members_can_collect_or_renew() ->
 
     let e = Engine::open(dir.0.join("1.mat"), PageSize::new(16384).unwrap())?;
     let observed = e
-        .latest::<datamodel::entities::reported::NodeObservedStatus>(pending.id)?
+        .latest::<datamodel::entities::reported::NodeObservedStatus>(pending.unredacted.id)?
         .unwrap();
     assert_eq!(
         observed.metadata.acceptance.block_seq,
-        e.latest::<Node>(pending.id)?
+        e.latest::<Node>(pending.unredacted.id)?
             .unwrap()
             .metadata
             .acceptance
             .block_seq
     );
-    assert_eq!(observed.value.unwrap().remote_address, "192.0.2.8");
+    assert_eq!(observed.value.unwrap().redacted.remote_address, "192.0.2.8");
     e.close()?;
     fs::remove_file(dir.0.join("1.mat"))?;
-    let host = host_with(Master::recover(&root, &code).unwrap());
+    let host =
+        host_with(Master::from_machine(A, CustodySuite::Tdh2a, 1, &machine_key, &slots).unwrap());
     let clock = host.time.clone();
     let (mut runtime, worker) = start(&dir, host, false)?;
     let app = runtime.application(0);
@@ -354,9 +399,9 @@ fn enrollment_survives_replay_and_only_current_members_can_collect_or_renew() ->
     assert!(matches!(poll(app, c, &machine)?, Status::Pending));
     let alice = admin(app, A)?;
     assert_eq!(pin(app, alice)?, fingerprint);
-    pending.status = NodeLifecycleStatus::MemberNormal;
-    pending.operator.enrolled_time = Some(1);
-    pending.operator.name = Label("worker".into());
+    pending.unredacted.status = NodeLifecycleStatus::MemberActive;
+    pending.unredacted.operator.enrolled_time = Some(1);
+    pending.unredacted.operator.name = Label("worker".into());
     update(app, alice, &pending, 2)?;
     let Status::Accepted {
         node_id,
@@ -399,18 +444,41 @@ fn enrollment_survives_replay_and_only_current_members_can_collect_or_renew() ->
     assert!(machine.accepts(fingerprint, &recovered, certificate.not_after));
     let peer = app.connect_node(A, recovered.certificate_pem)?;
     let member = runtime.application(1).connect_member(A, 2)?;
+    let app = runtime.application(1);
     assert!(matches!(
-        app_request(
-            runtime.application(1),
-            member,
-            1,
-            Exchange::FollowProjection
-        )?,
-        Reply::Projection(_)
+        app_request(app, member, 1, Exchange::MemberHello(hello()))?,
+        Reply::Welcome(_)
     ));
-    pending.status = NodeLifecycleStatus::MemberEvicted;
+    let next = || {
+        typed_reply(
+            &mut VecDeque::from([next_output(app)]),
+            member,
+            ExchangeId(1),
+        )
+    };
+    assert!(matches!(next()?, Reply::Resets(_)));
+    loop {
+        use runtime::node_subscription::Data;
+        let Reply::NodeData(d) = next()? else {
+            panic!()
+        };
+        match d.data {
+            Data::Replay(_) => continue,
+            Data::Projection(frame, None) if frame.snapshot => break,
+            _ => panic!("expected redacted replay or a projection snapshot"),
+        }
+    }
+    pending.unredacted.status = NodeLifecycleStatus::MemberEvicted;
     let app = runtime.application(0);
     update(app, alice, &pending, 3)?;
+    assert!(matches!(
+        typed_reply(
+            &mut VecDeque::from([next_output(runtime.application(1))]),
+            member,
+            ExchangeId(1)
+        )?,
+        Reply::Evicted
+    ));
     assert!(
         matches!(next_output(runtime.application(1)), Output::Close {connection} if connection == member)
     );
@@ -428,14 +496,20 @@ fn enrollment_survives_replay_and_only_current_members_can_collect_or_renew() ->
 #[test]
 fn only_valid_requests_consume_invites_and_decisions_survive_lost_replies() -> Result<()> {
     let dir = directory("enrollment-refusals")?;
-    let host = host_with(Master::generate(PositiveU32(1)).unwrap());
+    let host = host_with(
+        Master::generate(
+            PositiveU32(1),
+            datamodel::entities::core::CustodySuite::Tdh2a,
+        )
+        .unwrap(),
+    );
     let clock = host.time.clone();
     let (mut runtime, worker) = start(&dir, host, true)?;
     let app = runtime.application(0);
     let alice = admin(app, A)?;
     let c = app.connect(A)?;
     let mut link = invite();
-    link.max_uses = Some(PositiveU32(1));
+    link.unredacted.max_uses = Some(PositiveU32(1));
     write(
         app,
         alice,
@@ -483,8 +557,8 @@ fn only_valid_requests_consume_invites_and_decisions_survive_lost_replies() -> R
         Err(Error::Invalid("invite closed"))
     ));
     let mut rejected = node(&machine.identifier);
-    rejected.id = 2;
-    rejected.status = NodeLifecycleStatus::EnrollmentCancelled;
+    rejected.unredacted.id = 2;
+    rejected.unredacted.status = NodeLifecycleStatus::EnrollmentCancelled;
     update(app, alice, &rejected, 2)?;
     assert!(matches!(poll(app, c, &machine)?, Status::Rejected));
     assert!(matches!(
@@ -492,7 +566,7 @@ fn only_valid_requests_consume_invites_and_decisions_survive_lost_replies() -> R
         Err(Error::Invalid("invite closed"))
     ));
 
-    link.expires_at = Some(10);
+    link.unredacted.expires_at = Some(10);
     write(
         app,
         alice,
@@ -511,9 +585,9 @@ fn only_valid_requests_consume_invites_and_decisions_survive_lost_replies() -> R
         submission::ENTITY_WRITES,
     )?;
     let mut revoked = invite();
-    revoked.id = 3;
-    revoked.link_key.clear();
-    revoked.revoked_at = Some(10);
+    revoked.unredacted.id = 3;
+    revoked.redacted.link_key.clear();
+    revoked.unredacted.revoked_at = Some(10);
     write(
         app,
         alice,
@@ -536,7 +610,13 @@ fn only_valid_requests_consume_invites_and_decisions_survive_lost_replies() -> R
 #[test]
 fn a_locked_vault_keeps_the_approval_but_cannot_sign() -> Result<()> {
     let dir = directory("enrollment-locked")?;
-    let host = host_with(Master::generate(PositiveU32(1)).unwrap());
+    let host = host_with(
+        Master::generate(
+            PositiveU32(1),
+            datamodel::entities::core::CustodySuite::Tdh2a,
+        )
+        .unwrap(),
+    );
     let (mut runtime, worker) = start(&dir, host, true)?;
     let app = runtime.application(0);
     let alice = admin(app, A)?;
@@ -549,8 +629,8 @@ fn a_locked_vault_keeps_the_approval_but_cannot_sign() -> Result<()> {
     )?;
     let machine = Secondary::generate().unwrap();
     let mut member = enroll(app, c, submit(&machine, 1))?;
-    member.status = NodeLifecycleStatus::MemberNormal;
-    member.operator.enrolled_time = Some(1);
+    member.unredacted.status = NodeLifecycleStatus::MemberActive;
+    member.unredacted.operator.enrolled_time = Some(1);
     update(app, alice, &member, 2)?;
     let Status::Accepted { certificate, .. } = poll(app, c, &machine)? else {
         panic!()
@@ -578,12 +658,18 @@ fn failed_bootstrap_leaves_no_partial_identity() -> Result<()> {
     let dir = directory("cluster-bootstrap")?;
     let mut e = Engine::create(dir.0.join("one"), PageSize::new(16384).unwrap())?;
     e.start_primary(1, 1, 0)?;
-    let host = host_with(Master::generate(PositiveU32(1)).unwrap());
+    let host = host_with(
+        Master::generate(
+            PositiveU32(1),
+            datamodel::entities::core::CustodySuite::Tdh2a,
+        )
+        .unwrap(),
+    );
     assert!(matches!(
         enrollment::load(&e, A, &host),
         Err(Error::Unavailable)
     ));
-    let result = e.bootstrap_cluster(1, primary(), |slot, id| {
+    let result = e.bootstrap_cluster(1, primary(), true, |slot, id| {
         if matches!(slot, Slot::WorkloadCaKey) {
             return Err(Error::Unavailable);
         }
@@ -610,7 +696,13 @@ fn expired_primary_can_renew_without_changing_the_ca_or_either_key() -> Result<(
     let mut committer = Committer::new(log);
     let engine = Engine::create(dir.0.join("primary.mat"), PageSize::new(16384).unwrap())?;
     committer.attach(A, engine, |_, _| unreachable!())?;
-    let host = host_with(Master::generate(PositiveU32(1)).unwrap());
+    let host = host_with(
+        Master::generate(
+            PositiveU32(1),
+            datamodel::entities::core::CustodySuite::Tdh2a,
+        )
+        .unwrap(),
+    );
     committer.run(
         A,
         |e| {

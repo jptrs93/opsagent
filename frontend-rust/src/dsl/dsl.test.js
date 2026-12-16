@@ -180,7 +180,7 @@ test("the deployment type definition compiles into a nested schema", () => {
     assert.deepEqual(source.alternatives.map(alt => alt.codeName), ["nix_image_build", "remote_image"]);
     const envVars = workload.nested.get("ContainerRuntime").fieldMap.get("env_vars").type;
     assert.equal(envVars.kind, "map");
-    assert.deepEqual(envVars.value.alternatives.map(alt => alt.codeName), ["literal_env", "secret_env", "plain_value_env", "asset_env", "address_env"]);
+    assert.deepEqual(envVars.value.alternatives.map(alt => alt.codeName), ["literal_env", "secret_env", "plain_value_env", "asset_env", "address_env", "own_address_env"]);
     assert.equal(schema.types.get("IPv4Address").fieldMap.get("octets").type.kind, "array");
     assert.equal(schema.types.get("IPv4Address").fieldMap.get("octets").type.length, 4);
     assert.deepEqual(schema.types.get("Deployment.DeploymentSpec.NetworkingConfig.Ingress.HttpsConfig.HttpBackendProtocol").cases, ["Http1", "H2c"]);

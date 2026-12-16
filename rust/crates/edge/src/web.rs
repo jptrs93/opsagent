@@ -124,8 +124,12 @@ pub async fn serve(
     loop {
         let permit = permits.clone().acquire_owned().await.unwrap();
         let (socket, remote) = listener.accept().await?;
+        let Some(accepted) = gateway.accept(Listener::Public, remote.ip()) else {
+            continue;
+        };
         let (tls, site, gateway) = (tls.clone(), site.clone(), gateway.clone());
         tokio::spawn(async move {
+            let _accepted = accepted;
             let route = move |_: &str| Some((tenant, Peer::Client));
             if let Some(tls) = tls {
                 let Ok(Ok(stream)) = timeout(HANDSHAKE, tls.accept(socket)).await else {

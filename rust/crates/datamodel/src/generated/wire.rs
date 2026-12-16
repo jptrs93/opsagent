@@ -7,13 +7,14 @@ mod node_projection;
 mod node_write_stream;
 mod write;
 
+pub use crate::operation_id::SystemOperation;
 pub use block_frame::{
     BackupStatus, BlockFrame, CoreFrame, CoreStateChange, CoreStateLeaf, CoreStateLeafValue,
     IngressDiagnostic, IngressDiagnosticList, ListDescriptor, NodeAccess, NodeAccessList,
     ReportedFrame, ReportedStateChange, ReportedStateLeaf, ReportedStateLeafValue, SecretsStatus,
     ViewerMessage,
 };
-pub use core_stream::CoreStreamFrame;
+pub use core_stream::{CoreEvent, CoreMutation, CoreStreamFrame};
 pub use instance_session::{
     ApiEndpoint, InstanceSessionError, InstanceSessionErrorKind, InstanceSessionGranted,
     InstanceSessionRefused, InstanceSessionReply, InstanceSessionReplyResult,
@@ -24,8 +25,8 @@ pub use node_projection::{
 };
 pub use node_write_stream::{StatusBatch, StatusVersion, StatusWatermark, WriteStreamOpening};
 pub use write::{
-    AccessRejection, AccessRejectionItem, AccessRejectionItemPermission, EntityRef, LawIdentity,
-    LawKind, LawLevel, LawOwnerKind, LawViolations, Malformed, MalformedReason, MutationPaths,
-    MutationViolations, OperationError, OperationErrorRejection, OperationRule, Path, PathStep,
-    PathStepKind, RuleRejection, Stale, Violation,
+    AccessRejection, AccessRejectionItem, AccessRejectionItemPermission, Busy, EntityRef,
+    LawIdentity, LawKind, LawLevel, LawOwnerKind, LawViolations, Malformed, MalformedReason,
+    MutationPaths, MutationViolations, OperationError, OperationErrorRejection, OperationRule,
+    Path, PathStep, PathStepKind, RuleRejection, Stale, Violation,
 };

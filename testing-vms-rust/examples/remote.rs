@@ -45,15 +45,15 @@ async fn test() -> Result {
             })
             .await?;
         let key = env::var("OPD_REMOTE_INVITE")?;
-        let invite = NodeInvite {
+        let invite = NodeInvite::from(datamodel::entities::core::LogicalNodeInvite {
             id: 0,
-            label: "remote".into(),
+            label: Some(Label("remote".into())),
             link_key: key.clone(),
             uses: 0,
             max_uses: Some(PositiveU32(1)),
             expires_at: None,
             revoked_at: None,
-        };
+        });
         let receipt = client
             .entity_writes(
                 login
@@ -67,7 +67,7 @@ async fn test() -> Result {
             .changes
             .into_iter()
             .find_map(|c| match c.leaf?.value {
-                Leaf::NodeInviteWrapper(w) => Some(w.value.id),
+                Leaf::NodeInviteWrapper(w) => Some(w.value.unredacted.id),
                 _ => None,
             })
             .ok_or("missing invite")?;
@@ -92,7 +92,7 @@ async fn test() -> Result {
             return Err("missing remote node".into());
         };
         let mut node = node.value.clone();
-        node.status = NodeLifecycleStatus::MemberEvicted;
+        node.unredacted.status = NodeLifecycleStatus::MemberEvicted;
         // The dedicated placement holds a reference to this worker. Retire
         // the deployment and evict its node in the same committed write.
         let (deployment, _) = live
@@ -125,10 +125,13 @@ async fn test() -> Result {
             }
             assert!(live.advance().await?);
         };
-        assert_eq!(requested.status, NodeLifecycleStatus::EnrollmentRequested);
-        requested.operator.name = Label("remote".into());
-        requested.operator.enrolled_time = Some(now());
-        requested.status = NodeLifecycleStatus::MemberNormal;
+        assert_eq!(
+            requested.unredacted.status,
+            NodeLifecycleStatus::EnrollmentRequested
+        );
+        requested.unredacted.operator.name = Label("remote".into());
+        requested.unredacted.operator.enrolled_time = Some(now());
+        requested.unredacted.status = NodeLifecycleStatus::MemberActive;
         client
             .entity_writes(login.session.write(
                 now(),
@@ -141,7 +144,7 @@ async fn test() -> Result {
         eprintln!("Approved the worker over the public web tunnel");
     }
     while !live.viewer.reported_leaves(&[]).any(
-        |(_, leaf)| matches!(leaf,Report::NodeObservedStatus(s) if s.node_id==2&&s.is_connected),
+        |(_, leaf)| matches!(leaf,Report::NodeObservedStatus(s) if s.unredacted.node_id==2&&s.unredacted.is_connected),
     ) {
         assert!(live.advance().await?);
     }
@@ -159,7 +162,7 @@ async fn test() -> Result {
             .viewer
             .instances_for_deployment(2)
             .find(|i| i.node_id == 2 && i.state == InstanceTarget::RunServing);
-        if let Some(i)=instance && live.viewer.reported_leaves(&[]).any(|(_,leaf)|matches!(leaf,Report::InstanceStatus(s) if s.instance_id==i.id&&s.runner.as_ref().is_some_and(|r|r.status==RunningStatus::Running))){
+        if let Some(i)=instance && live.viewer.reported_leaves(&[]).any(|(_,leaf)|matches!(leaf,Report::InstanceStatus(s) if s.unredacted.instance_id==i.id&&s.unredacted.runner.as_ref().is_some_and(|r|r.status==RunningStatus::Running))){
             eprintln!("Remote node 2 connected and running instance {}",i.id);
             break;
         }
@@ -198,9 +201,9 @@ async fn test() -> Result {
     Ok(())
 }
 fn workload() -> Deployment {
-    Deployment {
+    Deployment::from(datamodel::entities::core::LogicalDeployment {
         id: 0,
-        name: NonEmptyString("loadgen".into()),
+        name: DeploymentName("loadgen".into()),
         space_id: SpaceNumber(1),
         volume_id: None,
         scheduling: Scheduling {
@@ -210,19 +213,19 @@ fn workload() -> Deployment {
             }),
             restart_generation: 0,
         },
-        spec: DeploymentSpec {
+        spec: DeploymentSpec::ContainerSpec(ContainerSpec {
+            uses_host_mounts: false,
             service_account: None,
             networking: NetworkingConfig {
                 mode: NetworkingMode::Host,
                 port_forwarding: vec![],
-                ingress: vec![],
             },
-            workload: DeploymentSpecWorkload::ContainerSpec(ContainerSpec {
-                source: ContainerSpecSource::RemoteImage(RemoteImage {
+            upgrade_strategy: ContainerSpecUpgradeStrategy::Recreate(Recreate {}),
+            container: Container {
+                source: ContainerSource::RemoteImage(RemoteImage {
                     image: NonEmptyString("127.0.0.1:5000/loadgen".into()),
                     version: Some(NonEmptyString("1".into())),
                 }),
-                upgrade_strategy: ContainerSpecUpgradeStrategy::Recreate(Recreate {}),
                 runtime: ContainerRuntime {
                     user: None,
                     env_vars: [("LOADGEN_PORT", "18080"), ("LOADGEN_CPU_PERCENT", "5")]
@@ -238,18 +241,18 @@ fn workload() -> Deployment {
                         .collect(),
                     override_command: vec![],
                     override_working_dir: None,
-                    default_volume: DefaultVolumeMount {
-                        container_path: "/data".into(),
-                        disabled: false,
-                    },
+                    default_volume: ContainerRuntimeDefaultVolume::AtPath(AtPath {
+                        container_path: ContainerPath("/data".into()),
+                    }),
                     cross_deployment_mounts: vec![],
                     host_mounts: vec![],
                     asset_mounts: vec![],
-                    dev_shm_size_kb: None,
+                    dev_shm_size_bytes: None,
                     file_descriptor_limit: None,
                     resources: None,
                 },
-            }),
-        },
-    }
+            },
+        }),
+        dependencies: Default::default(),
+    })
 }

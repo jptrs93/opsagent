@@ -1,0 +1,126 @@
+//! Per-member supplements to the common core history. A version can enter
+//! scope long after its write, and stay pinned through a deployment deletion.
+use super::*;
+use datamodel::{
+    Record,
+    protocols::{EntityEntry, EntityFrame},
+};
+
+type Key = (u32, u64, u32);
+
+#[derive(Default, Debug)]
+pub struct EntityScope {
+    sent: BTreeSet<Key>,
+}
+
+fn assignment(branch: &Branch) -> Option<&Instance> {
+    let C::InstanceWrapper(w) = branch.core.values().next()?.as_ref() else {
+        return None;
+    };
+    let i = &w.value;
+    (!matches!(i.state, InstanceTarget::Pending | InstanceTarget::Finalized)).then_some(i)
+}
+
+impl Forest {
+    // Avoid a scan of every deployment and instance for each connected member.
+    pub(super) fn reassign(&mut self, id: u64, old: &Branch, new: &Branch) {
+        let before = assignment(old).map(|i| i.node_id);
+        let after = assignment(new).map(|i| i.node_id);
+        if before == after {
+            return;
+        }
+        if let Some(n) = before {
+            let set = self.assigned.get_mut(&n).unwrap();
+            set.remove(&id);
+            if set.is_empty() {
+                self.assigned.remove(&n);
+            }
+        }
+        if let Some(n) = after {
+            self.assigned.entry(n).or_default().insert(id);
+        }
+    }
+
+    fn selected(&self, node: u64) -> BTreeMap<Key, &C> {
+        let mut out = BTreeMap::new();
+        if !self.is_member(node) {
+            return out;
+        }
+        let leaf = self.branches[&(NODE, node)]
+            .core
+            .values()
+            .next()
+            .unwrap()
+            .as_ref();
+        let C::NodeWrapper(w) = leaf else {
+            unreachable!()
+        };
+        out.insert((NODE, node, w.metadata.authorship.version.0), leaf);
+        if let Some(id) = w.value.unredacted.profile
+            && let Some(p) = self
+                .branches
+                .get(&(NODE_PROFILE, id))
+                .and_then(|b| b.core.values().next())
+            && let C::NodeProfileWrapper(profile) = p.as_ref()
+        {
+            out.insert((NODE_PROFILE, id, profile.metadata.authorship.version.0), p);
+        }
+        for &instance in self.assigned.get(&node).into_iter().flatten() {
+            let i = assignment(&self.branches[&(INSTANCE, instance)]).unwrap();
+            let d = i.deployment.deployment_id;
+            let version = i.deployment.version.0;
+            out.entry((DEPLOYMENT, d, version)).or_insert_with(|| {
+                let branch = &self.branches[&(DEPLOYMENT, d)];
+                branch
+                    .core
+                    .values()
+                    .find_map(|leaf| {
+                        let C::OptionalDeploymentWrapper(w) = leaf.as_ref() else {
+                            return None;
+                        };
+                        (w.metadata.authorship.version.0 == version && w.value.is_some())
+                            .then_some(leaf.as_ref())
+                    })
+                    .expect("an assignment pins its deployment version")
+            });
+        }
+        out
+    }
+}
+
+impl EntityScope {
+    pub fn snapshot(&mut self, forest: &Forest, node: u64, seq: u64) -> EntityFrame {
+        self.sent.clear();
+        self.update(forest, node, seq)
+    }
+
+    pub fn update(&mut self, forest: &Forest, node: u64, seq: u64) -> EntityFrame {
+        let selected = forest.selected(node);
+        let next: BTreeSet<_> = selected.keys().copied().collect();
+        let entries = self
+            .sent
+            .symmetric_difference(&next)
+            .map(|&(entity_type, entity_id, version)| {
+                let payload = selected
+                    .get(&(entity_type, entity_id, version))
+                    .map(|v| match v {
+                        C::NodeWrapper(w) => w.value.encoded(),
+                        C::NodeProfileWrapper(w) => w.value.encoded(),
+                        C::OptionalDeploymentWrapper(w) => w.value.as_ref().unwrap().encoded(),
+                        _ => unreachable!(),
+                    });
+                EntityEntry {
+                    entity_type,
+                    entity_id,
+                    version,
+                    payload,
+                }
+            })
+            .collect();
+        self.sent = next;
+        EntityFrame {
+            block_seq: seq,
+            entries,
+        }
+    }
+}

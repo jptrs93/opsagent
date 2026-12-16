@@ -96,6 +96,9 @@ impl Store {
             }
         };
         match req {
+            ReverseRequest::Contribute(..) | ReverseRequest::Transfer(..) => {
+                unreachable!("handled by the worker custodian")
+            }
             ReverseRequest::Logs(q, r) => {
                 let result = self
                     .run(move |db, s| {

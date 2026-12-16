@@ -3,6 +3,15 @@ use crate::{projections::Wrapper, wire::ProjectionNode};
 
 union!(block::EventHeaderSession, UserSessionId: 1, AgentSessionId: 2, InstanceSessionId: 3);
 
+impl Record for block::Block {
+    fn encode(&self, out: &mut Vec<u8>) {
+        crate::block_codec::encode_block(self, out)
+    }
+    fn decode(bytes: &[u8]) -> Result<Self, Malformed> {
+        crate::block_codec::decode_block(bytes)
+    }
+}
+
 impl Record for materialised::BlockMeta {
     fn encode(&self, out: &mut Vec<u8>) {
         self.encode(out);
@@ -31,8 +40,8 @@ impl Record for ProjectionNode {
     fn encode(&self, out: &mut Vec<u8>) {
         self.key.put(Field(1), out);
         self.kind.put(Field(2), out);
-        self.leaf.put(Field(4), out);
-        self.children.put(Field(5), out);
+        self.leaf.put(Field(3), out);
+        self.children.put(Field(4), out);
     }
 
     fn decode(bytes: &[u8]) -> Result<Self, Malformed> {
@@ -44,8 +53,8 @@ impl Record for ProjectionNode {
             let mut r = Reader::new(bytes);
             let key = Value::get(Field(1), &mut r)?;
             let kind = Value::get(Field(2), &mut r)?;
-            let leaf = Value::get(Field(4), &mut r)?;
-            let mut list = Reader::new(Field(5).bytes(&mut r)?);
+            let leaf = Value::get(Field(3), &mut r)?;
+            let mut list = Reader::new(Field(4).bytes(&mut r)?);
             r.finish()?;
             let mut children = Vec::new();
             while !list.is_empty() {
@@ -75,6 +84,7 @@ mod nodes {
     union!(IngressPublishAddress, IPv4Address: 1, IPv6Address: 2);
     record!(NodeEntityLeaf, node: 1, version: 2);
     record!(NodeProfileLeaf, profile: 1, version: 2);
+    record!(NodeIngress, ingress: 1, version: 2);
     record!(PeerNode, underlay_address: 1, wg_public_key: 2, wg_listen_port: 3);
     union!(PeerNodeUnderlayAddress, IPv4Address: 1, IPv6Address: 2);
     record!(RulePeer, space_id: 1, deployment_id: 2);

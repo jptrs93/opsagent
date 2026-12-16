@@ -65,7 +65,7 @@ pub enum MutationKind {
     Create = 1,
     Update = 2,
     Delete = 3,
-    Clone = 5,
+    Clone = 4,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -151,7 +151,7 @@ impl BlockSeal {
             self.reported.encode(out);
         }
         if !self.signature.0.is_empty() {
-            codec::put_len_field(out, 4, &self.signature.0);
+            codec::put_len_field(out, 3, &self.signature.0);
         }
     }
 
@@ -166,7 +166,7 @@ impl BlockSeal {
             len += codec::len_field_len(2, body);
         }
         if !self.signature.0.is_empty() {
-            len += codec::len_field_len(4, self.signature.0.len());
+            len += codec::len_field_len(3, self.signature.0.len());
         }
         len
     }
@@ -175,7 +175,7 @@ impl BlockSeal {
         let mut fields = Reader::new(encoded);
         let core = StreamHead::decode(codec::nonempty(fields.len_field(1)?)?)?;
         let reported = StreamHead::decode(codec::nonempty(fields.len_field(2)?)?)?;
-        let signature = core::NonEmptyBytes(codec::nonempty(fields.len_field(4)?)?.to_vec());
+        let signature = core::NonEmptyBytes(codec::nonempty(fields.len_field(3)?)?.to_vec());
         fields.finish()?;
         Ok(Self {
             core,

@@ -45,13 +45,13 @@ type SourceVersions {
 }
 
 protocol Client@1 {
-    reserve @37
     /// Require deployment view access, including for deleted deployments.
     /// Return retained configurations and statuses newest block first.
+    /// Independent Ingress versions are outside deployment history.
     /// Within a block, list configurations then statuses, newest write first
     /// in each stream. Break status ties by instance ID then newest version.
     /// Include final instances. The node observation time does not order writes.
-    operation DeploymentHistory@7 {
+    operation DeploymentHistory@6 {
         messages {
             Request@1: u64
             Result@2: DeploymentChanges
@@ -74,7 +74,7 @@ protocol Client@1 {
     /// Filter by space and deployment view access before counting and paging.
     /// Order by deletion write descending, then ID ascending. Limits outside
     /// 1 through 200 select 25 items.
-    operation RecentlyDeleted@35 {
+    operation RecentlyDeleted@31 {
         messages {
             Request@1: DeletedFilter
             Result@2: DeletedPage
@@ -88,14 +88,14 @@ protocol Client@1 {
         }
 
         laws access {
-            scope@2 {
+            scope@1 {
                 prose "Listing a deleted Deployment requires deployment.view on it."
             }
         }
     }
 
     /// List available source versions for a deployment.
-    operation DeploymentVersions@36 {
+    operation DeploymentVersions@32 {
         messages {
             Request@1: VersionQuery
             Result@2: SourceVersions
@@ -115,9 +115,9 @@ protocol Client@1 {
         }
     }
 
-    /// Require cluster update access. Trim the repository and advance its reset
-    /// version once per accepted request. Return the scoped receipt on commit.
-    operation ResetNixStore@38 {
+    /// Trim the repository and create or advance its NixStoreGeneration
+    /// once per accepted request. Return the scoped receipt on commit.
+    operation ResetNixStore@33 {
         messages {
             Request@1: string
             Result@2: wire.BlockFrame

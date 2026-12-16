@@ -3,12 +3,12 @@ import {expect} from '@playwright/test';
 // Numeric tags from datamodel/protocols/client. Capture only the envelope and
 // message tag. Passwords, tickets and entity values stay out of test diagnostics.
 export const op = {
-  write: 0x1001e,
-  resetNixStore: 0x10026,
-  validate: 0x10027,
-  upload: 0x1002f,
-  move: [0x10037, 0x10038, 0x10039, 0x1003c],
-  secret: 0x1003a,
+  write: 0x1001c,
+  resetNixStore: 0x10021,
+  validate: 0x10022,
+  upload: 0x1002a,
+  move: [0x10032, 0x10033, 0x10034, 0x10037],
+  secret: 0x10035,
 };
 const pages = new WeakMap();
 
@@ -83,7 +83,7 @@ export function sinceNow(page, operations) {
 export function nextReply(page, operation, timeout) {
   const since = sinceNow(page, operation);
   return async (refused = false) => {
-    const expected = operation === op.upload ? [2, 5] : [refused ? 3 : 2];
+    const expected = operation === op.upload ? [2, 3] : [refused ? 3 : 2];
     await expect.poll(() => since()[0]?.replies, {
       timeout, message: 'expected the tunnel reply for operation ' + operation,
     }).toEqual(expected);

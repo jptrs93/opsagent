@@ -64,6 +64,14 @@ executable upgrade leaves the web distribution, runtime and earlier release
 directories in place. Install the matching web distribution separately
 when it changes.
 
+## Secret custody at initialization
+
+For a fresh self-hosted cluster, `init --custody standard` selects trusted
+holders. Select `tdh2a` for threshold custody. The default is
+`standard`. A restart or restore uses the original suite. Read the
+[custody guide](../custody/README.md) for the limits of the unsigned
+implementation and the root recovery records.
+
 ## Scope
 
 Roles are static for now. Changing roles through a cluster write, evicting

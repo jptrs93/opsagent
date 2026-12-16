@@ -22,6 +22,22 @@ pub struct Operation {
     pub signature: Option<NonEmptyBytes>,
 }
 
+impl Operation {
+    /// Reconstruct an incoming signed proposal before assigning IDs.
+    pub fn proposal(&self) -> datamodel::block::WriteEvent {
+        datamodel::block::WriteEvent {
+            header: self.header.clone(),
+            mutations: self.changes.iter().cloned().map(Into::into).collect(),
+            signature: self.signature.clone(),
+        }
+    }
+
+    pub fn custody_origin(&self) -> Option<[u8; 32]> {
+        let first = self.changes.first()?.clone().into();
+        Some(datamodel::signing::custody_origin(&self.header, &first))
+    }
+}
+
 #[derive(Debug)]
 pub struct Proposal {
     pub block_seq: PositiveU64,
@@ -29,6 +45,18 @@ pub struct Proposal {
     pub time: i64,
     pub core: StreamHead,
     pub reported: StreamHead,
+}
+
+impl Proposal {
+    pub fn seal_digest(&self, tenant: &[u8; 32]) -> [u8; 32] {
+        datamodel::redacted::seal_digest(
+            tenant,
+            self.epoch,
+            self.block_seq.0,
+            &self.core,
+            &datamodel::redacted::head_digest(&self.reported),
+        )
+    }
 }
 
 /// Prepared on the engine thread. Keep the MatDB batch local until the
@@ -48,11 +76,21 @@ pub trait BlockLog {
 
 #[derive(Debug, Default)]
 pub(crate) struct PendingBlock {
+    pub epoch: u64,
     pub time: i64,
     core: Vec<WriteEvent>,
+    nonces: std::collections::BTreeSet<crate::verifier::admission::Marker>,
     reported: Vec<WriteEvent>,
     versions: BTreeMap<(u32, u64, u32), Version<Entity>>,
     next: BTreeMap<u32, u64>,
+}
+
+impl PendingBlock {
+    pub(crate) fn genesis_control_only(&self) -> bool {
+        self.reported.is_empty()
+            && self.core.len() == 1
+            && self.core[0].header.operation_id == crate::control::APPLY_CONTROL
+    }
 }
 
 /// Exclusive operation context. The engine owns the accepted batch between calls.
@@ -60,7 +98,7 @@ pub(crate) struct PendingBlock {
 pub struct WriteContext<'a> {
     pub(crate) engine: &'a mut Engine,
     pub(crate) seq: u64,
-    epoch: u64,
+    pub(crate) epoch: u64,
     pub(crate) now: i64,
     pending: PendingBlock,
     discard_on_drop: bool,
@@ -71,13 +109,14 @@ impl<'a> WriteContext<'a> {
     pub(crate) fn new(engine: &'a mut Engine, epoch: u64, now: i64) -> Self {
         let seq = engine.head().map_or(1, |b| b.block_seq.0 + 1);
         let pending = engine.pending.take().unwrap_or_else(|| PendingBlock {
+            epoch,
             time: now,
             ..Default::default()
         });
         Self {
             engine,
             seq,
-            epoch,
+            epoch: pending.epoch,
             now,
             pending,
             discard_on_drop: true,
@@ -97,6 +136,10 @@ impl<'a> WriteContext<'a> {
     }
     pub fn time(&self) -> i64 {
         self.pending.time
+    }
+
+    pub(crate) fn prepared_core(&self) -> &[WriteEvent] {
+        &self.pending.core
     }
 
     pub fn is_empty(&self) -> bool {
@@ -120,15 +163,17 @@ impl<'a> WriteContext<'a> {
     }
 
     pub(crate) fn space_ids(&self) -> impl Iterator<Item = u64> + '_ {
-        let spaces = self.engine.indexes().entities.ids(series::SPACE);
+        self.live_ids(series::SPACE)
+    }
+
+    pub(crate) fn live_ids(&self, s: u32) -> impl Iterator<Item = u64> + '_ {
+        let spaces = self.engine.indexes().entities.ids(s);
         let created = self
             .pending
             .versions
-            .range((series::SPACE, 0, 0)..=(series::SPACE, u64::MAX, u32::MAX))
+            .range((s, 0, 0)..=(s, u64::MAX, u32::MAX))
             .filter_map(|(&(_, id, version), _)| (version == 1).then_some(id));
-        spaces
-            .chain(created)
-            .filter(|&id| self.exists(series::SPACE, id))
+        spaces.chain(created).filter(move |&id| self.exists(s, id))
     }
 
     pub(crate) fn current_entity(&self, series: u32, id: u64) -> Result<Option<Entity>> {
@@ -164,15 +209,10 @@ impl<'a> WriteContext<'a> {
 
     pub fn next_id(&self, series: u32) -> u64 {
         self.pending.next.get(&series).copied().unwrap_or_else(|| {
-            // The proxy on every node uses deployment and instance ID 1.
-            let first = match series {
-                series::DEPLOYMENT | series::INSTANCE => 2,
-                _ => 1,
-            };
             self.engine
                 .series_facts(series)
                 .next_entity_id
-                .map_or(first, |n| n.0)
+                .map_or(first_id(series), |n| n.0)
         })
     }
 
@@ -241,8 +281,6 @@ impl<'a> WriteContext<'a> {
         let MutationHeader {
             entity_type: s,
             entity_id: id,
-            version,
-            kind,
             ..
         } = header;
         let key = (s, id);
@@ -252,32 +290,11 @@ impl<'a> WriteContext<'a> {
             .map(|v| v.header.version)
             .or_else(|| staged.map(|v| v.metadata.authorship.version.0))
             .or_else(|| self.engine.indexes().entities.versions.get(&key).copied());
-        let valid = match kind {
-            MutationKind::Create | MutationKind::Clone => current.is_none() && version == 1,
-            MutationKind::Update | MutationKind::Delete => {
-                current.and_then(|n| n.checked_add(1)) == Some(version)
-                    && earlier.map_or_else(|| self.exists(s, id), |v| v.value.is_some())
-            }
-        };
-        if !valid {
-            return Err(Error::Version {
-                series: s,
-                id,
-                current,
-                proposed: version,
-            });
-        }
+        let live = earlier.map_or_else(|| self.exists(s, id), |v| v.value.is_some());
+        check_version(&header, current, live)?;
         if current.is_none() {
-            if id == 0 && s != series::SPACE
-                || id == 1 && matches!(s, series::INSTANCE | series::DEPLOYMENT)
-            {
-                return Err(Error::Invalid("reserved entity ID"));
-            }
             let next = delta.next.entry(s).or_insert_with(|| self.next_id(s));
-            *next = (*next).max(
-                id.checked_add(1)
-                    .ok_or(Error::Invalid("ID space exhausted"))?,
-            );
+            *next = (*next).max(id + 1);
         }
         delta.last.insert(key, delta.items.len());
         delta.items.push(Item {
@@ -299,8 +316,43 @@ impl<'a> WriteContext<'a> {
         if signature.as_ref().is_some_and(|s| s.0.is_empty()) {
             return Err(Error::Invalid("empty signature"));
         }
+        self.check_session_signature(&header, signature.as_ref(), &delta)?;
+        let nonce =
+            crate::verifier::admission::marker(&header, signature.as_ref().map(|s| s.0.as_slice()));
+        if let Some(k) = nonce {
+            self.engine
+                .replay
+                .check(&k, header.author_time, self.time())?;
+            if self.pending.nonces.contains(&k) {
+                return Err(Error::Denied);
+            }
+        }
         self.accept_delta(&delta)?;
-        Ok(self.record_operation(header, signature, delta))
+        self.pending.nonces.extend(nonce);
+        let publications = self.changed_publications(&delta)?;
+        let accepted = self.record_operation(header, signature, delta);
+        self.refresh_publications(publications)?;
+        Ok(accepted)
+    }
+
+    /// The link endpoint has already verified the deferred issuer signature.
+    /// Permanent key uniqueness takes the place of the short nonce window.
+    pub(crate) fn record_copy_key(
+        &mut self,
+        header: EventHeader,
+        signature: NonEmptyBytes,
+        key: &datamodel::authority::CopyKey,
+    ) -> Result<u64> {
+        use datamodel::authority::CopyKey;
+        let id = self.next_id(match key {
+            CopyKey::Invite(_) => series::USER_INVITE_KEY,
+            CopyKey::Node(_) => series::NODE_INVITE_KEY,
+            CopyKey::Recovery(_) => series::USER_RECOVERY_KEY,
+        });
+        let delta = self.prepare_changes([Mutation::Create(key.assigned(id))])?;
+        self.accept_delta(&delta)?;
+        self.record_operation(header, Some(signature), delta);
+        Ok(id)
     }
 
     fn accept_delta(&mut self, delta: &Delta) -> Result<()> {
@@ -514,8 +566,17 @@ impl<'a> WriteContext<'a> {
         self.discard_on_drop = false;
     }
 
-    pub(crate) fn commit(mut self, log: &mut impl BlockLog) -> Result<Block> {
+    pub(crate) fn commit(self, log: &mut impl BlockLog) -> Result<Block> {
+        self.commit_checked(log, |_| Ok(()))
+    }
+
+    pub(crate) fn commit_checked(
+        mut self,
+        log: &mut impl BlockLog,
+        check: impl FnOnce(&Block) -> Result<()>,
+    ) -> Result<Block> {
         let Sealed { block, groups } = self.seal(|p| log.sign(p))?;
+        check(&block)?;
         self.engine.recovery_required = true;
         log.append(&block)?;
         self.engine.publish(&block, groups)?;
@@ -605,4 +666,51 @@ fn series_hash(facts: &EntitySeriesFacts) -> Option<[u8; 32]> {
     hash.update(counts.entities.to_be_bytes());
     hash.update(counts.versions.to_be_bytes());
     Some(hash.finalize().into())
+}
+
+pub(crate) fn first_id(series: u32) -> u64 {
+    // The proxy on every node uses deployment and instance ID 1.
+    match series {
+        series::DEPLOYMENT | series::INSTANCE => 2,
+        _ => 1,
+    }
+}
+
+/// Common lifecycle for authored writes, full replay and redacted replay.
+pub(crate) fn check_version(
+    header: &MutationHeader,
+    current: Option<u32>,
+    live: bool,
+) -> Result<()> {
+    let MutationHeader {
+        entity_type: s,
+        entity_id: id,
+        version,
+        kind,
+        ..
+    } = *header;
+    let valid = match kind {
+        MutationKind::Create | MutationKind::Clone => current.is_none() && version == 1,
+        MutationKind::Update | MutationKind::Delete => {
+            current.and_then(|n| n.checked_add(1)) == Some(version) && live
+        }
+    };
+    if !valid {
+        return Err(Error::Version {
+            series: s,
+            id,
+            current,
+            proposed: version,
+        });
+    }
+    if current.is_none() {
+        if id == 0 && s != series::SPACE
+            || id == 1 && matches!(s, series::INSTANCE | series::DEPLOYMENT)
+        {
+            return Err(Error::Invalid("reserved entity ID"));
+        }
+        id.checked_add(1)
+            .ok_or(Error::Invalid("ID space exhausted"))?;
+    }
+    Ok(())
 }

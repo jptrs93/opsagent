@@ -9,8 +9,10 @@ import (
 	"github.com/jptrs93/goutil/contextu"
 	"github.com/jptrs93/goutil/logu"
 	"github.com/jptrs93/opsagent/backend/apigen"
+	"github.com/jptrs93/opsagent/backend/app/netproxy"
 	"github.com/jptrs93/opsagent/backend/lib/acmenode"
 	"github.com/jptrs93/opsagent/backend/lib/engine/prepare/runtimeinputs"
+	"github.com/jptrs93/opsagent/backend/lib/netmapstate"
 )
 
 // retentionInterval paces the sweep. Nothing depends on it being prompt — it
@@ -25,18 +27,18 @@ var retentionInterval = 5 * time.Minute
 // restarts is only acceptable if a node also stops holding what it no longer
 // needs, so that removing a deployment from a node eventually removes its
 // credentials from that node's disk too.
-func runRuntimeInputRetention(ctx context.Context, store *instances, inputs *runtimeinputs.RuntimeInputs, acme *acmenode.Holder) {
+func runRuntimeInputRetention(ctx context.Context, store *instances, inputs *runtimeinputs.RuntimeInputs, acme *acmenode.Holder, nets *netmapstate.Holder) {
 	ctx = logu.AddTag(ctx, "Retention")
 	for {
 		contextu.Sleep(ctx, retentionInterval)
 		if ctx.Err() != nil {
 			return
 		}
-		sweepRuntimeInputs(ctx, store, inputs, acme)
+		sweepRuntimeInputs(ctx, store, inputs, acme, nets.Get())
 	}
 }
 
-func sweepRuntimeInputs(ctx context.Context, store *instances, inputs *runtimeinputs.RuntimeInputs, acme *acmenode.Holder) {
+func sweepRuntimeInputs(ctx context.Context, store *instances, inputs *runtimeinputs.RuntimeInputs, acme *acmenode.Holder, net *netmapstate.Snapshot) {
 	states := store.FetchScheduledSnapshot()
 
 	// The sweep waits while an instance that should run has not finished
@@ -70,6 +72,16 @@ func sweepRuntimeInputs(ctx context.Context, store *instances, inputs *runtimein
 	// projection no longer names. It is dropped once the node holds every
 	// certificate secret the projection names, so the bundle has moved on.
 	certsHeld := true
+	if net != nil {
+		for _, secret := range netproxy.IngressCertRefs(net.Ingress, nil) {
+			if secret.Present {
+				secrets[secret.Value] = struct{}{}
+				if _, held := inputs.ResolveSecret(secret.Value); !held {
+					certsHeld = false
+				}
+			}
+		}
+	}
 	if acme != nil {
 		for _, ref := range acmenode.Bindings(acme.Get().Attempts) {
 			secrets[ref] = struct{}{}

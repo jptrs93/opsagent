@@ -6,6 +6,7 @@ pub use sources::{github, registry, remote};
 pub mod archive;
 pub mod assets;
 pub mod discovery;
+pub mod limits;
 pub mod local;
 use std::{num::NonZeroUsize, sync::Arc};
 
@@ -19,6 +20,7 @@ pub struct Services {
     pub expensive_limit: NonZeroUsize,
     pub provider_limit: NonZeroUsize,
     pub transfer_limit: NonZeroUsize,
+    pub limits: limits::Limits,
     pub git: Arc<dyn git::Provider>,
     pub network: Option<discovery::Network>,
     pub releases: Option<std::path::PathBuf>,
@@ -36,6 +38,7 @@ impl Default for Services {
             expensive_limit: 2.try_into().unwrap(),
             provider_limit: 16.try_into().unwrap(),
             transfer_limit: 32.try_into().unwrap(),
+            limits: Default::default(),
             git: Arc::new(git::PublicCatalog::default()),
             network: None,
             releases: None,

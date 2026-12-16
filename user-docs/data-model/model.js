@@ -74,7 +74,7 @@
     tone: 'user',
     versioned: true,
     x: 80, y: 160, w: 400,
-    desc: 'A versioned machine record. Operators own membership and placement permissions; the node reports the addresses and identity used by cluster plans. Connection observations travel separately as NodeStatus: an append-only history with a nanosecond updatedAt clock. The live view selects the latest observation; empty observations clear status and retain their clock. All history is kept.',
+    desc: 'A machine reports its identity and network addresses. In the planned control model the worker flag determines workload participation. Signed control records name the leader and standbys by node ID and signing key.',
     schema: [
       f('nodeId', 'int32', { key: true, srv: true }),
       f('eventId', 'int64', { srv: true }),
@@ -87,25 +87,21 @@
         f('status', en('NodeLifecycleStatus', [
           v('ENROLLMENT_REQUESTED'),
           v('ENROLLMENT_CANCELLED'),
-          v('ENROLLMENT_REQUEST_EXPIRED'),
-          v('MEMBER_NORMAL'),
-          v('MEMBER_UNHEALTHY'),
+          v('MEMBER_ACTIVE'),
           v('MEMBER_DRAINING'),
-          v('MEMBER_MISSING'),
           v('MEMBER_EVICTED'),
         ])),
-        f('enrollmentRequestedAt', 'int64', { srv: true, note: '0 = no pending request' }),
         f('operator', obj('NodeOperator', [
           f('name', 'string', { note: 'unique' }),
-          f('roles', 'int32', { mod: 'repeated' }),
+          f('worker', 'bool'),
           f('enrolledTime', 'int64', { srv: true }),
         ])),
+        f('signingPublicKey', 'bytes', { note: 'immutable node signing key' }),
         f('reported', obj('NodeReported', [
           f('identifier', 'string', { note: 'immutable machine identifier' }),
           f('underlayAddress', 'string'),
           f('wgPublicKey', 'string', { note: 'base64 Curve25519' }),
           f('hostAddresses', 'string', { mod: 'repeated', note: 'stable host addresses; ingress listen inventory' }),
-          f('hostAddressesUnknown', 'bool', { note: 'failed inventory keeps the last known list' }),
         ])),
       ])),
     ],
@@ -124,7 +120,7 @@
       f('eventId', 'int64', { srv: true }),
       f('seq', 'int64', { srv: true, note: 'one sequence per transaction' }),
       f('value', obj('Deployment', [
-      f('name', 'string', { versioned: true }),
+      f('name', 'DeploymentName', { note: 'original spelling, DNS label unique in space' }),
       f('spaceId', 'int32', { ref: 'Space.id', note: 'fixed at create' }),
       f('scheduling', obj('Scheduling', [
         f('running', 'bool', { note: 'applies to every scheduling variant' }),
@@ -132,7 +128,7 @@
           f('nodes', 'int32', { mod: 'repeated', ref: 'NodeEvent.nodeId', note: 'one instance per node; exactly one node today' }),
         ]), { note: 'exactly one variant set; auto scheduling is a future sibling' }),
       ], { versioned: true })),
-      f('spec', obj('DeploymentSpec', [
+      f('spec', obj('ContainerSpec', [
         f('networking', obj('NetworkingConfig', [
           f('mode', en('NetworkingMode', [
             v('VIRTUAL', 'per-container netns'),
@@ -182,25 +178,27 @@
             ])),
           ]), { mod: 'repeated' }),
         ])),
-        f('container1Spec', obj('ContainerSpec', [
+        f('serviceAccount', 'uint64', { mod: 'optional' }),
+        f('upgradeStrategy', en('ContainerUpgradeStrategy', [
+          v('RECREATE', 'stop old, start new'),
+          v('ROLLOVER', 'candidate warms beside the old run'),
+        ])),
+        f('readinessSignal', obj('ContainerReadinessSignal', [
+          f('timeoutSeconds', 'int32', { note: '0 = default' }),
+        ]), { note: 'used by ROLLOVER' }),
+        f('container', obj('Container', [
           f('source', obj('ContainerBundleSource', [
             f('nixDockerBuild', obj('NixDockerBuild', [
               f('repo', 'string'),
               f('flake', 'string'),
+              f('version', 'NixCommit', { mod: 'optional' }),
               f('target', 'string'),
             ])),
             f('remoteImage', obj('RemoteDockerImage', [
               f('image', 'string'),
+              f('version', 'string', { mod: 'optional' }),
             ])),
           ])),
-          f('version', 'string'),
-          f('upgradeStrategy', en('ContainerUpgradeStrategy', [
-            v('RECREATE', 'stop old, start new'),
-            v('ROLLOVER', 'candidate warms beside the old run'),
-          ])),
-          f('readinessSignal', obj('ContainerReadinessSignal', [
-            f('timeoutSeconds', 'int32', { note: '0 = default' }),
-          ]), { note: 'used by ROLLOVER' }),
           f('runtime', obj('ContainerRuntime', [
             f('user', 'string'),
             f('envVars', obj('EnvVarValue', [
@@ -208,13 +206,12 @@
               f('secretVersionId', 'int32', { mod: 'optional', ref: 'secret version' }),
               f('configVersionId', 'int32', { mod: 'optional', ref: 'config version' }),
               f('assetVersionId', 'int32', { ref: 'asset version' }),
+              f('ownAddress', 'OwnAddressEnv', { mod: 'optional', note: 'this instance’s stable inbound IPv6 address' }),
               f('addressSpaceId', 'int32', { mod: 'optional', note: 'typed address ref' }),
               f('addressDeploymentId', 'int32', { mod: 'optional', ref: 'DeploymentEvent.deploymentId' }),
             ]), { mod: 'map<string, ·>', note: 'one form per value' }),
-            f('defaultVolume', obj('DefaultVolumeMount', [
-              f('containerPath', 'string'),
-              f('disabled', 'bool'),
-            ])),
+            f('defaultVolume', en('DefaultVolume', ['NO_VOLUME', 'DEFAULT_PATH', 'AT_PATH']), { note: 'AT_PATH includes the container path' }),
+            f('devShmSizeBytes', 'uint64', { mod: 'optional' }),
             f('crossDeploymentMounts', obj('CrossDeploymentMount', [
               f('deploymentId', 'int32', { ref: 'DeploymentEvent.deploymentId' }),
               f('containerPath', 'string'),
@@ -226,7 +223,7 @@
               f('permission', en('FilePermission', ['READ_WRITE', 'READ_ONLY', 'READ_EXECUTE'])),
             ]), { mod: 'repeated' }),
           ])),
-        ]), { note: 'one workload field set' }),
+        ])),
       ], { versioned: true })),
       ])),
       f('author', 'int32', { ref: 'user id', srv: true }),
@@ -340,7 +337,7 @@
         f('ports', NET_PORT_MATCH, { mod: 'repeated', note: 'empty = all' }),
       ]), { mod: 'repeated', note: 'allow rules; peer spaces resolved at render' }),
       f('dnsServices', obj('ClusterNetMapService', [
-        f('name', 'string', { note: 'normalized deployment name' }),
+        f('name', 'string', { note: 'DNS label derived from the deployment name' }),
         f('spaceId', 'int32'),
         f('deploymentId', 'int32', { ref: 'DeploymentEvent.deploymentId' }),
         f('ordinals', obj('ClusterNetMapServiceOrdinal', [
@@ -363,8 +360,8 @@
       f('ulaPrefix', 'bytes'),
       f('nodeIdentifier', 'string', { ref: 'NodeEvent.value.reported.identifier' }),
       f('dnsServices', obj('DnsService', [
-        f('name', 'string', { note: 'normalized deployment name' }),
-        f('environment', 'string', { note: 'normalized space name' }),
+        f('name', 'string', { note: 'DNS label derived from the deployment name' }),
+        f('environment', 'string', { note: 'space-<id>' }),
         f('endpoints', obj('Endpoint', [
           f('ordinal', 'int32'),
           f('address', 'string', { note: 'stable inbound address I' }),

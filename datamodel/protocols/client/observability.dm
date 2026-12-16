@@ -170,11 +170,11 @@ type MetricResults {
             took_ms@6: u32
         }@2
     }
-    warnings@3: []string
+    warnings@2: []string
 }
 
 protocol Client@1 {
-    operation ArchiveStatus@41 {
+    operation ArchiveStatus@36 {
         messages {
             Request@1: Empty
             Result@2: ArchiveSummary
@@ -194,7 +194,7 @@ protocol Client@1 {
         }
     }
 
-    operation DeploymentLogs@42 {
+    operation DeploymentLogs@37 {
         messages {
             Request@1: LogQuery
             Result@2: LogResults
@@ -214,7 +214,7 @@ protocol Client@1 {
         }
     }
 
-    operation RunReport@43 {
+    operation RunReport@38 {
         messages {
             Request@1: Run
             Result@2: Report
@@ -235,7 +235,7 @@ protocol Client@1 {
     }
 
     /// Deliver preparation output in order. Failed may follow a partial result.
-    operation PrepareOutput@44 {
+    operation PrepareOutput@39 {
         messages {
             Request@1: DeploymentVersion
             Chunk@2: bytes
@@ -259,7 +259,7 @@ protocol Client@1 {
 
     /// Return the requested mode for workload or node metrics. An absent sample
     /// in a range represents a gap.
-    operation Metrics@45 {
+    operation Metrics@40 {
         messages {
             Request@1: MetricsQuery
             Result@2: MetricResults

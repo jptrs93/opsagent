@@ -336,7 +336,7 @@ const iconButton = (icon, title, onclick, attrs = {}) => button({
 const focusLater = (el) => { setTimeout(() => el.focus(), 0); return el; };
 
 // Built once by the dashboard, outside its page-switch binding, and kept
-// mounted but hidden while other pages show (see docs/engineering/frontend.md).
+// mounted but hidden while other pages show.
 // The rows read `draft` in their bindings, so building the page inside the
 // switch would make every draft edit rebuild the whole page; and caching a
 // detached node instead loses its derives to VanJS's collector, which left the

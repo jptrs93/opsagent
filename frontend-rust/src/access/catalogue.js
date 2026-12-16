@@ -9,6 +9,7 @@ const help = {
         Write: "Create, update, start, stop and restart", Delete: "Remove a deployment",
         UseHostMounts: "Mount paths of the host", UseHostNetwork: "Share the host network",
         UsePrivilegedPorts: "Bind privileged host ports",
+        ManageIngress: "Create, update or withdraw published hostnames",
     },
     secret: {
         View: "See paths and versions, pin into a deployment", Reveal: "Read the value",
@@ -40,6 +41,7 @@ const actions = {
         Delete: "delete deployments",
         UseHostMounts: "mount paths from the host filesystem into a deployment",
         UseHostNetwork: "run a deployment on the host network",
+        ManageIngress: "manage ingress for a deployment",
         UsePrivilegedPorts: "publish a deployment on privileged host ports below 1024",
     },
     secret: {
@@ -98,6 +100,7 @@ const actions = {
 // Only compare permissions that are required on the same target. Other
 // conditions depend on the operation or the contents of the record.
 const prerequisites = {
+    "deployment.manage_ingress": ["deployment.view", "Editing ingress", "on each old and new target"],
     "deployment.delete": ["deployment.view", "Deleting a deployment", "on that deployment"],
     "deployment.write": ["deployment.view", "Updating, starting, stopping or restarting a deployment", "on that deployment"],
     "deployment.use_host_mounts": ["deployment.write", "Using a host mount", "for the deployment"],
@@ -122,6 +125,7 @@ const visible = "The node must be visible through node.view or a placement polic
 const host = "On update, the host permissions for the saved and proposed configurations both apply, even when removing a feature.";
 const conditions = {
     "deployment.view": "Logs, metrics, run reports and build output require deployment.view_logs.",
+    "deployment.manage_ingress": "A custom certificate also requires secret.view. Domain policies must allow the hostname.",
     "deployment.write": "Host features can also require deployment.use_host_mounts, deployment.use_host_network or deployment.use_privileged_ports. The saved and proposed configurations both count. A service account requires service_account.run_as. New pins require secret.view, plain_value.view or asset.view for the file being pinned.",
     "deployment.use_host_mounts": host,
     "deployment.use_host_network": host,

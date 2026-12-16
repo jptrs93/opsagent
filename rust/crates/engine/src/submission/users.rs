@@ -1,6 +1,7 @@
 //! Authored decisions. A viewer never supplies the credentials held by the engine.
 use super::*;
 use datamodel::block::{EventHeader, EventHeaderSession};
+use datamodel::entities::reported::*;
 
 pub(super) fn human(header: &EventHeader) -> Result<u64> {
     if header.author_kind == AuthorKind::User
@@ -13,14 +14,32 @@ pub(super) fn human(header: &EventHeader) -> Result<u64> {
 }
 
 fn viewed_user(user: &User) -> bool {
-    user.authentication.web_authn_id.is_empty()
-        && user.authentication.credentials.is_empty()
-        && user.password_hash.is_none()
+    user.redacted.authentication.web_authn_id.is_empty()
+        && user.redacted.authentication.credentials.is_empty()
+        && user.redacted.password_hash.is_none()
 }
 
 fn carry_credentials(old: &User, new: &mut User) {
-    new.authentication.clone_from(&old.authentication);
-    new.password_hash.clone_from(&old.password_hash);
+    new.redacted
+        .authentication
+        .clone_from(&old.redacted.authentication);
+    new.redacted
+        .password_hash
+        .clone_from(&old.redacted.password_hash);
+}
+
+pub(crate) fn approval_grant(g: &AuthzGrant, user: u64) -> bool {
+    g.builtin == AuthzGrantBuiltin::None
+        && matches!(&g.users, AuthzGrantUsers::AuthzExactUsers(users) if users.users == [user])
+}
+
+pub(crate) fn approval_transition(old: UserStatus, new: UserStatus, has_grants: bool) -> bool {
+    use UserStatus::*;
+    match (old, new) {
+        (UnapprovedLocked, Active) => true,
+        (UnapprovedLocked, Rejected) | (RecoveringLocked, Active) => !has_grants,
+        _ => false,
+    }
 }
 
 impl WriteContext<'_> {
@@ -48,13 +67,7 @@ impl WriteContext<'_> {
             let Mutation::Create(Entity::AuthzGrant(g)) = change else {
                 return Err(Error::Invalid("expected grant creation"));
             };
-            if g.id != 0
-                || g.builtin != AuthzGrantBuiltin::None
-                || g.users
-                    != AuthzGrantUsers::AuthzExactUsers(AuthzExactUsers {
-                        users: vec![user.id],
-                    })
-            {
+            if g.id != 0 || !approval_grant(g, user.unredacted.id) {
                 return Err(Error::Invalid(
                     "approval grants must target this user alone",
                 ));
@@ -70,13 +83,13 @@ impl WriteContext<'_> {
         else {
             unreachable!()
         };
-        use UserStatus::*;
-        match (old.status, new.status) {
-            (UnapprovedLocked, Active) => {}
-            (UnapprovedLocked, Rejected) | (RecoveringLocked, Active) if !has_grants => {}
-            _ => return Err(Error::Invalid("invalid user decision")),
+        if !approval_transition(old.unredacted.status, new.unredacted.status, has_grants) {
+            return Err(Error::Invalid("invalid user decision"));
         }
-        if old.name != new.name || old.email != new.email || old.invite != new.invite {
+        if old.redacted.name != new.redacted.name
+            || old.redacted.email != new.redacted.email
+            || old.unredacted.invite != new.unredacted.invite
+        {
             return Err(Error::Invalid("approval can only change user status"));
         }
         carry_credentials(old, new);
@@ -96,7 +109,8 @@ impl WriteContext<'_> {
             let valid = match entity {
                 Entity::User(u) => {
                     viewed_user(u)
-                        && u.name
+                        && u.redacted
+                            .name
                             .as_ref()
                             .is_some_and(|n| !n.0.is_empty() && n.0.trim() == n.0)
                 }
@@ -104,8 +118,10 @@ impl WriteContext<'_> {
                 | Entity::NodeInvite(_)
                 | Entity::AgentSessionInvite(_)
                 | Entity::UserRecovery(_) => true,
-                Entity::UserSession(s) => s.token_hash.is_none(),
-                Entity::AgentSession(s) => !s.token.as_ref().is_some_and(|t| t.hash.is_some()),
+                Entity::UserSession(s) => s.redacted.token_hash.is_none(),
+                Entity::AgentSession(s) => {
+                    !s.redacted.token.as_ref().is_some_and(|t| t.hash.is_some())
+                }
                 _ => false,
             };
             if !valid {
@@ -123,42 +139,48 @@ impl WriteContext<'_> {
             let mut expected = old.clone();
             match (&mut expected, &mut *new) {
                 (Entity::User(u), Entity::User(v)) => {
-                    if human(&op.header)? != u.id || u.status == UserStatus::Rejected {
+                    if human(&op.header)? != u.unredacted.id
+                        || u.unredacted.status == UserStatus::Rejected
+                    {
                         return Err(Error::Denied);
                     }
-                    u.name.clone_from(&v.name);
+                    u.redacted.name.clone_from(&v.redacted.name);
                     carry_credentials(u, v);
                 }
                 (Entity::UserInvite(u), Entity::UserInvite(v)) => {
                     human(&op.header)?;
-                    carry_link_key(&u.link_key, &mut v.link_key);
-                    revoke(&mut u.revoked_at, v.revoked_at)?;
+                    carry_link_key(&u.redacted.link_key, &mut v.redacted.link_key);
+                    revoke(&mut u.unredacted.revoked_at, v.unredacted.revoked_at)?;
                 }
                 (Entity::UserRecovery(u), Entity::UserRecovery(v)) => {
                     human(&op.header)?;
-                    if u.redeemed_at.is_some() {
+                    if u.unredacted.redeemed_at.is_some() {
                         return Err(Error::Invalid("recovery already redeemed"));
                     }
-                    carry_link_key(&u.link_key, &mut v.link_key);
-                    revoke(&mut u.revoked_at, v.revoked_at)?;
+                    carry_link_key(&u.redacted.link_key, &mut v.redacted.link_key);
+                    revoke(&mut u.unredacted.revoked_at, v.unredacted.revoked_at)?;
                 }
                 (Entity::NodeInvite(u), Entity::NodeInvite(v)) => {
-                    carry_link_key(&u.link_key, &mut v.link_key);
-                    revoke(&mut u.revoked_at, v.revoked_at)?;
+                    carry_link_key(&u.redacted.link_key, &mut v.redacted.link_key);
+                    revoke(&mut u.unredacted.revoked_at, v.unredacted.revoked_at)?;
                 }
                 (Entity::AgentSessionInvite(u), Entity::AgentSessionInvite(v)) => {
-                    if human(&op.header)? != u.user_id {
+                    if human(&op.header)? != u.unredacted.user_id {
                         return Err(Error::Denied);
                     }
-                    carry_link_key(&u.link_key, &mut v.link_key);
-                    revoke(&mut u.revoked_at, v.revoked_at)?;
+                    carry_link_key(&u.redacted.link_key, &mut v.redacted.link_key);
+                    revoke(&mut u.unredacted.revoked_at, v.unredacted.revoked_at)?;
                 }
                 (Entity::UserSession(u), Entity::UserSession(v)) => {
-                    if human(&op.header)? != u.user_id {
+                    if human(&op.header)? != u.unredacted.user_id
+                        || !self
+                            .active_signers(u.unredacted.user_id, u.unredacted.id)?
+                            .is_empty()
+                    {
                         return Err(Error::Denied);
                     }
-                    v.token_hash.clone_from(&u.token_hash);
-                    revoke(&mut u.revoked_at, v.revoked_at)?;
+                    v.redacted.token_hash.clone_from(&u.redacted.token_hash);
+                    revoke(&mut u.unredacted.revoked_at, v.unredacted.revoked_at)?;
                 }
                 (Entity::AgentSession(u), Entity::AgentSession(v)) => {
                     self.agent_decision(&op.header, u, v)?;
@@ -180,23 +202,29 @@ impl WriteContext<'_> {
     ) -> Result<()> {
         use AgentSessionStatus::*;
         let self_revoke = header.author_kind == AuthorKind::User
-            && header.session == Some(EventHeaderSession::AgentSessionId(expected.id))
-            && new.status == Revoked;
-        if header.author != expected.user_id || (!self_revoke && human(header).is_err()) {
+            && header.session == Some(EventHeaderSession::AgentSessionId(expected.unredacted.id))
+            && new.unredacted.status == Revoked;
+        if header.author != expected.unredacted.user_id || (!self_revoke && human(header).is_err())
+        {
             return Err(Error::Denied);
         }
-        match (expected.status, new.status) {
-            (Pending, Approved) if new.approved_at.is_some() => {
-                if self.request_expired(expected.id)? {
+        match (expected.unredacted.status, new.unredacted.status) {
+            (Pending, Approved) if new.unredacted.approved_at.is_some() => {
+                if expected.unredacted.requested_signing_key.is_some() {
+                    return Err(Error::Denied);
+                }
+                if self.request_expired(expected.unredacted.id)? {
                     return Err(Error::Invalid("expired agent session request"));
                 }
-                expected.approved_at = new.approved_at;
+                expected.unredacted.approved_at = new.unredacted.approved_at;
             }
-            (Pending, Rejected) | (Approved, Revoked) => {}
+            (Pending, Rejected) => {}
+            (Approved, Revoked)
+                if !self.live_agent_key(expected.unredacted.user_id, expected.unredacted.id)? => {}
             _ => return Err(Error::Invalid("invalid agent session decision")),
         }
-        expected.status = new.status;
-        if let (Some(old), Some(token)) = (&expected.token, &mut new.token) {
+        expected.unredacted.status = new.unredacted.status;
+        if let (Some(old), Some(token)) = (&expected.redacted.token, &mut new.redacted.token) {
             token.hash.clone_from(&old.hash);
         }
         Ok(())

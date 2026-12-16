@@ -41,10 +41,51 @@ pub(crate) fn update(cfg: &Config, certificate: Certificate) -> Result<()> {
     Ok(())
 }
 
+/// Installed workers and first-run foreground workers use the same files.
+pub fn initialize_identity(data: &Path) -> Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    let dir = data.join("member");
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)?;
+    let tls = dir.join("key.pem");
+    let signing = dir.join("signing.key");
+    if dir.join("evicted").try_exists()? {
+        return Err("this node was evicted, reinstall to create a new identity".into());
+    }
+    if dir.join("node.id").try_exists()? || dir.join("cert.pem").try_exists()? {
+        if !tls.is_file() || !signing.is_file() || !data.join("wireguard.key").is_file() {
+            return Err("missing installed worker key".into());
+        }
+        return Ok(());
+    }
+    if !tls.try_exists()? {
+        let key = Secondary::generate().ok_or("cannot generate worker identity")?;
+        persist(&tls, &key.key.0)?;
+    }
+    if !signing.try_exists()? {
+        let seed = Credential::generate().map_err(|_| "generating worker signing key")?;
+        persist(&signing, &seed.0)?;
+    }
+    application::local::wireguard(data)?;
+    Ok(())
+}
+
+enum Link {
+    Bearer(String),
+    Signed {
+        tenant: [u8; 32],
+        origin: String,
+        fragment: Credential,
+        create: p::AuthoredWrite,
+    },
+}
+
 struct Invite {
     endpoint: Url,
     id: u64,
-    token: String,
+    link: Link,
     pin: [u8; 32],
 }
 
@@ -61,14 +102,6 @@ impl Invite {
             .strip_prefix("/node-invite/")
             .ok_or("invalid invite path")?
             .to_owned();
-        let (id, key) = token
-            .strip_prefix("n_")
-            .and_then(|t| t.split_once('.'))
-            .ok_or("invalid invite token")?;
-        if key.is_empty() || key.contains('/') {
-            return Err("invalid invite key".into());
-        }
-        let id: u64 = id.parse()?;
         let mut pin = [0; 32];
         let ca = url
             .query_pairs()
@@ -79,6 +112,55 @@ impl Invite {
             ca.strip_prefix("sha256:").ok_or("invalid CA pin")?,
             &mut pin,
         )?;
+        let (id, link) = if token == "signed" {
+            if url.domain().is_none()
+                || (url.scheme() != "https" && url.domain() != Some("localhost"))
+                || !url.username().is_empty()
+                || url.password().is_some()
+            {
+                return Err("signed node invites require an HTTPS DNS origin or localhost".into());
+            }
+            let origin = url.origin().ascii_serialization();
+            let genesis = url
+                .query_pairs()
+                .find(|(k, _)| k == "genesis")
+                .ok_or("missing genesis pin")?
+                .1;
+            let mut tenant = [0; 32];
+            hex::decode_to_slice(genesis.as_ref(), &mut tenant)?;
+            let fragment = Credential(
+                url.fragment()
+                    .ok_or("missing signed node invite")?
+                    .as_bytes()
+                    .to_vec(),
+            );
+            let create = auth::authority::key_create(&fragment).ok_or("invalid node link")?;
+            use datamodel::authority::CopyKey;
+            let Ok(CopyKey::Node(key)) = CopyKey::from_create(&create) else {
+                return Err("expected a node invitation".into());
+            };
+            if key.ca_fingerprint != pin {
+                return Err("signed invite CA pin mismatch".into());
+            }
+            (
+                key.invite_id,
+                Link::Signed {
+                    tenant,
+                    origin,
+                    fragment,
+                    create,
+                },
+            )
+        } else {
+            let (id, key) = token
+                .strip_prefix("n_")
+                .and_then(|t| t.split_once('.'))
+                .ok_or("invalid invite token")?;
+            if key.is_empty() || key.contains('/') || url.fragment().is_some() {
+                return Err("invalid invite key".into());
+            }
+            (id.parse()?, Link::Bearer(token))
+        };
         url.set_scheme(scheme).map_err(|_| "invalid web origin")?;
         url.set_path("/tunnel");
         url.set_query(None);
@@ -86,7 +168,7 @@ impl Invite {
         Ok(Self {
             endpoint: url,
             id,
-            token,
+            link,
             pin,
         })
     }
@@ -150,7 +232,7 @@ pub(crate) fn underlay(addr: IpAddr) -> NodeReportedUnderlayAddress {
     }
 }
 
-async fn node(cfg: &Config, identifier: String, id: u64) -> Result<Node> {
+async fn node(cfg: &Config, identifier: String, id: u64, seed: &Credential) -> Result<Node> {
     let addr = if let Some(address) = cfg.underlay_address {
         address
     } else {
@@ -166,15 +248,17 @@ async fn node(cfg: &Config, identifier: String, id: u64) -> Result<Node> {
         socket.connect(target)?;
         socket.local_addr()?.ip()
     };
-    Ok(Node {
+    Ok(Node::from(LogicalNode {
+        signing_public_key: auth::vault::node_public_key(seed),
         id: 0,
         status: NodeLifecycleStatus::EnrollmentRequested,
         operator: NodeOperator {
             name: Label(identifier.clone()),
-            roles: vec![NodeRole::Secondary],
+            worker: true,
             enrolled_time: None,
         },
         reported: NodeReported {
+            key_material: None,
             identifier,
             underlay_address: underlay(addr),
             wg_public_key: application::local::wireguard(&cfg.data)?,
@@ -190,6 +274,70 @@ async fn node(cfg: &Config, identifier: String, id: u64) -> Result<Node> {
         invite: Some(id),
         software: None,
         profile: None,
+    }))
+}
+
+async fn enrollment_request(
+    cfg: &Config,
+    link: &Invite,
+    key: &Secondary,
+    client: &client::Client,
+) -> Result<p::Enrollment> {
+    let seed = Credential(fs::read(cfg.data.join("member/signing.key"))?);
+    if seed.0.len() != 32 {
+        return Err("invalid worker signing key".into());
+    }
+    let n = node(cfg, key.identifier.clone(), link.id, &seed).await?;
+    let mut write = p::AuthoredWrite {
+        author_kind: AuthorKind::NodeInvite,
+        author: link.id,
+        session: None,
+        author_time: now(),
+        mutations: vec![Mutation::Create(n.into()).into()],
+        signature: None,
+    };
+    let (invite, certificate_request, worker_signature) = match &link.link {
+        Link::Bearer(token) => (token.clone(), key.request.clone(), None),
+        Link::Signed {
+            tenant,
+            fragment,
+            create,
+            ..
+        } => {
+            let ctx = client.check_signed_link(create.clone()).await?;
+            if &ctx.tenant != tenant
+                || Some(ctx.relying_party_id.as_str()) != link.endpoint.domain()
+            {
+                return Err("invite cluster or origin mismatch".into());
+            }
+            let id = client.register_link_key(create.clone()).await?;
+            write.author_time = ctx.issued_at;
+            let operation = datamodel::operation_id::client::ENROLLMENT_REQUEST;
+            let mut event = datamodel::block::WriteEvent {
+                header: write
+                    .signing_event(operation, None)
+                    .map_err(|_| "invalid enrollment")?
+                    .header,
+                mutations: write.mutations.clone(),
+                signature: None,
+            };
+            auth::authority::redeem(tenant, &ctx.issuer_key, fragment, id, &mut event)
+                .ok_or("invalid node invite signature")?;
+            let signature = auth::authority::sign_enrollment(tenant, &event, &seed)
+                .ok_or("cannot sign enrollment")?;
+            write.signature = event.signature;
+            let csr = key
+                .enrollment_request(&auth::vault::node_public_key(&seed).0)
+                .ok_or("cannot sign worker CSR")?;
+            (String::new(), csr, Some(signature))
+        }
+    };
+    Ok(p::Enrollment {
+        invite,
+        write,
+        worker_signature,
+        certificate_request,
+        cluster_protocol_version: PROTOCOL,
     })
 }
 
@@ -232,23 +380,8 @@ async fn enroll(cfg: &Config, link: &Invite, key: &Secondary) -> Result<p::NodeC
                 Rejected(_) => return Err("enrollment rejected".into()),
                 Refused(e) => return Err(client::Error::from(e).into()),
                 Unknown(_) => {
-                    let n = node(cfg, key.identifier.clone(), link.id).await?;
-                    let write = p::AuthoredWrite {
-                        author_kind: AuthorKind::NodeInvite,
-                        author: link.id,
-                        session: None,
-                        author_time: now(),
-                        mutations: vec![Mutation::Create(n.into()).into()],
-                        signature: None,
-                    };
-                    client
-                        .enrollment_request(p::Enrollment {
-                            invite: link.token.clone(),
-                            write,
-                            certificate_request: key.request.clone(),
-                            cluster_protocol_version: PROTOCOL,
-                        })
-                        .await?;
+                    let request = enrollment_request(cfg, link, key, &client).await?;
+                    client.enrollment_request(request).await?;
                     println!("Enrollment requested");
                 }
                 Request(_) => unreachable!(),
@@ -265,15 +398,8 @@ async fn enroll(cfg: &Config, link: &Invite, key: &Secondary) -> Result<p::NodeC
 pub(crate) async fn acquire(cfg: &Config) -> Result<Identity> {
     let dir = cfg.data.join("member");
     let key_path = dir.join("key.pem");
-    let key = match fs::read(&key_path) {
-        Ok(key) => Secondary::from_key(Credential(key)).ok_or("invalid existing worker key")?,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            let key = Secondary::generate().ok_or("cannot generate worker identity")?;
-            persist(&key_path, &key.key.0)?;
-            key
-        }
-        Err(e) => return Err(e.into()),
-    };
+    let key = Secondary::from_key(Credential(fs::read(&key_path)?))
+        .ok_or("invalid existing worker key")?;
     println!("Worker identity {}", key.identifier);
     let id_path = dir.join("node.id");
     if id_path.try_exists()? {
@@ -300,6 +426,10 @@ pub(crate) async fn acquire(cfg: &Config) -> Result<Identity> {
     if !key.accepts(link.pin, &cert, now()) {
         return Err("enrollment certificate or cluster CA pin mismatch".into());
     }
+    if let Link::Signed { tenant, origin, .. } = &link.link {
+        let pins = format!("{}\n{origin}", hex::encode(tenant));
+        persist(&dir.join("authority"), pins.as_bytes())?;
+    }
     persist(&dir.join("ca.pem"), &cert.ca_pem)?;
     persist(&dir.join("cert.pem"), &cert.certificate_pem)?;
     persist(&id_path, accepted.node_id.to_string().as_bytes())?;
@@ -313,6 +443,21 @@ pub(crate) async fn acquire(cfg: &Config) -> Result<Identity> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn installation_preserves_the_identity_and_rejects_missing_member_keys() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let data = tmp.path();
+        initialize_identity(data)?;
+        let files = ["member/key.pem", "member/signing.key", "wireguard.key"];
+        let before = files.map(|name| fs::read(data.join(name)).unwrap());
+        initialize_identity(data)?;
+        assert_eq!(before, files.map(|name| fs::read(data.join(name)).unwrap()));
+        fs::write(data.join("member/node.id"), "2")?;
+        fs::remove_file(data.join("member/signing.key"))?;
+        assert!(initialize_identity(data).is_err());
+        Ok(())
+    }
+
     #[test]
     fn invite_authentication_stays_inside_the_tunnel() -> Result<()> {
         let pin = hex::encode([4; 32]);

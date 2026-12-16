@@ -19,7 +19,7 @@ use hyper::{
     service::service_fn,
 };
 use hyper_util::rt::{TokioIo, TokioTimer};
-use runtime::{Peer, wire::Gateway};
+use runtime::{Listener, Peer, wire::Gateway};
 use std::{convert::Infallible, io, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
@@ -57,8 +57,12 @@ pub async fn serve(
     loop {
         let permit = permits.clone().acquire_owned().await.unwrap();
         let (socket, remote) = listener.accept().await?;
+        let Some(accepted) = gateway.accept(Listener::Public, remote.ip()) else {
+            continue;
+        };
         let (tls, route, gateway) = (tls.clone(), route.clone(), gateway.clone());
         tokio::spawn(async move {
+            let _accepted = accepted;
             let Ok(Ok(stream)) = timeout(HANDSHAKE, tls.accept(socket)).await else {
                 return;
             };
@@ -146,14 +150,15 @@ async fn handle(
             let Ok(response) = create_response_with_body(&req, empty) else {
                 return status(StatusCode::BAD_REQUEST);
             };
+            let Ok(connection) = gateway.connect_from(tenant, peer, Some(source)).await else {
+                return status(StatusCode::SERVICE_UNAVAILABLE);
+            };
             let upgrade = hyper::upgrade::on(&mut req);
             tokio::spawn(async move {
                 let Ok(Ok(stream)) = timeout(HANDSHAKE, upgrade).await else {
                     return;
                 };
-                if let Ok(connection) = gateway.connect_from(tenant, peer, Some(source)).await {
-                    let _ = tunnel::drive(TokioIo::new(stream), connection).await;
-                }
+                let _ = tunnel::drive(TokioIo::new(stream), connection).await;
             });
             response
         }

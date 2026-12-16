@@ -123,7 +123,7 @@ func TestSweepDropsOnlyUnreferencedInputsAndAssets(t *testing.T) {
 	assetDir := withRetentionAssetDir(t, "4@1", "9@1")
 	writeInstance(t, store, 11, referencingConfig(3), apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING, true)
 
-	sweepRuntimeInputs(context.Background(), store, inputs, nil)
+	sweepRuntimeInputs(context.Background(), store, inputs, nil, nil)
 
 	if _, ok := inputs.ResolveSecret(vr(1)); !ok {
 		t.Fatal("referenced secret 1 was dropped")
@@ -155,7 +155,7 @@ func TestSweepSkipsEntirelyWhileAnyInstanceIsMidRollout(t *testing.T) {
 	other.Deployment.Name = "secondary"
 	writeInstance(t, store, 12, other, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING, false)
 
-	sweepRuntimeInputs(context.Background(), store, inputs, nil)
+	sweepRuntimeInputs(context.Background(), store, inputs, nil, nil)
 
 	if _, ok := inputs.ResolveSecret(vr(2)); !ok {
 		t.Fatal("swept while an instance was mid-rollout")
@@ -173,7 +173,7 @@ func TestSweepTreatsTerminatingInstancesAsSettled(t *testing.T) {
 	// Deliberately without a runner: for a terminating instance that says nothing.
 	writeInstance(t, store, 11, referencingConfig(3), apigen.InstanceTarget_INSTANCE_TARGET_TERMINATE, false)
 
-	sweepRuntimeInputs(context.Background(), store, inputs, nil)
+	sweepRuntimeInputs(context.Background(), store, inputs, nil, nil)
 
 	if _, ok := inputs.ResolveSecret(vr(2)); ok {
 		t.Fatal("stopped instance blocked the sweep")

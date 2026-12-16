@@ -1,6 +1,7 @@
 //! A single browser tunnel owns credentials, the live viewer and pending
 //! exchanges. JS supplies rendering and the WebAuthn user interaction.
 mod model;
+mod signing;
 mod transfer;
 mod view;
 
@@ -46,6 +47,7 @@ fn storage() -> Result<web_sys::Storage> {
 
 #[wasm_bindgen]
 pub fn signed_out() -> Result<()> {
+    signing::clear();
     storage()?.remove_item(CREDENTIAL)
 }
 
@@ -58,6 +60,7 @@ pub fn has_session() -> Result<bool> {
 pub struct Browser {
     client: Client,
     session: RefCell<Option<p::SessionInfo>>,
+    keyed: RefCell<bool>,
     viewer: RefCell<Viewer>,
 }
 
@@ -73,6 +76,7 @@ pub async fn connect(url: String, on_close: Function) -> Result<Browser> {
     Ok(Browser {
         client,
         session: RefCell::default(),
+        keyed: RefCell::default(),
         viewer: RefCell::default(),
     })
 }
@@ -92,7 +96,7 @@ fn mutation(v: JsValue) -> Result<Mutation> {
             id: read(&get(&header, "entityId"))?,
             version,
         },
-        5 => Mutation::Clone {
+        4 => Mutation::Clone {
             entity: entity()?,
             source_id: read(&get(&header, "sourceId"))?,
         },
@@ -109,6 +113,7 @@ fn change<T: Model>(path: &[u64], leaf: &T) -> JsValue {
 impl Browser {
     async fn signed_in(&self, result: p::SignedIn) -> Result<JsValue> {
         let account = self.client.account().await.map_err(failure)?;
+        self.keyed.replace(account.signing.is_some());
         let info = account.js();
         set(
             &info,
@@ -133,7 +138,12 @@ impl Browser {
         Ok(out)
     }
 
-    async fn write(&self, operation: &str, changes: JsValue) -> Result<JsValue> {
+    async fn write(
+        &self,
+        operation: &str,
+        changes: JsValue,
+        assertion: &Function,
+    ) -> Result<JsValue> {
         let mutations = Array::from(&changes)
             .iter()
             .map(mutation)
@@ -144,20 +154,7 @@ impl Browser {
             .as_ref()
             .ok_or_else(|| bad("Please sign in"))?
             .write(Date::now() as i64, mutations);
-        let c = &self.client;
-        let result = match operation {
-            "entityWrites" => c.entity_writes(write).await,
-            "deploymentMove" => c.deployment_move(write).await,
-            "plainValueMove" => c.plain_value_move(write).await,
-            "assetMove" => c.asset_move(write).await,
-            "secretValue" => c.secret_value(write).await,
-            "secretPlacement" => c.secret_placement(write).await,
-            "secretMove" => c.secret_move(write).await,
-            "viewedUpdates" => c.viewed_updates(write).await,
-            "userApproval" => c.user_approval(write).await,
-            _ => return Err(bad("Unknown operation")),
-        };
-        self.received(result.map_err(failure)?)
+        self.send(operation, write, assertion).await
     }
 }
 
@@ -215,6 +212,7 @@ impl Browser {
         operation: String,
         input: JsValue,
         interact: Function,
+        assertion: Function,
     ) -> Result<JsValue> {
         let c = &self.client;
         macro_rules! query {
@@ -235,6 +233,9 @@ impl Browser {
                         Step::Challenge(challenge) => {
                             let promise = interact.call1(&JsValue::UNDEFINED, &challenge.js())?;
                             let proof = JsFuture::from(Promise::resolve(&promise)).await?;
+                            if operation == "passkeyLogin" {
+                                signing::remember_login(read(&get(&proof, "credentialId"))?);
+                            }
                             exchange.send(Step::Proof(read(&proof)?)).map_err(failure)?;
                         }
                         Step::Refused(e) => return Err(failure(e.into())),
@@ -269,6 +270,10 @@ impl Browser {
                 self.signed_in(c.password_login(read(&input)?).await.map_err(failure)?)
                     .await?
             }
+            "admitAdmin" => {
+                self.admit_admin(input, &interact).await?;
+                JsValue::UNDEFINED
+            }
             "rootAdmins" => query!(root_admins, read(&input)?),
             "createRootAdmin" => {
                 self.signed_in(c.create_root_admin(read(&input)?).await.map_err(failure)?)
@@ -283,6 +288,10 @@ impl Browser {
                 self.signed_in(ceremony!(c.passkey_login(), PasskeyLogin, Authenticated))
                     .await?
             }
+            "passkeyRegister" if *self.keyed.borrow() => {
+                self.register(&interact, &assertion).await?;
+                JsValue::UNDEFINED
+            }
             "passkeyRegister" => ceremony!(c.passkey_register(), PasskeyRegister, Registered).js(),
             "acceptInvite" => ceremony!(
                 c.accept_invite(read(&input)?),
@@ -296,14 +305,53 @@ impl Browser {
                 PendingApproval
             )
             .js(),
-            "account" => query!(account),
+            "account" => {
+                let mut a = c.account().await.map_err(failure)?;
+                if let Some(ctx) = a.signing.take() {
+                    for k in ctx.credentials {
+                        if k.revoked_at.is_none()
+                            && let datamodel::entities::core::UserKeyMaterial::WebAuthnKey(m) =
+                                k.material
+                        {
+                            a.passkeys.push(p::AccountPasskey {
+                                id: m.credential_id.0,
+                                label: format!("User key {}", k.id),
+                                created_at: 0,
+                                last_used_at: None,
+                            });
+                        }
+                    }
+                }
+                a.js()
+            }
+            "renameAccount" if *self.keyed.borrow() => {
+                self.rename(read(&input)?, &assertion).await?
+            }
             "renameAccount" => {
                 self.received(c.rename_account(read(&input)?).await.map_err(failure)?)?
             }
             "changePassword" => query!(change_password, read(&input)?),
+            "deletePasskey" if *self.keyed.borrow() => {
+                self.remove_key(read(&input)?, &assertion).await?;
+                JsValue::UNDEFINED
+            }
             "deletePasskey" => query!(delete_passkey, read(&input)?),
-            "revokeSession" => query!(revoke_session, read(&input)?),
-            "revokeAgentSession" => query!(revoke_agent_session, read(&input)?),
+            "revokeSession" => {
+                self.revoke(read(&input)?, &assertion).await?;
+                JsValue::UNDEFINED
+            }
+            "revokeAgentSession" => {
+                self.revoke_agent(read(&input)?, &assertion).await?;
+                JsValue::UNDEFINED
+            }
+            "copyNodeLink" => self.copy_node_link(input, &assertion).await?,
+            "copySignedLink" => self.copy_link(input, &assertion).await?,
+            "signedLinkInfo" => self.signed_link(input, false, &interact).await?,
+            "redeemSignedLink" => self.signed_link(input, true, &interact).await?,
+            "createInvite" | "createRecovery" if *self.keyed.borrow() => {
+                self.issue_link(input, operation == "createRecovery", &assertion)
+                    .await?
+            }
             "createInvite" => query!(create_invite, read(&input)?),
             "createRecovery" => query!(create_recovery, read(&input)?),
             "linkInfo" => query!(link_info, read(&input)?),
@@ -341,7 +389,14 @@ impl Browser {
                 }
             }
             "generateSecret" => {
-                self.received(c.generate_secret(read(&input)?).await.map_err(failure)?)?
+                let session = self
+                    .session
+                    .borrow()
+                    .clone()
+                    .ok_or_else(|| bad("Please sign in"))?;
+                let write = Client::generated_value(&session, Date::now() as i64, read(&input)?)
+                    .map_err(failure)?;
+                self.send("secretValue", write, &assertion).await?
             }
             "revealSecret" => query!(reveal_secret, read(&input)?),
             "checkCertificate" => query!(check_certificate, read(&input)?),
@@ -349,7 +404,7 @@ impl Browser {
             "clusterCaFingerprint" => query!(cluster_ca_fingerprint),
             "uploadAsset" => transfer::upload(c, input).await?,
             "downloadAsset" => transfer::download(c, read(&input)?).await?,
-            _ => self.write(&operation, input).await?,
+            _ => self.write(&operation, input, &assertion).await?,
         })
     }
 }

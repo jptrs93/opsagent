@@ -1,56 +1,5 @@
 <script lang="ts">
-  import CodeBlock from '$lib/CodeBlock.svelte';
-
-  const blockType = `type Block root {
-    block_seq: u64
-    epoch: u64
-    core: ?type StreamBlock {
-        events: []type WriteEvent {
-            time: i64
-            author: i64
-            author_time: i64
-            mutations: []type Mutation {
-                entity_type: u32
-                change: type Create {
-                    entity_id: u64
-                    payload: bytes
-                } | type Update {
-                    entity_id: u64
-                    version: ?u32
-                    payload: bytes
-                } | type Delete {
-                    entity_id: u64
-                    version: ?u32
-                } | type Append {
-                    payload: bytes
-                } | type Clone {
-                    entity_id: u64
-                    source_id: u64
-                    payload: bytes
-                }
-                author_signature: ?bytes
-            }
-        }
-    }
-    reported: ?StreamBlock
-    sessions: ?StreamBlock
-    seal: type BlockSeal {
-        core: type CoreHead {
-            write_seq: u64
-            hash: [32]u8
-            state_root: [32]u8
-            node_state_root: [32]u8
-        }
-        reported: type StreamHead {
-            write_seq: u64
-            hash: [32]u8
-            state_root: [32]u8
-        }
-        sessions: StreamHead
-        signature: bytes
-    }
-}
-`;
+  import { base } from '$app/paths';
 </script>
 
 <svelte:head>
@@ -58,47 +7,50 @@
 </svelte:head>
 
 <h1 class="page-title">Cluster state</h1>
-<p class="lead">How changes to the cluster state are written and stored. <span class="pill p-plan">planned</span></p>
+<p class="lead">The primary records changes in a write log. From that history it builds the current state and the views sent to users and workers.</p>
 
 <section id="blocks" class="page">
 <h2>Blocks</h2>
+<p>A write can change several entities together. A move between spaces, for instance, can create the destination, update references and delete the source. Either every mutation succeeds or the entire write is refused.</p>
+<p>The primary records an accepted write as an event in each stream it changes. It groups events into numbered blocks and publishes the complete result of each block. Two streams advance independently within the log.</p>
+<ul>
+  <li><strong>Core</strong> contains configuration, users, grants, signing keys, instance sessions, node facts and workload assignments.</li>
+  <li><strong>Reported</strong> contains user and agent read sessions, instance status, node health and inventories of log and metric chunks.</li>
+</ul>
+<p>For example, revoking a signed-in user's session can also revoke its signing keys. The session change appears in reported and the key changes appear in core. Readers see both changes together. A worker checking a signed write can verify the author's authority from core without receiving the read session.</p>
+<p>A block can change either stream or both. Its seal records both stream heads. The stream hash covers the history of events. The state root covers the information retained after applying those events. The current Rust build uses provisional commitments. The backup source must be trusted.</p>
+</section>
 
-<p>Identities produce write events, each with one or more mutations to entities. Write events are grouped in batches and written as atomic blocks to an append-only log on disk. The structure of a block is shown below.</p>
+<section id="control" class="page">
+<h2>Leadership and failover</h2>
+<p>The self-hosted installation runs one leader by default. A host running the Rust engine can also configure hot standbys and coordinate a handover. Each standby keeps a full copy of the log. Only the leader accepts writes and signs new blocks.</p>
+<p>A signed control record in core names the leader and standbys by node ID and signing key. Each change starts a new leadership epoch and links to the previous decision. You can verify that chain from the founding record without downloading every deployment or status update.</p>
+<p>For example, a standby that has durably stored block 1004 proposes taking over from that exact block. It supplies the previous leader’s signed seal. An authority that last saw block 998 can check the seal and approve the handover. The new leader records the decision in block 1005. The seal proves which history was selected. It cannot tell you whether another machine has a later block.</p>
+<p>Before a planned move, the destination catches up on both the log and the <a href="{base}/design/values-and-assets/#custody">primary key material</a>. The host arranges approval under the current control policy and directs connections to the new leader.</p>
+<p>By default the leader publishes after saving the block durably in its own log. A standby following published blocks can still be behind. Promoting it at an earlier block can lose acknowledged changes, including revocations. A host can require a signed receipt from a standby before publication by providing a separate replication channel.</p>
+<p><strong>Planned.</strong> Automatic failover needs a way to prevent the former leader from continuing to write and to resolve conflicting decisions. The control model allows selected workers to approve promotion of an existing standby without changing membership or policy. Worker elections remain future work.</p>
+</section>
 
-<CodeBlock code={blockType} language="typedef" title="Block" />
+<section id="views" class="page">
+<h2>Views and updates</h2>
+<p>The dashboard subscribes to a snapshot limited by your <a href="{base}/design/access-control/">access</a>. The primary sends related information such as node access alongside the view. Later updates replace or remove visible paths. For example, losing access to a space removes its deployments from your view even if nobody edited them. Blocks with no visible change may be skipped. Reconnecting starts a fresh view.</p>
+
+<h3 id="members">Member subscriptions</h3>
+<p>When a member connects, the primary selects a subscription mode based on the member's duties and the mode it requests. On reconnect the member reports how far it has saved each history. These positions let it resume a transfer without granting any access.</p>
+<ul>
+  <li><strong>Projection</strong> starts with a snapshot of the worker's assignments, pinned references, network and routes. Each subsequent block brings an update, even if nothing changed for that worker. The primary's local worker uses this mode by default.</li>
+  <li><strong>Redacted</strong> adds core history for a remote <a href="{base}/design/values-and-assets/#custody">custodian</a>. The worker catches up through the block of its snapshot. Each later update includes that block's redacted core events when present. Reported-only blocks still advance its position. The worker checks the state transitions it can see and uses this history to maintain its keys. It trusts the primary's projection.</li>
+  <li><strong>Entities</strong> lets the worker build its own projection. After replaying redacted core history, it receives a snapshot of its own node, its applicable profile and the exact deployment versions assigned to it. The primary determines which records the worker receives. For each subsequent block the worker applies the redacted history and changes to that set of records together.</li>
+  <li><strong>Full</strong> gives a standby named in the current control record every published block. The standby checks and stores the blocks and derives its own views.</li>
+</ul>
+<p>Set <code>OPENDEPLOY_ENTITY_REPLAY=1</code> on a worker to request Entities when it opens its usual subscription. The snapshot and updates arrive over that same connection. The worker checks the supplied versions against the log even when signature verification is off.</p>
+<p>Experimental verification of signed history automatically selects Entities mode. It requires an independently trusted starting point and a history of supported signed operations. The worker also checks signatures and the permissions it can see. These checks cannot establish that the worker has the latest history or that the primary recorded every required consequence.</p>
+<p>A change of mode ends the connection. After reconnecting, a worker receiving only a projection suspends custody service and retains its stored keys. Disconnecting alone leaves assignments in place.</p>
+<p>A committed write can survive a dropped connection even when its reply never reaches you. Check the current state before retrying. A committed deployment edit can also precede a successful <a href="{base}/design/deployments/">rollout</a>.</p>
 </section>
 
 <section id="disk-layout" class="page">
 <h2>Disk layout</h2>
-
-<p>A block is binary encoded and written to the log as the payload of one record, with the following layout:</p>
-
-<figure>
-<svg viewBox="0 0 880 132" role="img" aria-label="Block layout on disk: a 2-byte version, a 4-byte payload length, a 4-byte header checksum, the block payload, and a 4-byte payload checksum.">
-  <rect x="20"  y="30" width="105" height="48" fill="var(--accent-soft)" stroke="var(--accent-line)" stroke-width="1.5"/>
-  <rect x="125" y="30" width="105" height="48" fill="var(--accent-soft)" stroke="var(--accent-line)" stroke-width="1.5"/>
-  <rect x="230" y="30" width="130" height="48" fill="var(--warn-bg)" stroke="var(--warn-line)" stroke-width="1.5"/>
-  <rect x="360" y="30" width="370" height="48" fill="var(--ok-bg)" stroke="var(--ok-line)" stroke-width="1.5"/>
-  <rect x="730" y="30" width="130" height="48" fill="var(--warn-bg)" stroke="var(--warn-line)" stroke-width="1.5"/>
-
-  <text x="72.5"  y="50" font-size="12.5" font-weight="700" text-anchor="middle" fill="var(--accent)">version</text>
-  <text x="72.5"  y="67" font-size="11" text-anchor="middle" class="m svg-sub">2 bytes</text>
-  <text x="177.5" y="50" font-size="12.5" font-weight="700" text-anchor="middle" fill="var(--accent)">length</text>
-  <text x="177.5" y="67" font-size="11" text-anchor="middle" class="m svg-sub">4 bytes</text>
-  <text x="295"   y="50" font-size="12.5" font-weight="700" text-anchor="middle" fill="var(--warn)">header checksum</text>
-  <text x="295"   y="67" font-size="11" text-anchor="middle" class="m svg-sub">4 bytes</text>
-  <text x="545"   y="50" font-size="12.5" font-weight="700" text-anchor="middle" fill="var(--ok)">block payload</text>
-  <text x="545"   y="67" font-size="11" text-anchor="middle" class="m svg-sub">length bytes</text>
-  <text x="795"   y="50" font-size="12.5" font-weight="700" text-anchor="middle" fill="var(--warn)">payload checksum</text>
-  <text x="795"   y="67" font-size="11" text-anchor="middle" class="m svg-sub">4 bytes</text>
-
-  <g fill="none" stroke="var(--line)" stroke-width="1.5">
-    <path d="M20 88 v8 h340 v-8"/>
-    <path d="M360 88 v8 h500 v-8"/>
-  </g>
-  <text x="190" y="116" font-size="11" text-anchor="middle" class="svg-sub">header: read before the payload is decoded</text>
-  <text x="610" y="116" font-size="11" text-anchor="middle" class="svg-sub">payload and its checksum</text>
-</svg>
-<figcaption>One block in the log. The widths are not to scale.</figcaption>
-</figure>
+<p>The Rust primary appends blocks durably before publishing changes. The materialised state file holds the results of applying those blocks and records how far it has progressed. A restart can replay newer log entries and rebuild indexes and projection paths. A dashboard snapshot lacks the history and private data needed for recovery.</p>
+<p>Container output and metric samples stay on workers. Asset bytes have their own store. See <a href="{base}/guides/back-up-and-restore/">Back up and restore</a> for what to keep alongside the log.</p>
 </section>

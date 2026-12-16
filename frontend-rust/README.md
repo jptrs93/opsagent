@@ -17,6 +17,10 @@ Vite bundles those with the UI into `dist/`. Both directories are generated.
 Rebuild the core with `pnpm build:core` after changing Rust sources during
 development.
 
+Deployment forms and HCL use inline references. The [browser adapter](src/browser/dependencies.js)
+assigns typed dependency indexes in canonical order before signing a write.
+It expands the same indexes into independent editable references on read.
+
 From the repository root, a fresh local installation can be started with
 these commands. The primary prints the initial root key on creation. Open
 `http://localhost:8080/root-key` to create the first administrator.
@@ -34,8 +38,21 @@ Use `pnpm dev` for the Vite server. It proxies `/tunnel` and `/transfer` to
 the primary on port 8080. Run the primary with the browser's actual origin
 for passkeys, e.g. `--origin http://localhost:5173` for Vite's default URL.
 
+## Publishing a hostname
+
+Create the virtual-network deployment first. In **Details → Ingress**,
+add a hostname with HTTPS paths or a TLS passthrough target. Each save
+writes the [Ingress record](../datamodel/entities/core/ingress.dm)
+independently of the deployment. Retargeting requires deployment view
+and ingress management access on both targets. The deployment code
+editor keeps direct port forwards under `network.ingress.port_forward`.
+
 ## Responsibilities
 
+* [Signing](core/src/signing.rs) handles root-signed administrator
+  admission, passkey endorsement, per-tab Ed25519 keys, agent decisions
+  and explicit revocation. See [signed core replay](../docs/engineering/signed-core.md)
+  for setup, coverage and limits.
 * `core/src/lib.rs` holds the Rust client, session and live viewer. The
   browser opens a WebSocket at `/tunnel`. The shared client in
   `../rust/crates/client` owns exchange IDs, ordered replies, streaming and
@@ -66,8 +83,10 @@ for passkeys, e.g. `--origin http://localhost:5173` for Vite's default URL.
   Rust model's presentation shapes. `live.js` reads the committed viewer
   and submits versioned edits over the tunnel. Invitations and approvals
   use the same grant editor. The Rust primary evaluates permissions.
-* Invitations appear once at creation. The server redacts link keys from
-  the subscription. A worker installation command uses `/download/opendeploy-node-<uname -m>`
+* A signed administrator can [copy a user invitation](core/src/signing/links.rs)
+  again. Each copy expires with the signing authority or the parent.
+  The fragment holds the private key. Recovery requires separate approval.
+  Legacy links are shown once. A worker installation command uses `/download/opendeploy-node-<uname -m>`
   on the primary's origin, the cluster address and a detected Linux underlay
   address. Check the address on multi-interface hosts. A private web CA
   needs both curl's `--cacert` and the installer's `--web-ca`.
@@ -83,7 +102,7 @@ Chromium cluster test. Run `./testing-vms-rust/run.sh browser` from the
 repository root. It exercises startup, credentials and recovery, a live
 permission grant and revocation, an invitation with a grant, a custom
 template bound to a service account, assets and the vault, worker admission,
-paired release selection, a stopped container deployment and navigation
+paired release selection, standalone ingress edits on a stopped container deployment and navigation
 to logs and metrics. The host browser test verifies the desired release
 on an offline worker. The Linux guest in `./testing-vms-rust/run.sh all`
 installs the pair, upgrades it and checks live container logs and memory

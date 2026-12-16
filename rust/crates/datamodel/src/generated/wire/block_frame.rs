@@ -62,6 +62,8 @@ pub struct NodeAccessList {
 pub struct NodeAccess {
     pub node_id: u64,
     pub run_deployment_spaces: Vec<core::SpaceNumber>,
+    pub leader: bool,
+    pub standby: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -110,7 +112,7 @@ pub enum CoreStateLeafValue {
     NodeAccessPolicyWrapper(projections::Wrapper<core::NodeAccessPolicy>),
     AuthzGrantTemplateWrapper(projections::Wrapper<core::AuthzGrantTemplate>),
     AuthzGrantWrapper(projections::Wrapper<core::AuthzGrant>),
-    NixStoreResetWrapper(projections::Wrapper<core::NixStoreReset>),
+    NixStoreGenerationWrapper(projections::Wrapper<core::NixStoreGeneration>),
     AcmeIssuanceAttemptWrapper(projections::Wrapper<core::AcmeIssuanceAttempt>),
     SpaceWrapper(projections::Wrapper<core::Space>),
     OptionalDeploymentWrapper(projections::Wrapper<Option<core::Deployment>>),
@@ -121,8 +123,8 @@ pub enum CoreStateLeafValue {
     AssetViewWrapper(projections::Wrapper<projections::AssetView>),
     AssetDirectoryWrapper(projections::Wrapper<core::AssetDirectory>),
     UserWrapper(projections::Wrapper<core::User>),
-    AgentSessionWrapper(projections::Wrapper<core::AgentSession>),
-    UserSessionWrapper(projections::Wrapper<core::UserSession>),
+    AgentSessionWrapper(projections::Wrapper<reported::AgentSession>),
+    UserSessionWrapper(projections::Wrapper<reported::UserSession>),
     U64(u64),
     String(String),
     UserInviteWrapper(projections::Wrapper<core::UserInvite>),
@@ -138,6 +140,7 @@ pub enum CoreStateLeafValue {
     NodeProfileWrapper(projections::Wrapper<core::NodeProfile>),
     ServiceAccountWrapper(projections::Wrapper<core::ServiceAccount>),
     AgentSessionInviteWrapper(projections::Wrapper<core::AgentSessionInvite>),
+    IngressWrapper(projections::Wrapper<core::Ingress>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

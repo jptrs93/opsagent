@@ -9,7 +9,7 @@ case "${1:-local}" in
     OPD_BROWSER_CHECK=true OPD_BUILD_WEB=false ./systemd.sh
     OPD_PREBUILT=true ./remote.sh
     ;;
-  local|native|browser)
+  local|native|browser|custody)
     mode=${1:-local}
     if [[ ${OPD_PREBUILT:-false} != true ]]; then
       (cd ../rust && cargo build --locked -p node)
@@ -23,7 +23,14 @@ case "${1:-local}" in
         (cd ../frontend-rust && pnpm install --frozen-lockfile && pnpm run build)
       fi
       (cd e2e && npm ci --prefer-offline --no-audit --no-fund)
-      node browser.mjs
+      if [[ $mode == custody ]]; then
+        for suite in standard tdh2a; do
+          echo "Checking browser custody with $suite"
+          OPD_TEST_CUSTODY=$suite node browser.mjs
+        done
+      else
+        node browser.mjs
+      fi
     fi
     ;;
   systemd) exec ./systemd.sh ;;
@@ -33,7 +40,7 @@ case "${1:-local}" in
     go run ./test-orchestrator run "$@"
     ;;
   *)
-    echo "usage: $0 [all | local | native | browser | systemd | remote | vm]" >&2
+    echo "usage: $0 [all | local | native | browser | custody | systemd | remote | vm]" >&2
     exit 2
     ;;
 esac

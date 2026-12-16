@@ -36,7 +36,7 @@ export const deploymentTypeDefinition = `type Deployment root {
                 } | type AddressEnv {
                     deployment_id: Deployment.id
                     space_id: Space.id
-                }>
+                } | type OwnAddressEnv {}>
                 override_command: []string
                 override_working_dir: string
                 default_volume: type DefaultVolumeMount {
@@ -300,6 +300,7 @@ export function deploymentFunctions(catalog) {
             signature: "(space: string, name: string) -> Deployment.id",
             impl: (args, ctx) => deploymentIn(args, ctx)?.match.id ?? null,
         },
+        own_address: {signature: "() -> OwnAddressEnv", impl: () => ({})},
         address: {
             signature: "(space: string, deployment: string) -> AddressEnv",
             impl: (args, ctx) => {
@@ -358,6 +359,7 @@ export function deploymentPrinters(catalog) {
         SecretRef: versioned("secret", refs.secrets, "secret_id"),
         PlainValueRef: versioned("plain_value", refs.plainValues, "plain_value_id"),
         AssetRef: versioned("asset", refs.assets, "asset_id"),
+        OwnAddressEnv: () => "own_address()",
         AddressEnv: value => `address(${quote(spaceName(value.space_id))}, ${quote(deploymentName(value.deployment_id))})`,
         AcmeCertSource: value => value.challenge === "TlsAlpn01" ? 'acme("tls-alpn-01")' : "acme()",
         AnyNode: () => "any_node()",

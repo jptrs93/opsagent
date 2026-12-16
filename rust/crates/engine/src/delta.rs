@@ -6,7 +6,7 @@ use crate::{
 };
 use datamodel::{
     block::MutationHeader,
-    entities::core::{FileName, Label, NonEmptyString, SpaceNumber},
+    entities::core::{DeploymentName, FileName, Label, SpaceNumber},
 };
 use std::collections::BTreeMap;
 
@@ -81,7 +81,7 @@ impl View<'_> {
     pub(crate) fn laws(&self) -> &LawIndexes {
         &self.open.engine.indexes().laws
     }
-    pub fn deployment_owner(&self, space: SpaceNumber, name: &NonEmptyString) -> Option<u64> {
+    pub fn deployment_owner(&self, space: SpaceNumber, name: &DeploymentName) -> Option<u64> {
         self.laws().deployments.names.owner(space, name)
     }
     pub fn space(&self, name: &Label) -> Option<u64> {

@@ -3,11 +3,18 @@ use datamodel::entities::core::*;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 pub(crate) fn validate_enrollment(node: &Node) -> Result<()> {
+    if node.unredacted.id != 0 {
+        return Err(Error::Invalid("invalid node enrollment request"));
+    }
+    visible_enrollment(&node.unredacted)
+}
+
+pub(crate) fn visible_enrollment(node: &datamodel::partitions::unredacted::Node) -> Result<()> {
     let report = &node.reported;
-    if node.id != 0
-        || node.status != NodeLifecycleStatus::EnrollmentRequested
+    if node.status != NodeLifecycleStatus::EnrollmentRequested
         || node.operator.name.0 != report.identifier
-        || node.operator.roles != [NodeRole::Secondary]
+        || node.signing_public_key.0.len() != 32
+        || !node.operator.worker
         || node.operator.enrolled_time.is_some()
         || node.software.is_some()
         || node.profile.is_some()

@@ -1,0 +1,32 @@
+[package]
+name = "keyshares"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[features]
+wasm-base = ["dep:wasm-bindgen", "getrandom/wasm_js"]
+wasm-p256 = ["wasm-base"]
+wasm-p256-crate = ["wasm-p256"]
+wasm-ristretto = ["wasm-base"]
+tables = ["p256/precomputed-tables", "dep:primeorder", "curve25519-dalek/precomputed-tables"]
+
+[dependencies]
+p256 = { version = "=0.14.0", default-features = false, features = ["arithmetic"] }
+hpke = { version = "=0.15.3", default-features = false, features = ["alloc", "nistp", "chacha"] }
+chacha20poly1305 = { version = "=0.11.0", default-features = false, features = ["alloc"] }
+hkdf = "=0.13.0"
+sha2 = { version = "=0.11.3", default-features = false }
+curve25519-dalek = { version = "=5.1.0", default-features = false, features = ["rand_core"] }
+rand_core = "=0.10.1"
+getrandom = { version = "=0.4.4", features = ["sys_rng"] }
+wasm-bindgen = { version = "=0.2.130", optional = true }
+primeorder = { version = "=0.14.0", optional = true, features = ["std"] }
+
+[profile.release]
+opt-level = "s"

@@ -12,7 +12,7 @@ use hyper::{
     Method, Request, StatusCode, body::Incoming, server::conn::http2, service::service_fn,
 };
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
-use runtime::{Host, Peer, enrollment, pki, wire::Gateway};
+use runtime::{Host, Listener, Peer, enrollment, pki, wire::Gateway};
 use std::{
     collections::HashMap,
     convert::Infallible,
@@ -120,8 +120,12 @@ pub async fn serve(
     loop {
         let permit = permits.clone().acquire_owned().await.unwrap();
         let (socket, remote) = listener.accept().await?;
+        let Some(accepted) = gateway.accept(Listener::Member, remote.ip()) else {
+            continue;
+        };
         let (names, directory, gateway) = (names.clone(), directory.clone(), gateway.clone());
         tokio::spawn(async move {
+            let _accepted = accepted;
             let handshake = async {
                 let start = LazyConfigAcceptor::new(Acceptor::default(), socket)
                     .await

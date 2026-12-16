@@ -5,25 +5,22 @@
 ///
 /// The container combines the assigned ID with its secret as "s_<id>.<secret>".
 /// Sessions expire after 12 hours on the primary clock. An existing session
-/// remains usable during Terminate and ends at Finalized. Removing the node,
-/// instance or service account also ends the session. These IDs therefore
-/// allow deletion of their targets. No viewer receives the session.
-type InstanceSession@R34 {
+/// remains usable during Terminate and ends at Finalized. Evicting the node
+/// or deleting the service account ends the session. A historical session does
+/// not prevent deletion of its service account. No viewer receives the session.
+type InstanceSession@R33 {
     id@1: u64 [key]
-    service_account_id@2: u64
-    instance_id@3: u64
-    node_id@4: u64
-    secret_hash@5: [32]u8
-    laws value {
-        names_its_parts@1 {
-            forbid service_account_id == 0 || instance_id == 0 || node_id == 0
-        }
-    }
+    service_account_id@2: ServiceAccount.id
+    instance_id@3: Instance.id
+    node_id@4: Node.id
+    secret_hash@5: [32]u8 [redact]
+    /// Optional Ed25519 write key supplied by the instance and endorsed by its node.
+    signing_public_key@6: ?[32]u8
     laws instance {
-        never_updated@2 on update {
+        never_updated@1 on update {
             forbid true
         }
-        never_deleted@3 on delete {
+        never_deleted@2 on delete {
             forbid true
         }
     }

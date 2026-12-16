@@ -2,23 +2,15 @@
 use crate::{Credential, Identity};
 use crate::{assets, git, github, passkey};
 use blocklog::TenantId;
-use datamodel::entities::core::{AssetContent, AssetRef, ContainerSpecSource, SecretRef};
+use datamodel::entities::core::{AssetContent, AssetRef, ContainerSource, SecretRef};
+use datamodel::protocols as p;
 use datamodel::wire::{BlockFrame, ViewerMessage};
 use datamodel::{
     block::MutationHeader,
     operation_id::{INTERNAL, client},
 };
 use engine::{Operation, Query, Result, account};
-use std::sync::Arc;
-#[derive(Debug)]
-pub struct GenerateSecret {
-    pub key: String,
-    /// None: a system secret.
-    pub space: Option<u64>,
-    pub directory_id: Option<u64>,
-    pub length: usize,
-    pub include_symbols: bool,
-}
+use std::{io, sync::Arc};
 #[derive(Debug)]
 pub enum Versions {
     Repository {
@@ -47,10 +39,20 @@ pub struct Input {
     pub tenant: TenantId,
     pub connection: ConnectionId,
     pub message: Incoming,
+    /// Held by an opening of a client. Its presence marks the request as
+    /// one external operation.
+    pub charge: Option<crate::Charge>,
 }
 
 #[derive(Debug)]
 pub enum Incoming {
+    Replay(io::Result<p::ReplayBatch>),
+    CheckedHello {
+        id: RequestId,
+        hello: p::NodeHello,
+        matched: io::Result<bool>,
+    },
+    Drained(usize),
     Register,
     NodeConnected {
         node: u64,
@@ -69,7 +71,11 @@ pub enum Incoming {
 impl Incoming {
     pub fn operation_id(&self) -> Option<u32> {
         match self {
-            Self::Register | Self::Disconnect => None,
+            Self::Register
+            | Self::Disconnect
+            | Self::Replay(_)
+            | Self::CheckedHello { .. }
+            | Self::Drained(_) => None,
             Self::NodeConnected { .. } => Some(INTERNAL | 23),
             Self::NodeDisconnected { .. } => Some(INTERNAL | 24),
             Self::Request { request, .. } => Some(request.operation_id()),
@@ -97,7 +103,6 @@ pub enum Request {
     ArchiveStatus,
     Node(crate::node::Call),
     MemberHello(datamodel::protocols::NodeHello),
-    FollowProjection,
     NetworkStatus(datamodel::protocols::NetworkProgress),
     Cluster(crate::enrollment::Call),
     Root(crate::root::Call),
@@ -112,7 +117,7 @@ pub enum Request {
         revision: account::Revision,
         handle: String,
         hash: [u8; 32],
-        key: Option<(Vec<u8>, Vec<u8>)>,
+        key: Option<account::LoginKey>,
     },
     Account,
     Change(account::Change),
@@ -126,9 +131,15 @@ pub enum Request {
     PrepareUpload,
     RegisterAsset(engine::assets::Upload, assets::Stored),
     Download(AssetRef),
-    Reveal(SecretRef),
+    CustodialKey(u64),
+    PrepareReveal(SecretRef),
+    Reveal(
+        Box<p::ReleaseRequest>,
+        Option<(u64, p::EncryptedContribution)>,
+    ),
+    Protected(Operation, Box<p::CustodialWriteParts>),
     CertificateData(SecretRef),
-    Generate(GenerateSecret),
+
     Logout,
     /// None follows every committed block.
     StateSnapshot,
@@ -153,7 +164,6 @@ impl Request {
             Self::Node(call) => call.operation_id(),
             Self::NetworkStatus(_) => datamodel::operation_id::cluster::NETWORK_STATUS,
             Self::MemberHello(_) => datamodel::operation_id::cluster::CONNECT,
-            Self::FollowProjection => datamodel::operation_id::cluster::FOLLOW_PROJECTION,
             Self::Root(call) => call.operation_id(),
             Self::Access(op) => op.operation_id(),
             Self::Write(op) => op.header.operation_id,
@@ -184,8 +194,10 @@ impl Request {
             Self::RegisterAsset(..) => INTERNAL | 22,
             Self::Download(_) => INTERNAL | 11,
             Self::CertificateData(_) => INTERNAL | 15,
-            Self::Reveal(_) => client::REVEAL_SECRET,
-            Self::Generate(_) => client::GENERATE_SECRET,
+            Self::Reveal(..) => client::REVEAL_SECRET,
+            Self::CustodialKey(_) => client::CUSTODIAL_KEY,
+            Self::PrepareReveal(_) => client::PREPARE_REVEAL,
+            Self::Protected(op, _) => op.header.operation_id,
             Self::Logout => client::LOGOUT,
             Self::StateSnapshot => client::STATE_SNAPSHOT,
             Self::SubscribeState => client::SUBSCRIBE_STATE,
@@ -207,9 +219,10 @@ pub enum Message<I = RequestId> {
 #[derive(Debug)]
 pub enum Reply {
     Welcome(Box<datamodel::protocols::NodeWelcome>),
+    Rebase(Vec<datamodel::entities::core::ControlRecord>),
     Resets(Vec<datamodel::protocols::StoreReset>),
     Evicted,
-    Projection(Box<projection::NodeFrame>),
+    NodeData(Box<crate::node_subscription::Delivery>),
     Plan(Box<crate::observability::Plan>),
     DeploymentLogs(Box<crate::observability::LogResults>),
     RunReport(Box<crate::observability::Report>),
@@ -218,10 +231,15 @@ pub enum Reply {
     ChunksSync(crate::archive::SyncCounts),
     ChunksUploadWork(crate::archive::UploadWork),
     ChunksUploaded(u32),
-    Candidates(Vec<crate::archive::Chunk>),
+    Candidates(
+        Option<(
+            datamodel::entities::core::PositiveU32,
+            Vec<crate::archive::Chunk>,
+        )>,
+    ),
     NodeClock(i64),
     NodeReceipt(Vec<u64>),
-    RuntimeInputs(crate::RuntimeInputs),
+    RuntimeInputs(p::InputReleases),
     GithubCredentials(Option<crate::RepositoryCredential>),
     ClusterCaFingerprint([u8; 32]),
     EnrollmentStatus(crate::enrollment::Status),
@@ -232,7 +250,7 @@ pub enum Reply {
     NodeInvite(u64),
     NodeSubmitted(Vec<MutationHeader>),
     RootRecords(Vec<datamodel::entities::core::RootKey>),
-    Rotation(Vec<u64>, std::sync::Arc<crate::vault::Master>),
+    Rotation(crate::root::Rotation),
     RootAdmins(Vec<engine::root::Admin>),
     Unlocked {
         rotation_due: bool,
@@ -246,15 +264,17 @@ pub enum Reply {
     },
     PendingApproval(u64),
     AgentRequest {
-        status: datamodel::entities::core::AgentSessionStatus,
+        status: datamodel::entities::reported::AgentSessionStatus,
         pickup_secret: Credential,
         approval_code: String,
         expires_at: i64,
     },
     Agent(crate::access::AgentCredential),
     AgentPickup {
-        status: datamodel::entities::core::AgentSessionStatus,
+        status: datamodel::entities::reported::AgentSessionStatus,
         issued: Option<crate::access::AgentCredential>,
+        pending_key: Option<datamodel::entities::core::AgentSigningKey>,
+        issued_at: i64,
     },
     Enrollment(Box<crate::access::Enrollment>),
     Authenticated(Identity),
@@ -263,6 +283,7 @@ pub enum Reply {
         credential: Credential,
     },
     Methods {
+        admin: Option<datamodel::protocols::AdminContext>,
         local_ca_available: bool,
         passkey_required: bool,
         passkey_enabled: bool,
@@ -270,6 +291,12 @@ pub enum Reply {
     LoginChallenge(Box<passkey::RequestChallengeResponse>),
     RegistrationChallenge(Box<passkey::CreationChallengeResponse>),
     Account(account::Account),
+    /// Flush confirmation before closing a self-revoked tunnel.
+    SelfRevoked,
+    RedemptionContext(Box<datamodel::protocols::RedemptionContext>),
+    SignedParent(u64),
+    LinkKey(u64),
+    LockedUser(u64),
     Done,
     Releases(Vec<github::Release>),
     DeploymentHistory(engine::DeploymentChanges),
@@ -280,12 +307,20 @@ pub enum Reply {
     Chunk(Vec<u8>),
     UploadTarget(Box<(engine::assets::Upload, Option<assets::Bucket>)>),
     Stored(datamodel::protocols::StoredContent),
-    Secret(Credential),
+    CustodialKey(p::CustodyKeyContext),
+    PreparedRelease(p::ReleaseContext),
+    IngressKey(p::CustodyKeyContext),
+    PrimaryMaterial(Box<p::messages::AcquirePrimaryMaterial>),
+    MintOffer(Box<datamodel::entities::core::MintOffer>),
+    JoinOffer(Box<p::JoinOffer>),
+    RetryCustody(u32),
+    ConfirmedCustody(p::CustodySource),
+    Secret(p::ReleasedValue),
     CertificateData(Credential, i64),
     Certificate(::application::certificate::Check),
     // Private replies consumed by the exchange owner.
     Record(Option<account::Record>),
-    Source(ContainerSpecSource, Option<Credential>),
+    Source(ContainerSource, Option<Credential>),
     Asset(Box<(AssetContent, Option<assets::Bucket>)>),
     LoggedOut,
     Head(Option<u64>),

@@ -1,7 +1,7 @@
 use blocklog::{Log, TenantId};
 use datamodel::{
     block::{AuthorKind, EventHeader, EventHeaderSession},
-    entities::core::*,
+    entities::{core::*,reported::*},
 };
 use engine::{Caller, Committer, Engine, Error, Mutation, Operation, Proposal, Result, submission};
 use matstate::PageSize;
@@ -44,6 +44,8 @@ struct TestHost {
     cluster_loaded: std::sync::atomic::AtomicBool,
     listeners: Option<edge::listeners::Watch>,
     settings: Option<SystemConfig>,
+    bootstrap_custody: bool,
+    recovery: Arc<std::sync::OnceLock<RootKey>>,
 }
 
 const SESSION: Identity = Identity {
@@ -140,7 +142,7 @@ impl Drop for Directory {
 }
 
 fn alice_session() -> UserSession {
-    UserSession {
+    UserSession::from(LogicalUserSession {
         id: 88,
         user_id: 9,
         session_id: NonEmptyString("alice".into()),
@@ -149,7 +151,7 @@ fn alice_session() -> UserSession {
         user_agent: "test".into(),
         expires_at: 100,
         revoked_at: None,
-    }
+    })
 }
 
 fn access_rules(with_nodes: bool) -> Vec<AuthzRule> {
@@ -246,7 +248,7 @@ fn access_rules(with_nodes: bool) -> Vec<AuthzRule> {
 }
 
 fn initial_access() -> Vec<engine::Entity> {
-    let user = User {
+    let user = User::from(LogicalUser {
         id: 9,
         name: Some(NonEmptyString("alice".into())),
         email: None,
@@ -257,7 +259,7 @@ fn initial_access() -> Vec<engine::Entity> {
         password_hash: None,
         status: UserStatus::Active,
         invite: None,
-    };
+    });
     let session = alice_session();
     let grant = AuthzGrant {
         id: 1,
@@ -270,23 +272,23 @@ fn initial_access() -> Vec<engine::Entity> {
         }),
     };
     let [template, _] = engine::builtin::templates();
-    let bob = User {
+    let bob = User::from(LogicalUser {
         id: 10,
         name: Some(NonEmptyString("bob".into())),
         authentication: UserAuthentication {
             web_authn_id: vec![10],
             credentials: vec![],
         },
-        ..user.clone()
-    };
-    let second = UserSession {
+        ..LogicalUser::try_from(user.clone()).unwrap()
+    });
+    let second = UserSession::from(LogicalUserSession {
         id: 89,
         user_id: 10,
         expires_at: 200,
         session_id: NonEmptyString("bob".into()),
         token_hash: Some(NonEmptyBytes(vec![8])),
-        ..session.clone()
-    };
+        ..LogicalUserSession::try_from(session.clone()).unwrap()
+    });
     vec![
         user.into(),
         bob.into(),
@@ -359,6 +361,7 @@ fn close(rt: EngineRuntime, now: i64, host: &TestHost) -> Result<VecDeque<Output
 
 fn register(rt: &mut EngineRuntime, connection: ConnectionId, tenant: TenantId) {
     rt.receive(Input {
+        charge: None,
         tenant,
         connection,
         message: Incoming::Register,
@@ -367,6 +370,7 @@ fn register(rt: &mut EngineRuntime, connection: ConnectionId, tenant: TenantId) 
 
 fn request(tenant: TenantId, connection: ConnectionId, id: u64, request: Request) -> Input {
     Input {
+        charge: None,
         tenant,
         connection,
         message: Incoming::Request {
@@ -378,6 +382,7 @@ fn request(tenant: TenantId, connection: ConnectionId, id: u64, request: Request
 
 fn disconnect(tenant: TenantId, connection: ConnectionId) -> Input {
     Input {
+        charge: None,
         tenant,
         connection,
         message: Incoming::Disconnect,
@@ -402,6 +407,51 @@ fn connect(
         Reply::Authenticated(SESSION)
     ));
     Ok(())
+}
+
+fn protected(
+    app: &runtime::Application,
+    c: ConnectionId,
+    key: &str,
+    value: &[u8],
+) -> Result<Exchange> {
+    let Reply::CustodialKey(public) = app_request(app, c, 81, Exchange::CustodialKey(1))? else {
+        panic!()
+    };
+    let secret = Secret::from(LogicalSecret {
+        id: 0,
+        key: FileName(key.into()),
+        space_id: Some(SpaceNumber(1)),
+        directory_id: None,
+        sealed: None,
+        value: None,
+    });
+    let op = Operation {
+        header: user_header(submission::SECRET_VALUE),
+        signature: None,
+        changes: vec![Mutation::Create(secret.into())],
+    };
+    let parts = custody::encrypt(public, op.custody_origin().unwrap(), value).unwrap();
+    Ok(Exchange::Protected(op, Box::new(parts)))
+}
+fn reveal(app: &runtime::Application, c: ConnectionId, r: SecretRef) -> Result<Vec<u8>> {
+    let Reply::PreparedRelease(ctx) = app_request(app, c, 82, Exchange::PrepareReveal(r))? else {
+        panic!()
+    };
+    let recipient = custody::Recipient::new().unwrap();
+    let Reply::Secret(result) = app_request(
+        app,
+        c,
+        83,
+        Exchange::RevealSecret(Box::new(recipient.request(ctx.clone()))),
+    )?
+    else {
+        panic!()
+    };
+    let datamodel::protocols::ReleasedValueContent::CustodialRelease(v) = result.content else {
+        panic!()
+    };
+    Ok(recipient.decrypt(ctx, *v).unwrap())
 }
 
 fn user_header(operation_id: u32) -> EventHeader {
@@ -929,8 +979,8 @@ fn revoking_a_bound_session_stops_writes_and_notifications() -> Result<()> {
     ));
 
     let mut session = alice_session();
-    session.token_hash = None;
-    session.revoked_at = Some(2);
+    session.redacted.token_hash = None;
+    session.unredacted.revoked_at = Some(2);
     let revoke = Operation {
         header: user_header(submission::VIEWED_UPDATES),
         changes: vec![Mutation::Update {
@@ -1114,7 +1164,7 @@ fn internal_query_does_not_submit_a_block_or_bypass_session_permissions() -> Res
     let (_dir, mut rt, host, worker) = setup("internal", 4)?;
     connect(&mut rt, &host, ALICE, A)?;
     let query = Request::Query(Query::GithubCheckTokenUsage);
-    assert_eq!(query.operation_id(), 0x8000_0001);
+    assert_eq!(query.operation_id(), 0x0004_0001);
     assert_eq!(create("web").operation_id(), submission::ENTITY_WRITES);
     rt.receive(request(A, ALICE, 1, query));
     rt.receive(request(A, ALICE, 2, Request::Query(Query::Head)));
@@ -1414,8 +1464,13 @@ fn single(
         Arc::new(services),
         || {
             let host = TestHost::default();
-            host.vault
-                .unlock(runtime::vault::Master::generate(PositiveU32(1)).unwrap());
+            host.vault.unlock(
+                runtime::vault::Master::generate(
+                    PositiveU32(1),
+                    datamodel::entities::core::CustodySuite::Tdh2a,
+                )
+                .unwrap(),
+            );
             host
         },
     )?;
@@ -1577,6 +1632,7 @@ fn password_login_publishes_before_binding_and_revocation_survives_restart() -> 
             .unwrap()
             .value
             .unwrap()
+            .redacted
             .token_hash
             .unwrap()
             .0,
@@ -1591,7 +1647,7 @@ fn password_login_publishes_before_binding_and_revocation_survives_restart() -> 
 
 #[test]
 fn assets_and_secrets_use_pinned_authorized_versions() -> Result<()> {
-    let (_dir, mut runtime, worker) = single("blobs", Default::default())?;
+    let (_dir, mut runtime, worker) = enrollment_tests::with_custody("blobs")?;
     let gateway = runtime.gateway();
     let app = runtime.application(0);
     let c = app.connect(A)?;
@@ -1613,15 +1669,13 @@ fn assets_and_secrets_use_pinned_authorized_versions() -> Result<()> {
     };
     let mut op = create_space("unused");
     op.changes = vec![Mutation::Create(
-        Asset {
+        Asset::from(LogicalAsset {
             id: 0,
-            fs: AssetFs {
-                key: FileName("logo".into()),
-                directory_id: None,
-            },
+            key: FileName("logo".into()),
+            directory_id: None,
             space_id: SpaceNumber(1),
             content_id: stored.content_id,
-        }
+        })
         .into(),
     )];
     let Reply::Written {
@@ -1633,7 +1687,7 @@ fn assets_and_secrets_use_pinned_authorized_versions() -> Result<()> {
     let changes = &frame.core.as_ref().unwrap().changes;
     assert!(changes.iter().any(|change|matches!(
         change.leaf.as_ref().map(|leaf|&leaf.value),
-        Some(datamodel::wire::CoreStateLeafValue::AssetViewWrapper(v)) if v.value.asset.content_id==stored.content_id && v.value.sha256==stored.sha256 && v.value.size_bytes==9
+        Some(datamodel::wire::CoreStateLeafValue::AssetViewWrapper(v)) if v.value.asset.unredacted.content_id==stored.content_id && v.value.sha256==stored.sha256 && v.value.size_bytes==9
     )));
     assert!(
         download_bytes(
@@ -1657,37 +1711,36 @@ fn assets_and_secrets_use_pinned_authorized_versions() -> Result<()> {
         app,
         c,
         6,
-        Exchange::GenerateSecret(runtime::GenerateSecret {
-            key: "password".into(),
-            space: Some(1),
-            directory_id: None,
-            length: 20,
-            include_symbols: false,
-        }),
+        protected(app, c, "password", b"secret-test-value")?,
     )?
     else {
         panic!()
     };
     assert!(frame.core.as_ref().unwrap().changes.iter().any(|c|matches!(
         &c.leaf.as_ref().unwrap().value,
-        datamodel::wire::CoreStateLeafValue::SecretWrapper(v) if v.value.sealed.is_none() && v.value.value.is_none()
+        datamodel::wire::CoreStateLeafValue::SecretWrapper(v) if v.value.redacted.sealed.is_none() && v.value.redacted.value.is_none()
     )));
     let r = SecretRef {
-        secret_id: 1,
+        secret_id: 7,
         version: PositiveU32(1),
     };
-    let Reply::Secret(password) = app_request(app, c, 7, Exchange::RevealSecret(r.clone()))? else {
-        panic!()
-    };
-    assert_eq!(password.0.len(), 20);
-    assert!(password.0.iter().all(u8::is_ascii_alphanumeric));
-    assert!(
-        matches!(app_request(app,c,8,Exchange::CheckCertificate{secret:r.clone(),hostname:"example.org".into()})?,Reply::Certificate(check) if check.not_after.is_none())
-    );
+    assert_eq!(reveal(app, c, r.clone())?, b"secret-test-value");
+    assert!(matches!(
+        app_request(
+            app,
+            c,
+            8,
+            Exchange::CheckCertificate {
+                secret: r.clone(),
+                hostname: "example.org".into()
+            }
+        ),
+        Err(Error::Unavailable)
+    ));
     app_request(app, c, 9, Exchange::Logout)?;
     app_request(app, c, 10, app_resume_session(A, 2))?;
     assert!(matches!(
-        app_request(app, c, 11, Exchange::RevealSecret(r)),
+        app_request(app, c, 11, Exchange::PrepareReveal(r)),
         Err(Error::Denied)
     ));
     assert!(matches!(
@@ -1800,7 +1853,7 @@ fn invite_and_recovery_are_single_use_and_do_not_sign_in_the_recipient() -> Resu
     app_request(app, bob, 1, app_resume_session(A, 2))?;
     let invite = || {
         Exchange::CreateInvite(Invitation {
-            label: "dev".into(),
+            label: Some(Label("dev".into())),
             max_uses: 1,
             expires_in_days: None,
             grants: vec![],
@@ -2108,14 +2161,14 @@ fn durable_assets_are_scoped_and_verified_before_delivery() -> Result<()> {
         assert_eq!(bytes, [10, 11]);
         assert!(reopened.reader(B, &stored.storage_key).await.is_err());
         assert!(reopened.reader(A, "../invalid").await.is_err());
-        let content = AssetContent {
+        let content = AssetContent::from(LogicalAssetContent {
             id: 1,
             storage_key: NonEmptyString(stored.storage_key),
             sha256: [1; 32],
             size_bytes: stored.size_bytes,
             archive: None,
             state: AssetContentState::Attached(Attached {}),
-        };
+        });
         let storage = assets::Storage::new(reopened, 1.try_into().unwrap())?;
         assert!(storage.verified_file(A, &content, None).await.is_err());
         Ok(())
@@ -2131,16 +2184,16 @@ fn pending_agent_approval_and_one_time_pickup() -> Result<()> {
     let peer = app.connect(A)?;
     app_request(app, human, 1, app_resume_session(A, 1))?;
     let key = "a".repeat(43);
-    let invite = AgentSessionInvite {
+    let invite = AgentSessionInvite::from(LogicalAgentSessionInvite {
         id: 0,
-        label: "ci".into(),
+        label: Some(Label("ci".into())),
         max_uses: Some(PositiveU32(1)),
         uses: 0,
         expires_at: 50_000,
         revoked_at: None,
         user_id: 9,
         link_key: key.clone(),
-    };
+    });
     app_request(
         app,
         human,
@@ -2159,20 +2212,21 @@ fn pending_agent_approval_and_one_time_pickup() -> Result<()> {
         app,
         peer,
         3,
-        Exchange::RequestAgentSession(Credential(format!("ai_1.{key}").into_bytes())),
+        Exchange::RequestAgentSession(Credential(format!("ai_1.{key}").into_bytes()),None),
     )?
     else {
         panic!()
     };
-    let collect = || Exchange::CollectAgentSession(Credential(pickup_secret.0.clone()));
+    let collect = || Exchange::CollectAgentSession(Credential(pickup_secret.0.clone()),None);
     assert!(matches!(
         app_request(app, peer, 4, collect())?,
         Reply::AgentPickup {
             status: AgentSessionStatus::Pending,
-            issued: None
+            issued: None,..
         }
     ));
-    let approval = AgentSession {
+    let approval = AgentSession::from(LogicalAgentSession {
+        requested_signing_key: None,
         id: 1,
         session_id: NonEmptyString(Base64UrlUnpadded::encode_string(&pickup_secret.digest())),
         user_id: 9,
@@ -2182,7 +2236,7 @@ fn pending_agent_approval_and_one_time_pickup() -> Result<()> {
         approval_code: Some(NonEmptyString(approval_code)),
         token: None,
         invite: Some(1),
-    };
+    });
     app_request(
         app,
         human,
@@ -2307,14 +2361,14 @@ fn asset_move_preserves_the_registered_content() -> Result<()> {
     else {
         panic!()
     };
-    let asset = |space| Asset {
-        id: 0,
-        fs: AssetFs {
+    let asset = |space| {
+        Asset::from(LogicalAsset {
+            id: 0,
             key: FileName("logo".into()),
             directory_id: None,
-        },
-        space_id: SpaceNumber(space),
-        content_id: stored.content_id,
+            space_id: SpaceNumber(space),
+            content_id: stored.content_id,
+        })
     };
     app_request(
         app,
@@ -2364,59 +2418,48 @@ fn asset_move_preserves_the_registered_content() -> Result<()> {
 
 #[test]
 fn secret_move_reseals_the_existing_value_for_the_new_id() -> Result<()> {
-    let (_dir, mut runtime, worker) = single("move-secret", Default::default())?;
+    let (_dir, mut runtime, worker) = enrollment_tests::with_custody("move-secret")?;
     let app = runtime.application(0);
     let c = app.connect(A)?;
     app_request(app, c, 1, app_resume_session(A, 1))?;
     app_request(app, c, 2, Exchange::Write(create_space("apps")))?;
     app_request(app, c, 3, Exchange::Write(create_space("shared")))?;
-    app_request(
-        app,
-        c,
-        4,
-        Exchange::GenerateSecret(runtime::GenerateSecret {
-            space: Some(1),
-            key: "password".into(),
-            directory_id: None,
-            length: 24,
-            include_symbols: true,
-        }),
-    )?;
-    let reveal = |secret_id| {
-        Exchange::RevealSecret(SecretRef {
-            secret_id,
-            version: PositiveU32(1),
-        })
+    app_request(app, c, 4, protected(app, c, "password", b"moved value")?)?;
+    let pin = |secret_id| SecretRef {
+        secret_id,
+        version: PositiveU32(1),
     };
-    let Reply::Secret(original) = app_request(app, c, 5, reveal(1))? else {
+    let original = reveal(app, c, pin(7))?;
+    let Reply::CustodialKey(public) = app_request(app, c, 5, Exchange::CustodialKey(2))? else {
         panic!()
     };
     let proposal = |value| {
-        Exchange::Write(Operation {
+        let op = Operation {
             header: user_header(submission::SECRET_MOVE),
             changes: vec![
                 Mutation::Clone {
-                    source_id: 1,
-                    entity: Secret {
+                    source_id: 7,
+                    entity: Secret::from(LogicalSecret {
                         id: 0,
                         space_id: Some(SpaceNumber(2)),
-                        fs: SecretFs {
-                            key: FileName("password".into()),
-                            directory_id: None,
-                        },
+                        key: FileName("password".into()),
+                        directory_id: None,
                         sealed: None,
                         value,
-                    }
+                    })
                     .into(),
                 },
                 Mutation::Delete {
                     entity_type: engine::EntityType::Secret,
-                    id: 1,
+                    id: 7,
                     version: 2,
                 },
             ],
             signature: None,
-        })
+        };
+        let parts =
+            custody::encrypt(public.clone(), op.custody_origin().unwrap(), &original).unwrap();
+        Exchange::Protected(op, Box::new(parts))
     };
     assert!(matches!(
         app_request(app, c, 6, proposal(Some(NonEmptyBytes(vec![1])))),
@@ -2425,11 +2468,8 @@ fn secret_move_reseals_the_existing_value_for_the_new_id() -> Result<()> {
     let Reply::Written { mutations, .. } = app_request(app, c, 7, proposal(None))? else {
         panic!()
     };
-    assert_eq!(mutations[0].entity_id, 2);
-    let Reply::Secret(moved) = app_request(app, c, 8, reveal(2))? else {
-        panic!()
-    };
-    assert!(original.0 == moved.0);
+    assert_eq!(mutations[0].entity_id, 8);
+    assert_eq!(original, reveal(app, c, pin(8))?);
     runtime.shutdown()?;
     worker.join().unwrap();
     Ok(())
@@ -2474,8 +2514,8 @@ fn viewer_scope_gains_and_loses_unchanged_paths_at_commit() -> Result<()> {
             .iter()
             .any(|c| matches!(c.path.as_slice(), [2, ..] | [6, ..] | [4, 9, ..]))
     );
-    assert!(changes.iter().any(|c| matches!(&c.leaf.as_ref().unwrap().value,Leaf::UserSessionWrapper(s) if s.value.token_hash.is_none())));
-    assert!(changes.iter().any(|c| matches!(&c.leaf.as_ref().unwrap().value,Leaf::UserWrapper(u) if u.value.authentication.web_authn_id.is_empty())));
+    assert!(changes.iter().any(|c| matches!(&c.leaf.as_ref().unwrap().value,Leaf::UserSessionWrapper(s) if s.value.redacted.token_hash.is_none())));
+    assert!(changes.iter().any(|c| matches!(&c.leaf.as_ref().unwrap().value,Leaf::UserWrapper(u) if u.value.redacted.authentication.web_authn_id.is_empty())));
     assert!(matches!(
         app_request(app, bob, 5, Exchange::Subscribe { series: None }),
         Err(Error::Invalid("subscription already open"))
@@ -2602,7 +2642,7 @@ fn deployment_reads_and_reset_receipts_use_the_bound_tunnel() -> Result<()> {
         let change = &frame.core.as_ref().unwrap().changes[0];
         assert_eq!(change.path, [1, 8, 1]);
         assert!(
-            matches!(&change.leaf.as_ref().unwrap().value, CoreStateLeafValue::NixStoreResetWrapper(w)
+            matches!(&change.leaf.as_ref().unwrap().value, CoreStateLeafValue::NixStoreGenerationWrapper(w)
             if w.value.repo.0 == "org/repo" && w.metadata.authorship.version.0 == version)
         );
     }
@@ -2670,6 +2710,9 @@ fn download_bytes(gateway: &runtime::wire::Gateway, reply: Reply) -> io::Result<
 
 #[path = "runtime/edge.rs"]
 mod edge_tests;
+
+#[path = "runtime/limits.rs"]
+mod limits_tests;
 
 #[test]
 fn physical_backup_restores_the_published_tenant() -> Result<()> {

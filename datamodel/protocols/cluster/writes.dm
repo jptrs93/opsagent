@@ -5,9 +5,15 @@ type NodeReceipt {
     entity_ids@1: []u64
 }
 
+type CertificateWrite {
+    write@1: AuthoredWrite
+    parts@2: CustodialWriteParts
+}
+
 protocol Cluster@2 {
     /// Submit one ordered batch of instance status versions.
-    operation InstanceStatuses@12 {
+    /// A create uses the existing instance ID.
+    operation InstanceStatuses@10 {
         messages {
             Request@1: AuthoredWrite
             Written@2: NodeReceipt
@@ -28,7 +34,7 @@ protocol Cluster@2 {
     }
 
     /// Record a failed issuance attempt from the primary node.
-    operation AcmeAttemptFailure@17 {
+    operation AcmeAttemptFailure@15 {
         messages {
             Request@1: AuthoredWrite
             Written@2: NodeReceipt
@@ -49,7 +55,7 @@ protocol Cluster@2 {
     }
 
     /// Report the node’s part of an issuance attempt.
-    operation AcmeAttemptReport@18 {
+    operation AcmeAttemptReport@16 {
         messages {
             Request@1: AuthoredWrite
             Written@2: NodeReceipt
@@ -70,9 +76,11 @@ protocol Cluster@2 {
     }
 
     /// Submit an issued certificate and complete the issuance attempt.
-    operation AcmeAttemptCertificate@19 {
+    /// Use the custodial digest for the private key and attempt update.
+    /// Pin a new secret by mutation 0 at version 1.
+    operation AcmeAttemptCertificate@17 {
         messages {
-            Request@1: AuthoredWrite
+            Request@1: CertificateWrite
             Written@2: NodeReceipt
             Refused@3: wire.OperationError
         }
@@ -91,7 +99,7 @@ protocol Cluster@2 {
     }
 
     /// Update the node’s self-reported configuration.
-    operation NodeReport@20 {
+    operation NodeReport@18 {
         messages {
             Request@1: AuthoredWrite
             Written@2: NodeReceipt
@@ -112,7 +120,8 @@ protocol Cluster@2 {
     }
 
     /// Record a version of the node’s reconciliation status.
-    operation NodeStatus@21 {
+    /// A create uses the existing node ID.
+    operation NodeStatus@19 {
         messages {
             Request@1: AuthoredWrite
             Written@2: NodeReceipt
@@ -133,7 +142,7 @@ protocol Cluster@2 {
     }
 
     /// Create a service-account session for an instance on this node.
-    operation InstanceSession@22 {
+    operation InstanceSession@20 {
         messages {
             Request@1: AuthoredWrite
             Written@2: NodeReceipt

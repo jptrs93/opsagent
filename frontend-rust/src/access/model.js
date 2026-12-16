@@ -2,7 +2,7 @@
 // resource. An input replaces a scope, never a permission or an effect.
 export const resources = {
     deployment: {name: "Deployments", scopes: ["spaces", "deployments"],
-        permissions: ["View", "ViewLogs", "Write", "Delete", "UseHostMounts", "UseHostNetwork", "UsePrivilegedPorts"]},
+        permissions: ["View", "ViewLogs", "Write", "Delete", "UseHostMounts", "UseHostNetwork", "UsePrivilegedPorts", "ManageIngress"]},
     secret: {name: "Secrets", scopes: ["spaces"], permissions: ["View", "Reveal", "Write", "Delete"]},
     plainValue: {name: "Plain values", scopes: ["spaces"], permissions: ["View", "Write", "Delete"]},
     asset: {name: "Assets", scopes: ["spaces"], permissions: ["View", "Write", "Delete"]},

@@ -1,0 +1,405 @@
+<title>Key share spike</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap">
+<style>
+/* Layout: one reading column of ~760px; tables and the comparison bars may run to 1040px */
+:root {
+  --paper: #f3f6f5;
+  --surface: #ffffff;
+  --ink: #122b33;
+  --muted: #546c72;
+  --line: #d3dfe1;
+  --accent: #0a6a5a;
+  --accent-soft: #e1efec;
+  --p256: #3a6ea5;
+  --rist: #0a8a72;
+  --warn: #8a5a00;
+  --warn-soft: #fbf1dc;
+  --bad: #a3203b;
+  --code-bg: #e9efee;
+  --font-body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --paper: #0f1a1d; --surface: #152428; --ink: #dce8e8; --muted: #93a9ad; --line: #2a3d42;
+    --accent: #5cc4ad; --accent-soft: #17332f; --p256: #7fa9d8; --rist: #4cc7a7;
+    --warn: #e2b55a; --warn-soft: #2c2512; --bad: #ec7b90; --code-bg: #1c2f33;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --paper: #0f1a1d; --surface: #152428; --ink: #dce8e8; --muted: #93a9ad; --line: #2a3d42;
+  --accent: #5cc4ad; --accent-soft: #17332f; --p256: #7fa9d8; --rist: #4cc7a7;
+  --warn: #e2b55a; --warn-soft: #2c2512; --bad: #ec7b90; --code-bg: #1c2f33;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body {
+  background: var(--paper); color: var(--ink);
+  font: 16px/1.6 var(--font-body);
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 40px 72px;
+}
+main { max-width: 1040px; margin: 0 auto; display: flex; flex-direction: column; gap: 56px; }
+section { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.prose { max-width: 760px; }
+h1, h2, h3 { text-wrap: balance; margin: 0; letter-spacing: -0.015em; }
+h1 { font-size: clamp(32px, 5vw, 48px); line-height: 1.08; font-weight: 700; }
+h2 { font-size: 26px; line-height: 1.2; font-weight: 600; padding-top: 8px; border-top: 1px solid var(--line); }
+h3 { font-size: 18px; line-height: 1.3; font-weight: 600; }
+p, ul, ol { margin: 0; }
+ul, ol { padding-left: 1.3em; display: flex; flex-direction: column; gap: 8px; }
+a { color: var(--accent); text-underline-offset: 3px; }
+code, .mono { font-family: var(--font-mono); font-size: 0.88em; }
+code { background: var(--code-bg); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
+pre { margin: 0; background: var(--code-bg); border-radius: 6px; padding: 14px 16px; overflow-x: auto; font: 13.5px/1.55 var(--font-mono); }
+pre code { background: none; padding: 0; font-size: inherit; }
+strong { font-weight: 600; }
+
+.eyebrow { font-size: 12px; text-transform: uppercase; letter-spacing: 0.14em; font-weight: 600; color: var(--accent); }
+header { display: flex; flex-direction: column; gap: 16px; }
+.lede { font-size: 19px; max-width: 760px; color: var(--muted); }
+.meta { display: flex; flex-wrap: wrap; gap: 8px 20px; font-size: 13px; color: var(--muted); }
+.meta span { display: inline-flex; gap: 6px; }
+
+.scheme { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 18px 20px; display: grid; grid-template-columns: max-content 1fr; gap: 6px 20px; font-size: 14.5px; max-width: 760px; }
+.scheme dt { font-weight: 600; }
+.scheme dd { margin: 0; font-family: var(--font-mono); font-size: 13.5px; min-width: 0; overflow-wrap: anywhere; }
+
+.verdicts { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
+.verdict { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 16px 18px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.verdict .tag { align-self: flex-start; font-size: 11.5px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; padding: 2px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); }
+.verdict .tag.warn { background: var(--warn-soft); color: var(--warn); }
+.verdict h3 { font-size: 16.5px; }
+.verdict p { font-size: 14.5px; color: var(--muted); }
+
+.table-wrap { overflow-x: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
+table { border-collapse: collapse; width: 100%; font-size: 14px; }
+th, td { text-align: left; padding: 9px 14px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); font-weight: 600; white-space: nowrap; }
+tr:last-child td { border-bottom: 0; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.yes { color: var(--accent); font-weight: 600; }
+.no { color: var(--bad); font-weight: 600; }
+
+.bars { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 18px 20px; display: flex; flex-direction: column; gap: 18px; }
+.bar-group { display: flex; flex-direction: column; gap: 6px; }
+.bar-group h3 { font-size: 14px; font-weight: 600; }
+.bar-row { display: grid; grid-template-columns: 110px 1fr 72px; gap: 10px; align-items: center; font-size: 13px; }
+.bar-row .label { color: var(--muted); }
+.bar-row .track { height: 14px; background: var(--code-bg); border-radius: 3px; overflow: hidden; }
+.bar-row .fill { height: 100%; border-radius: 3px; }
+.fill.p256 { background: var(--p256); }
+.fill.rist { background: var(--rist); }
+.bar-row .value { text-align: right; font-variant-numeric: tabular-nums; font-family: var(--font-mono); font-size: 12.5px; }
+.legend { display: flex; gap: 16px; font-size: 13px; color: var(--muted); }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.legend i { width: 12px; height: 12px; border-radius: 2px; display: inline-block; }
+
+.issues { list-style: none; padding: 0; counter-reset: issue; gap: 14px; max-width: 820px; }
+.issues li { counter-increment: issue; display: grid; grid-template-columns: 30px 1fr; gap: 4px 12px; }
+.issues li::before { content: counter(issue); grid-row: span 2; font: 600 13px/1 var(--font-mono); color: var(--accent); border: 1px solid var(--line); border-radius: 50%; width: 28px; height: 28px; display: grid; place-items: center; background: var(--surface); }
+.issues li.severe::before { color: var(--bad); border-color: var(--bad); }
+.issues strong { display: block; }
+.issues p { color: var(--muted); font-size: 15px; }
+
+.note { font-size: 13.5px; color: var(--muted); max-width: 760px; }
+footer { font-size: 13px; color: var(--muted); border-top: 1px solid var(--line); padding-top: 16px; }
+
+@media (max-width: 560px) {
+  body { padding-block: 24px 48px; }
+  .scheme { grid-template-columns: 1fr; gap: 2px; }
+  .scheme dd { margin-bottom: 8px; }
+  .bar-row { grid-template-columns: 84px 1fr 62px; }
+  th, td { padding: 8px 10px; }
+}
+</style>
+
+<main>
+  <header>
+    <div class="eyebrow">OpenDeploy · Spike report · 15 December 2026</div>
+    <h1>Key share spike</h1>
+    <p class="lede">A two-party split of the space key in Rust: how hard it is to build, test and compile to WASM, whether it stays compatible with HPKE, and how P-256 compares with Ristretto255.</p>
+    <div class="meta">
+      <span>Crate <code>rust/experiments/keyshares/</code></span>
+      <span>Rust 1.100.1</span>
+      <span>22 tests pass</span>
+      <span>Not integrated, not committed</span>
+    </div>
+  </header>
+
+  <section>
+    <h2>The scheme under test</h2>
+    <dl class="scheme">
+      <dt>Key</dt><dd>s = a + b mod n · S = a·G + b·G · member holds a, primary holds b</dd>
+      <dt>Write</dt><dd>new DEK · value sealed with a fixed nonce · DEK wrapped to S</dd>
+      <dt>Read</dt><dd>primary returns b·R · member adds a·R · derives the wrap key</dd>
+      <dt>Rotation</dt><dd>a + δ, b − δ · the record carries δ·G</dd>
+      <dt>Join</dt><dd>i sends a_i − w to j and w to the primary · j keeps a_i − w − u · primary keeps b_i + w + u</dd>
+      <dt>Outer layer</dt><dd>XChaCha20-Poly1305, random nonce, space id as AAD</dd>
+    </dl>
+  </section>
+
+  <section>
+    <h2>Results</h2>
+    <div class="verdicts">
+      <div class="verdict">
+        <span class="tag">Easy</span>
+        <h3>The scheme itself is short</h3>
+        <p>Shares, rotation and join take about 70 lines on either curve. The effort went into current crate APIs, point validation and the split HPKE receiver.</p>
+      </div>
+      <div class="verdict">
+        <span class="tag">Holds on the wire</span>
+        <h3>HPKE write is a standard call</h3>
+        <p>The read side is not a library call. A 63-line RFC 9180 receiver written by hand opens the crate's wraps.</p>
+      </div>
+      <div class="verdict">
+        <span class="tag warn">Weakens the claim</span>
+        <h3>The wrap proof needs <code>r</code></h3>
+        <p><code>hpke</code> 0.15.3 does not expose the ephemeral scalar. With the proof, the sender is best written by hand as well.</p>
+      </div>
+      <div class="verdict">
+        <span class="tag">Faster</span>
+        <h3>Ristretto255 is 4 to 7 times faster</h3>
+        <p>It adds half as much to the <code>.wasm</code> file. It has no HPKE KEM, so its KEM is written by hand.</p>
+      </div>
+      <div class="verdict">
+        <span class="tag warn">Check yourself</span>
+        <h3>Neither library refuses the identity</h3>
+        <p>P-256 also accepts three encodings of one point. The spike checks tag and length itself.</p>
+      </div>
+      <div class="verdict">
+        <span class="tag warn">Required</span>
+        <h3>The wrap proof closes an attack</h3>
+        <p>Without it, a member reads any secret through a re-randomised <code>R</code>. Deduplicating <code>R</code> does not help.</p>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>HPKE compatibility</h2>
+    <div class="prose" style="display:flex;flex-direction:column;gap:14px">
+      <p>The claim: the write side is a standard HPKE call (RFC 9180, DHKEM(P-256, HKDF-SHA256)), and the read side splits the decapsulation.</p>
+      <p><strong>The write side holds.</strong> <code>wrap_dek</code> is one call to <code>hpke::single_shot_seal_with_rng</code> with <code>DhP256HkdfSha256</code>, <code>HkdfSha256</code> and <code>ChaCha20Poly1305</code> in base mode. The test <code>the_wrap_is_standard_hpke</code> opens a wrap with the crate's own receiver and the combined key <code>a + b</code>.</p>
+      <p><strong>The read side is not a library call.</strong> <code>hpke</code> decapsulates inside <code>Kem::decap(sk, …)</code> with a whole private key. Nothing between the DH and the key schedule is public API. Two receivers were built and both open every wrap in the tests.</p>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Receiver</th><th class="num">Lines</th><th>How</th><th>Risk</th></tr></thead>
+        <tbody>
+          <tr><td><strong>By hand</strong> (<code>open_by_hand</code>)</td><td class="num">63</td><td>DHKEM <code>ExtractAndExpand</code>, base-mode key schedule and AEAD with <code>hkdf</code>, <code>sha2</code>, <code>chacha20poly1305</code></td><td>Stable APIs only; pinned by interop tests against the crate's sender. <span class="yes">Recommended</span></td></tr>
+          <tr><td><strong>Through the crate</strong> (<code>open_with_crate</code>)</td><td class="num">83</td><td>A <code>SplitP256</code> type implements the crate's <code>Kem</code> trait with KEM id <code>0x0010</code>; its "private key" is the completed DH x-coordinate of one read</td><td>Uses <code>#[doc(hidden)]</code> items: <code>Kem::decap</code>, <code>SharedSecret</code>, <code>Kdf::extract_and_expand</code></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="prose" style="display:flex;flex-direction:column;gap:14px">
+      <p><strong>The proof on a wrap changes the answer.</strong> The writer proves knowledge of <code>r</code> for <code>R = r·G</code>, and a standard HPKE call does not return <code>r</code>. Deterministic encapsulation in <code>hpke</code> 0.15.3 compiles only for its own tests. The spike recovers <code>r</code> with a replay RNG: it feeds the call 32 known bytes and runs the public <code>derive_keypair</code> on them. This depends on the crate drawing its ephemeral key as <code>DeriveKeyPair(32 random bytes)</code>, which its own comment says carries no compatibility promise. A test pins it.</p>
+      <p>With the proof, writing the sender by hand costs about 25 more lines. The result is compatible with RFC 9180 on the wire, while neither side is a library call.</p>
+      <p><strong>X25519 does not fit.</strong> The member adds two points, <code>a·R</code> and <code>b·R</code>. X25519 carries only the u-coordinate, so the sum is undefined, and clamping breaks <code>s = a + b</code>. HPKE compatibility means a NIST curve.</p>
+    </div>
+  </section>
+
+  <section>
+    <h2>P-256 against Ristretto255</h2>
+    <div class="legend"><span><i style="background:var(--p256)"></i>P-256</span><span><i style="background:var(--rist)"></i>Ristretto255</span></div>
+    <div class="bars">
+      <div class="bar-group">
+        <h3>Completed read in WASM (Node 23.7), µs</h3>
+        <div class="bar-row"><span class="label">P-256</span><div class="track"><div class="fill p256" style="width:38.3%"></div></div><span class="value">368</span></div>
+        <div class="bar-row"><span class="label">Ristretto255</span><div class="track"><div class="fill rist" style="width:9.2%"></div></div><span class="value">88</span></div>
+      </div>
+      <div class="bar-group">
+        <h3>Write in WASM, no tables, µs</h3>
+        <div class="bar-row"><span class="label">P-256</span><div class="track"><div class="fill p256" style="width:100%"></div></div><span class="value">962</span></div>
+        <div class="bar-row"><span class="label">Ristretto255</span><div class="track"><div class="fill rist" style="width:14.9%"></div></div><span class="value">143</span></div>
+      </div>
+      <div class="bar-group">
+        <h3>Size added to the .wasm over the base, gzip KB</h3>
+        <div class="bar-row"><span class="label">P-256</span><div class="track"><div class="fill p256" style="width:70.7%"></div></div><span class="value">32.5</span></div>
+        <div class="bar-row"><span class="label">Ristretto255</span><div class="track"><div class="fill rist" style="width:35.0%"></div></div><span class="value">16.1</span></div>
+      </div>
+      <p class="note">Each group shares one scale. The timing bars run from 0 to 962 µs; the size bars from 0 to 46 KB, the largest variant (Ristretto255 with its static table).</p>
+    </div>
+
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th></th><th>P-256</th><th>Ristretto255</th></tr></thead>
+        <tbody>
+          <tr><td>Core: shares, rotation, join, encoding</td><td>129 lines</td><td>89 lines</td></tr>
+          <tr><td>KEM</td><td>Standard HPKE write + 63-line receiver</td><td>55 lines, both sides</td></tr>
+          <tr><td>Point validation</td><td>Own tag and length check needed</td><td>Library decoding plus an identity check</td></tr>
+          <tr><td>Interoperable standard</td><td>HPKE (RFC 9180)</td><td>None for this KEM</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>.wasm size after wasm-bindgen</h3>
+    <p class="note"><code>opt-level = "s"</code>, no <code>wasm-opt</code>. The base exports only the symmetric member work: a new DEK, the value seal and open. The P-256 figure includes the HPKE sender from the <code>hpke</code> crate. The Ristretto table is static data and does not compress; the P-256 table is built at run time on first use.</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Variant</th><th class="num">Bytes</th><th class="num">gzip -9</th><th class="num">Added</th><th class="num">Added, gzip</th></tr></thead>
+        <tbody>
+          <tr><td>base</td><td class="num">63,064</td><td class="num">19,247</td><td class="num">–</td><td class="num">–</td></tr>
+          <tr><td>p256 (receiver by hand)</td><td class="num">172,756</td><td class="num">51,771</td><td class="num">+109,692</td><td class="num">+32,524</td></tr>
+          <tr><td>p256-crate (receiver through <code>Kem</code>)</td><td class="num">176,330</td><td class="num">52,073</td><td class="num">+113,266</td><td class="num">+32,826</td></tr>
+          <tr><td>p256 + tables</td><td class="num">202,550</td><td class="num">53,411</td><td class="num">+139,486</td><td class="num">+34,164</td></tr>
+          <tr><td>ristretto</td><td class="num">110,365</td><td class="num">35,371</td><td class="num">+47,301</td><td class="num">+16,124</td></tr>
+          <tr><td>ristretto + tables</td><td class="num">145,246</td><td class="num">65,287</td><td class="num">+82,182</td><td class="num">+46,040</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Member side in Node 23.7.0</h3>
+    <p class="note">Mean of 2,000 runs after 50 warm-up runs. A completed read decodes <code>R</code> and the partial, computes <code>a·R + partial</code>, derives the KEM key, opens the DEK and opens the value. The first read after loading took 2.7 ms on P-256 and 1.6 ms on Ristretto255.</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Variant</th><th class="num">Completed read</th><th class="num">Write</th><th class="num">Apply a δ</th></tr></thead>
+        <tbody>
+          <tr><td>p256</td><td class="num">368 µs</td><td class="num">962 µs</td><td class="num">319 µs</td></tr>
+          <tr><td>p256 + tables</td><td class="num">368 µs</td><td class="num">542 µs</td><td class="num">104 µs</td></tr>
+          <tr><td>ristretto</td><td class="num">88 µs</td><td class="num">143 µs</td><td class="num">65 µs</td></tr>
+          <tr><td>ristretto + tables</td><td class="num">87 µs</td><td class="num">110 µs</td><td class="num">28 µs</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Native, release build</h3>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Operation</th><th class="num">P-256</th><th class="num">P-256 + tables</th><th class="num">Ristretto255</th><th class="num">Ristretto255 + tables</th></tr></thead>
+        <tbody>
+          <tr><td>Write (wrap a DEK)</td><td class="num">527 µs</td><td class="num">282 µs</td><td class="num">59 µs</td><td class="num">39 µs</td></tr>
+          <tr><td>Primary partial</td><td class="num">172 µs</td><td class="num">173 µs</td><td class="num">30 µs</td><td class="num">28 µs</td></tr>
+          <tr><td>Member completion</td><td class="num">193 µs</td><td class="num">194 µs</td><td class="num">36 µs</td><td class="num">34 µs</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">A primary partial is about 5,800 per second per core on P-256 and about 33,000 on Ristretto255.</p>
+  </section>
+
+  <section>
+    <h2>Validation of incoming points</h2>
+    <p class="prose">Each library refuses points off the curve and non-canonical encodings. Neither refuses the identity in its plain decoding, and P-256 accepts three encodings of one point. Because the log hashes the wrapped key, the spike accepts one encoding per point: 33 bytes, tag <code>0x02</code> or <code>0x03</code>. That form cannot express the identity. HPKE's enc is the 65-byte uncompressed form that RFC 9180 fixes, and <code>hpke</code> checks it. P-256 has cofactor 1 and Ristretto255 is a prime-order group, so no small-subgroup check is needed.</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Input</th><th><code>p256</code> decoders</th><th>Spike, P-256</th><th><code>curve25519-dalek</code></th><th>Spike, Ristretto255</th></tr></thead>
+        <tbody>
+          <tr><td>Wrong length</td><td class="yes">Refused</td><td class="yes">Refused</td><td class="yes">Refused</td><td class="yes">Refused</td></tr>
+          <tr><td>Off the curve, uncompressed</td><td class="yes">Refused</td><td class="yes">Refused</td><td>No such encoding</td><td>–</td></tr>
+          <tr><td>x with no y, compressed</td><td class="yes">Refused</td><td class="yes">Refused</td><td>No such encoding</td><td>–</td></tr>
+          <tr><td>Non-canonical (x ≥ p; s ≥ p, negative s, high bit)</td><td class="yes">Refused</td><td class="yes">Refused</td><td class="yes">Refused</td><td class="yes">Refused</td></tr>
+          <tr><td>Identity</td><td><span class="no">Accepted</span> by <code>AffinePoint::from_bytes</code> (33 zero bytes) and <code>from_sec1_point</code> (<code>0x00</code>); refused by <code>PublicKey::from_sec1_bytes</code> and <code>hpke</code></td><td class="yes">Refused</td><td><span class="no">Accepted</span> (32 zero bytes)</td><td class="yes">Refused</td></tr>
+          <tr><td>Tag <code>0x05</code> (compact, x only)</td><td><span class="no">Accepted</span>, also in 33 bytes by <code>AffinePoint::from_bytes</code></td><td class="yes">Refused</td><td>–</td><td>–</td></tr>
+          <tr><td>One point, several encodings</td><td><span class="no">Accepted</span>: <code>0x02/0x03</code>, <code>0x04</code>, <code>0x05</code></td><td>Only <code>0x02/0x03</code></td><td>One encoding per point</td><td>–</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section>
+    <h2>What looks wrong or underspecified</h2>
+    <ol class="issues">
+      <li class="severe"><strong>The partial is an oracle for any R.</strong><p>A member writes its own wrap with <code>R′ = R + k·G</code>, where <code>R</code> comes from a secret it may not read. The primary returns <code>b·R′</code>. The member computes <code>s·R = a·R′ + b·R′ − k·S</code> and opens that secret. Refusing a repeated <code>R</code> does not help, because <code>R′</code> is new. Only the proof that the writer knows <code>r′</code> closes this: the proof is required.</p></li>
+      <li><strong>With one pair per member, a removal needs no rotation.</strong><p>A join makes a new pair <code>(a_j, b_j)</code>. If every member has its own pair, removing <code>j</code> means the primary deletes <code>b_j</code>, and <code>a_j</code> pairs with nothing. Rotation is then needed only for a pair that several members share and for a periodic refresh. The test <code>rotating_one_group_leaves_another_working</code> shows that an old share with another group's primary share does not open.</p></li>
+      <li class="severe"><strong>The primary has to forget w, u and δ.</strong><p><code>b_j = b_i + w + u</code>. If the primary keeps <code>w</code> and <code>u</code> beside <code>b_i</code>, a deleted <code>b_j</code> can be computed again. The same holds for <code>δ</code> and the old <code>b</code>.</p></li>
+      <li class="severe"><strong>The join messages need end-to-end encryption.</strong><p><code>a_i − w</code> goes to <code>j</code> and <code>w</code> to the primary. If the primary relays both and can read <code>a_i − w</code>, it learns <code>a_i</code>. The transport is not specified.</p></li>
+      <li><strong>Checking δ·G is not enough on its own.</strong><p>It proves that <code>δ</code> matches the record, not that the other side applied it once. Public halves <code>A = a·G</code> and <code>B = b·G</code> per pair, with <code>A + B = S</code>, let each side check the new pair after a rotation or a join. The tests check this with <code>pair_matches</code>.</p></li>
+      <li><strong>A read request should name the pair and its generation.</strong><p>A member with a stale share gets a partial that does not open, which looks the same as a corrupt wrap. The primary should refuse a request for an old generation.</p></li>
+      <li><strong>The fixed nonce needs a hard rule.</strong><p>A DEK encrypts one value once. A new value gets a new DEK, never the old DEK with the same nonce.</p></li>
+      <li><strong>The AAD and info of the wrap are not specified.</strong><p>The spike uses a constant <code>info</code> and the secret version as the AAD of the wrap and the value. That stops a wrap moving to another version; it does not prevent issue 1.</p></li>
+      <li><strong>A primary compromised during a rotation learns δ.</strong><p>With the removed member's old <code>a</code> it has the new member share, and with <code>b − δ</code> the key. The goal holds for a compromise after the rotation, once the old <code>b</code> and <code>δ</code> are erased.</p></li>
+      <li><strong>Primary throughput on P-256.</strong><p>A partial costs about 170 µs of CPU. A node that fetches a thousand secrets at start costs the primary about 0.17 s of one core. Ristretto255 is about 6 times cheaper.</p></li>
+    </ol>
+  </section>
+
+  <section>
+    <h2>Effort by part</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Part</th><th class="num">Lines</th><th>Effort</th></tr></thead>
+        <tbody>
+          <tr><td>Shares, rotation, groups, join (P-256)</td><td class="num">~70</td><td>Easy: arithmetic with operators</td></tr>
+          <tr><td>Point and scalar decoding (P-256)</td><td class="num">~35</td><td>Hard to get right: the decoders accept more than wanted</td></tr>
+          <tr><td>HPKE write (standard call)</td><td class="num">27</td><td>Easy</td></tr>
+          <tr><td>HPKE receiver by hand</td><td class="num">63</td><td>Moderate: RFC 9180 §4.1 and §5.1, checked against the crate's sender</td></tr>
+          <tr><td>HPKE receiver through the crate's <code>Kem</code> trait</td><td class="num">83</td><td>Moderate: <code>#[doc(hidden)]</code> items</td></tr>
+          <tr><td>Ephemeral scalar of a standard wrap</td><td class="num">30</td><td>Awkward: relies on how the crate draws the ephemeral key</td></tr>
+          <tr><td>Ristretto255 core</td><td class="num">89</td><td>Easy: the same functions as P-256</td></tr>
+          <tr><td>Ristretto255 KEM</td><td class="num">55</td><td>Easy: HKDF over the shared point, <code>R</code> and <code>S</code></td></tr>
+          <tr><td>Outer seal and value seal</td><td class="num">64</td><td>Easy</td></tr>
+          <tr><td>WASM bindings and build</td><td class="num">115</td><td>Easy once the <code>getrandom</code> feature was known</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="prose">The hardest part overall was API churn. <code>rand_core</code> 0.10 renamed the RNG traits. <code>elliptic-curve</code> 0.14 renamed <code>EncodedPoint</code> to <code>Sec1Point</code> and <code>FromEncodedPoint</code> to <code>FromSec1Point</code>, and deprecated <code>NonZeroScalar::random</code> for a <code>Generate</code> trait. Code written from memory of earlier versions does not compile, so every call was checked against the source of the version used. Random scalars come from the libraries: rejection sampling on P-256, a 64-byte reduction on Ristretto255.</p>
+  </section>
+
+  <section>
+    <h2>WASM</h2>
+    <ul class="prose">
+      <li><code>build-wasm.sh</code> follows <code>frontend-rust/build-core.sh</code>: it checks for wasm-bindgen 0.2.130, adds the target, builds each variant with <code>--locked</code> and runs <code>wasm-bindgen --target nodejs</code>.</li>
+      <li><strong>Randomness.</strong> <code>getrandom</code> 0.4 needs its <code>wasm_js</code> feature on <code>wasm32-unknown-unknown</code>. It then calls <code>crypto.getRandomValues</code>, which exists in browsers and in Node 19 or later. No <code>RUSTFLAGS</code> cfg is needed with 0.4. Its README warns against enabling <code>wasm_js</code> in a library, so it belongs in the browser crate.</li>
+      <li><strong>Tables.</strong> The P-256 basepoint table needs <code>std</code> or <code>critical-section</code> on <code>primeorder</code>, because it is built lazily; without either the build stops with a <code>compile_error!</code>.</li>
+      <li><strong>A pitfall.</strong> <code>ProjectivePoint::GENERATOR * x</code> ignores the P-256 table; only <code>mul_by_generator</code> uses it. Before the change, applying a δ with tables took 321 µs instead of 104 µs.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>Dependencies</h2>
+    <p class="note">Pinned with <code>=</code> in <code>Cargo.toml</code> and in <code>Cargo.lock</code>. The audit column quotes each crate's own README.</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Crate</th><th>Version</th><th>Use</th><th>Audit status</th></tr></thead>
+        <tbody>
+          <tr><td><code>p256</code></td><td class="mono">0.14.0</td><td>P-256 arithmetic</td><td>"never been independently audited"</td></tr>
+          <tr><td><code>primeorder</code></td><td class="mono">0.14.0</td><td>Through <code>p256</code>; direct for the tables</td><td>"never been independently audited"</td></tr>
+          <tr><td><code>elliptic-curve</code></td><td class="mono">0.14.3</td><td>Through <code>p256</code></td><td>None stated</td></tr>
+          <tr><td><code>hpke</code></td><td class="mono">0.15.3</td><td>RFC 9180: <code>alloc</code>, <code>nistp</code>, <code>chacha</code></td><td>No paid audit; Cloudflare reviewed version 0.8 internally</td></tr>
+          <tr><td><code>curve25519-dalek</code></td><td class="mono">5.1.0</td><td>Ristretto255</td><td>None stated; claims constant-time logic</td></tr>
+          <tr><td><code>chacha20poly1305</code></td><td class="mono">0.11.0</td><td>Value seal, outer seal, Ristretto wrap</td><td>One NCC Group audit in 2020, of an earlier version</td></tr>
+          <tr><td><code>hkdf</code></td><td class="mono">0.13.0</td><td>HPKE labels by hand, Ristretto KEM</td><td>None stated</td></tr>
+          <tr><td><code>sha2</code></td><td class="mono">0.11.3</td><td>HKDF-SHA256</td><td>None stated</td></tr>
+          <tr><td><code>rand_core</code></td><td class="mono">0.10.1</td><td>RNG traits</td><td>None stated</td></tr>
+          <tr><td><code>getrandom</code></td><td class="mono">0.4.4</td><td><code>SysRng</code>; <code>wasm_js</code> in the browser</td><td>None stated</td></tr>
+          <tr><td><code>wasm-bindgen</code></td><td class="mono">0.2.130</td><td>WASM exports</td><td>None stated</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section>
+    <h2>The proofs (out of scope)</h2>
+    <div class="prose" style="display:flex;flex-direction:column;gap:14px">
+      <p>Both proofs are Schnorr proofs of knowledge of a discrete logarithm, made non-interactive with Fiat–Shamir: the primary proves it knows <code>b</code> for <code>B = b·G</code> when the key is made, and the writer proves it knows <code>r</code> for <code>R = r·G</code>, with the secret version bound into the transcript.</p>
+      <p>Written by hand, each is about 40 to 60 lines on either curve with <code>sha2</code> for the challenge: about a day with tests, plus review. <code>sigma-proofs</code> 0.5.0 fits the versions used here (<code>group</code> 0.14, <code>p256</code> 0.14, <code>curve25519-dalek</code> 5). It implements Σ-protocols with Fiat–Shamir through <code>spongefish</code>. Its README states no audit, and it was not compiled in the spike.</p>
+    </div>
+  </section>
+
+  <section>
+    <h2>Run it</h2>
+<pre><code>export PATH="$HOME/.cargo/bin:$PATH"
+cd rust/experiments/keyshares
+cargo test                      # 22 tests: 9 scheme (P-256), 9 points, 4 scheme (Ristretto255)
+cargo test --features tables    # the same with precomputed basepoint tables
+./build-wasm.sh                 # six .wasm variants and their sizes
+bench/run.sh                    # Node timings of the member side
+cargo run --release --example native_timing [--features tables]</code></pre>
+  </section>
+
+  <section>
+    <h2>Chosen in the spike, not confirmed</h2>
+    <ul class="prose">
+      <li>The hand-written receiver as the P-256 read path.</li>
+      <li>The 33-byte compressed form with tag <code>0x02/0x03</code> as the only accepted P-256 point encoding, apart from HPKE's 65-byte enc.</li>
+      <li>ChaCha20-Poly1305 as the AEAD of the HPKE suite (AEAD id <code>0x0003</code>).</li>
+      <li>The secret version as AAD of the wrap and the value; a constant <code>info</code>.</li>
+      <li>The Ristretto255 KEM: HKDF-SHA256 over the shared point with <code>info</code>, <code>R</code> and <code>S</code>, then ChaCha20-Poly1305 with a zero nonce.</li>
+    </ul>
+  </section>
+
+  <footer>Source: <code>rust/experiments/keyshares/README.md</code>. Measured on one Apple Silicon machine, 15 December 2026.</footer>
+</main>

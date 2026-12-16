@@ -44,20 +44,20 @@ impl Engine {
         &mut self,
         now: i64,
         primary: Node,
-        mut seal: impl FnMut(Slot, u64) -> Result<SealedSecret>,
+        local_custodian: bool,
+        mut seal: impl FnMut(Slot, u64) -> Result<SecretSealed>,
     ) -> Result<()> {
         self.write(now, |w| {
             let header = w.primary_header(system::BOOTSTRAP_CLUSTER);
-            if primary.id != header.author
-                || primary.status != NodeLifecycleStatus::MemberNormal
-                || !primary.operator.roles.contains(&NodeRole::Primary)
+            if primary.unredacted.id != header.author
+                || primary.unredacted.status != NodeLifecycleStatus::MemberActive
             {
                 return Err(Error::Invalid("expected the configured primary member"));
             }
             let mut changes = Vec::new();
-            if let Some(saved) = w.view().latest::<Node>(primary.id)? {
-                if saved.reported.identifier != primary.reported.identifier
-                    || !saved.operator.roles.contains(&NodeRole::Primary)
+            if let Some(saved) = w.view().latest::<Node>(primary.unredacted.id)? {
+                if saved.unredacted.reported.identifier != primary.unredacted.reported.identifier
+                    || saved.unredacted.signing_public_key != primary.unredacted.signing_public_key
                 {
                     return Err(Error::Invalid("primary identity mismatch"));
                 }
@@ -83,22 +83,29 @@ impl Engine {
                     .checked_add(i as u64)
                     .ok_or(Error::Invalid("ID space exhausted"))?;
                 changes.push(Mutation::Create(
-                    Secret {
+                    Secret::from(LogicalSecret {
                         id,
                         space_id: None,
-                        fs: SecretFs {
-                            key: slot.name(),
-                            directory_id: None,
-                        },
+                        key: slot.name(),
+                        directory_id: None,
                         sealed: Some(seal(slot, id)?),
                         value: None,
-                    }
+                    })
                     .into(),
                 ));
             }
             let delta = w.prepare_changes(changes)?;
+            let leader = header.author;
             w.apply(header, None, delta)?;
-            Ok(())
+            w.prepare_custody(crate::custody::Changes {
+                system: true,
+                admitted: if local_custodian {
+                    vec![leader]
+                } else {
+                    vec![]
+                },
+                ..Default::default()
+            })
         })
     }
 
@@ -152,7 +159,10 @@ impl Engine {
                 Mutation::Create(ingress.into()),
             ])?;
             w.apply(header, None, delta)?;
-            Ok(())
+            w.prepare_custody(crate::custody::Changes {
+                created: vec![SpaceNumber(1)],
+                ..Default::default()
+            })
         })
     }
 
@@ -160,7 +170,7 @@ impl Engine {
     pub fn renew_primary_certificate(
         &mut self,
         now: i64,
-        issue: impl FnOnce(u64, &str) -> Result<SealedSecret>,
+        issue: impl FnOnce(u64, &str) -> Result<SecretSealed>,
     ) -> Result<()> {
         self.write(now, |w| {
             let header = w.primary_header(system::RENEW_PRIMARY_CERTIFICATE);
@@ -172,14 +182,14 @@ impl Engine {
                 return Err(Error::Unavailable);
             };
             let mut cert = view.require::<Secret>(id)?;
-            cert.sealed = Some(issue(id, &primary.reported.identifier)?);
+            cert.redacted.sealed = Some(issue(id, &primary.unredacted.reported.identifier)?);
             let delta = w.prepare_changes([w.put(cert)?])?;
             w.apply(header, None, delta)?;
             Ok(())
         })
     }
 
-    pub fn cluster_secret(&self, slot: Slot) -> Result<(u64, SealedSecret)> {
+    pub fn cluster_secret(&self, slot: Slot) -> Result<(u64, SecretSealed)> {
         let Some(&VaultEntry::Secret(id)) =
             self.indexes()
                 .laws
@@ -190,7 +200,7 @@ impl Engine {
             return Err(Error::Unavailable);
         };
         let secret = self.latest::<Secret>(id)?.unwrap().value.unwrap();
-        Ok((id, secret.sealed.unwrap()))
+        Ok((id, secret.redacted.sealed.unwrap()))
     }
 
     pub fn enrollment_state(&self, identifier: &str) -> Result<EnrollmentState> {
@@ -199,18 +209,16 @@ impl Engine {
             return Ok(EnrollmentState::Unknown);
         };
         let node = self.latest::<Node>(id)?.unwrap().value.unwrap();
-        if node.operator.roles != [NodeRole::Secondary] {
+        if !node.unredacted.operator.worker {
             return Ok(EnrollmentState::Rejected);
         }
-        Ok(match node.status {
+        Ok(match node.unredacted.status {
             EnrollmentRequested => EnrollmentState::Pending,
             EnrollmentCancelled | MemberEvicted => EnrollmentState::Rejected,
-            MemberNormal | MemberUnhealthy | MemberMissing | MemberDraining => {
-                EnrollmentState::Member {
-                    id,
-                    name: node.operator.name.0,
-                }
-            }
+            MemberActive | MemberDraining => EnrollmentState::Member {
+                id,
+                name: node.unredacted.operator.name.0,
+            },
         })
     }
 }

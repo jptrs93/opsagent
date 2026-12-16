@@ -4,17 +4,16 @@ use crate::generated::entities::core;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct InstanceStatus {
+    pub redacted: crate::partitions::redacted::InstanceStatus,
+    pub unredacted: crate::partitions::unredacted::InstanceStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct LogicalInstanceStatus {
     pub instance_id: u64,
     pub updated_at: i64,
     pub preparer: Option<PreparerStatus>,
     pub runner: Option<RunnerStatus>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct PreparerStatus {
-    pub artifact: String,
-    pub inputs: InputsStatus,
-    pub image: Option<ImageStatus>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -36,16 +35,10 @@ pub enum ImageStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct RunnerStatus {
-    pub running_pid: Option<core::PositiveU32>,
-    pub running_artifact: String,
-    pub status: RunningStatus,
-    pub number_of_restarts: u32,
-    pub last_restart_at: Option<i64>,
-    pub network_diagnostics: Vec<String>,
-    pub exit_code: Option<i32>,
-    pub crash_reason: Option<CrashReason>,
-    pub devices: Vec<String>,
+pub struct PreparerStatus {
+    pub artifact: String,
+    pub inputs: InputsStatus,
+    pub image: Option<ImageStatus>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -69,4 +62,17 @@ pub enum CrashReason {
     OomKilled = 6,
     NodeOutOfMemory = 7,
     DeviceUnavailable = 8,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct RunnerStatus {
+    pub running_pid: Option<core::PositiveU32>,
+    pub running_artifact: String,
+    pub status: RunningStatus,
+    pub number_of_restarts: u32,
+    pub last_restart_at: Option<i64>,
+    pub network_diagnostics: Vec<String>,
+    pub exit_code: Option<i32>,
+    pub crash_reason: Option<CrashReason>,
+    pub devices: Vec<String>,
 }

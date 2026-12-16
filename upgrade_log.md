@@ -29,7 +29,7 @@ The secondaries reconnect automatically.
 
 Verify the nodes, sign in as an administrator, restore the intended access
 and check the first format-8 backup. The log hashes change. See the
-[rollout and recovery procedure](docs/future-work/go-access-upgrade.md)
+[rollout and recovery procedure](docs/go-divergences.md#go-format-7-to-8)
 for disk space, policy compatibility and rollback.
 
 ## v0.0.655 (released 2026-12-14)

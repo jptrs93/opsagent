@@ -5,26 +5,37 @@ use crate::{
     series::*,
 };
 use datamodel::entities::core::*;
+use datamodel::partitions::{redacted as private, unredacted as public};
 use std::collections::HashSet;
-use std::net::{IpAddr, Ipv6Addr};
+use std::net::IpAddr;
 
 use crate::permissions::grants;
-mod deployment;
+pub(crate) mod deployment;
 mod enrollment;
-pub(crate) use enrollment::validate_enrollment;
+pub(crate) mod ingress;
+pub(crate) use enrollment::{validate_enrollment, visible_enrollment};
 
 pub(crate) fn validate_change(item: &Item) -> Result<()> {
     let before = item.before.as_ref();
     let Some(value) = &item.value else {
         return validate_delete(item.header.entity_type, item.header.entity_id, before);
     };
+    validate_value(value, before)
+}
+
+pub(crate) fn validate_value(value: &Entity, before: Option<&Entity>) -> Result<()> {
+    value.validate_partitions().map_err(|_| Error::Malformed)?;
     // Repeating a report or a reset advances its version even for identical data.
     if before == Some(value)
-        && !matches!(value, Entity::InstanceStatus(_) | Entity::NixStoreReset(_))
+        && !matches!(
+            value,
+            Entity::InstanceStatus(_) | Entity::NixStoreGeneration(_)
+        )
     {
         return Err(Error::Invalid("unchanged entity"));
     }
     match value {
+        Entity::Ingress(i) => ingress::change(i, before.map(Ingress::borrow))?,
         Entity::Deployment(d) => {
             deployment::validate_deployment_change(d, before.map(Deployment::borrow))?
         }
@@ -37,47 +48,50 @@ pub(crate) fn validate_change(item: &Item) -> Result<()> {
         Entity::SpaceDomainPolicy(p) => policies::domain(p)?,
         Entity::Space(s) => validate_space(s, before.is_some())?,
         Entity::NodeProfile(p) => validate_profile(p)?,
-        Entity::NixStoreReset(r) => {
+        Entity::NixStoreGeneration(r) => {
             if r.repo.0.is_empty() || r.repo.0.len() > 512 {
                 return Err(Error::Invalid("repository must be 1 to 512 bytes"));
             }
-            if before.is_some_and(|v| NixStoreReset::borrow(v).repo != r.repo) {
+            if before.is_some_and(|v| NixStoreGeneration::borrow(v).repo != r.repo) {
                 return Err(Error::Invalid("reset repository is fixed"));
             }
         }
         Entity::ServiceAccount(a) => label(&a.name)?,
-        Entity::SystemConfig(c) => validate_config_change(c, before.map(SystemConfig::borrow))?,
+        Entity::SystemConfig(c) => validate_config_change(
+            &c.unredacted,
+            before.map(|b| &SystemConfig::borrow(b).unredacted),
+        )?,
         Entity::Secret(v) => {
             validate_sealed_secret(v)?;
-            if v.space_id.is_none() && v.fs.directory_id.is_some() {
+            if v.unredacted.space_id.is_none() && v.unredacted.directory_id.is_some() {
                 return Err(Error::Invalid("a system secret has no directory"));
             }
             validate_file_change(
-                &v.fs.key,
-                v.space_id,
-                before.map(|v| Secret::borrow(v).space_id),
+                &v.unredacted.key,
+                v.unredacted.space_id,
+                before.map(|v| Secret::borrow(v).unredacted.space_id),
             )?;
         }
         Entity::PlainValue(v) => validate_file_change(
-            &v.fs.key,
-            v.space_id,
-            before.map(|v| PlainValue::borrow(v).space_id),
+            &v.redacted.key,
+            v.unredacted.space_id,
+            before.map(|v| PlainValue::borrow(v).unredacted.space_id),
         )?,
         Entity::AssetContent(v) => crate::assets::validate(v, before.map(AssetContent::borrow))?,
         Entity::Asset(v) => validate_file_change(
-            &v.fs.key,
-            v.space_id,
-            before.map(|v| Asset::borrow(v).space_id),
+            &v.redacted.key,
+            v.unredacted.space_id,
+            before.map(|v| Asset::borrow(v).unredacted.space_id),
         )?,
         Entity::VaultDirectory(v) => validate_file_change(
-            &v.key,
-            v.space_id,
-            before.map(|v| VaultDirectory::borrow(v).space_id),
+            &v.redacted.key,
+            v.unredacted.space_id,
+            before.map(|v| VaultDirectory::borrow(v).unredacted.space_id),
         )?,
         Entity::AssetDirectory(v) => validate_file_change(
-            &v.key,
-            v.space_id,
-            before.map(|v| AssetDirectory::borrow(v).space_id),
+            &v.redacted.key,
+            v.unredacted.space_id,
+            before.map(|v| AssetDirectory::borrow(v).unredacted.space_id),
         )?,
         Entity::AuthzGrant(g) => grants::grant(g)?,
         Entity::AuthzGrantTemplate(t) => grants::template(t)?,
@@ -91,16 +105,168 @@ pub(crate) fn validate_change(item: &Item) -> Result<()> {
             }
         }
         Entity::InstanceStatus(s) => {
-            if let Some(pid) = s.runner.as_ref().and_then(|r| r.running_pid) {
+            if let Some(pid) = s.redacted.runner.as_ref().and_then(|r| r.running_pid) {
                 positive(pid)?;
             }
         }
         Entity::User(u) => validate_user(u, before.map(User::borrow))?,
+        Entity::UserKey(k) => {
+            let valid = match &k.material {
+                UserKeyMaterial::WebAuthnKey(w) => {
+                    !w.credential_id.0.is_empty()
+                        && w.public_key.0.len() == 65
+                        && w.public_key.0[0] == 4
+                }
+                UserKeyMaterial::ExternalSigningKey(w) => w.public_key != [0; 32],
+            };
+            if !valid
+                || !match before.map(UserKey::borrow) {
+                    None => k.revoked_at.is_none(),
+                    Some(old) => {
+                        old.revoked_at.is_none()
+                            && k.revoked_at.is_some()
+                            && old.user_id == k.user_id
+                            && old.material == k.material
+                    }
+                }
+            {
+                return Err(Error::Invalid("invalid user key transition"));
+            }
+        }
+        Entity::UserSigningKey(k) => {
+            if k.public_key == [0; 32]
+                || k.session_id == 0
+                || !match before.map(UserSigningKey::borrow) {
+                    None => k.revoked_at.is_none(),
+                    Some(old) => {
+                        old.revoked_at.is_none()
+                            && k.revoked_at.is_some()
+                            && old.user_id == k.user_id
+                            && old.user_key_id == k.user_key_id
+                            && old.session_id == k.session_id
+                            && old.expires_at == k.expires_at
+                            && old.public_key == k.public_key
+                    }
+                }
+            {
+                return Err(Error::Invalid("invalid signing key transition"));
+            }
+        }
+        Entity::NodeInviteKey(k) => {
+            if before.is_some() || !crate::verifier::proof::valid_public(&k.public_key) {
+                return Err(Error::Invalid("invalid node invitation key"));
+            }
+        }
+        Entity::UserInviteKey(k) => {
+            if before.is_some() || !crate::verifier::proof::valid_public(&k.public_key) {
+                return Err(Error::Invalid("invalid invitation key"));
+            }
+        }
+        Entity::UserRecoveryKey(k) => {
+            if before.is_some() || !crate::verifier::proof::valid_public(&k.public_key) {
+                return Err(Error::Invalid("invalid recovery key"));
+            }
+        }
+        Entity::AgentSigningKey(k) => {
+            if k.public_key == [0; 32]
+                || k.agent_session_id == 0
+                || k.user_id == 0
+                || !match before.map(AgentSigningKey::borrow) {
+                    None => k.activated_at.is_none() && k.revoked_at.is_none(),
+                    Some(old) => {
+                        let mut expected = old.clone();
+                        if k.revoked_at.is_some() {
+                            expected.revoked_at = k.revoked_at;
+                        } else if old.activated_at.is_none() {
+                            expected.activated_at = k.activated_at;
+                        }
+                        old.revoked_at.is_none() && old != k.as_ref() && &expected == k.as_ref()
+                    }
+                }
+            {
+                return Err(Error::Invalid("invalid agent signing key"));
+            }
+        }
+        Entity::RootKey(k) => {
+            if k.signing_public_key == [0; 32]
+                || before
+                    .is_some_and(|v| RootKey::borrow(v).signing_public_key != k.signing_public_key)
+            {
+                return Err(Error::Invalid("invalid administrative key"));
+            }
+            if k.kdf_salt.0.is_empty()
+                || k.recovery_public_key.public_key.0.is_empty()
+                || (k.smk_recovery == SmkRecovery::Asymmetric
+                    && k.recovery_public_key.scheme != RecoveryScheme::MlKem768)
+            {
+                return Err(Error::Invalid("invalid root recovery key"));
+            }
+        }
+        Entity::SecretKeyslot(k) => positive(k.unredacted.key_version)?,
+        Entity::CustodialKey(k) => {
+            if let Some(old) = before.map(CustodialKey::borrow) {
+                if old.space_id != k.space_id
+                    || old.epoch != k.epoch
+                    || old.public_key().is_some()
+                    || k.public_key().is_none()
+                {
+                    return Err(Error::Invalid("invalid custody establishment"));
+                }
+            } else if k.public_key().is_some() {
+                return Err(Error::Invalid("expected pending epoch"));
+            }
+            if k.epoch.0 == 0 {
+                return Err(Error::Invalid("invalid custody epoch"));
+            }
+        }
+        Entity::CustodyAssignment(a) => {
+            if let CustodyAssignmentSpaces::ExactSpaces(s) = &a.spaces
+                && ((!a.system && s.ids.is_empty())
+                    || s.ids.iter().collect::<HashSet<_>>().len() != s.ids.len())
+            {
+                return Err(Error::Invalid("invalid custody assignment"));
+            }
+        }
+        Entity::CustodianPair(p) => {
+            if p.primary_proof.second_response.is_none()
+                || p.custodian_proof.second_response.is_none()
+            {
+                return Err(Error::Invalid("incomplete TDH2a proof"));
+            }
+        }
+        Entity::ControlRecord(_)
+        | Entity::CustodianContribution(_)
+        | Entity::CustodialKeyRecovery(_) => {}
+        Entity::UserSession(v) => {
+            if v.unredacted.session_id.0.is_empty()
+                || v.redacted
+                    .token_hash
+                    .as_ref()
+                    .is_some_and(|h| h.0.is_empty())
+            {
+                return Err(Error::Invalid("empty user session field"));
+            }
+        }
+        Entity::AgentSession(v) => {
+            if v.unredacted.session_id.0.is_empty()
+                || v.redacted
+                    .approval_code
+                    .as_ref()
+                    .is_some_and(|c| c.0.is_empty())
+                || v.unredacted
+                    .token
+                    .as_ref()
+                    .is_some_and(|t| t.prefix.0.is_empty())
+                || v.redacted
+                    .token
+                    .as_ref()
+                    .is_some_and(|t| t.hash.as_ref().is_some_and(|h| h.0.is_empty()))
+            {
+                return Err(Error::Invalid("empty agent session field"));
+            }
+        }
         // No additional value or transition checks implemented for these series.
         Entity::NodeObservedStatus(_)
-        | Entity::AgentSession(_)
-        | Entity::UserSession(_)
-        | Entity::SecretKeyslot(_)
         | Entity::LogChunk(_)
         | Entity::DeploymentMetricsChunk(_)
         | Entity::NodeMetricsChunk(_)
@@ -109,7 +275,6 @@ pub(crate) fn validate_change(item: &Item) -> Result<()> {
         | Entity::NodeInvite(_)
         | Entity::NodeReportedStatus(_)
         | Entity::InstanceSession(_)
-        | Entity::RootKey(_)
         | Entity::AgentSessionInvite(_) => {}
     }
     Ok(())
@@ -151,16 +316,18 @@ fn validate_attempt(a: &AcmeIssuanceAttempt, previous: Option<&AcmeIssuanceAttem
     Ok(())
 }
 
-fn validate_delete(series: u32, id: u64, before: Option<&Entity>) -> Result<()> {
+pub(crate) fn validate_delete(series: u32, id: u64, before: Option<&Entity>) -> Result<()> {
     match series {
+        USER_KEY | USER_SIGNING_KEY | AGENT_SIGNING_KEY | USER_INVITE_KEY | NODE_INVITE_KEY
+        | USER_RECOVERY_KEY => Err(Error::Invalid("signing key history is permanent")),
         SPACE if id == 1 => Err(Error::Invalid("built-in space is fixed")),
         SYSTEM_CONFIG => Err(Error::Invalid("system configuration is a singleton")),
-        NIX_STORE_RESET => Err(Error::Invalid("repository resets cannot be deleted")),
+        NIX_STORE_GENERATION => Err(Error::Invalid("repository resets cannot be deleted")),
         INSTANCE | NODE => Err(Error::Invalid(
             "instances are finalised and nodes are evicted",
         )),
         _ => match before {
-            Some(Entity::Deployment(d)) if d.scheduling.running => {
+            Some(Entity::Deployment(d)) if d.unredacted.scheduling.running => {
                 Err(Error::Invalid("deployment must be stopped"))
             }
             Some(Entity::NodeAccessPolicy(p)) if p.builtin != NodeAccessBuiltin::None => {
@@ -223,8 +390,8 @@ fn account_names(users: &[NonEmptyString]) -> Result<()> {
 }
 
 fn validate_profile(p: &NodeProfile) -> Result<()> {
-    label(&p.name)?;
-    if let Some(ssh) = &p.ssh {
+    label(&p.redacted.name)?;
+    if let Some(ssh) = &p.redacted.ssh {
         if ssh.mode == SshKeysMode::Exact && !ssh.password_authentication && ssh.access.is_empty() {
             return Err(Error::Invalid("exact SSH keys leave no way in"));
         }
@@ -252,14 +419,25 @@ fn validate_profile(p: &NodeProfile) -> Result<()> {
             }
         }
     }
-    if let Some(sudo) = &p.sudo {
+    if let Some(sudo) = &p.redacted.sudo {
         account_names(&sudo.passwordless_users)?;
     }
     Ok(())
 }
 
 fn validate_user(u: &User, before: Option<&User>) -> Result<()> {
-    let credentials = &u.authentication.credentials;
+    if [
+        &u.redacted.name,
+        &u.redacted.email,
+        &u.redacted.password_hash,
+    ]
+    .into_iter()
+    .flatten()
+    .any(|v| v.0.is_empty())
+    {
+        return Err(Error::Invalid("empty user field"));
+    }
+    let credentials = &u.redacted.authentication.credentials;
     if credentials
         .iter()
         .any(|c| c.id.0.is_empty() || c.data.0.is_empty())
@@ -268,7 +446,8 @@ fn validate_user(u: &User, before: Option<&User>) -> Result<()> {
     }
     if let Some(old) = before
         && credentials.iter().any(|c| {
-            old.authentication
+            old.redacted
+                .authentication
                 .credentials
                 .iter()
                 .any(|held| held.id == c.id && held.created_at != c.created_at)
@@ -290,6 +469,34 @@ fn validate_space(space: &Space, update: bool) -> Result<()> {
 }
 
 fn validate_node(n: &Node) -> Result<()> {
+    if let Some(m) = &n.redacted.reported.key_material
+        && (n.unredacted.status == NodeLifecycleStatus::EnrollmentRequested
+            || [
+                &m.machine_slots,
+                &m.private_keys,
+                &m.primary_shares,
+                &m.custodian_shares,
+            ]
+            .iter()
+            .any(|ids| ids.windows(2).any(|w| w[0] >= w[1])))
+    {
+        return Err(Error::Invalid("invalid key inventory"));
+    }
+    visible_node(&n.unredacted)
+}
+
+pub(crate) fn visible_node(n: &public::Node) -> Result<()> {
+    if !n.operator.worker
+        && (n.invite.is_some()
+            || n.software.is_some()
+            || n.profile.is_some()
+            || !matches!(
+                n.status,
+                NodeLifecycleStatus::MemberActive | NodeLifecycleStatus::MemberEvicted
+            ))
+    {
+        return Err(Error::Invalid("invalid control-only member"));
+    }
     label(&n.operator.name)?;
     if n.reported
         .agent
@@ -319,34 +526,44 @@ fn validate_node(n: &Node) -> Result<()> {
             return Err(Error::Invalid("invalid node devices"));
         }
     }
-    // Node.primary_not_drained applies to the resulting roles and status.
-    if n.operator.roles.contains(&NodeRole::Primary)
-        && matches!(
-            n.status,
-            NodeLifecycleStatus::MemberDraining | NodeLifecycleStatus::MemberEvicted
-        )
-    {
-        return Err(Error::Invalid("primary node cannot drain or be evicted"));
-    }
     Ok(())
 }
 
+/// Machine reports can change the reported fields except the identifier.
+pub(crate) fn report_update(old: &public::Node, new: &public::Node) -> bool {
+    old.signing_public_key == new.signing_public_key
+        && old.reported.identifier == new.reported.identifier
+        && old.operator == new.operator
+        && old.status == new.status
+        && old.invite == new.invite
+        && old.software == new.software
+        && old.profile == new.profile
+}
+
 pub(crate) fn validate_operator_update(held: &Node, n: &Node) -> Result<()> {
+    if n.redacted.reported != held.redacted.reported {
+        return Err(Error::Invalid(
+            "operator write changes fields owned by the node or primary",
+        ));
+    }
+    operator_update(&held.unredacted, &n.unredacted)
+}
+
+pub(crate) fn operator_update(held: &public::Node, n: &public::Node) -> Result<()> {
     use NodeLifecycleStatus::*;
-    let accepting = held.status == EnrollmentRequested && n.status == MemberNormal;
+    let accepting = held.status == EnrollmentRequested && n.status == MemberActive;
     if held.status != n.status {
         match (held.status, n.status) {
-            (EnrollmentRequested, MemberNormal) if n.operator.enrolled_time.is_some() => {}
+            (EnrollmentRequested, MemberActive) if n.operator.enrolled_time.is_some() => {}
             (EnrollmentRequested, EnrollmentCancelled) => {}
-            (
-                MemberNormal | MemberMissing | MemberUnhealthy | MemberDraining,
-                MemberNormal | MemberDraining | MemberEvicted,
-            ) => {}
+            (MemberActive | MemberDraining, MemberActive | MemberDraining | MemberEvicted) => {}
             _ => return Err(Error::Invalid("invalid node status transition")),
         }
     }
     if n.software != held.software {
-        if crate::resources::member(held).is_err() || crate::resources::member(n).is_err() {
+        if !matches!(held.status, MemberActive | MemberDraining)
+            || !matches!(n.status, MemberActive | MemberDraining)
+        {
             return Err(Error::Invalid("only members can change worker software"));
         }
         if let Some(pair) = &n.software {
@@ -367,7 +584,8 @@ pub(crate) fn validate_operator_update(held: &Node, n: &Node) -> Result<()> {
     }
     if n.reported != held.reported
         || n.invite != held.invite
-        || n.operator.roles != held.operator.roles
+        || n.operator.worker != held.operator.worker
+        || n.signing_public_key != held.signing_public_key
         || (!accepting && n.operator.enrolled_time != held.operator.enrolled_time)
         || (!accepting
             && matches!(
@@ -383,9 +601,20 @@ pub(crate) fn validate_operator_update(held: &Node, n: &Node) -> Result<()> {
     Ok(())
 }
 
-fn validate_config_change(c: &SystemConfig, before: Option<&SystemConfig>) -> Result<()> {
+pub(crate) fn validate_config_change(
+    c: &public::SystemConfig,
+    before: Option<&public::SystemConfig>,
+) -> Result<()> {
     if c.id.0 != 1 {
         return Err(Error::Invalid("system configuration is a singleton"));
+    }
+    if before.is_some_and(|old| {
+        std::mem::discriminant(&old.settings.host) != std::mem::discriminant(&c.settings.host)
+    }) {
+        return Err(Error::Invalid("host kind is fixed"));
+    }
+    if before.is_some_and(|old| old.custody_suite != c.custody_suite) {
+        return Err(Error::Invalid("custody suite is fixed at genesis"));
     }
     if c.network_ula_prefix[0] != 253
         || before.is_some_and(|old| old.network_ula_prefix != c.network_ula_prefix)
@@ -395,18 +624,39 @@ fn validate_config_change(c: &SystemConfig, before: Option<&SystemConfig>) -> Re
     Ok(())
 }
 
-fn validate_sealed_secret(v: &Secret) -> Result<()> {
-    if v.value.is_some()
-        || !v.sealed.as_ref().is_some_and(|data| {
-            data.smk_version.0 > 0 && !data.ciphertext.0.is_empty() && !data.nonce.0.is_empty()
-        })
-    {
-        return Err(Error::Invalid("a stored secret must be sealed"));
-    }
-    Ok(())
+pub(crate) fn custodial_secret(s: &public::Secret) -> bool {
+    s.space_id.is_some() || s.key.0.starts_with("internal.acme.cert.")
 }
 
-fn validate_file_change<S: PartialEq>(
+fn validate_sealed_secret(v: &Secret) -> Result<()> {
+    let custodial = custodial_secret(&v.unredacted);
+    if v.redacted.value.is_some() {
+        return Err(Error::Invalid("plaintext in stored secret"));
+    }
+    match &v.redacted.sealed {
+        Some(SecretSealed::PrimarySealed(s))
+            if !custodial
+                && s.master_key_version.0 > 0
+                && !s.ciphertext.0.is_empty()
+                && !s.nonce.0.is_empty() =>
+        {
+            Ok(())
+        }
+        Some(SecretSealed::CustodialSealed(s))
+            if custodial
+                && s.key_id > 0
+                && !s.encrypted_value.0.is_empty()
+                && s.sealed_dek_wrap.keeper_key_version.0 > 0
+                && !s.sealed_dek_wrap.ciphertext.0.is_empty()
+                && !s.sealed_dek_wrap.nonce.0.is_empty() =>
+        {
+            Ok(())
+        }
+        _ => Err(Error::Invalid("wrong secret protection for scope")),
+    }
+}
+
+pub(crate) fn validate_file_change<S: PartialEq>(
     name: &FileName,
     space: S,
     previous: Option<S>,
@@ -458,6 +708,12 @@ fn validate_instance_change(i: &Instance, before: Option<&Instance>) -> Result<(
     Ok(())
 }
 
+// An instance can finish after its deployment has been deleted.
+// Suggested grants on invites do not keep their targets alive.
+pub(crate) fn holds_reference(source: u32, target: u32) -> bool {
+    source != USER_INVITE && !(target == DEPLOYMENT && source == INSTANCE)
+}
+
 /// Run each shared index or cross-series check once for its entire batch.
 pub(crate) fn validate_proposal(view: &View<'_>, protect_admin: bool) -> Result<()> {
     let changes = view.operation;
@@ -468,11 +724,23 @@ pub(crate) fn validate_proposal(view: &View<'_>, protect_admin: bool) -> Result<
     if changes.affects(&[INSTANCE]) {
         indexes.deployments.check_serving_ordinals()?;
     }
-    if changes.affects(&[SPACE, NODE, NODE_PROFILE, NIX_STORE_RESET, ACME_ISSUANCE]) {
+    if changes.affects(&[
+        SPACE,
+        NODE,
+        NODE_PROFILE,
+        NIX_STORE_GENERATION,
+        ACME_ISSUANCE,
+        INGRESS,
+    ]) {
         indexes.names.check_unique()?;
     }
     if changes.affects(&[
         USER,
+        USER_KEY,
+        AGENT_SIGNING_KEY,
+        USER_INVITE_KEY,
+        NODE_INVITE_KEY,
+        USER_RECOVERY_KEY,
         AGENT_SESSION,
         USER_SESSION,
         SERVICE_ACCOUNT,
@@ -499,16 +767,18 @@ pub(crate) fn validate_proposal(view: &View<'_>, protect_admin: bool) -> Result<
     for item in &changes.items {
         let (series, id) = (item.header.entity_type, item.header.entity_id);
         let Some(value) = &item.value else {
-            // An instance may keep running a pinned version of a deleted deployment.
-            // An invite holds nothing that its suggested grants name.
-            if view.referring_to(series, id).any(|(source, _)| {
-                source != USER_INVITE && !(series == DEPLOYMENT && source == INSTANCE)
-            }) {
+            if view
+                .referring_to(series, id)
+                .any(|(source, _)| holds_reference(source, series))
+            {
                 return Err(Error::Referenced { series, id });
             }
             continue;
         };
         match value {
+            Entity::Ingress(i) => {
+                ingress::validate(view, i, item.before.as_ref().map(Ingress::borrow))?
+            }
             Entity::Deployment(d) => deployment::validate_deployment(
                 view,
                 d,
@@ -518,35 +788,50 @@ pub(crate) fn validate_proposal(view: &View<'_>, protect_admin: bool) -> Result<
             Entity::Node(n) => validate_node_references(view, n)?,
             Entity::SystemConfig(c) => validate_settings(view, c)?,
             Entity::Secret(v) => {
-                if let Some(space) = v.space_id {
-                    validate_directory(view, VAULT_DIRECTORY, space, v.fs.directory_id)?
+                if let Some(space) = v.unredacted.space_id {
+                    validate_directory(view, VAULT_DIRECTORY, space, v.unredacted.directory_id)?
                 }
             }
-            Entity::PlainValue(v) => {
-                validate_directory(view, VAULT_DIRECTORY, v.space_id, v.fs.directory_id)?
-            }
-            Entity::VaultDirectory(v) => {
-                validate_directory(view, VAULT_DIRECTORY, v.space_id, v.parent_id)?
-            }
+            Entity::PlainValue(v) => validate_directory(
+                view,
+                VAULT_DIRECTORY,
+                v.unredacted.space_id,
+                v.unredacted.directory_id,
+            )?,
+            Entity::VaultDirectory(v) => validate_directory(
+                view,
+                VAULT_DIRECTORY,
+                v.unredacted.space_id,
+                v.unredacted.parent_id,
+            )?,
             Entity::Asset(v) => {
-                validate_directory(view, ASSET_DIRECTORY, v.space_id, v.fs.directory_id)?;
+                validate_directory(
+                    view,
+                    ASSET_DIRECTORY,
+                    v.unredacted.space_id,
+                    v.unredacted.directory_id,
+                )?;
                 if matches!(
-                    view.require::<AssetContent>(v.content_id)?.state,
+                    view.require::<AssetContent>(v.unredacted.content_id)?
+                        .unredacted
+                        .state,
                     AssetContentState::Deleting(_)
                 ) {
                     return Err(Error::Denied);
                 }
             }
-            Entity::AssetDirectory(v) => {
-                validate_directory(view, ASSET_DIRECTORY, v.space_id, v.parent_id)?
-            }
+            Entity::AssetDirectory(v) => validate_directory(
+                view,
+                ASSET_DIRECTORY,
+                v.unredacted.space_id,
+                v.unredacted.parent_id,
+            )?,
             Entity::AuthzGrantTemplate(t) => {
                 validate_references(view, value)?;
                 grants::check_dependants(view, t.id)?;
             }
             Entity::UserInvite(i) => {
-                let suggested =
-                    matches!(&item.before, Some(Entity::UserInvite(old)) if old.grants == i.grants);
+                let suggested = matches!(&item.before, Some(Entity::UserInvite(old)) if old.unredacted.grants == i.unredacted.grants);
                 if !suggested {
                     validate_references(view, value)?;
                     grants::check_invite(view, i)?;
@@ -569,9 +854,10 @@ pub(crate) fn validate_proposal(view: &View<'_>, protect_admin: bool) -> Result<
                 let space = |peer: &NetworkPolicyPeer| -> Result<SpaceNumber> {
                     match &peer.target {
                         NetworkPolicyPeerTarget::SpacePeer(s) => Ok(s.space_id),
-                        NetworkPolicyPeerTarget::DeploymentPeer(d) => {
-                            Ok(view.require::<Deployment>(d.deployment_id)?.space_id)
-                        }
+                        NetworkPolicyPeerTarget::DeploymentPeer(d) => Ok(view
+                            .require::<Deployment>(d.deployment_id)?
+                            .unredacted
+                            .space_id),
                     }
                 };
                 if space(&policy.source)? == space(&policy.destination)? {
@@ -585,18 +871,30 @@ pub(crate) fn validate_proposal(view: &View<'_>, protect_admin: bool) -> Result<
             | Entity::User(_)
             | Entity::AgentSession(_)
             | Entity::UserSession(_)
+            | Entity::UserKey(_)
+            | Entity::UserSigningKey(_)
+            | Entity::AgentSigningKey(_)
+            | Entity::UserInviteKey(_)
+            | Entity::NodeInviteKey(_)
+            | Entity::UserRecoveryKey(_)
             | Entity::UserRecovery(_)
             | Entity::AgentSessionInvite(_)
             | Entity::InstanceStatus(_)
             | Entity::NodeObservedStatus(_)
             | Entity::NodeReportedStatus(_)
+            | Entity::CustodialKey(_)
+            | Entity::ControlRecord(_)
+            | Entity::CustodianContribution(_)
+            | Entity::CustodialKeyRecovery(_)
+            | Entity::CustodyAssignment(_)
+            | Entity::CustodianPair(_)
             | Entity::SecretKeyslot(_)
             | Entity::LogChunk(_)
             | Entity::DeploymentMetricsChunk(_)
             | Entity::NodeMetricsChunk(_)
             | Entity::AcmeIssuanceAttempt(_) => validate_references(view, value)?,
             Entity::Space(_)
-            | Entity::NixStoreReset(_)
+            | Entity::NixStoreGeneration(_)
             | Entity::NodeProfile(_)
             | Entity::ServiceAccount(_)
             | Entity::RootKey(_)
@@ -631,6 +929,28 @@ fn require_live(view: &View<'_>, series: u32, id: u64) -> Result<()> {
     Ok(())
 }
 
+/// The proposal checks see new versions, so a guessed ID would otherwise
+/// satisfy them too. Only EntityWrites forbids references to its own creates.
+pub(crate) fn validate_entity_write_references(delta: &crate::delta::Delta) -> Result<()> {
+    if delta.next.is_empty() {
+        return Ok(());
+    }
+    for value in delta.items.iter().filter_map(|item| item.value.as_ref()) {
+        let mut missing = None;
+        references::references(value, |(series, id)| {
+            if let Some(&pos) = delta.last.get(&(series, id))
+                && delta.items[pos].header.kind == datamodel::block::MutationKind::Create
+            {
+                missing = Some(Error::Missing { series, id });
+            }
+        });
+        if let Some(error) = missing {
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
 fn validate_references(view: &View<'_>, value: &Entity) -> Result<()> {
     let mut missing = None;
     references::references(value, |(series, id)| {
@@ -645,34 +965,42 @@ fn validate_references(view: &View<'_>, value: &Entity) -> Result<()> {
 }
 
 fn validate_node_references(view: &View<'_>, n: &Node) -> Result<()> {
+    if primary(view, n.unredacted.id)?
+        && matches!(
+            n.unredacted.status,
+            NodeLifecycleStatus::MemberDraining | NodeLifecycleStatus::MemberEvicted
+        )
+    {
+        return Err(Error::Invalid("primary node cannot drain or be evicted"));
+    }
     if matches!(
-        n.status,
+        n.unredacted.status,
         NodeLifecycleStatus::EnrollmentRequested
-            | NodeLifecycleStatus::MemberNormal
-            | NodeLifecycleStatus::MemberMissing
-            | NodeLifecycleStatus::MemberUnhealthy
+            | NodeLifecycleStatus::MemberActive
             | NodeLifecycleStatus::MemberDraining
-    ) && !view.laws().underlay_fits(&n.reported.underlay_address)
+    ) && !view
+        .laws()
+        .underlay_fits(&n.unredacted.reported.underlay_address)
     {
         return Err(Error::Invalid(
             "node underlay address family differs from members",
         ));
     }
-    if let Some(id) = n.profile {
+    if let Some(id) = n.unredacted.profile {
         require_live(view, NODE_PROFILE, id)?;
     }
-    if let Some(id) = n.invite {
+    if let Some(id) = n.unredacted.invite {
         require_live(view, NODE_INVITE, id)?;
     }
     use NodeLifecycleStatus::*;
-    if !matches!(
-        n.status,
-        MemberNormal | MemberUnhealthy | MemberMissing | MemberDraining
-    ) && view.referring_to(NODE, n.id).any(|(s, _)| s == DEPLOYMENT)
+    if !matches!(n.unredacted.status, MemberActive | MemberDraining)
+        && view
+            .referring_to(NODE, n.unredacted.id)
+            .any(|(s, _)| s == DEPLOYMENT)
     {
         return Err(Error::Referenced {
             series: NODE,
-            id: n.id,
+            id: n.unredacted.id,
         });
     }
     Ok(())
@@ -686,9 +1014,6 @@ fn validate_instance(view: &View<'_>, i: &Instance, creating: bool) -> Result<()
         require_live(view, DEPLOYMENT, r.deployment_id)?;
     }
     let d = view.pinned::<Deployment>(r.deployment_id, r.version.0)?;
-    if i.state != InstanceTarget::Finalized {
-        view.check_hosts(&d)?;
-    }
     if deployments::node(&d) != i.node_id {
         return Err(Error::Invalid("instance on wrong node"));
     }
@@ -696,49 +1021,45 @@ fn validate_instance(view: &View<'_>, i: &Instance, creating: bool) -> Result<()
 }
 
 fn validate_settings(view: &View<'_>, c: &SystemConfig) -> Result<()> {
-    let s = &c.settings;
+    let s = &c.unredacted.settings;
+    if s.retention != RetentionPolicy::forever() {
+        return Err(Error::Invalid("history retention must be forever"));
+    }
     let mut refs = vec![];
-    references::settings(s, |s, id, v| refs.push((s, id, v)));
+    references::settings(c, |s, id, v| refs.push((s, id, v)));
     for (s, id, v) in refs {
         require_live(view, s, id)?;
-        pinned_space(view, s, id, v)?;
+        let space = pinned_space(view, s, id, v)?;
+        if s == SECRET && space.is_some() {
+            return Err(Error::Invalid("cluster settings require a system secret"));
+        }
     }
-    for setting in [
-        &s.https_web.tls_self_managed,
-        &s.backup.enabled,
-        &s.large_assets.use_separate_s3,
-        &s.large_assets.keep_local_copy,
-        &s.auth.require_passkey,
-        &s.archive.enabled,
-    ] {
-        flag(view, setting)?;
-    }
-    let http = flag(view, &s.http_web.enabled)?;
-    let https = flag(view, &s.https_web.enabled)?;
-    if !http && !https {
-        return Err(Error::Invalid("no web listener is enabled"));
-    }
-    let http_listen = text(view, &s.http_web.listen)?;
-    let https_listen = text(view, &s.https_web.listen)?;
-    let cluster_listen = text(view, &s.cluster.listen)?;
-    let valid = |listen: &str| {
-        host_port(listen.trim()).is_some_and(|(host, port)| {
-            !port.is_empty()
-                && host
-                    .parse::<Ipv6Addr>()
-                    .map_or(true, |a| a.to_ipv4_mapped().is_none())
-        })
+    flag(view, &s.auth.require_passkey)?;
+    let public::ClusterSettingsHost::SelfHosted(host) = &s.host else {
+        return Ok(());
     };
-    if http && !valid(&http_listen) || https && !valid(&https_listen) || !valid(&cluster_listen) {
-        return Err(Error::Invalid("invalid listen address"));
+    let private::ClusterSettingsHost::SelfHosted(hidden) = &c.redacted.settings.host else {
+        return Err(Error::Malformed);
+    };
+    flag(view, &hidden.keep_local_copy)?;
+    let held = listeners(s);
+    for address in &held {
+        port(address.port)?;
+        if let Some(IpAddr::V6(ip)) = address.ip()
+            && (ip.to_ipv4_mapped().is_some() || ip.is_unicast_link_local())
+        {
+            return Err(Error::Invalid("invalid listen address"));
+        }
     }
-    if http && https && http_listen.trim() == https_listen.trim() {
-        return Err(Error::Invalid("web listeners share a listen address"));
+    if host.public.listen.overlaps(&host.cluster.listen) {
+        return Err(Error::Invalid("public and cluster listeners overlap"));
     }
-    let held = listeners(view, s)?;
     for (node, _, id) in view.laws().deployments.placements() {
-        if primary(&view.require::<Node>(node)?) {
+        if primary(view, node)? {
             deployment::validate_listeners(&view.require::<Deployment>(id)?, &held)?;
+            for ingress in view.laws().ingresses_for(id) {
+                ingress::validate_listeners(&view.require::<Ingress>(ingress)?, &held)?;
+            }
         }
     }
     Ok(())
@@ -749,70 +1070,32 @@ fn flag(view: &View<'_>, setting: &BoolSetting) -> Result<bool> {
         BoolSettingValue::Bool(v) => Ok(*v),
         BoolSettingValue::PlainValueRef(r) => view
             .pinned::<PlainValue>(r.plain_value_id, r.version.0)?
+            .redacted
             .value
             .parse()
             .map_err(|_| Error::Invalid("setting names a value that is not true or false")),
     }
 }
 
-fn text(view: &View<'_>, setting: &StringSetting) -> Result<String> {
-    Ok(match &setting.value {
-        StringSettingValue::String(v) => v.clone(),
-        StringSettingValue::PlainValueRef(r) => {
-            view.pinned::<PlainValue>(r.plain_value_id, r.version.0)?
-                .value
-        }
-    })
+fn primary(view: &View<'_>, node: u64) -> Result<bool> {
+    if let Some(record) = view.latest::<ControlRecord>(view.open.epoch)? {
+        return Ok(crate::control::members(&record.statement).any(|m| m.node_id == node));
+    }
+    Ok(view
+        .open
+        .engine
+        .scheduler
+        .as_ref()
+        .is_some_and(|s| s.primary == node))
 }
 
-fn host_port(listen: &str) -> Option<(&str, &str)> {
-    let (host, port) = listen.rsplit_once(':')?;
-    let host = match host.strip_prefix('[') {
-        Some(rest) => rest.strip_suffix(']')?,
-        None if host.contains(':') => return None,
-        None => host,
-    };
-    (!host.contains(['[', ']']) && !port.contains(['[', ']'])).then_some((host, port))
-}
-
-fn primary(n: &Node) -> bool {
-    n.operator.roles.contains(&NodeRole::Primary)
-}
-
-/// A listener without an address holds its port on every address.
-struct Listener {
-    address: Option<IpAddr>,
-    port: u32,
-}
-
-fn listeners(view: &View<'_>, s: &ClusterSettings) -> Result<Vec<Listener>> {
-    let mut held = vec![];
-    for (enabled, listen) in [
-        (Some(&s.http_web.enabled), &s.http_web.listen),
-        (Some(&s.https_web.enabled), &s.https_web.listen),
-        (None, &s.cluster.listen),
-    ] {
-        if match enabled {
-            Some(setting) => flag(view, setting)?,
-            None => true,
-        } {
-            held.extend(listener(text(view, listen)?.trim()));
+fn listeners(s: &public::ClusterSettings) -> Vec<&ListenAddress> {
+    match &s.host {
+        public::ClusterSettingsHost::ManagedHost(_) => vec![],
+        public::ClusterSettingsHost::SelfHosted(h) => {
+            vec![&h.public.listen, &h.cluster.listen]
         }
     }
-    Ok(held)
-}
-
-fn listener(listen: &str) -> Option<Listener> {
-    let (host, port) = host_port(listen)?;
-    if !port.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let port = port.parse().ok().filter(|p| (1..=65535).contains(p))?;
-    let address = match host {
-        "" => None,
-        host => Some(host.parse::<IpAddr>().ok()?).filter(|a| !a.is_unspecified()),
-    };
-    Some(Listener { address, port })
 }
 
 fn validate_directory(
@@ -847,10 +1130,10 @@ fn pinned_space(view: &View<'_>, s: u32, id: u64, v: PositiveU32) -> Result<Opti
             if crate::permissions::internal_secret(&secret) {
                 return Err(Error::Denied);
             }
-            secret.space_id
+            secret.unredacted.space_id
         }
-        PLAIN_VALUE => Some(view.pinned::<PlainValue>(id, v.0)?.space_id),
-        ASSET => Some(view.pinned::<Asset>(id, v.0)?.space_id),
+        PLAIN_VALUE => Some(view.pinned::<PlainValue>(id, v.0)?.unredacted.space_id),
+        ASSET => Some(view.pinned::<Asset>(id, v.0)?.unredacted.space_id),
         _ => unreachable!(),
     })
 }
@@ -861,7 +1144,7 @@ fn validate_pinned_files(view: &View<'_>) -> Result<()> {
     for (id, version) in view.pins() {
         let d = view.pinned::<Deployment>(id, version.0)?;
         let mut held = None;
-        deployments::pins(&d, |s, i, _| {
+        deployments::pins(&d.unredacted.dependencies, |s, i, _| {
             if let Some(&pos) = changes.last.get(&(s, i))
                 && changes.items[pos].value.is_none()
             {

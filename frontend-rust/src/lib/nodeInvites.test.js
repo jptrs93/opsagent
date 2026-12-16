@@ -10,6 +10,16 @@ test('the link of a node invite holds the token and the fingerprint of the clust
     assert.equal(nodeInviteLink('http://10.0.0.1:8080', 'n_3.abc', fingerprint), `http://10.0.0.1:8080/node-invite/n_3.abc?ca=${fingerprint}`);
 });
 
+test('signed node links put the seed and deferred write only in the fragment', () => {
+    const genesis = 'f'.repeat(64);
+    const link = new URL(nodeInviteLink('https://deploy.example.com', `signed.private.${genesis}`, fingerprint));
+    assert.equal(link.pathname, '/node-invite/signed');
+    assert.equal(link.searchParams.get('ca'), fingerprint);
+    assert.equal(link.searchParams.get('genesis'), genesis);
+    assert.equal(link.hash, '#private');
+    assert.equal(new URL('/releases', link).href, 'https://deploy.example.com/releases');
+});
+
 test('a listen address with no host is dialled at the host of the browser', () => {
     assert.equal(dialAddress(':9443', 'deploy.example.com'), 'deploy.example.com:9443');
     assert.equal(dialAddress('0.0.0.0:9443', 'deploy.example.com'), 'deploy.example.com:9443');

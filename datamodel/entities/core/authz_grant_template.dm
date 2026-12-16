@@ -16,10 +16,12 @@
 /// policy, none of a service account, no logs and no host feature.
 /// - space_admin (id 2) has one argument, spaces, of the kind Space. For a
 /// person, in those spaces: deployment.view, deployment.view_logs,
-/// deployment.write and deployment.delete; every permission of a secret, of
-/// a plain value and of an asset. For an agent session, in those spaces:
+/// deployment.write, deployment.delete and deployment.manage_ingress.
+/// The person also has every permission of a secret, a plain value and
+/// an asset. For an agent session, in those spaces:
 /// the rules of an agent session of cluster_admin. A space admin holds no
-/// permission of a network policy.
+/// permission of a network policy. Both built-in templates reserve
+/// deployment.manage_ingress for a person.
 ///
 /// An agent session adds a secret and a new value of one, and reads no
 /// value: it holds secret.write and not secret.delete or secret.reveal.
@@ -27,7 +29,7 @@ type AuthzGrantTemplate@R12 {
     id@1: u64 [key]
     name@2: Identifier
     builtin@3: bool
-    spec@4: type AuthzGrantTemplateSpec@C15 {
+    spec@4: type AuthzGrantTemplateSpec@C6 {
         arguments@1: []type AuthzTemplateArgument {
             id@1: PositiveU32
             name@2: Identifier
@@ -53,23 +55,26 @@ type AuthzGrantTemplate@R12 {
         }
     }
     laws instance {
-        builtin_read_only@1 on update {
+        builtin_reserved@1 on create {
+            prose "Outside genesis, a new AuthzGrantTemplate has builtin set to false."
+        }
+        builtin_read_only@2 on update {
             forbid before.builtin && (before.name != after.name || before.spec != after.spec)
         }
-        builtin_undeletable@2 on delete {
+        builtin_undeletable@3 on delete {
             forbid before.builtin
         }
-        fixed_after_creation@3 on update {
+        fixed_after_creation@4 on update {
             immutable (builtin)
         }
     }
     laws entity {
-        authz_template_name@4 {
+        authz_template_name@5 {
             unique (name)
         }
     }
     laws global {
-        delete_needs_unused@5 on delete {
+        delete_needs_unused@6 on delete {
             prose "An AuthzGrantTemplate cannot be deleted while an AuthzGrant is made from it."
         }
     }

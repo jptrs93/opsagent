@@ -1,37 +1,52 @@
 import "block"
 
-/// What a holder of the core stream alone is sent: a verifier node.
-///
-/// Not built. No node is a verifier, the primary signs no block, and a head
-/// holds no state root. The design is Verifier nodes in
-/// docs/future-work/user-signed-mutations-and-two-key-secrets.md. A browser
-/// is not sent this frame: what a viewer is sent is BlockFrame, in
-/// block_frame.dm.
-///
-/// - A frame is sent for each block that writes core. A block that writes no
-/// core leaves the head of core as it was, and the holder is not sent it.
-/// - A frame with no events is sent at an interval while core is quiet. It
-/// shows that core is unchanged as of block_seq.
-/// - The holder checks the signature, which is over the tenant id, epoch,
-/// block_seq and the hash of each head. It then checks that the events
-/// extend its chain to the head of core, and that the state it built has
-/// the state root of that head.
-/// - The control entries that name the leader reach the holder apart from
-/// these frames.
+/// One frame per committed block. A reported-only block carries no
+/// events and repeats the previous core head. The reported stream
+/// contributes its head digest. Time participates in the stream hash.
+/// The signature is the stored block seal signature.
 type CoreStreamFrame@M1 {
-    reserve @6
     block_seq@1: u64
     epoch@2: u64
-    events@3: ?block.StreamBlock
+    events@3: []CoreEvent
     core_head@4: block.StreamHead
     reported_head_hash@5: [32]u8
-    signature@7: bytes
+    signature@6: bytes
+    time@7: i64
     laws value {
         block_seq_positive@1 {
             assert block_seq >= 1
         }
-        signature_not_empty@2 {
-            assert signature.len() >= 1
+    }
+}
+
+/// Forward System.Prune even when the core root is unchanged. A redacted
+/// reader can check the core marker and chain. The reported head digest
+/// alone proves neither the matching event nor the remaining archive
+/// pins. Checking the full transition requires the missing inputs.
+type CoreEvent@C6 {
+    header@1: block.StreamBlock.WriteEvent.EventHeader
+    mutations@2: []CoreMutation
+    /// Authenticated replay decodes a WriteProof for independently signed
+    /// events. An eligible pending request can omit the invitation proof.
+    /// Primary-authored consequences rely on the block seal.
+    signature@3: ?bytes
+    laws value {
+        mutations_match_operation@1 {
+            assert (header.operation_id == 196626) == (mutations.len() == 0)
+        }
+        prune_author@2 where header.operation_id == 196626 {
+            assert header.author_kind == Node && signature is present
         }
     }
+}
+
+/// Full and redacted replay share the same canonical entity commitment.
+/// payload is the unredacted partition, even when its encoding is empty.
+/// A deletion has no payload. For a split value parts starts with the
+/// digest of the redacted partition. See block.dm for custody evidence.
+type CoreMutation {
+    header@1: block.StreamBlock.WriteEvent.Mutation.MutationHeader
+    body_hash@2: [32]u8
+    payload@3: ?bytes
+    parts@4: [][32]u8
 }

@@ -37,31 +37,6 @@ pub fn verify(password: &[u8], stored: &str) -> bool {
     actual.ct_eq(expected).into()
 }
 
-/// Rejection sampling keeps every character equally likely.
-pub fn generate(
-    length: usize,
-    symbols: bool,
-) -> Result<crate::credentials::Credential, getrandom::Error> {
-    const CHARS: &[u8] =
-        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*-_+=";
-    let alphabet = if symbols { CHARS } else { &CHARS[..62] };
-    let mut output = crate::credentials::Credential(Vec::with_capacity(length));
-    let mut random = Zeroizing::new([0; 128]);
-    while output.0.len() < length {
-        getrandom::fill(random.as_mut())?;
-        for &byte in random.iter() {
-            let n = byte as usize;
-            if n < 256 - 256 % alphabet.len() {
-                output.0.push(alphabet[n % alphabet.len()]);
-            }
-            if output.0.len() == length {
-                break;
-            }
-        }
-    }
-    Ok(output)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

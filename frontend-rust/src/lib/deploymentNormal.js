@@ -36,33 +36,6 @@ export function flakePath(path) {
     return clean;
 }
 
-function pathPrefix(prefix) {
-    const value = trimmed(prefix);
-    if (value === '' || value === '/') return '/';
-    if (!value.startsWith('/') || /[?#\\ \t]/.test(value)) return prefix;
-    return value.endsWith('/') ? value.slice(0, -1) : value;
-}
-
-const hostname = value => {
-    const lower = trimmed(value).toLowerCase();
-    return lower.endsWith('.') ? lower.slice(0, -1) : lower;
-};
-
-// masked clears the bits of an address past the length of its prefix.
-function masked(prefix) {
-    const family = prefix?.value?.ipv4 ? 'ipv4' : prefix?.value?.ipv6 ? 'ipv6' : '';
-    const held = family && prefix.value[family];
-    const octets = held?.address?.octets;
-    const bits = Number(held?.prefixLength || 0);
-    if (!octets || octets.length !== (family === 'ipv4' ? 4 : 16) || bits > octets.length * 8) return prefix;
-    const out = Uint8Array.from(octets);
-    for (let i = 0; i < out.length; i++) {
-        const keep = Math.min(8, Math.max(0, bits - i * 8));
-        out[i] &= (0xff << (8 - keep)) & 0xff;
-    }
-    return {value: {[family]: {...held, address: {...held.address, octets: out}}}};
-}
-
 function trimmedKeys(envVars) {
     const out = {};
     for (const [key, value] of Object.entries(envVars || {})) {
@@ -93,12 +66,6 @@ export function normalSpec(spec) {
             for (const mount of runtime.assetMounts || []) mount.containerPath = trimmed(mount.containerPath);
             runtime.resources = normalResources(runtime.resources);
         }
-    }
-    for (const route of out?.networking?.ingress || []) {
-        route.hostname = hostname(route.hostname);
-        for (const listen of route.listen || []) listen.addresses = (listen.addresses || []).map(masked);
-        const https = route.config?.value?.https;
-        if (https) https.pathPrefix = pathPrefix(https.pathPrefix);
     }
     return out;
 }

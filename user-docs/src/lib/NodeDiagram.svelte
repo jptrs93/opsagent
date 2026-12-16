@@ -66,7 +66,7 @@
       steps: [
         { x: 178, y: 250, text: 'api connects from its outbound address to a workload address on another node.' },
         { x: cx(byId.routing), y: PIPE_Y - 2, text: 'The destination prefix is routed into odwg0.' },
-        { x: cx(byId.nft), y: PIPE_Y - 2, text: 'The source address is checked against the veth it came from. Policy allows the destination.' },
+        { x: cx(byId.nft), y: PIPE_Y - 2, text: 'The host checks the source address against the veth it came from. The remote node checks destination policy.' },
         { x: cx(byId.wg), y: PIPE_Y - 2, text: 'WireGuard encrypts it for the peer that owns the prefix.' },
         { x: cx(e0) - 14, y: PIPE_Y + PIPE_H + 40, text: 'It leaves eth0 as UDP on the underlay.' },
       ],

@@ -13,6 +13,9 @@ import {currentPath, navigate} from "./lib/router.js";
 function renderRoute() {
     const path = currentPath.val;
     const link = /^\/(invite|recover)\/([^/]+)$/.exec(path);
+    if (link?.[2] === "signed") {
+        return linkLandingPage(link[1] === "recover" ? "recovery" : "invite", "signed." + window.location.hash.slice(1));
+    }
     if (link) return linkLandingPage(link[1] === "recover" ? "recovery" : "invite", decodeURIComponent(link[2]));
     if (path === "/root-key") return rootKeyPage();
     if (path === "/") return dashboard();

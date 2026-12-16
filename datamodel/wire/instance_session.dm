@@ -35,7 +35,7 @@ type InstanceSessionReply@M {
                 }@2
             }
             /// for a log
-            message@3: string
+            message@2: string
         }@2
     }
 }
@@ -45,7 +45,7 @@ type InstanceSessionReply@M {
 type ApiEndpoint {
     /// "https" or "http"
     scheme@1: string
-    /// the first hostname of the Web UI listener, and the underlay address
+    /// the first hostname of the public listener, and the underlay address
     /// of the primary when the settings state none
     host@2: string
     port@3: u32

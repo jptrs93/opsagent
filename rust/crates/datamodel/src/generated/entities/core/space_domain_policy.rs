@@ -10,17 +10,21 @@ pub struct SpaceDomainPolicy {
     pub rule: SpaceDomainRule,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct SpaceDomainRule {
-    pub effect: SpaceDomainEffect,
-    pub selector: SpaceDomainSelector,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u32)]
 pub enum SpaceDomainEffect {
     Allow = 1,
     Deny = 2,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ExactDomains {
+    pub domains: Vec<DomainPattern>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct AllDomains {
+    pub excluding: Vec<DomainPattern>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -42,11 +46,7 @@ pub enum SpaceDomainSelectorDomains {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct ExactDomains {
-    pub domains: Vec<DomainPattern>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct AllDomains {
-    pub excluding: Vec<DomainPattern>,
+pub struct SpaceDomainRule {
+    pub effect: SpaceDomainEffect,
+    pub selector: SpaceDomainSelector,
 }

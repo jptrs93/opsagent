@@ -1,3 +1,4 @@
+import {record} from '../browser/model.js';
 // The one write: a list of mutations, each the whole entity it leaves and
 // the version it makes. A page builds its mutations from the entities the
 // tree holds and sends them in one request.
@@ -5,16 +6,16 @@ import {request} from '../browser/index.js';
 import {RULE_UNCHANGED, WriteRefused, refusedBy} from '../lib/writeRefusal.js';
 import {heldEntity} from './deployments.js';
 import {
-    AGENT_SESSION, AGENT_SESSION_INVITE, ASSET, ASSET_DIRECTORY, AUTHZ_GRANT, AUTHZ_GRANT_TEMPLATE, DEPLOYMENT, NETWORK_POLICY, NODE, NODE_ACCESS_POLICY,
+    AGENT_SESSION, AGENT_SESSION_INVITE, ASSET, ASSET_DIRECTORY, AUTHZ_GRANT, AUTHZ_GRANT_TEMPLATE, DEPLOYMENT, INGRESS, NETWORK_POLICY, NODE, NODE_ACCESS_POLICY,
     NODE_INVITE, NODE_PROFILE, PLAIN_VALUE, SECRET, SERVICE_ACCOUNT, SPACE, SPACE_DOMAIN_POLICY, SYSTEM_CONFIG, USER, USER_INVITE, USER_RECOVERY, USER_SESSION,
     VAULT_DIRECTORY, changesOf, readLeaf,
 } from './tree.js';
 
-const CREATE = 1, UPDATE = 2, DELETE = 3, CLONE = 5;
+const CREATE = 1, UPDATE = 2, DELETE = 3, CLONE = 4;
 
 // The field of the entity union that holds an entity of each type.
 const fields = {
-    [DEPLOYMENT]: 'deployment', [NODE]: 'node', [SECRET]: 'secret', [PLAIN_VALUE]: 'plainValue', [ASSET]: 'asset',
+    [INGRESS]: 'ingress', [DEPLOYMENT]: 'deployment', [NODE]: 'node', [SECRET]: 'secret', [PLAIN_VALUE]: 'plainValue', [ASSET]: 'asset',
     [NETWORK_POLICY]: 'networkPolicy', [SPACE]: 'space', [VAULT_DIRECTORY]: 'vaultDirectory', [ASSET_DIRECTORY]: 'assetDirectory',
     [AUTHZ_GRANT_TEMPLATE]: 'authzGrantTemplate', [AUTHZ_GRANT]: 'authzGrant', [SYSTEM_CONFIG]: 'systemConfig',
     [SPACE_DOMAIN_POLICY]: 'spaceDomainPolicy', [NODE_ACCESS_POLICY]: 'nodeAccessPolicy',
@@ -99,8 +100,7 @@ export const placeSecret = (id, change) => writeGroup(SECRET_PLACEMENT, update(S
 const now = () => new Date(Math.floor(Date.now() / 1000) * 1000);
 
 // revokeLink revokes a user invite, a user recovery, a node invite or an
-// agent session invite. The tree holds each of them without the hash of its
-// token, and the write states none: the primary keeps the one it holds.
+// agent session invite. The write retains the link key.
 export const revokeLink = (type, id) => writeGroup(VIEWED_UPDATES, update(type, id, entity => { entity.revokedAt = now(); }));
 
 const SESSION_APPROVED = 2, USER_ACTIVE = 1, USER_REJECTED = 4;
@@ -123,12 +123,12 @@ export const approveUser = (id, sources) => writeGroup(USER_APPROVAL,
 // free for another user.
 export const rejectUser = id => writeGroup(USER_APPROVAL, update(USER, id, entity => { entity.status = USER_REJECTED; }));
 
-const NODE_MEMBER_NORMAL = 4, NODE_ENROLLMENT_CANCELLED = 2;
+const NODE_MEMBER_ACTIVE = 3, NODE_ENROLLMENT_CANCELLED = 2;
 
 // Approval enrolls the worker with its existing binaries. Upgrading to a
 // verified release is a separate operation.
 export const acceptEnrollment = (id, name) => write(update(NODE, id, entity => {
-    entity.status = NODE_MEMBER_NORMAL;
+    entity.status = NODE_MEMBER_ACTIVE;
     entity.operator.name = name;
     entity.operator.enrolledTime = new Date();
 }));
@@ -150,7 +150,11 @@ export async function writeGroup(operation, ...mutations) {
     const stated = mutations.flat().filter(Boolean);
     if (!stated.length) return;
     try {
-        return await request(operation, stated);
+        const changes = stated.map(({header, body}) => {
+            const field = fields[header.entityType];
+            return body.payload ? {header, body: {payload: {value: {[field]: record(field, body.payload.value[field])}}}} : {header, body};
+        });
+        return await request(operation, changes);
     } catch (error) {
         if (!error.refusal) throw error;
         const refused = new WriteRefused(error.refusal);

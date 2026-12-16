@@ -9,11 +9,10 @@ type WorkerLocalNetState@M {
         name@1: string
         environment@2: string
         endpoints@3: []type Endpoint {
-            reserve @3, @5
             ordinal@1: u32
             address@2: core.IPv6Address
             /// the writer sets Ready; the netproxy resolves no other state
-            state@4: enum EndpointState { Ready@1 | Draining@2 | Down@3 }
+            state@3: enum EndpointState { Ready@1 | Draining@2 | Down@3 }
         }
     }
     upstream_resolvers@5: []string
@@ -28,7 +27,7 @@ type WorkerLocalNetState@M {
         https@4: ?type HttpsNetIngress {
             path_prefix@1: string
             strip_prefix@2: bool
-            backend_protocol@3: core.Deployment.DeploymentSpec.NetworkingConfig.Ingress.HttpsConfig.HttpBackendProtocol
+            backend_protocol@3: core.Ingress.HttpsConfig.HttpsRoute.HttpBackendProtocol
             max_request_body_bytes@4: ?core.PositiveU64
             flush_interval_ms@5: ?core.PositiveU32
             cert_id@6: string

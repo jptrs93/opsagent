@@ -148,6 +148,7 @@ impl crate::engine_thread::Tenant {
         now: i64,
         delta: &Delta,
         secrets: Option<datamodel::wire::SecretsStatus>,
+        root_changed: bool,
         outbox: &mut VecDeque<Output>,
     ) -> Result<()> {
         let forest = &self.forest;
@@ -168,6 +169,10 @@ impl crate::engine_thread::Tenant {
             );
             // A root rotation can be the only change in the block. No
             // root record is ever part of the viewer's state tree.
+            let secrets = secrets.as_ref().filter(|_| {
+                group.scope.cluster_view()
+                    && (old.as_ref().is_some_and(|prior| !prior.cluster_view()) || root_changed)
+            });
             let mut update = match update {
                 Some(message) => message,
                 None if secrets.is_some() => datamodel::wire::ViewerMessage {
@@ -181,7 +186,7 @@ impl crate::engine_thread::Tenant {
                 },
                 None => continue,
             };
-            update.secrets_status = secrets.clone();
+            update.secrets_status = secrets.cloned();
             let state = Arc::new(update);
             for &(connection, id) in &group.registrations {
                 outbox.push_back(Output::Send {

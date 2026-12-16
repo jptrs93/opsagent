@@ -7,7 +7,7 @@ export const groups: Group[] = [
     { slug: 'guides/getting-started', title: 'Getting started', sections: [
       ['install', 'Install OpenDeploy'], ['sign-in', 'Sign in'], ['look-around', 'Look around'],
       ['first-deployment', 'Run your first deployment'], ['check', 'Check it works'], ['change', 'Change it'],
-      ['uninstall', 'Uninstall'], ['next', 'Where next'],
+      ['uninstall', 'Retire the test installation'], ['next', 'Where next'],
     ] },
     { slug: 'guides/enrol-a-node', title: 'Enrol a node', sections: [
       ['prerequisites', 'Prerequisites'], ['invite', 'Create a node invite'], ['install', 'Install the agent'],
@@ -33,7 +33,7 @@ export const groups: Group[] = [
   ] },
   { title: 'Concepts & Design', documents: [
     { slug: 'design/introduction', title: 'Design introduction', sections: [['overview', 'Overview'], ['state', 'Cluster state'], ['reconciliation', 'Node reconciliation']] },
-    { slug: 'design/cluster-state', title: 'Cluster state', sections: [['blocks', 'Blocks'], ['disk-layout', 'Disk layout']] },
+    { slug: 'design/cluster-state', title: 'Cluster state', sections: [['blocks', 'Blocks'], ['control', 'Leadership and failover'], ['views', 'Views and updates'], ['disk-layout', 'Disk layout']] },
     { slug: 'design/networking', title: 'Networking', sections: [
       ['goals', 'Overview'], ['addressing', 'Addressing'], ['discovery', 'Service discovery and load balancing'],
       ['dns', 'DNS'], ['routing', 'Routing and transport'],
@@ -43,18 +43,24 @@ export const groups: Group[] = [
       ['goals', 'Design overview'], ['structure', 'Parsed payload'], ['storage', 'Write-ahead log'],
       ['collector', 'Log collector'], ['search', 'Query engine'], ['system', 'System logs'], ['capture', 'Log consumer'],
     ] },
-    { slug: 'design/deployments', title: 'Deployments', sections: [] },
+    { slug: 'design/deployments', title: 'Deployments', sections: [
+      ['versions', 'Versions and instances'], ['scheduling', 'Scheduling'], ['replacement', 'Replacing a running version'], ['outcomes', 'Failures and stopping'],
+    ] },
     { slug: 'design/configuration-code', title: 'Configuration code', sections: [
       ['overview', 'Overview'], ['specification', 'Configuration code specification'], ['types', 'Type definition language'],
     ] },
-    { slug: 'design/values-and-assets', title: 'Values and assets', sections: [] },
-    { slug: 'design/access-control', title: 'Access control', sections: [] },
+    { slug: 'design/values-and-assets', title: 'Values and assets', sections: [
+      ['inputs', 'Choose an input'], ['custody', 'Who can open a secret?'], ['pins', 'Changing an input'], ['recovery', 'Recovery boundaries'],
+    ] },
+    { slug: 'design/access-control', title: 'Access control', sections: [
+      ['identity', 'Who is acting?'], ['grants', 'Which actions are allowed?'], ['visibility', 'What reaches a viewer?'],
+    ] },
   ] },
   { title: 'Reference', documents: [
     { slug: 'reference/deployment', title: 'Deployment', sections: [
       ['type', 'Type definition'], ['code', 'Configuration code'], ['identity', 'Identity'], ['source', 'container.source'], ['process', 'container.process'],
       ['env-vars', 'container.env_vars'], ['mounts', 'container.mounts'], ['resources', 'container.resources'],
-      ['upgrade', 'container.upgrade'], ['network', 'network'], ['ingress', 'network.ingress'],
+      ['upgrade', 'container.upgrade'], ['network', 'network'], ['ingress', 'Ingress and port forwards'],
       ['scheduling', 'scheduling'], ['space-move', 'Move to another space'], ['functions', 'Functions'], ['related', 'Related design'],
     ] },
     { slug: 'reference/space', title: 'Space', sections: [] },

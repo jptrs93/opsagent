@@ -48,35 +48,33 @@ const loadView = () => {
 // Settings references, labelled for the usage overlay. These mirror the typed
 // secret/plain value refs the primary configuration can pin.
 const settingPlainValueRefs = (settings) => [
-    ["Web UI HTTP enabled", settings?.httpWeb?.enabled?.value?.value?.plainValueRef?.plainValueId],
-    ["Web UI HTTP listen", settings?.httpWeb?.listen?.value?.value?.plainValueRef?.plainValueId],
-    ["Web UI HTTPS enabled", settings?.httpsWeb?.enabled?.value?.value?.plainValueRef?.plainValueId],
-    ["Web UI HTTPS listen", settings?.httpsWeb?.listen?.value?.value?.plainValueRef?.plainValueId],
-    ["Web UI use self managed TLS cert", settings?.httpsWeb?.tlsSelfManaged?.value?.value?.plainValueRef?.plainValueId],
     ["Web UI ACME hosts", settings?.httpsWeb?.acmeHosts?.value?.value?.plainValueRef?.plainValueId],
     ["Web UI ACME email", settings?.httpsWeb?.acmeEmail?.value?.value?.plainValueRef?.plainValueId],
-    ["Cluster listen", settings?.cluster?.listen?.value?.value?.plainValueRef?.plainValueId],
-    ["Backup enabled", settings?.backup?.enabled?.value?.value?.plainValueRef?.plainValueId],
     ["Backup S3 access key ID", settings?.backup?.s3AccessKeyId?.value?.value?.plainValueRef?.plainValueId],
     ["Backup S3 bucket", settings?.backup?.s3Bucket?.value?.value?.plainValueRef?.plainValueId],
     ["Backup S3 path", settings?.backup?.s3Path?.value?.value?.plainValueRef?.plainValueId],
     ["Backup S3 region", settings?.backup?.s3Region?.value?.value?.plainValueRef?.plainValueId],
     ["Backup S3 endpoint", settings?.backup?.s3Endpoint?.value?.value?.plainValueRef?.plainValueId],
-    ["Use separate large assets S3", settings?.largeAssets?.useSeparateS3?.value?.value?.plainValueRef?.plainValueId],
     ["Large asset S3 access key ID", settings?.largeAssets?.s3AccessKeyId?.value?.value?.plainValueRef?.plainValueId],
     ["Large asset S3 bucket", settings?.largeAssets?.s3Bucket?.value?.value?.plainValueRef?.plainValueId],
     ["Large asset S3 path", settings?.largeAssets?.s3Path?.value?.value?.plainValueRef?.plainValueId],
     ["Large asset S3 region", settings?.largeAssets?.s3Region?.value?.value?.plainValueRef?.plainValueId],
     ["Large asset S3 endpoint", settings?.largeAssets?.s3Endpoint?.value?.value?.plainValueRef?.plainValueId],
     ["Keep local copies of large assets", settings?.largeAssets?.keepLocalCopy?.value?.value?.plainValueRef?.plainValueId],
-    ["Archive logs and metrics", settings?.archive?.enabled?.value?.value?.plainValueRef?.plainValueId],
+    ["Host asset prefix", settings?.backup?.assetsPath?.value?.value?.plainValueRef?.plainValueId],
+    ["Host archive prefix", settings?.backup?.archivePath?.value?.value?.plainValueRef?.plainValueId],
+    ["Archive S3 access key ID", settings?.archive?.s3AccessKeyId?.value?.value?.plainValueRef?.plainValueId],
+    ["Archive S3 bucket", settings?.archive?.s3Bucket?.value?.value?.plainValueRef?.plainValueId],
     ["Archive S3 path", settings?.archive?.s3Path?.value?.value?.plainValueRef?.plainValueId],
+    ["Archive S3 region", settings?.archive?.s3Region?.value?.value?.plainValueRef?.plainValueId],
+    ["Archive S3 endpoint", settings?.archive?.s3Endpoint?.value?.value?.plainValueRef?.plainValueId],
 ].map(([label, id]) => ({label, id: Number(id || 0)})).filter((ref) => ref.id);
 
 const settingSecretRefs = (settings) => [
     ["Web UI TLS cert PEM", settings?.httpsWeb?.tlsCertPem?.secretId],
     ["GitHub token", settings?.repo?.githubToken?.secretId],
     ["Backup S3 secret access key", settings?.backup?.s3SecretAccessKey?.secretId],
+    ["Archive S3 secret access key", settings?.archive?.s3SecretAccessKey?.secretId],
     ["Large asset S3 secret access key", settings?.largeAssets?.s3SecretAccessKey?.secretId],
 ].map(([label, id]) => ({label, id: Number(id || 0)})).filter((ref) => ref.id);
 

@@ -1,10 +1,9 @@
 type AssetDirectory@R11 {
     id@1: u64 [key]
     space_id@2: Space.id
-    key@3: FileName
+    key@3: FileName [redact]
     parent_id@4: ?AssetDirectory.id
     laws value {
-        reserve @5
         not_own_parent@1 {
             forbid parent_id == id
         }
@@ -21,12 +20,12 @@ type AssetDirectory@R11 {
         asset_directory_sibling_key@4 {
             unique (space_id, parent_id, key)
         }
-        no_parent_cycle@6 {
+        no_parent_cycle@5 {
             prose "Following parent_id from a directory never reaches the directory again."
         }
     }
     laws global {
-        delete_needs_empty@7 on delete {
+        delete_needs_empty@6 on delete {
             prose "Deleting an AssetDirectory requires it to be empty: no Asset and no AssetDirectory is in it."
         }
     }

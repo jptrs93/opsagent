@@ -1,5 +1,106 @@
 import "entities/core"
-import "wire"
+
+/// The exchange carries one established epoch with its cluster and suite.
+/// MintOffer identifies a pending epoch separately.
+/// For a write the key must match the current record in that scope.
+/// For a release it is the record named by the stored key_id.
+type CustodyKeyContext {
+    cluster@1: [32]u8
+    suite@2: core.CustodySuite
+    key@3: core.CustodialKey
+}
+
+/// The writer creates this inner wrap using the scope's public key.
+/// Its ciphertext holds the encrypted DEK. The keeper seals the whole
+/// encoded record before storage and opens that seal for a release.
+type DataKeyWrap {
+    point@1: [32]u8
+    ciphertext@2: bytes
+    challenge@3: [32]u8
+    response@4: [32]u8
+    /// A second ephemeral point under the independent base for TDH2a.
+    second@5: ?[32]u8
+    /// The original author and first mutation before assignment and sealing.
+    origin@6: [32]u8
+}
+
+/// Once the scope has a public key, writing needs no custodian online.
+/// The custodial digest is SHA-256 of "OpenDeploy/custodial-write/v1",
+/// the event header hash and the ordered authored mutation hashes.
+/// Commit the first Secret with value and sealed absent and three parts
+/// H(varint(key_id)), H(encrypted_value) and H(canonical DataKeyWrap).
+/// The keeper seals the wrap against the resolved ID and content hash.
+type CustodialWriteParts {
+    custody@1: CustodyKeyContext
+    encrypted_value@2: core.NonEmptyBytes
+    wrap@3: DataKeyWrap
+}
+
+type SecretWrite {
+    write@1: AuthoredWrite
+    parts@2: ?CustodialWriteParts
+}
+
+type ReleaseContext {
+    cluster@1: [32]u8
+    requester@2: enum Requester {
+        UserSession@1
+        AgentSession@2
+        InstanceSession@3
+        Node@4
+    }
+    requester_id@3: u64
+    reference@4: core.SecretRef
+    content_hash@5: [32]u8
+    expires_at@6: i64
+    observed_core_head@7: [32]u8
+    purpose@8: enum ReleasePurpose {
+        SessionReveal@1
+        RuntimeInput@2
+        IngressCertificate@3
+    }
+    custodial@9: bool
+    issued_at@10: i64
+}
+
+type ReleaseRecipient {
+    public_key@1: [32]u8
+    request_id@2: [32]u8
+}
+
+type ReleaseRequest {
+    context@1: ReleaseContext
+    recipient@2: ReleaseRecipient
+    signature@3: ?bytes
+}
+
+type EncryptedContribution {
+    request_hash@1: [32]u8
+    /// Standard identifies the holder's assignment. Both threshold
+    /// contributions name the same committed pair.
+    source@2: oneof { core.CustodyAssignment.id@1 | core.CustodianPair.id@2 }
+    role@3: enum ShareRole { Primary@1 | Custodian@2 }
+    ephemeral@4: [32]u8
+    ciphertext@5: bytes
+    signature@6: ?bytes
+    /// The public verification point for this holder.
+    verification@7: [32]u8
+}
+
+type ReleasedValue {
+    content@1: oneof {
+        type PrimaryValue {
+            data@1: bytes
+        }@1
+        type CustodialRelease {
+            parts@1: CustodialWriteParts
+            /// Standard custody returns only a recipient-encrypted value.
+            /// TDH2a returns two proof-bearing partials.
+            primary@2: ?EncryptedContribution
+            custodian@3: EncryptedContribution
+        }@2
+    }
+}
 
 type GeneratePassword {
     key@1: string
@@ -38,11 +139,12 @@ type SecretsStatus {
 }
 
 protocol Client@1 {
-    /// Seal and commit the generated value. Return only the scoped receipt.
-    operation GenerateSecret@48 {
+    /// Return the established write key. A pending latest epoch returns
+    /// Unavailable until the custodian completes its exchange.
+    operation CustodialKey@58 {
         messages {
-            Request@1: GeneratePassword
-            Result@2: wire.BlockFrame
+            Request@1: u64
+            Result@2: CustodyKeyContext
             Refused@3: Failure
         }
 
@@ -53,17 +155,37 @@ protocol Client@1 {
         }
 
         laws access {
-            create@1 {
-                prose "Generating a Secret requires what the access laws of Secret require for creating one. A service account generates none."
+            session@1 {
+                prose "An authenticated session can request a public space encryption key. The write checks access."
             }
         }
     }
 
-    /// Authorize reveal for the requested version before returning plaintext.
-    operation RevealSecret@49 {
+    operation PrepareReveal@59 {
         messages {
             Request@1: core.SecretRef
-            Result@2: bytes
+            Result@2: ReleaseContext
+            Refused@3: Failure
+        }
+
+        transitions {
+            start on client.Request -> Processing
+            Processing on server.Result -> end
+            Processing on server.Refused -> end
+        }
+
+        laws access {
+            session@1 {
+                prose "Preparing a release requires the same authority as revealing the exact version."
+            }
+        }
+    }
+
+    /// Recheck the binding and reveal authorization for this exact version.
+    operation RevealSecret@44 {
+        messages {
+            Request@1: ReleaseRequest
+            Result@2: ReleasedValue
             Refused@3: Failure
         }
 
@@ -80,8 +202,9 @@ protocol Client@1 {
         }
     }
 
-    /// Return findings without exposing the certificate key.
-    operation CheckCertificate@50 {
+    /// Primary credentials only. For a custodial certificate the authorized
+    /// client opens the release and checks the key locally.
+    operation CheckCertificate@45 {
         messages {
             Request@1: CertificateQuery
             Result@2: CertificateCheck
@@ -101,7 +224,9 @@ protocol Client@1 {
         }
     }
 
-    operation UnlockSecrets@51 {
+    /// A root proof authorizes opening the local machine slots. If the
+    /// machine key is lost, the customer must restore the slots offline.
+    operation UnlockSecrets@46 {
         messages {
             Request@1: RootProof
             Result@2: SecretsStatus

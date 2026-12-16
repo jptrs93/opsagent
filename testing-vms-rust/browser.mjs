@@ -3,7 +3,7 @@ import {once} from 'node:events';
 import {createHash} from 'node:crypto';
 import {execFileSync, spawn} from 'node:child_process';
 import {createServer} from 'node:net';
-import {access, mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises';
+import {access, mkdir, mkdtemp, readdir, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {createInterface} from 'node:readline';
@@ -19,6 +19,10 @@ await access(runner);
 const local = createServer().listen(0, '127.0.0.1');
 await once(local, 'listening');
 const port = local.address().port;
+const members = createServer().listen(0, '127.0.0.1');
+await once(members, 'listening');
+const clusterPort = members.address().port;
+await new Promise(resolve => members.close(resolve));
 const origin = 'http://localhost:' + port;
 await new Promise(resolve => local.close(resolve));
 const dir = await mkdtemp(join(tmpdir(), 'opendeploy-browser-'));
@@ -36,12 +40,29 @@ for (const binary of ['node', 'reconciler']) {
   }
 }
 const node = join(binaries, 'opendeploy-node');
-const key = execFileSync(node, ['init',
+const key = execFileSync(node, ['init', '--custody', process.env.OPD_TEST_CUSTODY || 'standard',
   '--data', join(dir, 'primary'), '--web', web, '--http', '127.0.0.1:' + port,
-  '--cluster', '127.0.0.1:0', '--origin', origin, '--releases', releases,
+  '--cluster', '127.0.0.1:' + clusterPort, '--origin', origin, '--releases', releases,
 ], {encoding: 'utf8'}).trim().split('Root key: ')[1];
+const signed = process.argv[2] === '--signed';
+const env = {...process.env};
+if (signed) {
+  // Pin the identity produced by the local init step before starting
+  // the serving process. Never learn a pin from the subscription.
+  const files = await readdir(join(dir, 'primary'));
+  const genesis = files.find(file => /^[0-9a-f]{64}\.mat$/.test(file));
+  if (!genesis) throw new Error('Missing genesis database');
+  env.OPENDEPLOY_TRUSTED_GENESIS = genesis.slice(0, 64);
+  env.OPENDEPLOY_AUTH_ORIGIN = origin;
+  env.OPENDEPLOY_VERIFY_INVITES = '1';
+}
 const primary = spawn(node, ['run', '--observe-only', '--data', join(dir, 'primary')],
-  {stdio: ['ignore', 'pipe', 'inherit']});
+  {env, stdio: ['ignore', 'pipe', 'pipe']});
+let workerError;
+createInterface({input: primary.stderr}).on('line', line => {
+  if (signed && line.startsWith('Worker disconnected:')) workerError = line;
+  console.error(line);
+});
 const closed = once(primary, 'close');
 const deadline = setTimeout(() => primary.kill(), 30000);
 let tests;
@@ -60,7 +81,8 @@ try {
   }
   if (!key || !cluster) throw new Error('Primary stopped before bootstrap');
   clearTimeout(deadline);
-  tests = spawn(runner, ['test', 'self-hosted.spec.js', '--workers=1', ...process.argv.slice(2)], {
+  const spec = signed ? 'signed-authority.spec.js' : 'self-hosted.spec.js';
+  tests = spawn(runner, ['test', spec, '--workers=1', ...process.argv.slice(signed ? 3 : 2)], {
     stdio: 'inherit',
     cwd: join(root, 'e2e'),
     env: {
@@ -70,6 +92,7 @@ try {
   });
   const [code] = await once(tests, 'close');
   process.exitCode = code ?? 1;
+  if (workerError) throw new Error(workerError);
 } finally {
   clearTimeout(deadline);
   primary.kill();

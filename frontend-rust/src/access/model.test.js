@@ -66,6 +66,7 @@ test("user and agent portions of the built-ins have different permissions", () =
     assert.ok(allowed(agent.secret, "Write"));
     assert.ok(!allowed(agent.secret, "Reveal"));
     assert.ok(!allowed(agent.deployment, "ViewLogs"));
+    assert.ok(!allowed(agent.deployment, "ManageIngress"));
     assert.ok(!allowed(agent.access, "Write"));
     assert.equal(agent.networkPolicy, undefined);
     assert.equal(decisions(initial, "users", 2, false, {...production, spaces: 3}).networkPolicy, undefined);
@@ -143,7 +144,7 @@ test("deployment scope is one choice and the removed secret permission is reject
     assert.match(checkRule(initial, rule("deployment", ["View"], {spaces: exact(1), deployments: exact(2)}), []), /one scope/);
     assert.match(checkRule(initial, rule("secret", ["Use"], {spaces: exact(1)}), []), /permissions/);
     assert.deepEqual(ruleSummary(initial, byId(initial.templates, 1).rules),
-        {permissions: 38, denials: 0, scope: "All spaces · Cluster"});
+        {permissions: 39, denials: 0, scope: "All spaces · Cluster"});
 });
 
 test("summary distinguishes service account targets and cluster permissions", () => {
@@ -280,14 +281,14 @@ test("a grant draft previews unbound scopes and resolves each input as it is ass
 });
 
 test("the search finds a permission by its id, its words and its resource", () => {
-    assert.equal(catalogue.length, 38);
+    assert.equal(catalogue.length, 39);
     assert.ok(catalogue.every(entry => entry.hint));
     const ids = query => search(query).map(entry => entry.id);
     assert.deepEqual(ids("logs"), ["deployment.view_logs", "node.view_logs"]);
     assert.deepEqual(ids("deployment.view"), ["deployment.view", "deployment.view_logs", "secret.view"]);
     assert.deepEqual(ids("read the value"), ["secret.reveal"]);
     assert.deepEqual(ids("Plain values"), ["plain_value.view", "plain_value.write", "plain_value.delete"]);
-    assert.equal(ids("").length, 38);
+    assert.equal(ids("").length, 39);
     assert.deepEqual(ids("no such permission"), []);
 });
 
@@ -300,7 +301,7 @@ test("a flat badge names every space a decision holds in and keeps a deny apart"
     assert.deepEqual(logs[1].reasons, ["restrict_prod_logs overrides web_releases", "restrict_prod_logs"]);
     const user = badges.find(badge => badge.name === "user.view");
     assert.deepEqual([user.scope, user.spaces, user.agent], ["cluster", [], true]);
-    assert.equal(new Set(badges.map(badge => badge.name)).size, 15);
+    assert.equal(new Set(badges.map(badge => badge.name)).size, 16);
 });
 
 test("a flat badge of all spaces takes in the spaces that decide the same and names the others", () => {

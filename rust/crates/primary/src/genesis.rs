@@ -1,7 +1,6 @@
 //! Create all initial entities inside a single committer turn.
 use crate::{LocalHost, Options};
 use application::local::wireguard;
-use blocklog::TenantId;
 use datamodel::entities::core::*;
 use engine::Engine;
 use runtime::enrollment;
@@ -9,46 +8,54 @@ use std::net::IpAddr;
 
 pub(super) fn provision(
     engine: &mut Engine,
-    id: TenantId,
     host: &LocalHost,
     options: &Options,
-    root: RootKey,
+    root: datamodel::protocols::PreparedRoot,
+    control: ControlRecord,
     identifier: String,
     now: i64,
 ) -> engine::Result<()> {
-    engine.bootstrap_access(now, vec![root.into()])?;
-    engine.provision_settings(now, settings(options, id[..6].try_into().unwrap()))?;
+    let id = control.statement.digest();
+    let mut initial = vec![root.root.into()];
+    for (i, mut slot) in root.slots.into_iter().enumerate() {
+        slot.unredacted.id = i as u64 + 1;
+        initial.push(slot.into());
+    }
+
     let primary = node(
         identifier,
+        control.statement.leader.signing_public_key.clone(),
         options.underlay_address,
         wireguard(&options.data)?,
         now,
         options.local_worker,
     );
+    engine.apply_control(now, &id, control, vec![primary.clone()])?;
+    engine.bootstrap_access(now, initial)?;
+    engine.provision_settings(now, settings(options, id[..6].try_into().unwrap())?)?;
     enrollment::bootstrap(engine, id, host, primary)?;
     engine.provision_defaults(now)
 }
 
 fn node(
     identifier: String,
+    signing_public_key: NonEmptyBytes,
     address: IpAddr,
     wg_public_key: String,
     now: i64,
     worker: bool,
 ) -> Node {
-    Node {
+    Node::from(LogicalNode {
+        signing_public_key,
         id: 1,
-        status: NodeLifecycleStatus::MemberNormal,
+        status: NodeLifecycleStatus::MemberActive,
         operator: NodeOperator {
             name: Label("primary".into()),
-            roles: if worker {
-                vec![NodeRole::Primary, NodeRole::Secondary]
-            } else {
-                vec![NodeRole::Primary]
-            },
+            worker,
             enrolled_time: Some(now),
         },
         reported: NodeReported {
+            key_material: None,
             identifier,
             underlay_address: match address {
                 IpAddr::V4(addr) => NodeReportedUnderlayAddress::IPv4Address(IPv4Address {
@@ -71,10 +78,13 @@ fn node(
         invite: None,
         software: None,
         profile: None,
-    }
+    })
 }
 
-fn settings(options: &Options, mut prefix: [u8; 6]) -> SystemConfig {
+fn settings(options: &Options, mut prefix: [u8; 6]) -> engine::Result<SystemConfig> {
+    if options.http.is_some() && options.https.is_some() {
+        return Err(engine::Error::Invalid("choose one public listener"));
+    }
     prefix[0] = 0xfd;
     let http = options
         .http
@@ -86,52 +96,77 @@ fn settings(options: &Options, mut prefix: [u8; 6]) -> SystemConfig {
     let text = |value: &str| StringSetting {
         value: StringSettingValue::String(value.into()),
     };
-    SystemConfig {
+    Ok(SystemConfig::from(LogicalSystemConfig {
+        custody_suite: options.custody.unwrap_or(CustodySuite::Standard),
         id: SingletonId(1),
         network_ula_prefix: prefix,
         settings: ClusterSettings {
-            http_web: HttpWebSettings {
-                enabled: flag(http.is_some()),
-                listen: text(http.unwrap_or(":8080")),
-            },
-            https_web: HttpsWebSettings {
-                enabled: flag(options.https.is_some()),
-                listen: text(options.https.as_deref().unwrap_or(":8443")),
-                tls_self_managed: flag(false),
-                tls_cert_pem: None,
-                acme_hosts: text(""),
-                acme_email: text(""),
-            },
-            cluster: ClusterListenSettings {
-                listen: text(options.cluster.as_deref().unwrap_or("127.0.0.1:9443")),
-            },
+            retention: RetentionPolicy::forever(),
             repo: RepoSettings { github_token: None },
-            backup: BackupSettings {
-                enabled: flag(false),
-                s3_access_key_id: text(""),
-                s3_secret_access_key: None,
-                s3_bucket: text(""),
-                s3_path: text(""),
-                s3_region: text(""),
-                s3_endpoint: text(""),
-            },
-            large_assets: LargeAssetsSettings {
-                use_separate_s3: flag(false),
-                s3_access_key_id: text(""),
-                s3_secret_access_key: None,
-                s3_bucket: text(""),
-                s3_path: text(""),
-                s3_region: text(""),
-                s3_endpoint: text(""),
-                keep_local_copy: flag(false),
-            },
+            assets: ClusterSettingsAssets::HostStore(HostStore {}),
+            archive: ClusterSettingsArchive::ArchiveOff(ArchiveOff {}),
             auth: AuthSettings {
                 require_passkey: flag(false),
             },
-            archive: ArchiveSettings {
-                enabled: flag(false),
-                s3_path: text(""),
-            },
+            host: ClusterSettingsHost::SelfHosted(SelfHosted {
+                keep_local_copy: BoolSetting {
+                    value: BoolSettingValue::Bool(false),
+                },
+                public: PublicListener {
+                    hostnames: text("localhost"),
+                    listen: listen(http.or(options.https.as_deref()).unwrap())?,
+                    tls: if http.is_some() {
+                        PublicListenerTls::PlainHttp(PlainHttp {})
+                    } else {
+                        PublicListenerTls::LocalCa(LocalCa {})
+                    },
+                },
+                cluster: ClusterListener {
+                    listen: listen(options.cluster.as_deref().unwrap_or("127.0.0.1:9443"))?,
+                },
+                backup: SelfHostedBackup::BackupOff(BackupOff {}),
+            }),
         },
+    }))
+}
+fn listen(value: &str) -> engine::Result<ListenAddress> {
+    value
+        .parse()
+        .map_err(|_| engine::Error::Invalid("invalid listen address"))
+}
+
+pub(super) fn control(
+    master: &runtime::vault::Master,
+    code: &runtime::Credential,
+    nonce: [u8; 32],
+    root: &RootKey,
+) -> ControlRecord {
+    use ring::signature::KeyPair;
+    let founder = runtime::vault::founder(code);
+    let statement = ControlStatement {
+        sequence: PositiveU64(1),
+        parent: ControlStatementParent::ControlGenesis(ControlGenesis {
+            nonce,
+            root_commitment: root.initial_commitment(),
+        }),
+        leader: ControlMember {
+            node_id: 1,
+            signing_public_key: master.signing_public_key(),
+        },
+        standbys: vec![],
+        policy: ControlPolicy {
+            root_signing_public_key: NonEmptyBytes(founder.public_key().as_ref().to_vec()),
+            authorities: vec![],
+            promotion_quorum: None,
+        },
+    };
+    let signature = NonEmptyBytes(founder.sign(&statement.digest()).as_ref().to_vec());
+    ControlRecord {
+        id: 0,
+        statement,
+        signatures: vec![ControlSignature {
+            signer: ControlSignatureSigner::ControlRootSigner(ControlRootSigner {}),
+            signature,
+        }],
     }
 }

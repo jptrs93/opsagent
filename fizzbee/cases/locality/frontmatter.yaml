@@ -1,7 +1,0 @@
----
-options:
-  max_actions: 5
-  max_concurrent_actions: 1
-deadlock_detection: false
-liveness: "false"
----

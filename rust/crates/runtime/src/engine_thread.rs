@@ -1,13 +1,15 @@
 use crate::{
     ConnectionId, Identity, Incoming, Input, Message, Output, Request, RequestId, dispatch,
-    router::{EngineSender, OutboundRouter},
+    node_subscription::{CheckCursor, Read},
+    router::{EngineMessage, EngineSender, OutboundRouter},
     scheduler::Scheduler,
     subscriptions::Subscriptions,
 };
 use blocklog::{Appender, TenantId};
 use datamodel::{
     block::Block,
-    entities::core::{NonEmptyBytes, SealedSecret},
+    entities::core::{CustodyAssignment, CustodyAssignmentHolder, NonEmptyBytes, SecretSealed},
+    protocols::SubscriptionMode,
 };
 use engine::{Caller, Committed, Committer, Engine, Error, Proposal, Result};
 use std::{
@@ -22,6 +24,10 @@ use std::{
 
 /// Synchronous services on the engine thread. Invalid credentials return Denied.
 pub trait Host {
+    fn signing_origin(&self, _tenant: TenantId) -> Option<(&str, &str)> {
+        None
+    }
+
     fn now(&self) -> i64 {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -40,6 +46,10 @@ pub trait Host {
     fn local_ca_available(&self, _tenant: TenantId) -> bool {
         false
     }
+    /// Optional durability gate for a previously caught up, provisioned peer.
+    fn replication(&self, _tenant: TenantId) -> Option<engine::replica::Replication> {
+        None
+    }
     /// A managed host fixes the host sections of the cluster settings.
     fn managed(&self, _tenant: TenantId) -> bool {
         false
@@ -57,7 +67,7 @@ pub trait Host {
     fn vault(&self, _tenant: TenantId) -> Option<&crate::vault::Vault> {
         None
     }
-    fn seal(&self, tenant: TenantId, id: u64, value: &[u8]) -> Result<SealedSecret> {
+    fn seal(&self, tenant: TenantId, id: u64, value: &[u8]) -> Result<SecretSealed> {
         self.vault(tenant)
             .and_then(|v| v.current())
             .and_then(|m| m.seal(id, value))
@@ -65,7 +75,7 @@ pub trait Host {
     }
     fn sign(&self, tenant: TenantId, proposal: &Proposal) -> io::Result<NonEmptyBytes>;
     fn verify(&self, tenant: &TenantId, block: &Block) -> Result<()>;
-    fn unseal(&self, tenant: TenantId, id: u64, secret: &SealedSecret) -> Result<Vec<u8>> {
+    fn unseal(&self, tenant: TenantId, id: u64, secret: &SecretSealed) -> Result<Vec<u8>> {
         self.vault(tenant)
             .and_then(|v| v.current())
             .and_then(|m| m.unseal(id, secret))
@@ -93,18 +103,24 @@ pub(super) struct Command {
     pub connection: ConnectionId,
     pub id: RequestId,
     pub request: Request,
+    pub charge: Option<crate::Charge>,
 }
 
 #[derive(Debug, Default)]
 pub(super) struct Tenant {
+    pub challenges: HashMap<ConnectionId, (Caller, i64, [u8; 32])>,
     pub connections: HashMap<ConnectionId, Option<Identity>>,
     pub expiries: BTreeSet<(i64, ConnectionId)>,
     pub subscriptions: Subscriptions,
     pub forest: projection::Forest,
     pub nodes: crate::drains::Nodes,
+    pub acquisitions: crate::secrets::Acquisitions,
+    local: crate::secrets::LocalCustodian,
+    control_reply: Option<tokio::sync::oneshot::Sender<Result<()>>>,
     pub log_size: u64,
     pub backup_status: Option<datamodel::wire::BackupStatus>,
     pub pending: VecDeque<Queued>,
+    pub limiter: crate::limiter::RequestLimiter,
 }
 
 #[derive(Debug)]
@@ -116,10 +132,27 @@ pub(super) enum Queued {
 }
 impl Tenant {
     pub(super) fn disconnect(&mut self, id: ConnectionId) {
+        self.challenges.remove(&id);
+        self.acquisitions.disconnect(id);
         // A peer disconnect can cross an engine-initiated close.
         if let Some(Some(identity)) = self.connections.remove(&id) {
             self.expiries.remove(&(identity.expires_at, id));
             self.subscriptions.remove_all(id, |_| {});
+        }
+    }
+
+    fn reconfigure(&mut self, node: u64, mode: SubscriptionMode, outbox: &mut VecDeque<Output>) {
+        if let Some(stream) = self.nodes.streams.get(&node)
+            && stream.mode != mode
+        {
+            self.close_member(node, stream.connection, outbox);
+        }
+    }
+
+    fn close_member(&mut self, node: u64, connection: ConnectionId, outbox: &mut VecDeque<Output>) {
+        if self.nodes.disconnect(node, connection) {
+            self.pending.push_back(Queued::Disconnected(node));
+            self.terminate(connection, outbox);
         }
     }
 
@@ -133,6 +166,9 @@ impl Tenant {
 #[derive(Debug)]
 pub struct EngineRuntime {
     backup: Option<crate::settings::Backup>,
+    reader: blocklog::Reader,
+    reads: VecDeque<Read>,
+    cursors: VecDeque<CheckCursor>,
     writer: Committer<Batch>,
     tenants: HashMap<TenantId, Tenant>,
     scheduler: Scheduler,
@@ -143,6 +179,9 @@ pub struct EngineRuntime {
 impl EngineRuntime {
     pub fn new(appender: Appender, requests_per_turn: NonZeroUsize) -> Self {
         Self {
+            reader: appender.reader.clone(),
+            reads: VecDeque::new(),
+            cursors: VecDeque::new(),
             writer: Committer::new(appender),
             backup: None,
             tenants: HashMap::new(),
@@ -160,14 +199,20 @@ impl EngineRuntime {
         } = config;
         self.writer
             .attach(id, engine, |tenant, block| host.verify(tenant, block))?;
+        if let Some(route) = host.replication(id) {
+            self.writer.require_replica(id, route)?;
+        }
         let mut tenant = Tenant {
             log_size: self.writer.log_size(&id),
             ..Tenant::default()
         };
+        tenant.nodes.primary = primary.node;
         let result = self.writer.run(
             id,
             |engine| {
                 tenant.forest = projection::Forest::build(engine)?;
+                tenant.nodes.control = engine.records()?;
+                tenant.nodes.control.sort_by_key(|r| r.statement.sequence);
                 tenant.nodes.seq = engine.head().map_or(0, |h| h.block_seq.0);
                 if let Some(backup) = &mut self.backup {
                     backup.refresh(id, engine, host);
@@ -175,6 +220,9 @@ impl EngineRuntime {
                 engine.start_primary(primary.node, primary.epoch, now)?;
                 if host.vault(id).and_then(|vault| vault.current()).is_some() {
                     engine.set_secrets_unlocked(now, true)?;
+                    if !host.managed(id) && !engine.indexes().laws.access.root_keys.is_empty() {
+                        tenant.local.resume(engine, primary.node)?;
+                    }
                 }
                 Ok(Batch::new())
             },
@@ -189,14 +237,137 @@ impl EngineRuntime {
         Ok(())
     }
 
+    /// Submit a signed membership or policy change between ordinary turns.
+    /// The caller retries with a fresh signed head if another write won.
+    pub fn apply_control(
+        &mut self,
+        id: TenantId,
+        record: datamodel::entities::core::ControlRecord,
+        admit: Vec<datamodel::entities::core::Node>,
+        host: &impl Host,
+    ) -> Result<()> {
+        if !self
+            .tenants
+            .get(&id)
+            .ok_or(Error::Unavailable)?
+            .pending
+            .is_empty()
+            || self.writer.ready(&id).is_none()
+        {
+            return Err(Error::Busy);
+        }
+        self.writer.run(
+            id,
+            |engine| {
+                engine.apply_control(host.now(), &id, record, admit)?;
+                Ok(Batch::new())
+            },
+            |proposal| host.sign(id, proposal),
+        )?;
+        self.schedule(id);
+        Ok(())
+    }
+
+    /// After routing has stopped, drain accepted turns before fencing this
+    /// writer. A late replay completion cannot restart the retired tenant.
+    pub fn retire(
+        &mut self,
+        id: TenantId,
+        decision: &datamodel::entities::core::ControlRecord,
+    ) -> Result<Engine> {
+        if !self
+            .tenants
+            .get(&id)
+            .ok_or(Error::Unavailable)?
+            .pending
+            .is_empty()
+        {
+            return Err(Error::Busy);
+        }
+        let engine = self.writer.retire(id, decision)?;
+        self.scheduler.cancel(id);
+        self.reads.retain(|read| read.tenant != id);
+        self.cursors.retain(|check| check.tenant != id);
+        let tenant = self.tenants.remove(&id).unwrap();
+        self.outbox.extend(
+            tenant
+                .connections
+                .into_keys()
+                .map(|connection| Output::Close { connection }),
+        );
+        Ok(engine)
+    }
+
     pub fn receive(&mut self, input: Input) {
         let Input {
             tenant: id,
             connection,
             message,
+            charge,
         } = input;
-        let tenant = self.tenants.get_mut(&id).unwrap();
+        let Some(tenant) = self.tenants.get_mut(&id) else {
+            if matches!(message, Incoming::Register | Incoming::NodeConnected { .. }) {
+                self.outbox.push_back(Output::Close { connection });
+            }
+            return;
+        };
+        let message =
+            match message {
+                Incoming::Request {
+                    id: request,
+                    request: Request::MemberHello(hello),
+                } if hello
+                    .full_through
+                    .as_ref()
+                    .is_some_and(|c| c.block_seq.0 > 0 && c.block_seq.0 <= tenant.nodes.seq)
+                    && tenant.nodes.sessions.get(&connection).is_some_and(|node| {
+                        tenant.nodes.control.last().is_some_and(|r| {
+                            r.statement.standbys.iter().any(|s| s.node_id == *node)
+                        })
+                    }) =>
+                {
+                    self.cursors.push_back(CheckCursor {
+                        tenant: id,
+                        connection,
+                        id: request,
+                        hello,
+                    });
+                    return;
+                }
+                Incoming::CheckedHello {
+                    id: request,
+                    hello,
+                    matched,
+                } => {
+                    let Some(&node) = tenant.nodes.sessions.get(&connection) else {
+                        return;
+                    };
+                    match matched {
+                        Ok(true) => Incoming::Request {
+                            id: request,
+                            request: Request::MemberHello(hello),
+                        },
+                        Ok(false) => {
+                            self.outbox.push_back(Output::Send {
+                                connection,
+                                message: Message::Reply {
+                                    id: request,
+                                    result: Ok(crate::Reply::Rebase(tenant.nodes.control.clone())),
+                                },
+                            });
+                            return;
+                        }
+                        Err(_) => {
+                            tenant.close_member(node, connection, &mut self.outbox);
+                            self.schedule(id);
+                            return;
+                        }
+                    }
+                }
+                message => message,
+            };
         match message {
+            Incoming::CheckedHello { .. } => unreachable!(),
             Incoming::Register => {
                 tenant.connections.insert(connection, None);
             }
@@ -207,6 +378,9 @@ impl EngineRuntime {
                     return;
                 }
                 tenant.connections.insert(connection, None);
+                if let Some(&old) = tenant.nodes.members.get(&node) {
+                    tenant.terminate(old, &mut self.outbox);
+                }
                 tenant.nodes.connect(node, connection);
                 tenant.pending.push_back(Queued::Connected(node, source));
                 self.schedule(id);
@@ -234,17 +408,28 @@ impl EngineRuntime {
                     self.schedule(id);
                 }
             }
-            Incoming::Request {
-                request: Request::Unsubscribe { subscription },
-                ..
-            } if tenant.nodes.stop(connection, subscription) => {
-                self.outbox.push_back(Output::Send {
-                    connection,
-                    message: Message::End { id: subscription },
-                });
-                if tenant.nodes.ready() {
-                    self.schedule(id);
+            Incoming::Drained(_) | Incoming::Replay(_) => {
+                // A late batch or credit belongs only to that exact connection.
+                let Some(stream) = tenant.nodes.stream(connection) else {
+                    return;
+                };
+                match message {
+                    Incoming::Drained(bytes) => stream.drained(bytes),
+                    Incoming::Replay(Ok(batch)) => stream.received(batch, &mut self.outbox),
+                    Incoming::Replay(Err(_)) => {
+                        let node = tenant.nodes.sessions[&connection];
+                        tenant.close_member(node, connection, &mut self.outbox);
+                        self.schedule(id);
+                        return;
+                    }
+                    _ => unreachable!(),
                 }
+                self.reads.extend(tenant.nodes.advance(
+                    id,
+                    &tenant.forest,
+                    connection,
+                    &mut self.outbox,
+                ));
             }
             Incoming::Disconnect => {
                 if tenant.pending.is_empty() {
@@ -262,6 +447,7 @@ impl EngineRuntime {
                     connection,
                     id: request_id,
                     request,
+                    charge,
                 }));
                 if tenant.pending.len() == 1 && self.writer.ready(&id).is_some() {
                     self.scheduler.ready(id);
@@ -273,12 +459,15 @@ impl EngineRuntime {
     fn schedule(&mut self, id: TenantId) {
         let tenant = &self.tenants[&id];
         let engine = self.writer.ready(&id);
-        if engine.is_some() && (!tenant.pending.is_empty() || tenant.nodes.ready()) {
+        if engine.is_some()
+            && (!tenant.pending.is_empty() || tenant.nodes.ready() || tenant.local.ready())
+        {
             self.scheduler.ready(id);
         } else {
             let expiry = tenant.expiries.first().map(|&(at, _)| at);
             let deadline = expiry
                 .into_iter()
+                .chain(tenant.acquisitions.deadline())
                 .chain(engine.and_then(Engine::next_wakeup))
                 .min();
             self.scheduler.arm(id, deadline);
@@ -287,6 +476,7 @@ impl EngineRuntime {
 
     fn expire(&mut self, id: TenantId, now: i64) {
         let tenant = self.tenants.get_mut(&id).unwrap();
+        tenant.acquisitions.expire(now);
         while let Some(&(at, connection)) = tenant.expiries.first()
             && at <= now
         {
@@ -305,6 +495,17 @@ impl EngineRuntime {
                 id,
                 |engine| {
                     engine.wake_with_releases(now, tenant.nodes.take_releases())?;
+                    if tenant.local.ready() {
+                        let context = dispatch::Context {
+                            tenant: id,
+                            now,
+                            host,
+                        };
+                        tenant
+                            .local
+                            .run(engine, &context, &mut tenant.acquisitions)?;
+                        return Ok(Batch::new());
+                    }
                     dispatch::batch(id, tenant, engine, now, self.requests_per_turn.get(), host)
                 },
                 |proposal| host.sign(id, proposal),
@@ -337,6 +538,21 @@ impl EngineRuntime {
         tenant.log_size += done.record_bytes;
         let delta = tenant.forest.apply(engine, &done.changes)?;
         host.published(id, engine, &done.changes)?;
+        tenant.local.published(engine, &done.changes)?;
+        if let Some(pairs) = done.changes.get(&engine::series::CUSTODIAN_PAIR)
+            && let Ok(master) = crate::secrets::master(host, id)
+        {
+            for (&pair, change) in pairs {
+                if change.deleted
+                    && let Some(version) = change.previous
+                    && let Some(old) = engine
+                        .version::<datamodel::entities::core::CustodianPair>(pair, version)?
+                        .and_then(|r| r.value)
+                {
+                    master.retire(old.primary_point)?;
+                }
+            }
+        }
         if let Some(backup) = &mut self.backup
             && done.changes.contains_key(&engine::series::SYSTEM_CONFIG)
         {
@@ -349,7 +565,8 @@ impl EngineRuntime {
                 if let Some(&connection) = tenant.nodes.members.get(&node)
                     && !tenant.forest.is_member(node)
                 {
-                    if let Some(&id) = tenant.nodes.control.get(&connection) {
+                    if let Some(stream) = tenant.nodes.streams.get(&node) {
+                        let id = stream.request;
                         self.outbox.push_back(Output::Send {
                             connection,
                             message: Message::Reply {
@@ -363,9 +580,44 @@ impl EngineRuntime {
                 }
             }
         }
-        if done.changes.contains_key(&engine::series::NIX_STORE_RESET) {
+        if done.changes.contains_key(&engine::series::CONTROL_RECORD) {
+            tenant.nodes.control.push(engine.control()?.unwrap());
+            for node in tenant.nodes.streams.keys().copied().collect::<Vec<_>>() {
+                tenant.reconfigure(node, tenant.nodes.mode(engine, node)?, &mut self.outbox);
+            }
+        }
+        // Recheck only affected members, before publishing anything from
+        // this block. A designation's holder is immutable.
+        if let Some(assignments) = done.changes.get(&engine::series::CUSTODY_ASSIGNMENT) {
+            for (&id, change) in assignments {
+                let version = if change.deleted {
+                    // Created and removed within one block has no net effect.
+                    let Some(previous) = change.previous else {
+                        continue;
+                    };
+                    previous
+                } else {
+                    change.version
+                };
+                let assignment = engine
+                    .version::<CustodyAssignment>(id, version)?
+                    .unwrap()
+                    .value
+                    .unwrap();
+                if let CustodyAssignmentHolder::NodeId(node) = assignment.holder
+                    && tenant.nodes.streams.contains_key(&node)
+                {
+                    tenant.reconfigure(node, tenant.nodes.mode(engine, node)?, &mut self.outbox);
+                }
+            }
+        }
+        if done
+            .changes
+            .contains_key(&engine::series::NIX_STORE_GENERATION)
+        {
             let resets = tenant.forest.member_resets();
-            for (&connection, &id) in &tenant.nodes.control {
+            for stream in tenant.nodes.streams.values() {
+                let (connection, id) = (stream.connection, stream.request);
                 self.outbox.push_back(Output::Send {
                     connection,
                     message: Message::Reply {
@@ -375,13 +627,17 @@ impl EngineRuntime {
                 });
             }
         }
-        tenant.nodes.publish(
+        let slow = tenant.nodes.publish(
             &tenant.forest,
             &delta,
             engine,
-            done.block.block_seq.0,
+            &done.block,
+            done.record_bytes,
             &mut self.outbox,
         );
+        for (node, connection) in slow {
+            tenant.close_member(node, connection, &mut self.outbox);
+        }
         for (connection, message) in &mut done.replies {
             // An invite has no viewer session. Its receipt is restricted
             // to the single newly created node, even in a mixed batch.
@@ -453,25 +709,45 @@ impl EngineRuntime {
             .subscriptions
             .publish(&done.block, &done.changes, &mut self.outbox);
         let engine = self.writer.ready(&id).unwrap();
-        let secrets = done
-            .changes
-            .contains_key(&engine::series::ROOT_KEY)
+        let root_changed = done.changes.contains_key(&engine::series::ROOT_KEY);
+        let secrets = (root_changed || delta.rescope)
             .then(|| crate::root::status(engine, host, id))
             .transpose()?;
-        tenant.publish_state(engine, now, &delta, secrets, &mut self.outbox)?;
+        tenant.publish_state(engine, now, &delta, secrets, root_changed, &mut self.outbox)?;
+        if let Some(reply) = tenant.control_reply.take() {
+            let _ = reply.send(Ok(()));
+        }
         self.schedule(id);
         Ok(())
     }
 
     fn deliver(&mut self, id: TenantId, replies: Batch) {
-        let tenant = &self.tenants[&id];
+        let tenant = self.tenants.get_mut(&id).unwrap();
+        let mut starts = vec![];
         for (connection, message) in replies {
             if tenant.connections.contains_key(&connection) {
+                if matches!(
+                    message,
+                    Message::Reply {
+                        result: Ok(crate::Reply::Welcome(_)),
+                        ..
+                    }
+                ) {
+                    starts.push(connection)
+                }
                 self.outbox.push_back(Output::Send {
                     connection,
                     message,
                 });
             }
+        }
+        for connection in starts {
+            self.reads.extend(tenant.nodes.advance(
+                id,
+                &tenant.forest,
+                connection,
+                &mut self.outbox,
+            ));
         }
     }
 
@@ -508,8 +784,9 @@ impl EngineRuntime {
 pub(super) struct EngineThread<H> {
     runtime: EngineRuntime,
     host: H,
-    inbox: Receiver<Input>,
+    inbox: Receiver<EngineMessage>,
     router: OutboundRouter,
+    sender: EngineSender,
     progress: Option<crate::settings::Progress>,
 }
 
@@ -525,6 +802,7 @@ impl<H: Host + Send + 'static> EngineThread<H> {
     ) -> Result<(EngineSender, thread::JoinHandle<Result<()>>)> {
         let (tx, inbox) = mpsc::channel();
         let (ready, started) = mpsc::channel();
+        let inbox_tx = tx.clone();
         let worker = thread::spawn(move || {
             let mut runtime = EngineRuntime::new(appender, limit);
             for tenant in tenants {
@@ -545,6 +823,10 @@ impl<H: Host + Send + 'static> EngineThread<H> {
                 host,
                 inbox,
                 router,
+                sender: EngineSender {
+                    inbox: inbox_tx,
+                    owner: thread::current(),
+                },
                 progress,
             }
             .run()
@@ -563,6 +845,16 @@ impl<H: Host + Send + 'static> EngineThread<H> {
     }
 
     fn flush(&mut self) -> Result<()> {
+        for check in self.runtime.cursors.drain(..) {
+            self.router
+                .replay
+                .check(check, self.runtime.reader.clone(), self.sender.clone());
+        }
+        for read in self.runtime.reads.drain(..) {
+            self.router
+                .replay
+                .start(read, self.runtime.reader.clone(), self.sender.clone());
+        }
         for output in self.runtime.outbox.drain(..) {
             self.router.send(output)?;
         }
@@ -587,7 +879,44 @@ impl<H: Host + Send + 'static> EngineThread<H> {
             for _ in 0..self.runtime.requests_per_turn.get() {
                 match self.inbox.try_recv() {
                     Ok(input) => {
-                        self.runtime.receive(input);
+                        match input {
+                            EngineMessage::Input(input) => self.runtime.receive(input),
+                            EngineMessage::Control {
+                                tenant,
+                                decision,
+                                admit,
+                                reply,
+                            } => {
+                                match self
+                                    .runtime
+                                    .apply_control(tenant, *decision, admit, &self.host)
+                                {
+                                    Ok(()) => {
+                                        self.runtime
+                                            .tenants
+                                            .get_mut(&tenant)
+                                            .unwrap()
+                                            .control_reply = Some(reply)
+                                    }
+                                    Err(e) => {
+                                        let _ = reply.send(Err(e));
+                                    }
+                                }
+                            }
+                            EngineMessage::Retire {
+                                tenant,
+                                decision,
+                                reply,
+                            } => {
+                                let result = self.runtime.retire(tenant, &decision);
+                                if result.is_ok()
+                                    && self.progress.as_ref().is_some_and(|p| p.tenant == tenant)
+                                {
+                                    self.progress = None;
+                                }
+                                let _ = reply.send(result);
+                            }
+                        }
                         active = true;
                     }
                     Err(mpsc::TryRecvError::Disconnected) => return self.runtime.shutdown(),
@@ -596,7 +925,10 @@ impl<H: Host + Send + 'static> EngineThread<H> {
             }
             // A network acknowledgement or stream stop can produce output
             // even when every tenant is waiting for its appender.
-            if !self.runtime.outbox.is_empty() {
+            if !self.runtime.outbox.is_empty()
+                || !self.runtime.reads.is_empty()
+                || !self.runtime.cursors.is_empty()
+            {
                 self.flush()?;
             }
             if self.runtime.run_ready(self.host.now(), &self.host)? {
@@ -617,4 +949,45 @@ impl<H: Host + Send + 'static> EngineThread<H> {
             }
         }
     }
+}
+
+#[test]
+fn mode_change_reconnects_before_publication_and_rejects_stale_completions() {
+    use crate::node_subscription::Subscription;
+    use SubscriptionMode::*;
+    let mut tenant = Tenant::default();
+    let mut output = VecDeque::new();
+    let old = ConnectionId {
+        application: 2,
+        id: 3,
+    };
+    tenant.nodes.seq = 9;
+    tenant.nodes.connect(4, old);
+    tenant
+        .nodes
+        .streams
+        .insert(4, Subscription::new(old, RequestId(1), Redacted, 0, 9));
+    let read = tenant
+        .nodes
+        .advance([1; 32], &tenant.forest, old, &mut output)
+        .unwrap();
+    tenant.reconfigure(4, Redacted, &mut output);
+    assert!(output.is_empty());
+    tenant.reconfigure(4, Projection, &mut output);
+    assert!(matches!(output.pop_front(),Some(Output::Close{connection}) if connection==old));
+    assert!(matches!(
+        tenant.pending.pop_front(),
+        Some(Queued::Disconnected(4))
+    ));
+    let new = ConnectionId { id: 4, ..old };
+    tenant.nodes.connect(4, new);
+    tenant
+        .nodes
+        .streams
+        .insert(4, Subscription::new(new, RequestId(1), Projection, 9, 9));
+    assert!(tenant.nodes.stream(read.connection).is_none());
+    assert!(!tenant.nodes.disconnect(4, old));
+    assert_eq!(tenant.nodes.stream(new).unwrap().mode, Projection);
+    tenant.reconfigure(4, Redacted, &mut output);
+    assert!(matches!(output.pop_front(),Some(Output::Close{connection}) if connection==new));
 }

@@ -16,6 +16,10 @@ enrollment and member observations. Behind a proxy the recorded address
 is the proxy's socket address. A cluster adapter must authenticate
 membership separately before passing a member identity.
 
+Each listener calls `Gateway::accept` when a socket arrives and keeps the
+result until the socket closes. A host with its own listener does the
+same before `serve_http`. See the [admission limits](../../../docs/engineering/primary-networking.md#admission-limits).
+
 ```rust,no_run
 use std::sync::Arc;
 use edge::names::Names;
@@ -51,7 +55,7 @@ Use `Authorization: Bearer <token>` for the HTTP leg. A ticket is
 single-use and expires after five minutes if unclaimed. Wrong tenant,
 direction, size and replay return 403. Keep the tunnel open. File data
 passes through a temporary file, so provision temporary disk space for
-concurrent transfers. See [asset storage](../../../docs/future-work/primary-asset-content.md).
+concurrent transfers. See [asset storage](../../../docs/engineering/primary-asset-content.md).
 
 ## Member listener
 
@@ -104,7 +108,7 @@ handshake, both tunnels, eviction and the settings rules.
 
 The [edge tests](../runtime/tests/runtime/edge.rs) cover the TLS listener,
 WebSocket client, engine, appender and HTTP transfers. The networking
-[design](../../../docs/future-work/primary-networking.md) lists the
+[design](../../../docs/engineering/primary-networking.md) lists the
 remaining integration and capacity work.
 
 Run the full transfer test from the Rust workspace with

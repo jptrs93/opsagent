@@ -3,29 +3,10 @@
 use crate::{BlockLog, Caller, Engine, Entity, Error, Mutation, Operation, Result, WriteContext};
 use datamodel::{
     block::{Block, EventHeader, MutationHeader},
-    entities::core::SealedSecret,
+    entities::core::{SecretSealed, SpaceNumber},
 };
 
-/// Stable operation IDs for events authored by the primary itself.
-pub(crate) mod system {
-    use datamodel::operation_id::SYSTEM;
-
-    pub(crate) const BOOTSTRAP_ACCESS: u32 = SYSTEM | 1;
-    pub(crate) const SCHEDULE_INSTANCES: u32 = SYSTEM | 2;
-    pub(crate) const OBSERVE_NODE: u32 = SYSTEM | 3;
-    pub(crate) const RECONCILE_CERTIFICATES: u32 = SYSTEM | 4;
-    pub(crate) const CONSUME_NODE_INVITE: u32 = SYSTEM | 5;
-    pub(crate) const CONSUME_USER_INVITE: u32 = SYSTEM | 6;
-    pub(crate) const CONSUME_AGENT_INVITE: u32 = SYSTEM | 7;
-    pub(crate) const END_SESSIONS: u32 = SYSTEM | 8;
-    pub(crate) const BOOTSTRAP_CLUSTER: u32 = SYSTEM | 9;
-    pub(crate) const RENEW_PRIMARY_CERTIFICATE: u32 = SYSTEM | 10;
-    pub(crate) const RECONCILE_CHUNKS: u32 = SYSTEM | 11;
-    pub(crate) const ARCHIVE_CHUNKS: u32 = SYSTEM | 12;
-    pub(crate) const REGISTER_ASSET_CONTENT: u32 = SYSTEM | 13;
-    pub(crate) const ATTACH_ASSET_CONTENT: u32 = SYSTEM | 14;
-    pub(crate) const PROVISION_SETTINGS: u32 = SYSTEM | 15;
-}
+pub(crate) use datamodel::operation_id::system;
 
 impl Engine {
     pub fn has_pending_writes(&self) -> bool {
@@ -62,7 +43,10 @@ impl Engine {
     /// Install the trusted initial identities and grants of an empty tenant.
     /// The host supplies their explicit IDs. No connection request can invoke this.
     pub fn bootstrap_access(&mut self, now: i64, initial: Vec<Entity>) -> Result<()> {
-        if self.head().is_some() || self.has_pending_writes() || initial.is_empty() {
+        if self.head().is_some()
+            || initial.is_empty()
+            || self.has_pending_writes() && !self.pending.as_ref().unwrap().genesis_control_only()
+        {
             return Err(Error::Invalid("access bootstrap requires an empty tenant"));
         }
         self.write(now, |w| {
@@ -74,6 +58,7 @@ impl Engine {
                         | Entity::AuthzGrant(_)
                         | Entity::AuthzGrantTemplate(_)
                         | Entity::RootKey(_)
+                        | Entity::SecretKeyslot(_)
                 )
             }) {
                 return Err(Error::Invalid("expected initial access records"));
@@ -125,6 +110,25 @@ impl Engine {
         operation: Operation,
     ) -> Result<Vec<MutationHeader>> {
         self.write(now, |w| {
+            if operation.header.operation_id == datamodel::operation_id::client::VIEWED_UPDATES
+                && matches!(
+                    operation.changes.first(),
+                    Some(
+                        crate::Mutation::Create(crate::Entity::AgentSigningKey(_))
+                            | crate::Mutation::Update {
+                                entity: crate::Entity::AgentSigningKey(_),
+                                ..
+                            }
+                    )
+                )
+            {
+                return w.agent_key_decision(caller, operation);
+            }
+            if operation.header.operation_id
+                == datamodel::operation_id::client::REVOKE_SIGNING_SESSION
+            {
+                return w.revoke_signing_session(caller, operation);
+            }
             w.submit(operation, |w, op| w.authorize(caller, op))
         })
     }
@@ -135,7 +139,7 @@ impl Engine {
         now: i64,
         caller: Caller,
         operation: Operation,
-        reseal: impl FnOnce(u64, u64, &SealedSecret) -> Result<SealedSecret>,
+        reseal: impl FnOnce(u64, u64, &SecretSealed) -> Result<SecretSealed>,
     ) -> Result<Vec<MutationHeader>> {
         if operation.header.operation_id != crate::submission::SECRET_MOVE {
             return Err(Error::Invalid("expected a secret move"));
@@ -145,12 +149,34 @@ impl Engine {
         })
     }
 
+    pub fn submit_protected(
+        &mut self,
+        now: i64,
+        caller: Caller,
+        operation: Operation,
+        space: SpaceNumber,
+        seal: impl FnOnce(u64) -> Result<SecretSealed>,
+    ) -> Result<Vec<MutationHeader>> {
+        self.write(now, |w| {
+            w.submit_value(
+                operation,
+                |w, op| w.authorize(caller, op),
+                |id, v| {
+                    if v.redacted.value.is_some() || v.unredacted.space_id != Some(space) {
+                        return Err(Error::Invalid("invalid protected value placement"));
+                    }
+                    seal(id)
+                },
+            )
+        })
+    }
+
     pub fn submit_secret(
         &mut self,
         now: i64,
         caller: Caller,
         operation: Operation,
-        seal: impl FnOnce(u64, &[u8]) -> Result<SealedSecret>,
+        seal: impl FnOnce(u64, &[u8]) -> Result<SecretSealed>,
     ) -> Result<Vec<MutationHeader>> {
         self.write(now, |w| {
             w.submit_secret(operation, |w, op| w.authorize(caller, op), seal)
@@ -162,7 +188,7 @@ impl Engine {
             return Ok(None);
         };
         let time = batch.time;
-        let epoch = self.scheduler.as_ref().unwrap().epoch;
+        let epoch = batch.epoch;
         self.open_block(epoch, time).map(Some)
     }
 

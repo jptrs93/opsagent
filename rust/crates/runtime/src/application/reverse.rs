@@ -48,6 +48,37 @@ pub(super) struct Reverse {
     serving: BTreeMap<(ConnectionId, ExchangeId), (Link, bool)>,
 }
 
+fn complete(plan: Plan, mut replies: BTreeMap<u64, NodeReply>) -> Result<Step> {
+    if let crate::observability::Completion::Acquisition(request) = plan.completion {
+        let NodeQuery::Transfer(transfer) = plan.query else {
+            unreachable!()
+        };
+        let Some((donor, NodeReply::Transfer(result))) = replies.pop_first() else {
+            return Ok(Step::Reply(Reply::RetryCustody(2000)));
+        };
+        let reply = crate::secrets::TransferReply {
+            donor,
+            transfer: *transfer,
+            request,
+            result,
+        };
+        return Ok(Step::Call(crate::node::Call::transferred(reply), None));
+    }
+    if let NodeQuery::Contribute(call) = plan.query {
+        let Some((node, NodeReply::Contribution(reply))) = replies.pop_first() else {
+            return Err(Error::Unavailable);
+        };
+        if reply.source != call.source {
+            return Err(Error::Denied);
+        }
+        return Ok(Step::Call(
+            crate::Request::Reveal(Box::new(call.request), Some((node, reply))),
+            None,
+        ));
+    }
+    plan.finish(replies).map(Step::Reply)
+}
+
 impl Application {
     /// Reply to a primary-initiated exchange on the indicated member tunnel.
     pub fn respond(
@@ -84,6 +115,7 @@ impl ApplicationThread {
                 tenant,
                 engine,
                 Incoming::NodeConnected { node, source },
+                None,
             )?;
             directory.members.insert((tenant, node), connection)
         };
@@ -123,7 +155,7 @@ impl ApplicationThread {
             }
         }
         if waiting.is_empty() {
-            return self.step(client, request, plan.finish(replies).map(Step::Reply));
+            return self.step(client, request, complete(plan, replies));
         }
         for &link in waiting.values() {
             let mut query = plan.query.clone();
@@ -202,7 +234,7 @@ impl ApplicationThread {
                 if let Some((tenant, engine, _)) = self.connections.remove(&c) {
                     let message = self.detach(c, tenant);
                     self.emit(Output::Close { connection: c })?;
-                    self.send(c, tenant, engine, message)?;
+                    self.send(c, tenant, engine, message, None)?;
                 }
             }
             Route::Start(link, query) => {
@@ -276,7 +308,7 @@ impl ApplicationThread {
             self.route(link.member, Route::Cancel(link));
             p.replies.insert(link.node, NodeReply::Failed);
         }
-        self.step(p.client, id, p.plan.finish(p.replies).map(Step::Reply))
+        self.step(p.client, id, complete(p.plan, p.replies))
     }
 
     pub(super) fn next_event(&mut self) -> io::Result<Option<Event>> {

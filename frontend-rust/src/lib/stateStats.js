@@ -4,7 +4,8 @@
 // no DOM, so `node` can run it.
 import {
     ACME_ISSUANCE_ATTEMPT, AGENT_SESSION, AGENT_SESSION_INVITE, ASSET, ASSET_DIRECTORY, AUTHZ_GRANT, AUTHZ_GRANT_TEMPLATE, DEPLOYMENT,
-    DEPLOYMENT_METRICS_CHUNK, INSTANCE, INSTANCE_SESSION, INSTANCE_STATUS, LOG_CHUNK, NETWORK_POLICY, NIX_STORE_RESET, NODE, NODE_ACCESS_POLICY, NODE_INVITE, NODE_PROFILE,
+    CUSTODIAL_KEY, CUSTODIAL_KEY_RECOVERY, CUSTODY_ASSIGNMENT, CUSTODIAN_PAIR, INGRESS,
+    DEPLOYMENT_METRICS_CHUNK, INSTANCE, INSTANCE_SESSION, INSTANCE_STATUS, LOG_CHUNK, NETWORK_POLICY, NIX_STORE_GENERATION, NODE, NODE_ACCESS_POLICY, NODE_INVITE, NODE_PROFILE,
     NODE_METRICS_CHUNK, NODE_OBSERVED_STATUS, NODE_REPORTED_STATUS, PLAIN_VALUE, ROOT_KEY, SECRET, SECRET_KEYSLOT, SERVICE_ACCOUNT, SPACE, SPACE_DOMAIN_POLICY, SYSTEM_CONFIG, USER,
     USER_INVITE, USER_RECOVERY, USER_SESSION, VAULT_DIRECTORY,
 } from "../state/tree.js";
@@ -43,8 +44,12 @@ const TABLES = {
         ["node_access_policies", NODE_ACCESS_POLICY, "NodeAccessPolicy", "cluster", "held", "Reconciling whole: they decide which node runs which space."],
         ["grant_templates", AUTHZ_GRANT_TEMPLATE, "GrantTemplate", "cluster", "unused", "Reconciling: a grant that is not disabled applies it. Unused: no such grant does."],
         ["grants", AUTHZ_GRANT, "Grant", "cluster", "disabled", "Reconciling: in force. Disabled: switched off, and it gives nothing."],
-        ["nix_store_resets", NIX_STORE_RESET, "NixStoreReset", "cluster", "held", "Reconciling whole: a node acts on a reset."],
+        ["nix_store_generations", NIX_STORE_GENERATION, "NixStoreGeneration", "cluster", "held", "Reconciling whole: a node acts on a reset."],
         ["keyslots", SECRET_KEYSLOT, "Keyslot", "cluster", "held", OUTSIDE],
+        ["custodial_keys", CUSTODIAL_KEY, "CustodialKey", "cluster", "held", "A public key for each retained space or system epoch."],
+        ["custodial_key_recoveries", CUSTODIAL_KEY_RECOVERY, "CustodialKeyRecovery", "cluster", "held", "The active root has one recovery record for each retained custodial key."],
+        ["custody_assignments", CUSTODY_ASSIGNMENT, "CustodyAssignment", "cluster", "held", "Each assignment names a custodian and the scopes it serves."],
+        ["custodian_pairs", CUSTODIAN_PAIR, "CustodianPair", "cluster", "held", "Each TDH2a pair records the public points of two matching shares."],
         ["root_keys", ROOT_KEY, "RootKey", "cluster", "held", `A root key is never deleted: a rotation revokes the one before it, and a revoked root key is refused. ${OUTSIDE}`],
         ["acme_issuance_attempts", ACME_ISSUANCE_ATTEMPT, "AcmeIssuanceAttempt", "cluster", "held", OUTSIDE],
         ["user_invites", USER_INVITE, "UserInvite", "cluster", "held", OUTSIDE],
@@ -54,6 +59,7 @@ const TABLES = {
         ["service_accounts", SERVICE_ACCOUNT, "ServiceAccount", "cluster", "held", "An identity a deployment runs as. Not reconciling: a node reads the account of an instance from the version of its deployment."],
         ["instance_sessions", INSTANCE_SESSION, "InstanceSession", "cluster", "held", `A session a node stated for an instance that runs as a service account. Sessions are never deleted, and one is valid for 12 hours while its instance runs. ${OUTSIDE}`],
         ["spaces", SPACE, "Space", "spaces", "held", "Reconciling whole: a space is part of the address of its deployments."],
+        ["ingresses", INGRESS, "Ingress", "spaces", "held", "Each live hostname reconciles against its latest ingress version."],
         ["deployments", DEPLOYMENT, "Deployment", "spaces", "held", "Reconciling: a deployment that is not deleted. No deployment is pruned."],
         ["deployment_versions", DEPLOYMENT, "DeploymentWrapper", "spaces", "history",
             "Reconciling: the current version, and the version each instance that is not final runs. History: what is left, any other version of a deployment that is not deleted. Deleted: the other versions of a deleted deployment.", "deployments"],

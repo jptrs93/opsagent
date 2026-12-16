@@ -1,117 +1,121 @@
 use super::*;
-use crate::deployments::{certificate, node};
-
-pub fn addresses_match(listen: &IngressListen, host: &Node) -> bool {
-    use IngressListenAddresses as Prefix;
-    use NodeReportedHostAddresses as Address;
-    if matches!(&listen.node, Some(IngressListenNode::SpecificNode(n)) if n.node_id != host.id) {
-        return false;
-    }
-    let inventory = &host.reported.host_addresses;
-    listen.addresses.is_empty()
-        || listen.addresses.iter().any(|prefix| {
-            if inventory.is_empty() {
-                return match prefix {
-                    Prefix::IPv4Prefix(p) => matches!(p.prefix_length, 0 | 32),
-                    Prefix::IPv6Prefix(p) => matches!(p.prefix_length, 0 | 128),
-                };
-            }
-            inventory.iter().any(|addr| match (prefix, addr) {
-                (Prefix::IPv4Prefix(p), Address::IPv4Address(a)) => {
-                    (u32::from_be_bytes(p.address.octets) ^ u32::from_be_bytes(a.octets))
-                        .leading_zeros()
-                        >= p.prefix_length.into()
-                }
-                (Prefix::IPv6Prefix(p), Address::IPv6Address(a)) => {
-                    (u128::from_be_bytes(p.address.octets) ^ u128::from_be_bytes(a.octets))
-                        .leading_zeros()
-                        >= p.prefix_length.into()
-                }
-                _ => false,
-            })
-        })
-}
-
-impl CertificateManager {
-    fn claim(&mut self, d: &Deployment, version: u32, current: bool, publishing: bool) {
-        if d.spec.networking.mode != NetworkingMode::Virtual {
-            return;
-        }
-        for route in &d.spec.networking.ingress {
-            let IngressConfig::HttpsConfig(https) = &route.config else {
-                continue;
-            };
-            let HttpsConfigCertSource::AcmeCertSource(acme) = certificate(https) else {
-                continue;
-            };
-            self.deployments
-                .entry(d.id)
-                .or_default()
-                .insert(route.hostname.clone());
-            let host = self.hosts.entry(route.hostname.clone()).or_default();
-            let (_, publishers) = host
-                .claims
-                .entry((current, version, d.id))
-                .or_insert_with(|| (acme.challenge, BTreeSet::new()));
-            if publishing {
-                publishers.insert(node(d));
-            }
-        }
-    }
-}
+use crate::{Entity, delta::Delta, placement_node, publishes};
 
 impl WriteContext<'_> {
-    fn take_routes(&mut self, id: u64) -> BTreeSet<Hostname> {
-        let manager = &mut self.engine.certificates;
-        let names = manager.deployments.remove(&id).unwrap_or_default();
-        for name in &names {
-            manager
-                .hosts
-                .get_mut(name)
-                .unwrap()
-                .claims
-                .retain(|&(_, _, d), _| d != id);
-        }
-        names
+    pub(super) fn current_publisher(
+        &self,
+        name: &Hostname,
+    ) -> Result<Option<(AcmeChallenge, u64)>> {
+        let view = self.view();
+        let Some(id) = view.laws().names.ingress(name) else {
+            return Ok(None);
+        };
+        let i = view.require::<Ingress>(id)?;
+        let (Some(method), Some(target)) = (i.acme_method(), i.deployment_id()) else {
+            return Ok(None);
+        };
+        let d = view.require::<Deployment>(target)?;
+        let node = view.require::<Node>(placement_node(&d))?;
+        Ok(publishes(&i, &node.unredacted).then_some((method, node.unredacted.id)))
     }
 
-    pub(crate) fn clear_routes(&mut self, id: u64) -> Result<()> {
-        for name in self.take_routes(id) {
+    fn collect_publications(
+        view: &crate::View<'_>,
+        node: u64,
+        names: &mut BTreeSet<Hostname>,
+    ) -> Result<()> {
+        for id in view.laws().ingresses_on(node) {
+            let i = view.require::<Ingress>(id)?;
+            if i.acme_method().is_some() {
+                names.insert(i.hostname);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn changed_publications(&self, delta: &Delta) -> Result<BTreeSet<Hostname>> {
+        let mut names = BTreeSet::new();
+        for item in &delta.items {
+            match (&item.before, &item.value) {
+                (_, Some(Entity::Ingress(i))) | (Some(Entity::Ingress(i)), None) => {
+                    names.insert(i.hostname.clone());
+                }
+                (Some(Entity::Node(old)), Some(Entity::Node(new)))
+                    if old.unredacted.status != new.unredacted.status
+                        || old.unredacted.reported.host_addresses
+                            != new.unredacted.reported.host_addresses =>
+                {
+                    Self::collect_publications(
+                        &self.view_of(delta),
+                        new.unredacted.id,
+                        &mut names,
+                    )?;
+                }
+                _ => {}
+            }
+        }
+        Ok(names)
+    }
+
+    pub(crate) fn refresh_publications(&mut self, names: BTreeSet<Hostname>) -> Result<()> {
+        for name in names {
+            self.engine
+                .certificates
+                .hosts
+                .entry(name.clone())
+                .or_default();
             self.reschedule(&name)?;
         }
         Ok(())
     }
 
-    /// Current routes select the method. Assigned instances also publish their
-    /// pinned versions until they finish, including after deployment deletion.
-    pub(crate) fn refresh_routes(
-        &mut self,
-        id: u64,
-        current: Option<&Deployment>,
-        version: PositiveU32,
-        host: &Node,
-        mut pins: BTreeSet<PositiveU32>,
+    pub(super) fn refresh_node(&mut self, node: u64) -> Result<()> {
+        let mut names = BTreeSet::new();
+        Self::collect_publications(&self.view(), node, &mut names)?;
+        self.refresh_publications(names)
+    }
+}
+
+impl Engine {
+    /// Authorize only the current publisher. A pending renewal leaves the
+    /// last issued certificate usable until the replacement is issued.
+    pub(crate) fn published_certificates(
+        &self,
+        node: u64,
+        mut add: impl FnMut(SecretRef, Option<Vec<u8>>),
     ) -> Result<()> {
-        let mut names = self.take_routes(id);
-        if let Some(d) = current {
-            // As in the current projection, only the placement node is reachable.
-            let publishes = pins.remove(&version)
-                || d.spec.networking.ingress.iter().any(|route| {
-                    route.listen.is_empty() || route.listen.iter().any(|l| addresses_match(l, host))
-                });
-            self.engine
-                .certificates
-                .claim(d, version.0, true, publishes);
-        }
-        for pin in pins {
-            let d = self.view().pinned::<Deployment>(id, pin.0)?;
-            self.engine.certificates.claim(&d, pin.0, false, true);
-        }
-        if let Some(current) = self.engine.certificates.deployments.get(&id) {
-            names.extend(current.iter().cloned());
-        }
-        for name in names {
-            self.reschedule(&name)?;
+        let Some(member) = self.latest::<Node>(node)?.and_then(|row| row.value) else {
+            return Ok(());
+        };
+        for id in self.indexes().laws.ingresses_on(node) {
+            let Some(i) = self.latest::<Ingress>(id)?.and_then(|row| row.value) else {
+                continue;
+            };
+            if !publishes(&i, &member.unredacted) {
+                continue;
+            }
+            if let Some(pin) = i.certificate_secret() {
+                add(pin.clone(), None);
+                continue;
+            }
+            if i.acme_method().is_none() {
+                continue;
+            }
+            let Some(host) = self.certificates.hosts.get(&i.hostname) else {
+                continue;
+            };
+            for &id in host.attempts.iter().rev() {
+                let a = self
+                    .latest::<AcmeIssuanceAttempt>(id)?
+                    .unwrap()
+                    .value
+                    .unwrap();
+                if a.state == Issued {
+                    let cert = a.certificate.unwrap();
+                    add(cert.secret, Some(cert.certificate_chain));
+                    break;
+                }
+            }
         }
         Ok(())
     }

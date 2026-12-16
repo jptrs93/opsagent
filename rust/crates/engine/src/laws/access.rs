@@ -1,5 +1,6 @@
 use super::{Entity, Result, Staged, Staging, update};
 use datamodel::entities::core::*;
+use datamodel::entities::reported::AgentSessionStatus;
 use std::collections::{BTreeSet, HashMap};
 
 #[derive(Debug, Hash, Eq, PartialEq)]
@@ -7,8 +8,11 @@ enum Key {
     User(NonEmptyString),
     Email(NonEmptyString),
     Credential(NonEmptyBytes),
+    PublicKey((u64, Vec<u8>)),
     UserSession(NonEmptyString),
     AgentSession(NonEmptyString),
+    CopyKey([u8; 32]),
+    AgentDelegation(u64),
     Account(Label),
     Template(Identifier),
     Grant(Identifier),
@@ -21,9 +25,13 @@ pub struct Access {
     pub users: HashMap<NonEmptyString, u64>,
     pub emails: HashMap<NonEmptyString, u64>,
     pub credentials: HashMap<NonEmptyBytes, u64>,
+    public_keys: HashMap<(u64, Vec<u8>), u64>,
+    pub pending_users: BTreeSet<u64>,
     pub approved_users: BTreeSet<u64>,
     pub root_keys: BTreeSet<u64>,
     pub user_sessions: HashMap<NonEmptyString, u64>,
+    copy_keys: HashMap<[u8; 32], u64>,
+    pub agent_delegations: HashMap<u64, u64>,
     pub agent_sessions: HashMap<NonEmptyString, u64>,
     pub pending_agents: BTreeSet<(u64, u64)>,
     pub accounts: HashMap<Label, u64>,
@@ -35,6 +43,7 @@ pub struct Access {
     pub enabled_domain_policies: BTreeSet<u64>,
     pub enabled_node_policies: BTreeSet<u64>,
     names: Staged<(Key, Option<u64>)>,
+    candidates: Staged<(u64, bool)>,
     approvals: Staged<(u64, bool)>,
     pending: Staged<((u64, u64), bool)>,
     roots: Staged<(u64, bool)>,
@@ -44,9 +53,10 @@ pub struct Access {
 }
 
 impl Access {
-    pub(super) fn stages(&mut self) -> [&mut dyn Staging; 7] {
+    pub(super) fn stages(&mut self) -> [&mut dyn Staging; 8] {
         [
             &mut self.names,
+            &mut self.candidates,
             &mut self.approvals,
             &mut self.pending,
             &mut self.roots,
@@ -61,29 +71,59 @@ impl Access {
         let mut name = |key| self.names.entries.push((key, add.then_some(id)));
         match v {
             Entity::User(u) => {
-                if u.status != UserStatus::Rejected {
-                    if let Some(n) = &u.name {
+                if u.unredacted.status != UserStatus::Rejected {
+                    if let Some(n) = &u.redacted.name {
                         name(Key::User(n.clone()));
                     }
-                    if let Some(n) = &u.email {
+                    if let Some(n) = &u.redacted.email {
                         name(Key::Email(n.clone()));
                     }
                 }
-                for c in &u.authentication.credentials {
+                if matches!(
+                    u.unredacted.status,
+                    UserStatus::UnapprovedLocked | UserStatus::RecoveringLocked
+                ) {
+                    self.candidates.entries.push((id, add));
+                }
+                for c in &u.redacted.authentication.credentials {
                     name(Key::Credential(c.id.clone()));
                 }
-                if matches!(u.status, UserStatus::Active | UserStatus::RecoveringLocked) {
+                if matches!(
+                    u.unredacted.status,
+                    UserStatus::Active | UserStatus::RecoveringLocked
+                ) {
                     self.approvals.entries.push((id, add));
                 }
             }
-            Entity::RootKey(v) if v.revoked_at.is_none() => self.roots.entries.push((id, add)),
-            Entity::AgentSession(v) => {
-                name(Key::AgentSession(v.session_id.clone()));
-                if v.status == AgentSessionStatus::Pending {
-                    self.pending.entries.push(((v.user_id, id), add));
+            Entity::UserKey(v) => {
+                // Match the redacted reader's uniqueness rules. Changing
+                // the credential handle cannot re-admit a revoked key.
+                let key = match &v.material {
+                    UserKeyMaterial::WebAuthnKey(w) => w.public_key.0.clone(),
+                    UserKeyMaterial::ExternalSigningKey(w) => w.public_key.to_vec(),
+                };
+                name(Key::PublicKey((v.user_id, key)));
+                // Even a revoked credential ID is reserved. Authentication
+                // rechecks the record's status before issuing a session.
+                if let UserKeyMaterial::WebAuthnKey(k) = &v.material {
+                    self.names.entries.push((
+                        Key::Credential(k.credential_id.clone()),
+                        add.then_some(v.user_id),
+                    ));
                 }
             }
-            Entity::UserSession(v) => name(Key::UserSession(v.session_id.clone())),
+            Entity::UserInviteKey(k) => name(Key::CopyKey(k.public_key)),
+            Entity::NodeInviteKey(k) => name(Key::CopyKey(k.public_key)),
+            Entity::UserRecoveryKey(k) => name(Key::CopyKey(k.public_key)),
+            Entity::AgentSigningKey(k) => name(Key::AgentDelegation(k.agent_session_id)),
+            Entity::RootKey(v) if v.revoked_at.is_none() => self.roots.entries.push((id, add)),
+            Entity::AgentSession(v) => {
+                name(Key::AgentSession(v.unredacted.session_id.clone()));
+                if v.unredacted.status == AgentSessionStatus::Pending {
+                    self.pending.entries.push(((v.unredacted.user_id, id), add));
+                }
+            }
+            Entity::UserSession(v) => name(Key::UserSession(v.unredacted.session_id.clone())),
             Entity::ServiceAccount(v) => name(Key::Account(v.name.clone())),
             Entity::AuthzGrantTemplate(v) => name(Key::Template(v.name.clone())),
             Entity::AuthzGrant(v) => {
@@ -127,6 +167,16 @@ impl Access {
         self.approvals.range(&self.approved_users, ..)
     }
 
+    pub(crate) fn copy_key(&self, public: &[u8; 32]) -> Option<u64> {
+        // Copy keys are permanent, including while staging a block.
+        self.copy_keys.get(public).copied().or_else(|| {
+            self.names.entries.iter().find_map(|(k, id)| match k {
+                Key::CopyKey(p) if public == p => *id,
+                _ => None,
+            })
+        })
+    }
+
     pub(crate) fn approved(&self, user: u64) -> bool {
         self.approvals
             .range(&self.approved_users, user..=user)
@@ -146,8 +196,11 @@ impl Access {
             Key::User(k) => self.users.contains_key(k),
             Key::Email(k) => self.emails.contains_key(k),
             Key::Credential(k) => self.credentials.contains_key(k),
+            Key::PublicKey(k) => self.public_keys.contains_key(k),
             Key::UserSession(k) => self.user_sessions.contains_key(k),
             Key::AgentSession(k) => self.agent_sessions.contains_key(k),
+            Key::CopyKey(k) => self.copy_keys.contains_key(k),
+            Key::AgentDelegation(k) => self.agent_delegations.contains_key(k),
             Key::Account(k) => self.accounts.contains_key(k),
             Key::Template(k) => self.templates.contains_key(k),
             Key::Grant(k) => self.grants.contains_key(k),
@@ -162,7 +215,10 @@ impl Access {
                 Key::User(k) => update(&mut self.users, k, v),
                 Key::Email(k) => update(&mut self.emails, k, v),
                 Key::Credential(k) => update(&mut self.credentials, k, v),
+                Key::PublicKey(k) => update(&mut self.public_keys, k, v),
                 Key::UserSession(k) => update(&mut self.user_sessions, k, v),
+                Key::CopyKey(k) => update(&mut self.copy_keys, k, v),
+                Key::AgentDelegation(k) => update(&mut self.agent_delegations, k, v),
                 Key::AgentSession(k) => update(&mut self.agent_sessions, k, v),
                 Key::Account(k) => update(&mut self.accounts, k, v),
                 Key::Template(k) => update(&mut self.templates, k, v),
@@ -172,6 +228,7 @@ impl Access {
             }
         }
         self.pending.apply_set(&mut self.pending_agents);
+        self.candidates.apply_set(&mut self.pending_users);
         self.approvals.apply_set(&mut self.approved_users);
         self.roots.apply_set(&mut self.root_keys);
         self.enabled.apply_set(&mut self.enabled_grants);

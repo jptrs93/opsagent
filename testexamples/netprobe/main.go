@@ -297,7 +297,7 @@ func serveSSE(w http.ResponseWriter, r *http.Request, name, port string) {
 // The alternative is `IPV6_RECVPKTINFO` plus a reply from the received
 // destination address, which is what a server needing to answer on several
 // addresses must do. This workload only ever answers on `I`, so the bind is
-// sufficient. See docs/future-work/udp-reply-source-address.md.
+// sufficient. See docs/engineering/networking.md (UDP reply source).
 func serveUDP(name, port string) {
 	host := "::"
 	if inbound, _, err := workloadAddrs(); err != nil {

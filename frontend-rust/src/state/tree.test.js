@@ -3,9 +3,7 @@ import test from 'node:test';
 import {authorOf, deploymentRecordOf, descriptorKey, entityOf, readLeaf, written} from './tree.js';
 import {applyMessage, createTree, resetTree, CORE, REPORTED, blockMeta, counts, frame, gone, goneElement, gonePath, idLeaf, metadataOf, put, receipt, status} from './frames.js';
 
-const DEPLOYMENT = 1, INSTANCE = 2, NODE = 3, SECRET = 4, PLAIN_VALUE = 5, ASSET = 6, NETWORK_POLICY = 7, SPACE = 8, USER = 9, VAULT_DIRECTORY = 10,
-    AUTHZ_GRANT_TEMPLATE = 12, AUTHZ_GRANT = 13, SYSTEM_CONFIG = 15, INSTANCE_STATUS = 16, NODE_OBSERVED_STATUS = 17, AGENT_SESSION = 18, USER_SESSION = 19,
-    SPACE_DOMAIN_POLICY = 22, NODE_ACCESS_POLICY = 23, ACME_ISSUANCE_ATTEMPT = 27, USER_INVITE = 28, USER_RECOVERY = 29, NODE_INVITE = 30, AGENT_SESSION_INVITE = 36;
+import {DEPLOYMENT, INSTANCE, NODE, SECRET, PLAIN_VALUE, ASSET, NETWORK_POLICY, SPACE, USER, VAULT_DIRECTORY, AUTHZ_GRANT_TEMPLATE, AUTHZ_GRANT, SYSTEM_CONFIG, INSTANCE_STATUS, NODE_OBSERVED_STATUS, AGENT_SESSION, USER_SESSION, SPACE_DOMAIN_POLICY, NODE_ACCESS_POLICY, ACME_ISSUANCE_ATTEMPT, USER_INVITE, USER_RECOVERY, NODE_INVITE, AGENT_SESSION_INVITE} from './tree.js';
 
 const deployment = (name = 'api') => ({id: 7, name, spaceId: 1});
 const instance = (id, version = 1, state = 0, instanceOrdinal = 0, deploymentId = 7) => ({id, deployment: {deploymentId, version}, state, instanceOrdinal});
@@ -224,13 +222,13 @@ test('leaves the browser folds nothing from are skipped, and a descriptor is kep
     const tree = createTree();
     const leaf = (path, value) => ({tree: CORE, path, removed: false, leaf: ({value})});
     const changed = applyMessage(tree, frame(3, [
-        idLeaf(DEPLOYMENT, 7), leaf([1, 11, 5, 1], {hostname: 'app.test'}),
+        idLeaf(DEPLOYMENT, 7), leaf([1, 9, 5, 1], {hostname: 'app.test'}),
         leaf([1, 8, 1], {nixStoreReset: {metadata: metadataOf({blockSeq: 3}), nixStoreReset: {id: 1}}}),
     ]));
     assert.equal(changed.size, 0);
     assert.equal(tree.blockSeq, 3);
-    assert.deepEqual([...applyMessage(tree, frame(4, [leaf([2, 1, 2, 7, 2], {list: {count: 4}}), leaf([2, 1, 2, 7, 5], {list: {count: 9}})]))], ['descriptors']);
-    assert.deepEqual([tree.descriptors.get(descriptorKey(CORE, [2, 1, 2, 7, 2])), tree.descriptors.get(descriptorKey(CORE, [2, 1, 2, 7, 5]))], [4, 9]);
+    assert.deepEqual([...applyMessage(tree, frame(4, [leaf([2, 1, 2, 7, 2], {list: {count: 4}}), leaf([2, 1, 2, 7, 3], {list: {count: 9}})]))], ['descriptors']);
+    assert.deepEqual([tree.descriptors.get(descriptorKey(CORE, [2, 1, 2, 7, 2])), tree.descriptors.get(descriptorKey(CORE, [2, 1, 2, 7, 3]))], [4, 9]);
     assert.deepEqual([...applyMessage(tree, frame(5, [gonePath(CORE, [2, 1, 2, 7])]))], ['descriptors']);
     assert.equal(tree.descriptors.size, 0);
 });
@@ -259,7 +257,7 @@ test('a count leaf is kept by entity type, with the head of the log and the last
     assert.deepEqual([...applyMessage(tree, {blockSeq: 11, block: {block: blockMeta(11, {core: 10, reported: 10}), logSizeBytes: 52_400, core: {changes: []}}})], [], 'a block frame with no change moves the head alone');
     assert.deepEqual(tree.head, {blockSeq: 11, time: 11_000, core: 10, reported: 10, logBytes: 52_400}, 'the seal of the block states the write_seq of a stream whose frame is not sent');
 
-    applyMessage(tree, frame(12, [gonePath(CORE, [6]), gonePath(REPORTED, [7])]));
+    applyMessage(tree, frame(12, [gonePath(CORE, [5]), gonePath(REPORTED, [4])]));
     assert.equal(tree.counts.size, 0, 'a viewer who is no longer a cluster admin loses the counts');
     applyMessage(tree, frame(13, [version(2, {blockSeq: 6})]), true);
     assert.deepEqual([tree.counts.size, tree.wrote.size, tree.head.blockSeq], [0, 1, 13], 'the first frame of a connection replaces what was held');
@@ -313,7 +311,7 @@ test('an ACME attempt is kept by id with the write of its leaf, and leaves with 
     applyMessage(tree, frame(5, [put(ACME_ISSUANCE_ATTEMPT, 4, attempt(5), {blockSeq: 5}, {group: 77})]));
     const held = tree.acmeAttempts.get(4);
     assert.deepEqual([held.attemptId, held.blockSeq, held.eventTime, held.value.state, held.value.hostname], [4, 5, 5000, 5, 'app.test']);
-    applyMessage(tree, frame(6, [gonePath(CORE, [1, 11, 77])]));
+    applyMessage(tree, frame(6, [gonePath(CORE, [1, 9, 77])]));
     assert.equal(tree.acmeAttempts.size, 0);
 });
 
@@ -384,6 +382,6 @@ test('a rendered message preserves its state after a structured clone, with the 
     assert.deepEqual(wired.plainValues, direct.plainValues);
     assert.equal(wired.acmeAttempts.get(4).value.hostname, 'app.test');
     assert.equal(wired.deployments.get(7).get(3).meta.deleted, true);
-    applyMessage(wired, structuredClone(frame(8, [gonePath(CORE, [1, 11, group])])));
+    applyMessage(wired, structuredClone(frame(8, [gonePath(CORE, [1, 9, group])])));
     assert.equal(wired.acmeAttempts.size, 0);
 });

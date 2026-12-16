@@ -22,7 +22,7 @@ import "entities/core"
 /// deleted since, so the id is no reference.
 /// - A node of a release up to v0.0.643 states none, and a node has none
 /// until its first outcome.
-type NodeReportedStatus@R32 {
+type NodeReportedStatus@R31 {
     node_id@1: core.Node.id [key]
     node_version@2: core.PositiveU32
     profile@3: ?type AppliedProfile {
@@ -31,11 +31,10 @@ type NodeReportedStatus@R32 {
         /// the accounts the profile lists that the machine does not have;
         /// what the profile states of them is written and gives nothing
         /// until the account exists
-        missing_accounts@3: []string
+        missing_accounts@3: []string [redact]
     }
     failures@4: []type ReconcileFailure {
         part@1: enum ReconcilePart {
-            reserve @0
             /// the install of the wanted release of the agent
             Agent@1
             /// the proxy crashed, or its image could not be prepared
@@ -46,16 +45,16 @@ type NodeReportedStatus@R32 {
             ProfileSudo@4
         }
         reason@2: string
-    }
+    } [redact]
     /// the last status of the instance of the proxy, with the release it is
     /// of; absent on a node that is told no software
     proxy@5: ?type ProxyStatus {
         version@1: string
         preparer@2: ?InstanceStatus.PreparerStatus
         runner@3: ?InstanceStatus.RunnerStatus
-    }
+    } [redact]
     /// the versions of the runtimes the machine has installed
-    runtime_versions@6: string
+    runtime_versions@6: string [redact]
     laws access {
         permissions@1 {
             prose "Viewing a NodeReportedStatus requires its node to be visible."

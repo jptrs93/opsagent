@@ -308,7 +308,7 @@ function nodeInviteRow(page, label) {
 // createNodeInvite makes a node invite in the UI and hands its link to the
 // orchestrator, which sets it on the workers. The workers were installed
 // before a user existed, with an invite the primary does not hold.
-export async function createNodeInvite(page, {label, handoff = true} = {}) {
+export async function createNodeInvite(page, {label, handoff = true, signed = false} = {}) {
   await openEnrollments(page);
   await page.getByTestId('node-invite-open').click();
   const dialog = page.getByTestId('node-invite-overlay');
@@ -316,8 +316,10 @@ export async function createNodeInvite(page, {label, handoff = true} = {}) {
   await dialog.getByTestId('node-invite-label-input').fill(label);
   await dialog.getByTestId('node-invite-create').click();
   const link = (await dialog.getByTestId('node-invite-link').innerText({timeout: LONG_UI_TIMEOUT})).trim();
-  expect(link, 'the link names the invite path, a node invite token and the fingerprint of the cluster CA')
-    .toMatch(/^https?:\/\/[^/]+\/node-invite\/n_\d+\.[^?]+\?ca=sha256:[0-9a-f]{64}$/);
+  const pattern = signed
+    ? /^https?:\/\/[^/]+\/node-invite\/signed\?ca=sha256:[0-9a-f]{64}&genesis=[0-9a-f]{64}#[A-Za-z0-9_-]+$/
+    : /^https?:\/\/[^/]+\/node-invite\/n_\d+\.[^?]+\?ca=sha256:[0-9a-f]{64}$/;
+  expect(pattern.test(link), 'the node invite carries the expected credentials and pins').toBe(true);
   const command = await dialog.getByTestId('node-invite-command').innerText();
   expect(command).toContain('install worker');
   expect(command).toContain(`--invite "${link}"`);
@@ -1587,8 +1589,8 @@ export async function createPlainValue(page, {name, value} = {}) {
   await createSecretOrPlainValue(page, {type: 'plainValue', name, value});
 }
 
-export async function createSecret(page, {name, value} = {}) {
-  await createSecretOrPlainValue(page, {type: 'secret', name, value});
+export async function createSecret(page, {name, value, space} = {}) {
+  await createSecretOrPlainValue(page, {type: 'secret', name, value, space});
 }
 
 export async function rotateSecret(page, {name, value, referencingDeployments} = {}) {
@@ -1612,11 +1614,12 @@ export async function rotateSecret(page, {name, value, referencingDeployments} =
   await expect(dialog).toBeHidden({timeout: LONG_UI_TIMEOUT});
 }
 
-async function createSecretOrPlainValue(page, {type, name, value}) {
+async function createSecretOrPlainValue(page, {type, name, value, space}) {
   await byTestId(page, 'nav-secrets', page.getByText('Vault', {exact: true})).click();
   await page.getByRole('button', {name: `New ${valueTypeLabel(type)}`, exact: true}).click();
 
   const dialog = page.getByTestId(`create-${valueTypeSlug(type)}-overlay`).getByRole('dialog');
+  if (space) await dialog.getByRole('combobox', {name: 'Destination space'}).selectOption({label: space});
   await dialog.getByPlaceholder(`${valueTypeLabel(type)} name`).fill(name);
   await fillCodeEditor(dialog, `Value for new ${valueTypeLabel(type)}`, value);
   await dialog.getByRole('button', {name: `Add ${valueTypeLabel(type)}`}).click();

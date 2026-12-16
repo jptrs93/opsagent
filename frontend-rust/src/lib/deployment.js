@@ -1,5 +1,7 @@
 import {deploymentRecordOf} from "../state/tree.js";
 
+export const deploymentDnsLabel = name => name.toLowerCase().replace(/[-_]+/g, '-');
+
 // Readers over a DeploymentRecord {deployment, meta}: one version of a
 // deployment as the pages read it. The state tree builds one from each
 // version leaf, and historyRecords and deletedRecord build them from the

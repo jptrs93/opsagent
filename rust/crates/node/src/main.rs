@@ -142,11 +142,11 @@ async fn run(data: PathBuf, observe_only: bool) -> Result<()> {
             let worker = options.local_worker;
             let underlay_address = Some(options.underlay_address);
             let web_ca = options.web_ca.clone();
-            primary::run(*options, move |endpoint| {
+            primary::run(*options, move |endpoint, signer| {
                 supervise(worker.then(|| worker::Config {
                     data,
                     cluster: endpoint.to_string(),
-                    primary: true,
+                    primary: Some(std::sync::Arc::new(signer)),
                     invite: None,
                     reconciler,
                     enroll_only: false,
@@ -173,7 +173,7 @@ async fn run(data: PathBuf, observe_only: bool) -> Result<()> {
             supervise(Some(worker::Config {
                 data,
                 cluster,
-                primary: false,
+                primary: None,
                 invite,
                 reconciler,
                 enroll_only: false,
@@ -221,7 +221,7 @@ async fn main() -> Result<()> {
             supervise(Some(worker::Config {
                 data: data_dir,
                 cluster: cluster_addr,
-                primary: false,
+                primary: None,
                 observe_only,
                 enroll_only,
                 invite: invite.or_else(|| env::var("OPENDEPLOY_NODE_INVITE").ok()),

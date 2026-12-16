@@ -1,5 +1,6 @@
 // @generated from the module entities/reported of datamodel/model.root. Do not edit.
 
+mod agent_session;
 mod chunk_location;
 mod deployment_metrics_chunk;
 mod instance_status;
@@ -8,17 +9,21 @@ mod node_metrics_chunk;
 mod node_observed_status;
 mod node_reported_status;
 mod scalars;
+mod user_session;
 
-pub use chunk_location::{ChunkLocation, ChunkLocationArchive, S3Archive};
-pub use deployment_metrics_chunk::DeploymentMetricsChunk;
+pub use agent_session::{AgentSession, AgentSessionStatus, AgentToken, LogicalAgentSession};
+pub use chunk_location::{ChunkArchive, ChunkLocation};
+pub use deployment_metrics_chunk::{DeploymentMetricsChunk, LogicalDeploymentMetricsChunk};
 pub use instance_status::{
-    CrashReason, ImageStatus, InputsStatus, InstanceStatus, PreparerStatus, RunnerStatus,
-    RunningStatus,
+    CrashReason, ImageStatus, InputsStatus, InstanceStatus, LogicalInstanceStatus, PreparerStatus,
+    RunnerStatus, RunningStatus,
 };
-pub use log_chunk::LogChunk;
-pub use node_metrics_chunk::NodeMetricsChunk;
-pub use node_observed_status::NodeObservedStatus;
+pub use log_chunk::{LogChunk, LogicalLogChunk};
+pub use node_metrics_chunk::{LogicalNodeMetricsChunk, NodeMetricsChunk};
+pub use node_observed_status::{LogicalNodeObservedStatus, NodeObservedStatus};
 pub use node_reported_status::{
-    AppliedProfile, NodeReportedStatus, ProxyStatus, ReconcileFailure, ReconcilePart,
+    AppliedProfile, LogicalNodeReportedStatus, NodeReportedStatus, ProxyStatus, ReconcileFailure,
+    ReconcilePart,
 };
 pub use scalars::{ChunkBytes, ChunkRows};
+pub use user_session::{LogicalUserSession, UserSession};

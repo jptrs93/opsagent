@@ -2,6 +2,7 @@
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ProjectionFrame {
+    pub control: Vec<crate::entities::core::ControlRecord>,
     pub block_seq: u64,
     pub snapshot: bool,
     pub entries: Vec<ProjectionEntry>,

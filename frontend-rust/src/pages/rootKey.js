@@ -5,7 +5,7 @@ import {authButtonBase, authButtonClass, authCard, authLinkClass, fieldGroup, fi
 import {newPasswordInput, offersPasskey, passkeyStep, passwordRequired} from "../components/credentialSteps.js";
 import {api} from "../browser/index.js";
 import {loginS, setLoginFromResponse} from "../state/login.js";
-import {loadAuthMethods} from "../state/authMethods.js";
+import {authMethodsS, loadAuthMethods} from "../state/authMethods.js";
 import {userLocked} from "../lib/userLinks.js";
 import {lifeBuoyIcon, userPlusIcon} from "../lib/icons.js";
 
@@ -13,8 +13,8 @@ const {a, button, div, form, p, span} = van.tags;
 
 // The root key page is the way in when no cluster admin can sign in: the
 // root key creates a cluster admin, or sets new credentials for one. There
-// is no root session. The key stays in this page's memory and goes with each
-// request; leaving the page drops it. A signed-in user has no use for it.
+// is no root session. Signed admission uses the code locally. The older
+// administrator list and recovery exchanges send the code to the primary.
 export function rootKeyPage() {
     // rawVal: the route must not render again when this page signs a user in.
     if (loginS.rawVal) {
@@ -137,7 +137,21 @@ export function rootKeyPage() {
 
     const body = () => {
         switch (phase.val) {
-            case "key": return keyStep();
+            case "key": return div(keyStep(),
+                () => authMethodsS.val.signedAdmin ? button({
+                    type:"button", class:authLinkClass, "data-testid":"signed-admin",
+                    onclick:()=>{status.val="";phase.val="signed";},
+                },"Create a passkey administrator with a local root signature") : "");
+            case "signed": {
+                const name=fieldInput({type:"text",required:true,placeholder:"Administrator name",autocomplete:"username"});
+                const key=fieldInput({type:"password",required:true,placeholder:"Root key",autocomplete:"off"});
+                return div(submitForm("Create administrator", "signed-admin-create",async()=>{
+                    await api.admitAdmin({rootKey:key.value,name:name.value.trim()});
+                    key.value="";
+                    navigate("/login");
+                },p({class:"text-sm text-gray-400"},"This browser signs the new administrator and passkey. Then sign in with the passkey."),
+                fieldGroup(fieldRow("Name",name),fieldRow("Root key",key,revealToggle(key)))),back());
+            }
             case "choose": return chooseStep();
             case "create": return createStep();
             case "recover": return recoverStep();

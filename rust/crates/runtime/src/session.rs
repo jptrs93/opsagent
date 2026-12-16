@@ -1,6 +1,7 @@
 use auth::credentials::Credential;
 use base64ct::{Base64UrlUnpadded, Encoding};
 use datamodel::entities::core::*;
+use datamodel::entities::reported::*;
 use engine::{Caller, Engine, Error, Result};
 
 /// The host may replace bearer resolution. The runtime always verifies the
@@ -21,7 +22,7 @@ pub fn authenticate(engine: &Engine, token: &[u8]) -> Result<Caller> {
                 .ok_or(Error::Denied)?;
             let hash = engine
                 .latest::<UserSession>(id)?
-                .and_then(|r| r.value?.token_hash);
+                .and_then(|r| r.value?.redacted.token_hash);
             (Caller::UserSession(id), hash)
         }
         "a" => {
@@ -31,7 +32,7 @@ pub fn authenticate(engine: &Engine, token: &[u8]) -> Result<Caller> {
                 .ok_or(Error::Denied)?;
             let hash = engine
                 .latest::<AgentSession>(id)?
-                .and_then(|r| r.value?.token?.hash);
+                .and_then(|r| r.value?.redacted.token?.hash);
             (Caller::AgentSession(id), hash)
         }
         "s" => {
@@ -41,7 +42,7 @@ pub fn authenticate(engine: &Engine, token: &[u8]) -> Result<Caller> {
                 .and_then(|v| v.value)
                 .ok_or(Error::Denied)?;
             return Credential(secret.as_bytes().to_vec())
-                .matches(&row.secret_hash)
+                .matches(&row.redacted.secret_hash)
                 .then_some(Caller::InstanceSession(id))
                 .ok_or(Error::Denied);
         }

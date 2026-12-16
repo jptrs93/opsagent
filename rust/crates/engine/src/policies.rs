@@ -16,7 +16,7 @@ fn exact<T: Ord>(values: &[T]) -> Result<()> {
 }
 
 fn common(name: &Name, spaces: Spaces<'_>) -> Result<()> {
-    if name.0.trim() != name.0 || name.0.is_empty() || name.0.len() > 64 {
+    if name.0.trim() != name.0 || name.0.is_empty() || name.0.chars().count() > 64 {
         return Err(Error::Invalid("invalid policy name"));
     }
     match spaces {
@@ -64,7 +64,7 @@ pub(crate) fn domain(p: &SpaceDomainPolicy) -> Result<()> {
     Ok(())
 }
 
-fn hostname(host: &str) -> Result<()> {
+pub(crate) fn hostname(host: &str) -> Result<()> {
     if host.len() > 253
         || !host.split('.').all(|label| {
             (1..=63).contains(&label.len())
@@ -82,7 +82,14 @@ fn hostname(host: &str) -> Result<()> {
 
 /// None for an unrelated rule. A matching denial wins over every allowance.
 pub fn run_decision(p: &NodeAccessPolicy, node: &Node, owner: SpaceNumber) -> Option<bool> {
-    if !node.operator.roles.contains(&NodeRole::Secondary) {
+    public_run_decision(p, &node.unredacted, owner)
+}
+pub(crate) fn public_run_decision(
+    p: &NodeAccessPolicy,
+    node: &datamodel::partitions::unredacted::Node,
+    owner: SpaceNumber,
+) -> Option<bool> {
+    if !node.operator.worker {
         return None;
     }
     let s = &p.rule.selector;
@@ -122,17 +129,7 @@ impl View<'_> {
         let mut allowed = false;
         for id in self.laws().access.domain_policy_ids() {
             let p = self.require::<SpaceDomainPolicy>(id)?;
-            let s = &p.rule.selector;
-            let matches = |pattern: &DomainPattern| match pattern.0.strip_prefix('*') {
-                Some(suffix) => host.0.ends_with(suffix),
-                None => host.0 == pattern.0,
-            };
-            if Spaces::from(&s.spaces).include(owner)
-                && match &s.domains {
-                    SpaceDomainSelectorDomains::ExactDomains(v) => v.domains.iter().any(matches),
-                    SpaceDomainSelectorDomains::AllDomains(v) => !v.excluding.iter().any(matches),
-                }
-            {
+            if matches_domain(&p, owner, host) {
                 if p.rule.effect == SpaceDomainEffect::Deny {
                     return Ok(false);
                 }
@@ -142,15 +139,6 @@ impl View<'_> {
         Ok(allowed)
     }
 
-    pub(crate) fn check_hosts(&self, d: &Deployment) -> Result<()> {
-        for route in &d.spec.networking.ingress {
-            hostname(&route.hostname.0)?;
-            if !self.can_publish(d.space_id, &route.hostname)? {
-                return Err(Error::Invalid("domain policy denies ingress hostname"));
-            }
-        }
-        Ok(())
-    }
     pub(crate) fn check_placements(&self) -> Result<()> {
         for (node, space, _) in self.laws().deployments.placements() {
             if !self.can_run(node, space)? {
@@ -160,11 +148,15 @@ impl View<'_> {
         Ok(())
     }
     pub(crate) fn check_domains(&self) -> Result<()> {
-        for (_, _, id) in self.laws().deployments.placements() {
-            self.check_hosts(&self.require::<Deployment>(id)?)?;
-        }
-        for (id, version) in self.pins() {
-            self.check_hosts(&self.pinned::<Deployment>(id, version.0)?)?;
+        for id in self.laws().names.ingress_ids() {
+            let i = self.require::<Ingress>(id)?;
+            let d = self.require::<Deployment>(
+                i.deployment_id()
+                    .ok_or(Error::Invalid("missing ingress target"))?,
+            )?;
+            if !self.can_publish(d.unredacted.space_id, &i.hostname)? {
+                return Err(Error::Invalid("domain policy denies ingress hostname"));
+            }
         }
         Ok(())
     }
@@ -175,4 +167,17 @@ impl View<'_> {
             .map(|(id, v, _)| (id, v))
             .collect()
     }
+}
+
+pub(crate) fn matches_domain(p: &SpaceDomainPolicy, owner: SpaceNumber, host: &Hostname) -> bool {
+    let s = &p.rule.selector;
+    let matches = |pattern: &DomainPattern| match pattern.0.strip_prefix('*') {
+        Some(suffix) => host.0.ends_with(suffix),
+        None => host.0 == pattern.0,
+    };
+    Spaces::from(&s.spaces).include(owner)
+        && match &s.domains {
+            SpaceDomainSelectorDomains::ExactDomains(v) => v.domains.iter().any(matches),
+            SpaceDomainSelectorDomains::AllDomains(v) => !v.excluding.iter().any(matches),
+        }
 }

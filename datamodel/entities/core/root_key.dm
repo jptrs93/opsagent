@@ -1,48 +1,31 @@
-/// The key at the root of the authority of a cluster. Built on 2026-12-07
-/// without signatures. See docs/engineering/secrets.md, The root key.
+/// The customer generates a random 32-byte recovery code offline. The
+/// customer's device derives a recovery key pair from the code and salt.
+/// Every root uses its public key for custodial recovery. Symmetric SMK
+/// recovery also derives separate wrapping keys for PrimaryMaster and
+/// Keeper. All private derivations stay on the customer's device.
+/// Authenticate the public key and strategy before preparing recovery
+/// copies. No viewer receives a RootKey.
 ///
-/// - A root key is an entity of the core stream. The key itself is held
-/// nowhere: the entity holds the secrets master key wrapped under the
-/// Argon2id key derived from the key with kdf_salt.
-/// - The primary is trusted to check a key: a key is the root key when it
-/// opens the wrap of a root key that is not revoked. Such a key creates a
-/// cluster admin, recovers one, unlocks the secrets store and is asked for
-/// by a restore.
-/// - A write made with a root key is authored by the kind RootKey with the
-/// id of the entity. The genesis block is authored by the kind with id 0:
-/// it precedes the first root key.
-/// - A rotation creates a root key and revokes every other one in the same
-/// write. Its author is a cluster admin acting in person, or the node of
-/// the primary for the command on the host. A root key authors neither.
-/// A cluster admin can replace a lost root key.
-/// - The first root key of a cluster is created by the node of the primary,
-/// in a block after the genesis block. The installer prints it.
-/// - A revoked root key stays, and its wrap is not cleared: the write log
-/// holds the wrap in any case. The primary refuses a revoked key wherever
-/// it takes one.
-/// - A cluster from before this entity held its root key as a keyslot (see
-/// secret_keyslot.dm). An open moves it into a root key with the same
-/// wrap, as a write of the node of the primary.
-/// - No viewer receives a root key.
-///
-/// Proposed, not built. See Root key in
-/// docs/future-work/user-signed-mutations-and-two-key-secrets.md.
-///
-/// - A signing public key and a wrap public key in place of the wrap under a
-/// derived key: a key that signs and a key that a shared key is wrapped to
-/// are different kinds of key.
-/// - The first root key created in the genesis block, with the first
-/// settings and spaces.
-/// - More than one root key that is not revoked.
-/// - A request made with a root key signed by it, and a write that adds or
-/// revokes a root key authored by a root key.
-type RootKey@R35 {
+/// The genesis author uses root ID 0 before the first root exists.
+/// Later root-authored operations name an active RootKey by ID.
+/// Revocation stops new use. It cannot retract copies of old wraps.
+/// At genesis the founder derives a separate control signing key.
+/// Replacing recovery credentials does not change the control policy.
+/// A change of control root requires the preceding control root's signature.
+type RootKey@R34 {
     id@1: u64 [key]
-    smk_version@2: PositiveU32
-    wrapped_smk@3: NonEmptyBytes
-    nonce@4: NonEmptyBytes
-    kdf_salt@5: NonEmptyBytes
-    revoked_at@6: ?i64
+    kdf_salt@2: NonEmptyBytes
+    recovery_public_key@3: WrapKey
+    /// Symmetric is the initial strategy. Asymmetric is a future option.
+    smk_recovery@4: enum SmkRecovery { Symmetric@1 | Asymmetric@2 }
+    revoked_at@5: ?i64
+    /// Ed25519 administrative authority, separate from control and recovery.
+    signing_public_key@6: [32]u8
+    laws value {
+        post_quantum_smk_recovery@9 where smk_recovery == Asymmetric {
+            assert recovery_public_key.scheme == MlKem768
+        }
+    }
     laws instance {
         revoked_once@1 on update {
             assert before.revoked_at is absent || before.revoked_at == after.revoked_at
@@ -51,12 +34,56 @@ type RootKey@R35 {
             forbid true
         }
         fixed_after_creation@3 on update {
-            immutable (smk_version, wrapped_smk, nonce, kdf_salt)
+            immutable (kdf_salt, recovery_public_key, smk_recovery, signing_public_key)
+        }
+        starts_active@5 on create {
+            forbid after.revoked_at is present
         }
     }
     laws entity {
-        one_stays_unrevoked@4 [scan = true] {
-            assert revoked_at is absent || (any k in RootKey where k.id != id : k.revoked_at is absent)
+        one_active@4 [scan = true] {
+            assert (count k in RootKey where k.revoked_at is absent) == 1
+        }
+        distinct_key@6 {
+            unique (recovery_public_key.public_key)
         }
     }
+    laws global {
+        complete_recovery@7 {
+            prose "The active root has a recovery slot for each current or retained PrimaryMaster and Keeper version and a CustodialKeyRecovery for each retained established CustodialKey. Pending epochs have no recovery copy. Establish each new key and its recovery together."
+        }
+        replacement@8 on create {
+            prose "Before replacing a root, the customer checks the new recovery material against every required key. Recheck coverage at commit. Create the replacement, publish its recovery entries and revoke the old root in one operation. An incomplete replacement leaves the old root active."
+        }
+    }
+    laws access {
+        rotate@1 {
+            prose "After bootstrap only a cluster administrator acting in person may replace the root, including after loss of the code. An agent session cannot rotate it."
+        }
+    }
+}
+
+/// The root's encryption scheme is independent of the custody suite.
+/// HPKE with X25519 is the classical candidate for custodial recovery.
+/// ML-KEM-768 is the proposed post-quantum option. The complete encryption
+/// profiles and key derivations still require cryptographic review.
+type WrapKey {
+    scheme@1: enum RecoveryScheme { MlKem768@1 | HpkeX25519@2 }
+    public_key@2: NonEmptyBytes
+}
+
+/// The recipient and key purpose determine the symmetric wrapping key.
+type SymmetricWrap {
+    nonce@1: NonEmptyBytes
+    ciphertext@2: NonEmptyBytes
+}
+
+/// Each contributor encapsulates independently to the root public key.
+/// The encapsulation establishes key material for authenticated encryption
+/// of one key or share. Authenticate the cluster, root, purpose and version
+/// and the additional context specified by the enclosing record.
+type AsymmetricWrap {
+    encapsulation@1: NonEmptyBytes
+    nonce@2: NonEmptyBytes
+    ciphertext@3: NonEmptyBytes
 }

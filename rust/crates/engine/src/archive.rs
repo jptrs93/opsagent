@@ -5,6 +5,7 @@ use crate::{
     series::*,
 };
 use datamodel::entities::{core::*, reported::*};
+use datamodel::partitions::redacted as private;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -67,34 +68,44 @@ impl Chunk {
         };
         ChunkRef {
             kind,
-            id: with_chunk!(self, c, c.id),
+            id: with_chunk!(self, c, c.unredacted.id),
         }
     }
     pub fn node(&self) -> u64 {
-        with_chunk!(self, c, c.node_id)
+        with_chunk!(self, c, c.unredacted.node_id)
     }
     pub fn digest(&self) -> [u8; 32] {
-        with_chunk!(self, c, c.sha256)
+        with_chunk!(self, c, c.unredacted.sha256)
     }
     pub fn size(&self) -> u64 {
-        with_chunk!(self, c, c.size_bytes.0)
+        with_chunk!(self, c, c.unredacted.size_bytes.0)
     }
     pub fn location(&self) -> &ChunkLocation {
-        with_chunk!(self, c, &c.location)
+        with_chunk!(self, c, &c.redacted.location)
     }
     fn location_mut(&mut self) -> &mut ChunkLocation {
-        with_chunk!(self, c, &mut c.location)
+        with_chunk!(self, c, &mut c.redacted.location)
     }
     fn identity(&self) -> (Kind, u64, u32, i64) {
         match self {
-            Self::Log(c) => (Kind::Log, c.deployment_id, c.day, c.seq),
+            Self::Log(c) => (
+                Kind::Log,
+                c.unredacted.deployment_id,
+                c.unredacted.day,
+                c.unredacted.seq,
+            ),
             Self::Deployment(c) => (
                 Kind::DeploymentMetrics,
-                c.deployment_id,
-                c.day,
-                i64::from(c.seq.0),
+                c.unredacted.deployment_id,
+                c.unredacted.day,
+                i64::from(c.unredacted.seq.0),
             ),
-            Self::Node(c) => (Kind::NodeMetrics, 0, c.day, i64::from(c.seq.0)),
+            Self::Node(c) => (
+                Kind::NodeMetrics,
+                0,
+                c.unredacted.day,
+                i64::from(c.unredacted.seq.0),
+            ),
         }
     }
     fn validate(&self, first: u32, last: u32) -> Result<()> {
@@ -103,11 +114,13 @@ impl Chunk {
             || day > last
             || deployment > i32::MAX as u64
             || (kind != Kind::Log && seq == 0)
-            || matches!(self,Self::Log(c) if !(1..=2).contains(&c.level))
+            || matches!(self,Self::Log(c) if !(1..=2).contains(&c.unredacted.level))
             || with_chunk!(
                 self,
                 c,
-                c.min_time > c.max_time || c.row_count.0 > 1 << 40 || c.size_bytes.0 > 1 << 40
+                c.unredacted.min_time > c.unredacted.max_time
+                    || c.unredacted.row_count.0 > 1 << 40
+                    || c.unredacted.size_bytes.0 > 1 << 40
             )
         {
             return Err(Error::Invalid("invalid chunk inventory"));
@@ -116,9 +129,9 @@ impl Chunk {
     }
     fn assign(&mut self, id: u64, node: u64) {
         with_chunk!(self, c, {
-            c.id = id;
-            c.node_id = node;
-            c.location = ChunkLocation {
+            c.unredacted.id = id;
+            c.unredacted.node_id = node;
+            c.redacted.location = ChunkLocation {
                 local: true,
                 archive: None,
             };
@@ -170,14 +183,24 @@ pub struct Summary {
 }
 
 impl Engine {
-    pub fn archive_enabled(&self) -> Result<bool> {
-        // A host without a persisted settings row configures the in-memory target directly.
-        let Some(c) = self.latest::<SystemConfig>(1)?.and_then(|v| v.value) else {
-            return Ok(true);
+    pub fn archive_version(&self) -> Result<Option<PositiveU32>> {
+        let Some(config) = self.latest::<SystemConfig>(1)? else {
+            return Ok(None);
         };
-        let state = crate::permissions::State::Committed(self);
-        Ok(state.setting(c.settings.backup.enabled)?
-            && state.setting(c.settings.archive.enabled)?)
+        let settings = config.value.unwrap().redacted.settings;
+        let ClusterSettingsArchive::ArchiveOn(on) = settings.archive else {
+            return Ok(None);
+        };
+        let enabled = matches!(on.store, ArchiveOnStore::S3Target(_))
+            || matches!(
+                settings.host,
+                private::ClusterSettingsHost::ManagedHost(_)
+                    | private::ClusterSettingsHost::SelfHosted(private::SelfHosted {
+                        backup: SelfHostedBackup::BackupOn(_),
+                        ..
+                    })
+            );
+        Ok(enabled.then_some(config.metadata.authorship.version))
     }
 
     pub fn sync_chunks(&mut self, now: i64, node: u64, inv: Inventory) -> Result<SyncCounts> {
@@ -312,11 +335,27 @@ impl Engine {
     }
 
     /// The worker pool may have checked an older version of the object.
-    pub fn mark_archived(&mut self, now: i64, node: u64, verified: Vec<Chunk>) -> Result<u32> {
+    pub fn mark_archived(
+        &mut self,
+        now: i64,
+        node: u64,
+        settings_version: PositiveU32,
+        verified: Vec<Chunk>,
+    ) -> Result<u32> {
         self.write(now, |w| {
             resources::member(&w.view().require::<Node>(node)?)?;
             let mut changes = vec![];
             let mut count = 0;
+            // A settings write may have redirected the store during the asynchronous check.
+            if w.latest::<SystemConfig>(1)?
+                .unwrap()
+                .metadata
+                .authorship
+                .version
+                != settings_version
+            {
+                return Ok(0);
+            }
             for expected in verified {
                 let r = expected.reference();
                 let Some(e) = w.current_entity(r.kind.entity() as u32, r.id)? else {
@@ -332,8 +371,7 @@ impl Engine {
                 }
                 count += 1;
                 if current.location().archive.is_none() {
-                    current.location_mut().archive =
-                        Some(ChunkLocationArchive::S3Archive(S3Archive {}));
+                    current.location_mut().archive = Some(ChunkArchive { settings_version });
                     changes.push(w.put(current.into_entity())?);
                 }
             }
@@ -353,7 +391,7 @@ impl Engine {
             return Err(Error::Denied);
         }
         let mut summary = Summary {
-            enabled: self.archive_enabled()?,
+            enabled: self.archive_version()?.is_some(),
             ..Summary::default()
         };
         for s in [LOG_CHUNK, DEPLOYMENT_METRICS, NODE_METRICS] {

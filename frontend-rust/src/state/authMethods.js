@@ -32,7 +32,7 @@ export function loadAuthMethods() {
         try {
             const m = await api.authMethods();
             loadedAt = Date.now();
-            authMethodsS.val = {status: 'ready', passkeyLoginEnabled: !!m.passkeyLoginEnabled, requirePasskey: !!m.requirePasskey, localCaAvailable: !!m.localCaAvailable, error: ''};
+            authMethodsS.val = {status: 'ready', signedAdmin: !!m.admin && !!m.passkeyLoginEnabled, passkeyLoginEnabled: !!m.passkeyLoginEnabled, requirePasskey: !!m.requirePasskey, localCaAvailable: !!m.localCaAvailable, error: ''};
         } catch (e) {
             authMethodsS.val = {status: 'error', passkeyLoginEnabled: true, requirePasskey: false, localCaAvailable: false, error: e?.message || 'request failed'};
         }

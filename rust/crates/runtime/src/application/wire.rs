@@ -1,5 +1,6 @@
 //! Transport-facing handles. Socket tasks never inspect the protocol.
 use super::*;
+use crate::admission::{Accepted, Listener, Queued, TunnelSlot};
 use crate::tunnel::{Action, Tunnel};
 use ::protocol::{Frame, framing};
 use bytes::Bytes;
@@ -13,7 +14,7 @@ pub const MAX_EXCHANGES: usize = 64;
 #[derive(Debug, Clone)]
 pub struct Gateway {
     pub(super) owners: Arc<[Sender<Event>]>,
-    routes: Arc<HashMap<TenantId, usize>>,
+    admission: Arc<Admission>,
     next: Arc<AtomicUsize>,
 }
 
@@ -26,13 +27,22 @@ impl Runtime {
                 .iter()
                 .map(|app| app.inbox.clone())
                 .collect(),
-            routes: self.applications[0].routes.clone(),
+            admission: self.applications[0].admission.clone(),
             next: self.next_owner.clone(),
         }
     }
 }
 
 impl Gateway {
+    /// Call at socket accept, before any TLS work. None refuses the socket.
+    pub fn accept(&self, listener: Listener, source: IpAddr) -> Option<Accepted> {
+        self.admission.accept(listener, source)
+    }
+
+    pub fn queued(&self) -> Queued {
+        self.admission.queued()
+    }
+
     /// Peer identity is supplied by the trusted transport adapter.
     pub async fn connect(&self, tenant: TenantId, peer: Peer) -> io::Result<Connection> {
         self.connect_from(tenant, peer, None).await
@@ -44,13 +54,24 @@ impl Gateway {
         peer: Peer,
         source: Option<IpAddr>,
     ) -> io::Result<Connection> {
-        let &engine = self.routes.get(&tenant).ok_or(io::ErrorKind::NotFound)?;
+        let route = self.admission.tenants.get(&tenant);
+        let engine = route.ok_or(io::ErrorKind::NotFound)?.engine;
+        let slot = match peer {
+            Peer::Client => Some(
+                self.admission
+                    .tunnel(tenant)
+                    .ok_or(io::ErrorKind::ResourceBusy)?,
+            ),
+            Peer::Renewal(_) | Peer::Member(_) => None,
+        };
         let owner = self.next.fetch_add(1, Ordering::Relaxed) % self.owners.len();
         let (tx, rx) = oneshot::channel();
         self.owners[owner]
             .send(Event::Attach(tenant, engine, peer, source, tx))
             .map_err(|_| io::ErrorKind::BrokenPipe)?;
-        rx.await.map_err(|_| io::ErrorKind::BrokenPipe.into())
+        let mut connection = rx.await.map_err(|_| io::ErrorKind::BrokenPipe)?;
+        connection._slot = slot;
+        Ok(connection)
     }
 }
 
@@ -77,6 +98,7 @@ pub struct Connection {
     pub output: queue::Receiver<Command>,
     /// Sender drop interrupts even a stalled flush.
     pub terminated: oneshot::Receiver<()>,
+    _slot: Option<TunnelSlot>,
 }
 
 #[derive(Debug)]
@@ -123,8 +145,42 @@ impl ReadPermit<'_> {
     }
 }
 
+// The last owner of the encoded body returns the credit. Enqueueing a
+// command or handing a clone to HTTP/2 cannot release it early.
+#[derive(Debug)]
+pub(crate) struct DeliveryCredit {
+    pub inbox: Sender<Event>,
+    pub connection: ConnectionId,
+    pub charge: usize,
+}
+struct DeliveryBody {
+    bytes: Vec<u8>,
+    _credit: DeliveryCredit,
+    live_bytes: Option<Arc<AtomicUsize>>,
+}
+impl AsRef<[u8]> for DeliveryBody {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+impl Drop for DeliveryBody {
+    fn drop(&mut self) {
+        if let Some(bytes) = &self.live_bytes {
+            bytes.fetch_sub(self.bytes.len(), Ordering::Relaxed);
+        }
+    }
+}
+impl Drop for DeliveryCredit {
+    fn drop(&mut self) {
+        let _ = self
+            .inbox
+            .send(Event::Drained(self.connection, self.charge));
+    }
+}
+
 pub(super) struct Wire {
     tunnel: Tunnel,
+    live_bytes: Arc<AtomicUsize>,
     tx: queue::Sender<Command>,
     _terminate: oneshot::Sender<()>,
     limit: usize,
@@ -132,21 +188,45 @@ pub(super) struct Wire {
 }
 
 impl Wire {
+    pub(super) fn session(&self) -> bool {
+        self.limit == framing::SESSION_LIMIT
+    }
+
     fn send(&self, command: Command) -> io::Result<()> {
         self.tx
             .try_send(command)
             .map_err(|_| io::ErrorKind::BrokenPipe.into())
     }
 
-    fn encode(&self, frame: Frame) -> io::Result<()> {
+    fn encode(&self, frame: Frame, credit: Option<DeliveryCredit>) -> io::Result<()> {
+        // The engine sees shared projection leaves, not their encoded size.
+        // Enforce a byte window here too. A single snapshot has its own
+        // SERVER_LIMIT allowance, so a large snapshot cannot starve updates.
+        use ::protocol::{Message::Connect, msg::Connect as C};
+        let live = matches!(&frame.message, Connect(C::Update(_) | C::Full(_)));
+        if live && self.live_bytes.load(Ordering::Relaxed) >= crate::node_subscription::CREDIT_BYTES
+        {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
         let body = frame.encode();
         if body.len() > framing::SERVER_LIMIT {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        self.send(Command::Send(body.into()))
+        let bytes = match credit {
+            Some(credit) => Bytes::from_owner(DeliveryBody {
+                live_bytes: live.then(|| {
+                    self.live_bytes.fetch_add(body.len(), Ordering::Relaxed);
+                    self.live_bytes.clone()
+                }),
+                bytes: body,
+                _credit: credit,
+            }),
+            None => body.into(),
+        };
+        self.send(Command::Send(bytes))
     }
 
-    pub(super) fn output(&mut self, message: Message<ExchangeId>) -> io::Result<()> {
+    pub(super) fn output(&mut self, mut message: Message<ExchangeId>) -> io::Result<()> {
         if self.closing {
             return Ok(());
         }
@@ -164,16 +244,23 @@ impl Wire {
                 self.send(Command::SetLimit(limit))?;
             }
         }
-        let evicted = matches!(
+        let terminal = matches!(
             &message,
             Message::Reply {
-                result: Ok(Reply::Evicted),
+                result: Ok(Reply::Evicted | Reply::SelfRevoked),
                 ..
             }
         );
+        let credit = match &mut message {
+            Message::Reply {
+                result: Ok(Reply::NodeData(delivery)),
+                ..
+            } => delivery.credit.take(),
+            _ => None,
+        };
         let frame = self.tunnel.output(message)?;
-        self.encode(frame)?;
-        if evicted {
+        self.encode(frame, credit)?;
+        if terminal {
             self.closing = true;
             self.send(Command::Close)?;
         }
@@ -202,6 +289,7 @@ impl ApplicationThread {
             id,
             Wire {
                 tunnel: Tunnel::new(id),
+                live_bytes: Arc::default(),
                 tx,
                 _terminate: terminate,
                 limit,
@@ -219,6 +307,7 @@ impl ApplicationThread {
             input,
             output,
             terminated,
+            _slot: None,
         });
     }
 
@@ -235,13 +324,13 @@ impl ApplicationThread {
         let frame = Frame::decode(&bytes).map_err(|_| io::ErrorKind::InvalidData)?;
         let id = frame.id;
         Ok(match w.tunnel.translate(frame)? {
-            Action::Open(open) => Some(Event::Open(c, id, open)),
+            Action::Open(open) => Some(Event::Open(c, id, open, bytes.len())),
             Action::Continue(step) => Some(Event::Continue(c, id, step)),
             Action::Respond(reply) => Some(Event::Route(Box::new(reverse::Route::Respond(
                 c, id, reply,
             )))),
             Action::Refuse(frame) => {
-                w.encode(frame)?;
+                w.encode(frame, None)?;
                 None
             }
             Action::Ignore => None,
@@ -274,7 +363,7 @@ impl ApplicationThread {
             Open { id, query, .. } => {
                 if w.tunnel
                     .reverse(id, query)
-                    .and_then(|frame| w.encode(frame))
+                    .and_then(|frame| w.encode(frame, None))
                     .is_err()
                 {
                     self.failed.push(c);
@@ -287,4 +376,72 @@ impl ApplicationThread {
         }
         true
     }
+}
+
+#[test]
+fn delivery_credit_waits_for_the_last_transport_buffer() {
+    use ::protocol::{msg::Connect, payload::NodeUpdate};
+    use datamodel::wire::{
+        ProjectionEntry, ProjectionFrame, ProjectionNode, ProjectionNodeKind, ProjectionPath,
+    };
+    let (inbox, events) = mpsc::channel();
+    let connection = ConnectionId {
+        application: 2,
+        id: 3,
+    };
+    let (tx, mut output) = queue::channel(RETURN_CAPACITY);
+    let (terminate, _terminated) = oneshot::channel();
+    let wire = Wire {
+        tunnel: Tunnel::new(connection),
+        live_bytes: Arc::default(),
+        tx,
+        _terminate: terminate,
+        limit: framing::SESSION_LIMIT,
+        closing: false,
+    };
+    let send = |payload| {
+        wire.encode(
+            Frame {
+                id: ExchangeId(1),
+                message: Connect::Update(Box::new(NodeUpdate {
+                    projection: ProjectionFrame {
+                        control: vec![],
+                        block_seq: 7,
+                        snapshot: false,
+                        entries: vec![ProjectionEntry {
+                            path: ProjectionPath { elements: vec![1] },
+                            removed: false,
+                            node: Some(ProjectionNode {
+                                key: 1,
+                                kind: ProjectionNodeKind::Leaf,
+                                leaf: payload,
+                                children: vec![],
+                            }),
+                        }],
+                    },
+                    core: None,
+                }))
+                .into(),
+            },
+            Some(DeliveryCredit {
+                inbox: inbox.clone(),
+                connection,
+                charge: 33,
+            }),
+        )
+    };
+    send(vec![0; crate::node_subscription::CREDIT_BYTES]).unwrap();
+    assert!(events.try_recv().is_err());
+    let Command::Send(bytes) = output.try_recv().unwrap() else {
+        panic!()
+    };
+    let held = bytes.clone();
+    drop(bytes);
+    assert!(events.try_recv().is_err());
+    assert_eq!(wire.live_bytes.load(Ordering::Relaxed), held.len());
+    drop(held);
+    assert_eq!(wire.live_bytes.load(Ordering::Relaxed), 0);
+    assert!(matches!(events.try_recv(),Ok(Event::Drained(c,33)) if c==connection));
+    send(vec![0; crate::node_subscription::CREDIT_BYTES]).unwrap();
+    assert_eq!(send(vec![1]).unwrap_err().kind(), io::ErrorKind::WouldBlock);
 }

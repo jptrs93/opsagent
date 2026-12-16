@@ -28,12 +28,10 @@ export const walLayout = `<LogWALDir>/<deployment_id>/
 
 export const droppedMarker = `opendeploy: dropped 412 log lines between 2026-09-11T03:12:08Z and 2026-09-11T03:14:51Z: write: no space left on device`;
 
-export const archiveLayout = `<LogArchiveDir>/
-  logdb.sqlite
-  <deployment_id>/
-    <YYYYMMDD>/
-      L1_<minUnixMs>-<maxUnixMs>_n<node>_<fileSeq>.parquet
-      L2_<minUnixMs>-<maxUnixMs>_n<node>_<fileSeq>.parquet`;
+export const archiveLayout = `observations.sqlite · deployment 1204 · UTC
+  09:00–09:30   compressed chunk
+  09:30–10:00   compressed chunk
+  10:00–now     recent rows`;
 
-export const queryExamples = `level:error "pool exhausted" status:500 err:*
+export const queryExamples = `level:ERROR "pool exhausted" status:500 err:*
 request.status:503 duration_ms>=100 -trace_id:* version:12`;

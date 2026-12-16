@@ -9,7 +9,7 @@ pub struct Scope {
     in_person: bool,
     service: Option<u64>,
     nodes: NodeAccessList,
-    hosts: BTreeSet<u64>,
+    hosts: BTreeSet<String>,
 }
 
 impl Forest {
@@ -28,21 +28,22 @@ impl Forest {
         let rules: Vec<_> = self
             .leaves(NODE_ACCESS_POLICY)
             .filter_map(|v| match v {
-                C::NodeAccessPolicyWrapper(p) => Some(&p.value),
+                C::NodeAccessPolicyWrapper(p) if !p.value.disabled => Some(&p.value),
                 _ => None,
             })
             .collect();
         let spaces: Vec<_> = e
             .live(SPACE)
-            .filter(|&s| permissions.space_visible(s))
+            .filter(|&s| permissions.views_deployments_in(s))
             .map(SpaceNumber)
             .collect();
+        let control = e.control()?.map(|record| record.statement);
         let mut nodes = NodeAccessList { items: Vec::new() };
         for leaf in self.leaves(NODE) {
             let C::NodeWrapper(node) = leaf else {
                 unreachable!()
             };
-            let node_id = node.value.id;
+            let node_id = node.value.unredacted.id;
             let run_deployment_spaces: Vec<_> = spaces
                 .iter()
                 .copied()
@@ -57,18 +58,27 @@ impl Forest {
             if !run_deployment_spaces.is_empty() || permissions.node(AuthzNodePermission::View) {
                 nodes.items.push(NodeAccess {
                     node_id,
+                    leader: control
+                        .as_ref()
+                        .is_some_and(|c| c.leader.node_id == node_id),
+                    standby: control
+                        .as_ref()
+                        .is_some_and(|c| c.standbys.iter().any(|s| s.node_id == node_id)),
                     run_deployment_spaces,
                 });
             }
         }
         let mut hosts = BTreeSet::new();
-        for (h, owners) in &e.indexes().laws.deployments.acme {
-            if owners.keys().any(|&d| {
-                self.live_deployment(d).is_some_and(|v| {
-                    permissions.deployment(AuthzDeploymentPermission::View, v.space_id.0, Some(d))
-                })
-            }) {
-                hosts.insert(hostname_key(&h.0) >> 11);
+        for leaf in self.leaves(INGRESS) {
+            let C::IngressWrapper(ingress) = leaf else {
+                unreachable!()
+            };
+            if ingress.value.acme_method().is_some() {
+                let d = ingress.value.deployment_id().unwrap();
+                let space = self.live_deployment(d).unwrap().unredacted.space_id;
+                if permissions.deployment(AuthzDeploymentPermission::View, space.0, Some(d)) {
+                    hosts.insert(ingress.value.hostname.0.clone());
+                }
             }
         }
         Ok(Scope {
@@ -174,7 +184,7 @@ impl Scope {
         let secrets = |s| p.secret(AuthzSecretPermission::View, Some(s));
         let plain_values = |s| p.plain_value(AuthzPlainValuePermission::View, s);
         match *path {
-            [1, 1] | [1, 8 | 15, _] | [6, _] => p.cluster(AuthzClusterPermission::View),
+            [1, 1] | [1, 8 | 13, _] | [5, _] => p.cluster(AuthzClusterPermission::View),
             [1, 2, n] => self.node(n),
             [1, 3, _] => p.network_policy(AuthzNetworkPolicyPermission::View),
             [1, 4, _] => p.space_domain_policy(AuthzSpaceDomainPolicyPermission::View),
@@ -196,22 +206,36 @@ impl Scope {
                             if v.service_accounts.contains(&id))
                     })
             }
-            [1, 11, key, ..] => self.hosts.contains(&key),
-            [1, 12 | 13, _] => p.is_cluster_admin(),
-            [1, 14, _] => p.node(AuthzNodePermission::View) && p.node(AuthzNodePermission::Enrol),
-            [1, 16, id] => p.service_account(AuthzServiceAccountPermission::View, Some(id)),
-            [1, 18, ..] => p.secret(AuthzSecretPermission::View, None),
+            // The shortened path hash groups leaves. Check access against
+            // the exact hostname in each leaf.
+            [1, 9, _, ..] => match v {
+                C::String(host) => self.hosts.contains(host),
+                C::AcmeIssuanceAttemptWrapper(a) => self.hosts.contains(&a.value.hostname.0),
+                _ => unreachable!(),
+            },
+            [1, 10 | 11, _] => p.is_cluster_admin(),
+            [1, 12, _] => p.node(AuthzNodePermission::View) && p.node(AuthzNodePermission::Enrol),
+            [1, 14, id] => p.service_account(AuthzServiceAccountPermission::View, Some(id)),
+            [1, 15, ..] => p.secret(AuthzSecretPermission::View, None),
             [2, s, 1] => p.space_visible(s),
             [2, s, 2, d, ..] => p.deployment(AuthzDeploymentPermission::View, s, Some(d)),
             [2, s, 3, ..] => secrets(s),
             [2, s, 4, ..] => plain_values(s),
             [2, s, 5, _] => plain_values(s) || secrets(s),
             [2, s, 6 | 7, ..] => p.asset(AuthzAssetPermission::View, s),
+            [2, s, 9, _] => {
+                let C::IngressWrapper(ingress) = v else {
+                    unreachable!()
+                };
+                let d = ingress.value.deployment_id().unwrap();
+                p.deployment(AuthzDeploymentPermission::View, s, Some(d))
+            }
             [3, id] => {
                 let C::UserWrapper(u) = v else { unreachable!() };
                 self.user == Some(id)
                     || (p.user(AuthzUserPermission::View)
-                        && (u.value.status == UserStatus::Active || p.is_cluster_admin()))
+                        && (u.value.unredacted.status == UserStatus::Active
+                            || p.is_cluster_admin()))
             }
             [4, user, ..] => self.in_person && self.user == Some(user),
             _ => unreachable!(),
@@ -226,8 +250,8 @@ impl Scope {
                 self.permissions
                     .deployment(AuthzDeploymentPermission::View, s, Some(d))
             }
-            [2 | 8, n, ..] => self.node(n),
-            [7, _] => self.permissions.cluster(AuthzClusterPermission::View),
+            [2 | 3, n, ..] => self.node(n),
+            [4, _] => self.permissions.cluster(AuthzClusterPermission::View),
             _ => unreachable!(),
         }
     }
@@ -244,7 +268,7 @@ impl Frame {
         let mut branch = Branch::default();
         match p {
             Parent::Host(host) => branch.core(
-                vec![1, 11, hostname_key(host) >> 11, 1],
+                vec![1, 9, hostname_key(host) >> 11, 1],
                 C::String(host.clone()),
             ),
             Parent::Sessions(id) => branch.core(vec![4, *id, 1], C::U64(*id)),
@@ -263,15 +287,22 @@ impl Frame {
         for (path, value) in &b.core {
             if scope.core(path, value)
                 && !previous.is_some_and(|(old, s)| {
-                    old.core.get(path) == Some(value) && s.core(path, value)
+                    old.core.get(path) == Some(value)
+                        && s.core(path, value)
+                        && (!matches!(value.as_ref(), C::NodeWrapper(_))
+                            || scope.cluster_view() == s.cluster_view())
                 })
             {
+                let mut visible = (**value).clone();
+                if let C::NodeWrapper(n) = &mut visible
+                    && !scope.cluster_view()
+                {
+                    n.value.redacted.reported.key_material = None;
+                }
                 self.core.push(CoreStateChange {
                     path: path.clone(),
                     removed: false,
-                    leaf: Some(CoreStateLeaf {
-                        value: (**value).clone(),
-                    }),
+                    leaf: Some(CoreStateLeaf { value: visible }),
                 });
             }
         }
@@ -378,7 +409,9 @@ impl Forest {
             .map(|m| (m.entity_type, m.entity_id))
             .collect();
         for key in keys {
-            if reported(key.0) {
+            // The account viewer groups both read sessions under their owner,
+            // independently of which stream stores the session.
+            if reported(key.0) && !matches!(key.0, USER_SESSION | AGENT_SESSION) {
                 continue;
             }
             let current = self.branches.get(&key);

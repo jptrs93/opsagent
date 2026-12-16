@@ -1,0 +1,369 @@
+use super::*;
+use datamodel::{
+    block::*,
+    block_codec,
+    entities::core::{NonEmptyBytes, PositiveU64},
+    operations::{EntityType, Mutation as Change},
+    protocols::messages::Connect,
+};
+use projection::NodeFrame;
+
+const TENANT: TenantId = [7; 32];
+fn block(seq: u64) -> Block {
+    let head = StreamHead {
+        write_seq: seq,
+        hash: [5; 32],
+        state_root: [6; 32],
+    };
+    let stream = StreamBlock {
+        events: vec![WriteEvent {
+            header: EventHeader {
+                author_kind: AuthorKind::Node,
+                author: 1,
+                session: None,
+                author_time: 7,
+                operation_id: 2,
+            },
+            mutations: vec![
+                Change::Delete {
+                    entity_type: EntityType::CustodialKey,
+                    id: seq,
+                    version: 2,
+                }
+                .into(),
+            ],
+            signature: None,
+        }],
+    };
+    Block {
+        block_seq: PositiveU64(seq),
+        epoch: 1,
+        time: 7,
+        core: (seq % 2 == 1).then_some(stream.clone()),
+        reported: (seq.is_multiple_of(2)).then_some(stream),
+        seal: BlockSeal {
+            core: head.clone(),
+            reported: head,
+            signature: NonEmptyBytes(vec![1]),
+        },
+    }
+}
+fn history(head: u64) -> (tempfile::TempDir, Reader) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut log = blocklog::Log::open(dir.path(), 16 << 20).unwrap();
+    let records = (1..=head)
+        .map(|seq| {
+            blocklog::Record::encode(TENANT, seq, 1, |buf| {
+                block_codec::encode_block(&block(seq), buf)
+            })
+            .unwrap()
+        })
+        .collect::<Vec<_>>();
+    log.append(&records).unwrap();
+    (dir, log.reader())
+}
+fn sub(mode: SubscriptionMode, after: u64, head: u64) -> Subscription {
+    Subscription::new(
+        ConnectionId {
+            application: 0,
+            id: 1,
+        },
+        RequestId(3),
+        mode,
+        after,
+        head,
+    )
+}
+fn advance(s: &mut Subscription, head: u64, out: &mut VecDeque<Output>) -> Option<Read> {
+    let mode = s.mode;
+    s.advance(
+        TENANT,
+        head,
+        || {
+            if mode == Entities {
+                Data::EntitySnapshot(p::EntityFrame {
+                    block_seq: head,
+                    entries: vec![],
+                })
+            } else {
+                Data::Projection(
+                    NodeFrame {
+                        block_seq: head,
+                        snapshot: true,
+                        ..Default::default()
+                    },
+                    None,
+                )
+            }
+        },
+        out,
+    )
+}
+fn publish(s: &mut Subscription, n: u64, charge: usize, out: &mut VecDeque<Output>) -> bool {
+    let block = block(n);
+    let publication = Publication::new(&block, charge as u64);
+    let projection = s.projecting().then_some(NodeFrame {
+        block_seq: n,
+        ..Default::default()
+    });
+    s.published(
+        &publication,
+        projection,
+        || p::EntityFrame {
+            block_seq: n,
+            entries: vec![],
+        },
+        out,
+    )
+}
+fn take(out: &mut VecDeque<Output>) -> Connect {
+    let Output::Send {
+        message:
+            Message::Reply {
+                result: Ok(Reply::NodeData(delivery)),
+                ..
+            },
+        ..
+    } = out.pop_front().unwrap()
+    else {
+        panic!()
+    };
+    let message = delivery.data.message();
+    Connect::decode(&message.encoded()).unwrap()
+}
+
+#[test]
+fn replay_ignores_long_gap_buffers_short_tail_and_captures_one_snapshot() {
+    let (_dir, reader) = history(69);
+    let mut s = sub(Redacted, 1, 66);
+    let mut out = VecDeque::new();
+    let first = advance(&mut s, 66, &mut out).unwrap();
+    for seq in 67..=69 {
+        assert!(publish(&mut s, seq, 120, &mut out));
+    }
+    assert!(out.is_empty());
+    s.received(first.batch(&reader).unwrap(), &mut out);
+    let Connect::Replay(batch) = take(&mut out) else {
+        panic!()
+    };
+    assert_eq!((batch.first, batch.through), (2, 65));
+    assert_eq!(batch.format, p::BatchFormat::Plain);
+    assert_eq!(
+        batch
+            .redacted_frames(1)
+            .unwrap()
+            .iter()
+            .map(|f| f.block_seq)
+            .collect::<Vec<_>>(),
+        (2..=65).collect::<Vec<_>>()
+    );
+    let rest = advance(&mut s, 69, &mut out).unwrap();
+    assert_eq!((rest.after, rest.target), (65, 66));
+    s.received(rest.batch(&reader).unwrap(), &mut out);
+    assert!(
+        matches!(take(&mut out),Connect::Replay(b) if b.first==66&&b.through==66&&b.redacted_frames(65).unwrap()[0].events.is_empty())
+    );
+    let last = advance(&mut s, 69, &mut out).unwrap();
+    assert_eq!((last.after, last.target), (66, 69));
+    assert!(publish(&mut s, 70, 140, &mut out));
+    assert!(publish(&mut s, 71, 130, &mut out));
+    assert!(out.is_empty());
+    s.received(last.batch(&reader).unwrap(), &mut out);
+    assert!(advance(&mut s, 71, &mut out).is_none());
+    assert!(s.projecting());
+    assert!(publish(&mut s, 72, 140, &mut out));
+    assert!(publish(&mut s, 73, 130, &mut out));
+    for (after, seq) in [(66, 69), (69, 70), (70, 71)] {
+        let Connect::Replay(batch) = take(&mut out) else {
+            panic!()
+        };
+        assert_eq!((batch.first, batch.through), (after + 1, seq));
+        let expected = (after + 1..=seq)
+            .map(|n| CoreStreamFrame::from_block(&block(n)))
+            .collect::<Vec<_>>();
+        assert_eq!(batch.redacted_frames(after).unwrap(), expected);
+    }
+    assert!(matches!(take(&mut out),Connect::Snapshot(f) if f.snapshot&&f.block_seq==71));
+    assert!(
+        matches!(take(&mut out),Connect::Update(u) if u.projection.block_seq==72&&u.core.as_ref().unwrap().events.is_empty())
+    );
+    assert!(
+        matches!(take(&mut out),Connect::Update(u) if u.projection.block_seq==73&&u.core.as_ref().unwrap().block_seq==73)
+    );
+    assert!(out.is_empty());
+}
+
+#[test]
+fn entities_resume_redacted_history_then_pair_every_live_block() {
+    let (_dir, reader) = history(4);
+    let mut s = sub(Entities, 2, 4);
+    let mut out = VecDeque::new();
+    let read = advance(&mut s, 4, &mut out).unwrap();
+    assert!(publish(&mut s, 5, 64, &mut out));
+    s.received(read.batch(&reader).unwrap(), &mut out);
+    assert!(advance(&mut s, 5, &mut out).is_none());
+    for (after, through) in [(2, 4), (4, 5)] {
+        let Connect::Replay(batch) = take(&mut out) else {
+            panic!()
+        };
+        let frames = batch.redacted_frames(after).unwrap();
+        let expected = (after + 1..=through)
+            .map(|n| CoreStreamFrame::from_block(&block(n)))
+            .collect::<Vec<_>>();
+        assert_eq!(frames, expected);
+    }
+    assert!(matches!(take(&mut out),Connect::EntitySnapshot(f) if f.block_seq==5));
+    for seq in 6..=7 {
+        assert!(publish(&mut s, seq, 128, &mut out));
+        let Connect::EntityUpdate(u) = take(&mut out) else {
+            panic!()
+        };
+        assert_eq!(u.entities.block_seq, seq);
+        assert!(u.entities.entries.is_empty());
+        assert_eq!(u.core, CoreStreamFrame::from_block(&block(seq)));
+    }
+    assert!(out.is_empty());
+}
+
+#[test]
+fn full_replays_canonical_bytes_and_enters_live_without_projection() {
+    let (_dir, reader) = history(3);
+    let mut s = sub(Full, 1, 3);
+    let mut out = VecDeque::new();
+    let first = advance(&mut s, 3, &mut out).unwrap();
+    assert!(publish(&mut s, 4, 160, &mut out));
+    s.received(first.batch(&reader).unwrap(), &mut out);
+    assert!(s.advance(TENANT, 4, || panic!(), &mut out).is_none());
+    assert!(publish(&mut s, 5, 160, &mut out));
+    for (after, through) in [(1, 3), (3, 4)] {
+        let Connect::Replay(batch) = take(&mut out) else {
+            panic!()
+        };
+        let blocks = (after + 1..=through).map(block).collect::<Vec<_>>();
+        assert_eq!(batch.format, p::BatchFormat::Plain);
+        assert_eq!((batch.first, batch.through), (after + 1, through));
+        assert_eq!(batch.data, blocks.encoded());
+        assert_eq!(batch.full_blocks(after).unwrap(), blocks);
+    }
+    assert!(matches!(take(&mut out), Connect::CaughtUp(4)));
+    assert!(matches!(take(&mut out), Connect::Full(b) if *b == block(5)));
+    assert!(out.is_empty());
+}
+
+#[test]
+fn full_already_at_head_has_no_synthetic_replay_batch() {
+    let mut s = sub(Full, 12, 12);
+    let mut out = VecDeque::new();
+    assert!(s.advance(TENANT, 12, || panic!(), &mut out).is_none());
+    assert!(matches!(take(&mut out), Connect::CaughtUp(12)));
+    assert!(out.is_empty());
+}
+
+#[test]
+fn full_replay_requires_exact_coverage_and_a_known_format() {
+    let mut b = p::ReplayBatch {
+        first: 5,
+        through: 6,
+        format: p::BatchFormat::Plain,
+        data: vec![block(5), block(6)].encoded(),
+    };
+    assert!(b.full_blocks(3).is_err());
+    assert!(b.full_blocks(5).is_err());
+    for invalid in [
+        vec![block(5)],
+        vec![block(6), block(5)],
+        vec![block(5), block(7)],
+    ] {
+        b.data = invalid.encoded();
+        assert!(b.full_blocks(4).is_err());
+    }
+    b.through = 4;
+    b.data.clear();
+    assert!(b.full_blocks(4).is_err());
+    let mut unknown = Vec::new();
+    codec::put_varint_field(&mut unknown, 1, 5);
+    codec::put_varint_field(&mut unknown, 2, 6);
+    codec::put_varint_field(&mut unknown, 3, 2);
+    assert!(p::ReplayBatch::decode(&unknown).is_err());
+}
+
+#[test]
+fn already_caught_up_and_projection_only_start_live_on_an_idle_tenant() {
+    for mode in [Projection, Redacted] {
+        let mut s = sub(mode, 12, 12);
+        let mut out = VecDeque::new();
+        assert!(advance(&mut s, 12, &mut out).is_none());
+        assert!(matches!(take(&mut out),Connect::Snapshot(f) if f.block_seq==12));
+        assert!(publish(&mut s, 13, 130, &mut out));
+        let Connect::Update(update) = take(&mut out) else {
+            panic!()
+        };
+        assert_eq!(update.core.is_some(), mode == Redacted);
+    }
+}
+
+#[test]
+fn oversized_record_pauses_replay_and_overflow_resumes_from_queued_position() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut log = blocklog::Log::open(dir.path(), 16 << 20).unwrap();
+    let mut large = block(1);
+    large.seal.signature = NonEmptyBytes(vec![1; CREDIT_BYTES + 1]);
+    log.append(&[
+        blocklog::Record::encode(TENANT, 1, 1, |b| block_codec::encode_block(&large, b)).unwrap(),
+    ])
+    .unwrap();
+    let mut s = sub(Full, 0, 2);
+    let mut out = VecDeque::new();
+    let range = advance(&mut s, 2, &mut out).unwrap();
+    let batch = range.batch(&log.reader()).unwrap();
+    let charge = batch.data.len();
+    assert!(charge > CREDIT_BYTES);
+    s.received(batch, &mut out);
+    assert!(advance(&mut s, 2, &mut out).is_none());
+    assert!(publish(&mut s, 3, TAIL_BYTES, &mut out));
+    assert!(publish(&mut s, 4, 1, &mut out));
+    assert!(matches!(s.phase, Phase::Replaying { target: 4 }));
+    assert!(advance(&mut s, 4, &mut out).is_none());
+    s.drained(charge);
+    let next = advance(&mut s, 4, &mut out).unwrap();
+    assert_eq!((next.after, next.target), (1, 4));
+    assert!(advance(&mut s, 4, &mut out).is_none());
+    drop(s);
+    assert!(next.active.upgrade().is_none());
+}
+
+#[test]
+fn a_full_window_pauses_new_reads_and_a_slow_live_subscriber_is_disconnected() {
+    let mut s = sub(Redacted, 0, 100);
+    let mut out = VecDeque::new();
+    for i in 1..=CREDIT_FRAMES as u64 {
+        let read = advance(&mut s, 100, &mut out).unwrap();
+        assert_eq!(read.after, i - 1);
+        s.received(
+            p::ReplayBatch {
+                first: i,
+                through: i,
+                data: vec![],
+                format: p::BatchFormat::Plain,
+            },
+            &mut out,
+        );
+    }
+    assert!(advance(&mut s, 100, &mut out).is_none());
+    s.drained(0);
+    assert_eq!(
+        advance(&mut s, 100, &mut out).unwrap().after,
+        CREDIT_FRAMES as u64
+    );
+    let mut live = sub(Projection, 100, 100);
+    assert!(advance(&mut live, 100, &mut out).is_none());
+    for i in 1..CREDIT_FRAMES as u64 {
+        assert!(publish(&mut live, 100 + i, 10, &mut out));
+    }
+    assert!(!publish(
+        &mut live,
+        100 + CREDIT_FRAMES as u64,
+        10,
+        &mut out
+    ));
+}

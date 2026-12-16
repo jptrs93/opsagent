@@ -20,6 +20,9 @@ returns HTTP 503 before the body is read. Open a fresh exchange to retry.
 These budgets are independent of Tokio's runtime-wide blocking thread
 limit, which also covers file operations.
 
+[`Services::limits`](src/limits.rs) holds the [admission limits](../../../docs/engineering/primary-networking.md#admission-limits)
+of sockets, tunnels, queued openings and request rates.
+
 Inline work returns the next exchange step directly. A dispatched call
 receives a single-use `Completion<T>` and a fresh request number. Its
 result arrives in the same application inbox as engine replies. The
@@ -105,8 +108,7 @@ verification work.
 Configure `Services::passkeys` with one trusted WebAuthn relying party per
 tenant. The application holds each ceremony for a single proof and checks
 a five-minute expiry on use. The current adapter uses 16-byte user handles
-and JSON-encoded webauthn-rs passkey records. Existing Go rows need a
-migration decision. The host must supply the actual trusted origin.
+and JSON-encoded webauthn-rs passkey records. The host must supply the actual trusted origin.
 
 `Host::vault` can supply a [Vault](../auth/src/vault.rs) per tenant.
 The default host methods seal and unseal using its resident master key.
@@ -131,7 +133,7 @@ The default test store is volatile and limited to 16 MiB per object.
 Set `Services::assets` to an
 `Arc<assets::Directory>` with a dedicated host-controlled root. Each local
 file is created exclusively and synced along with its directory before
-registration. See [storage and retention](../../../docs/future-work/primary-asset-content.md)
+registration. See [storage and retention](../../../docs/engineering/primary-asset-content.md)
 for S3 configuration, recovery and unclaimed objects.
 
 Certificate inspection requires reveal permission. The owner checks the

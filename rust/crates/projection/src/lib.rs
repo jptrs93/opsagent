@@ -1,10 +1,13 @@
 //! Disposable indexes for distribution. Only a published engine is a source.
 //! The unit of replacement is a source entity, the unit of delivery a path.
 mod counts;
+mod entities;
 mod node;
 mod render;
 mod viewer;
 
+pub use entities::EntityScope;
+pub use node::EntityReplay;
 pub use node::{NodeForest, NodeFrame, NodeLeaf, NodePublication, StoreReset};
 pub use viewer::Scope;
 
@@ -70,6 +73,7 @@ pub struct Forest {
     parents: BTreeMap<Parent, usize>,
     pins: BTreeMap<Pin, usize>,
     counts: counts::Counts,
+    assigned: BTreeMap<u64, BTreeSet<u64>>,
 }
 
 /// The replaced branches survive only while subscribers consume this commit.
@@ -125,8 +129,10 @@ impl Forest {
                     | GRANT_TEMPLATE
                     | SPACE
                     | NODE
+                    | CONTROL_RECORD
                     | NODE_ACCESS_POLICY
                     | DEPLOYMENT
+                    | INGRESS
                     | NETWORK_POLICY
             );
             count_keys.insert((s, id));
@@ -212,6 +218,9 @@ impl Forest {
     fn replace(&mut self, delta: &mut Delta, key: Source, new: Branch) {
         let old = self.branches.remove(&key).unwrap_or_default();
         if old != new {
+            if key.0 == INSTANCE {
+                self.reassign(key.1, &old, &new);
+            }
             let previous = old.parents();
             let next = new.parents();
             if previous != next {

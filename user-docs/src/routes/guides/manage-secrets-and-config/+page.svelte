@@ -11,7 +11,7 @@
   env_vars = {
     "DATABASE_PASSWORD" = secret("prod", "db/password")
     "LOG_LEVEL"         = plain_value("prod", "api/log-level")
-    "GOOGLE_CREDENTIALS" = asset("prod", "google/service-account.json")
+    "TEMPLATE_PATH"     = asset("prod", "templates/welcome.html")
   }
 }
 `;
@@ -33,9 +33,10 @@
 
 <p>Open <strong>Vault</strong>. Every space has its own tree of folders, and a value lives at a path inside it such as <code class="inl">db/password</code>. Pick the space and folder, then click <strong>New secret</strong> or <strong>New plain value</strong>, give it a name and a value, and save.</p>
 
-<p>The two kinds differ in how they are handled, not in how they are used. A <strong>secret</strong> is encrypted before it is stored, is never sent to a browser unless you click <strong>Reveal</strong>, and reaches only the nodes that run a deployment referencing it. The editor can generate a random one for you. A <strong>plain value</strong> is stored in the clear and shown in the table, for anything that is not sensitive: a log level, a feature flag, a URL.</p>
+<p>For a <strong>secret</strong>, enter a value or generate a password or passphrase in the browser. Your client encrypts a space secret before sending it. Use <strong>Reveal</strong> to read a saved version if you have permission. Check <a href="{base}/design/values-and-assets/#custody">who can open a secret</a> before storing credentials.</p>
+<p>Use a <strong>plain value</strong> for a log level, feature flag or URL that readers may see. OpenDeploy stores it in the clear and displays it in the table.</p>
 
-<p>Files such as certificates, service account keys, or data a container reads at startup go on the <strong>Assets</strong> page instead. Assets have the same folders, versions, and references as values, but are mounted into the container rather than passed as text.</p>
+<p>Use <strong>Assets</strong> for files such as templates that a container reads at startup. An asset has its own storage and access rules. Keep passwords and private keys in secrets.</p>
 </section>
 
 <!-- ============================================================ -->
@@ -52,7 +53,7 @@
 
 <CodeBlock code={pinned} language="hcl" />
 
-<p>Adding a value is not enough to start a deployment that references a secret while the <a href="#locked">secrets store is locked</a>; such a deployment fails to start rather than starting without it.</p>
+<p>If the worker cannot obtain a required version from its local cache or the primary, the container cannot start. Check the pin, the worker connection and whether the <a href="#locked">secrets store is locked</a>.</p>
 </section>
 
 <!-- ============================================================ -->
@@ -73,7 +74,7 @@
 <ul>
   <li>A new value is created in the destination under a new id. It holds the current content as version 1.</li>
   <li>Every deployment that references the old value is saved again, pinned to the new one. A running deployment restarts through its upgrade strategy. The dialog lists these deployments.</li>
-  <li>The old value is deleted with its older versions.</li>
+  <li>The source is deleted. Earlier versions remain in its history. For a secret, the client must first reveal the current version and encrypt it for the destination.</li>
   <li>Grants that name the old value are not carried to the new one. The dialog lists them.</li>
 </ul>
 
@@ -93,7 +94,7 @@
 <section id="locked" class="page">
 <h2>If the store is locked</h2>
 
-<p>Secrets are sealed with a key that lives on the primary machine. When that key is missing, after a <a href="{base}/guides/back-up-and-restore/">restore onto a new machine</a>, the Vault page shows <strong>Secrets store is locked</strong>. Plain values stay readable and the cluster keeps running, but secrets cannot be listed, revealed, or written, and a deployment that references one does not start. Enter the root key in the banner and click <strong>Unlock</strong>; the primary re-establishes its local key and later restarts need nothing.</p>
+<p>If Vault shows <strong>Secrets store is locked</strong>, plain values remain visible while secrets are hidden. The current self-hosted primary opens the local keys at startup. The <strong>Unlock</strong> action checks the root code and requires those keys to be available. If the machine key is missing, use <a href="{base}/guides/back-up-and-restore/#restore">offline restore</a>.</p>
 
-<p>The root key is the one the first administrator was shown when the dashboard asked to rotate the installer's key. A cluster administrator makes a new one under <strong>Settings</strong>, <strong>Root key and recovery</strong>; it is shown once and ends the one before. Keep it with your other credentials: without it a locked store cannot be opened again.</p>
+<p>A cluster administrator can rotate the root key under <strong>Settings</strong>, <strong>Root key and recovery</strong>. Save the new key offline and check <a href="{base}/guides/back-up-and-restore/#recovery">which backup it covers</a>.</p>
 </section>

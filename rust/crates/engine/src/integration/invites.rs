@@ -4,6 +4,10 @@ use submission::*;
 fn authored(operation_id: u32, kind: AuthorKind, id: u64, value: impl Into<Entity>) -> Operation {
     let mut request = op(vec![Mutation::Create(value.into())]);
     request.header.author_kind = kind;
+    // Legacy node requests present their bearer in the enrollment exchange.
+    if kind != AuthorKind::NodeInvite {
+        request.signature = Some(NonEmptyBytes(vec![4]));
+    }
     request.header.author = id;
     request.header.session = None;
     request.header.operation_id = operation_id;
@@ -18,20 +22,20 @@ fn update(value: impl Into<Entity>, version: u32) -> Mutation {
 }
 
 pub(super) fn user_link() -> UserInvite {
-    UserInvite {
+    UserInvite::from(LogicalUserInvite {
         id: 0,
-        label: "join".into(),
+        label: Some(Label("join".into())),
         max_uses: Some(PositiveU32(2)),
         uses: 0,
         expires_at: 1000,
         revoked_at: None,
         grants: vec![],
         link_key: "k".repeat(32),
-    }
+    })
 }
 
 pub(super) fn invited(name: &str) -> User {
-    User {
+    User::from(LogicalUser {
         id: 0,
         name: Some(NonEmptyString(name.into())),
         email: None,
@@ -42,7 +46,7 @@ pub(super) fn invited(name: &str) -> User {
         },
         status: UserStatus::UnapprovedLocked,
         invite: Some(1),
-    }
+    })
 }
 
 pub(super) fn accept(name: &str) -> Operation {
@@ -51,10 +55,10 @@ pub(super) fn accept(name: &str) -> Operation {
 
 fn user_decision(name: &str, status: UserStatus, version: u32) -> Operation {
     let mut user = invited(name);
-    user.id = 1;
-    user.status = status;
-    user.password_hash = None;
-    user.authentication.web_authn_id.clear();
+    user.unredacted.id = 1;
+    user.unredacted.status = status;
+    user.redacted.password_hash = None;
+    user.redacted.authentication.web_authn_id.clear();
     let mut request = op(vec![update(user, version)]);
     request.header.operation_id = USER_APPROVAL;
     request
@@ -105,7 +109,7 @@ fn shares_the_last_invite_use_across_calls_and_replays_once() -> Result<()> {
         |_, _| Ok(()),
     )?;
     let second = e.submit_fixture(106, accept("Lee"), |w, _| {
-        assert_eq!(w.view().require::<UserInvite>(1)?.uses, 1);
+        assert_eq!(w.view().require::<UserInvite>(1)?.unredacted.uses, 1);
         Ok(())
     })?;
     assert_eq!(second[0].entity_id, 2);
@@ -117,7 +121,10 @@ fn shares_the_last_invite_use_across_calls_and_replays_once() -> Result<()> {
     let events = &block.core.as_ref().unwrap().events;
     assert_eq!(events.len(), 6);
     for i in [1, 4] {
-        assert_eq!(events[i].header.operation_id, 0x0001_0016); // Client.AcceptInvite@22
+        assert_eq!(
+            events[i].header.operation_id,
+            datamodel::operation_id::client::ACCEPT_INVITE
+        );
         assert_eq!(
             events[i + 1].header.operation_id,
             crate::operations::system::CONSUME_USER_INVITE
@@ -131,7 +138,17 @@ fn shares_the_last_invite_use_across_calls_and_replays_once() -> Result<()> {
     }
     let history = e.history::<UserInvite>(1)?;
     assert_eq!(history.len(), 3);
-    assert_eq!(history.last().unwrap().value.as_ref().unwrap().uses, 2);
+    assert_eq!(
+        history
+            .last()
+            .unwrap()
+            .value
+            .as_ref()
+            .unwrap()
+            .unredacted
+            .uses,
+        2
+    );
     drop(e);
     let mut recovered = file.reopen();
     recovered.replay(&block)?;
@@ -184,7 +201,7 @@ fn approval_grants_belong_to_the_approver_and_preserve_hidden_credentials() -> R
     else {
         unreachable!()
     };
-    u.password_hash = Some(NonEmptyString("injected".into()));
+    u.redacted.password_hash = Some(NonEmptyString("injected".into()));
     assert!(e.submit_fixture(2, hidden, |_, _| Ok(())).is_err());
     assert!(
         e.submit_fixture(2, user_decision("other", UserStatus::Active, 2), |_, _| Ok(
@@ -213,30 +230,30 @@ fn approval_grants_belong_to_the_approver_and_preserve_hidden_credentials() -> R
     assert_eq!(last.mutations.len(), 2);
     assert_eq!(last.mutations[1].header.entity_type, GRANT);
     let mut expected = invited("Lee");
-    expected.id = 1;
-    expected.status = UserStatus::Active;
+    expected.unredacted.id = 1;
+    expected.unredacted.status = UserStatus::Active;
     assert_eq!(e.latest::<User>(1)?.unwrap().value, Some(expected));
     Ok(())
 }
 
-fn enrollment(name: &str) -> Node {
+pub(super) fn enrollment(name: &str) -> Node {
     let mut n = node();
-    n.id = 0;
-    n.status = NodeLifecycleStatus::EnrollmentRequested;
-    n.invite = Some(1);
-    n.operator.name = Label(name.into());
-    n.operator.roles = vec![NodeRole::Secondary];
-    n.operator.enrolled_time = None;
-    n.reported.identifier = name.into();
-    n.reported.wg_public_key = "A".repeat(43) + "=";
-    n.reported.capacity = Some(NodeCapacity {
+    n.unredacted.id = 0;
+    n.unredacted.status = NodeLifecycleStatus::EnrollmentRequested;
+    n.unredacted.invite = Some(1);
+    n.unredacted.operator.name = Label(name.into());
+    n.unredacted.operator.worker = true;
+    n.unredacted.operator.enrolled_time = None;
+    n.unredacted.reported.identifier = name.into();
+    n.unredacted.reported.wg_public_key = "A".repeat(43) + "=";
+    n.unredacted.reported.capacity = Some(NodeCapacity {
         cpu_count: PositiveU32(1),
         memory_bytes: PositiveU64(1024),
         disk_bytes: PositiveU64(1024),
         devices: vec![],
     });
-    n.reported.architecture = Some(CpuArchitecture::Arm64);
-    n.reported.agent = Some(RunningRelease {
+    n.unredacted.reported.architecture = Some(CpuArchitecture::Arm64);
+    n.unredacted.reported.agent = Some(RunningRelease {
         version: NonEmptyString("1".into()),
         sha256: [1; 32],
     });
@@ -247,19 +264,22 @@ fn enrollment(name: &str) -> Node {
 fn enrollment_counts_only_accepted_requests_including_before_approval() -> Result<()> {
     let (_file, mut e) = File::create("invite-node");
     e.write(1, |w| fixture(w, vec![Mutation::Create(node().into())]))?;
-    let link = NodeInvite {
+    let link = NodeInvite::from(LogicalNodeInvite {
         id: 0,
-        label: "workers".into(),
+        label: Some(Label("workers".into())),
         link_key: "a".repeat(32),
         max_uses: Some(PositiveU32(2)),
         uses: 0,
         revoked_at: None,
         expires_at: None,
-    };
+    });
     e.submit_fixture(1, op(vec![Mutation::Create(link.into())]), |_, _| Ok(()))?;
     let request = |n| authored(ENROLLMENT_REQUEST, AuthorKind::NodeInvite, 1, n);
+    let mut mixed = request(enrollment("mixed"));
+    mixed.signature = Some(NonEmptyBytes(vec![4]));
+    assert!(e.submit_fixture(1, mixed, |_, _| Ok(())).is_err());
     let mut wrong = enrollment("other");
-    wrong.reported.underlay_address =
+    wrong.unredacted.reported.underlay_address =
         NodeReportedUnderlayAddress::IPv6Address(IPv6Address { octets: [1; 16] });
     assert!(e.submit_fixture(1, request(wrong), |_, _| Ok(())).is_err());
     let mut first = enrollment("worker");
@@ -268,9 +288,9 @@ fn enrollment_counts_only_accepted_requests_including_before_approval() -> Resul
         e.submit_fixture(1, request(first.clone()), |_, _| Ok(()))
             .is_err()
     );
-    first.id = 2;
-    first.status = NodeLifecycleStatus::MemberNormal;
-    first.operator.enrolled_time = Some(2);
+    first.unredacted.id = 2;
+    first.unredacted.status = NodeLifecycleStatus::MemberActive;
+    first.unredacted.operator.enrolled_time = Some(2);
     e.submit_fixture(2, op(vec![update(first, 2)]), |_, _| Ok(()))?;
     e.submit_fixture(2, request(enrollment("other")), |_, _| Ok(()))?;
     assert!(
@@ -281,7 +301,15 @@ fn enrollment_counts_only_accepted_requests_including_before_approval() -> Resul
     assert_eq!(events[2].header.author_kind, AuthorKind::NodeInvite);
     assert_eq!(events[3].mutations[0].header.entity_type, NODE_INVITE);
     assert_eq!(events[3].header.author_kind, AuthorKind::Node);
-    assert_eq!(e.latest::<NodeInvite>(1)?.unwrap().value.unwrap().uses, 2);
+    assert_eq!(
+        e.latest::<NodeInvite>(1)?
+            .unwrap()
+            .value
+            .unwrap()
+            .unredacted
+            .uses,
+        2
+    );
     Ok(())
 }
 
@@ -289,15 +317,15 @@ fn enrollment_counts_only_accepted_requests_including_before_approval() -> Resul
 fn an_enrollment_request_states_positive_capacity_and_devices_in_order() -> Result<()> {
     let (_file, mut e) = File::create("invite-node-capacity");
     e.write(1, |w| fixture(w, vec![Mutation::Create(node().into())]))?;
-    let link = NodeInvite {
+    let link = NodeInvite::from(LogicalNodeInvite {
         id: 0,
-        label: "workers".into(),
+        label: Some(Label("workers".into())),
         link_key: "a".repeat(32),
         max_uses: Some(PositiveU32(1)),
         uses: 0,
         revoked_at: None,
         expires_at: None,
-    };
+    });
     e.submit_fixture(1, op(vec![Mutation::Create(link.into())]), |_, _| Ok(()))?;
     fn devices(ids: &[&str]) -> Vec<NodeDevice> {
         ids.iter()
@@ -314,7 +342,12 @@ fn an_enrollment_request_states_positive_capacity_and_devices_in_order() -> Resu
     }
     let request = |change: fn(&mut NodeReported)| {
         let mut n = enrollment("worker");
-        change(&mut n.reported);
+        let mut report =
+            datamodel::partitions::merge_node_reported(n.redacted.reported, n.unredacted.reported)
+                .unwrap();
+        change(&mut report);
+        (n.redacted.reported, n.unredacted.reported) =
+            datamodel::partitions::split_node_reported(report);
         authored(ENROLLMENT_REQUEST, AuthorKind::NodeInvite, 1, n)
     };
     let cases: [(&str, fn(&mut NodeReported)); 5] = [
@@ -348,21 +381,22 @@ fn an_enrollment_request_states_positive_capacity_and_devices_in_order() -> Resu
     Ok(())
 }
 
-fn agent_link() -> AgentSessionInvite {
-    AgentSessionInvite {
+pub(super) fn agent_link() -> AgentSessionInvite {
+    AgentSessionInvite::from(LogicalAgentSessionInvite {
         id: 0,
         user_id: 1,
-        label: "tools".into(),
+        label: Some(Label("tools".into())),
         link_key: "a".repeat(32),
         max_uses: Some(PositiveU32(5)),
         uses: 0,
         revoked_at: None,
         expires_at: 2_000_000,
-    }
+    })
 }
 
-fn request_agent(session: &str) -> AgentSession {
-    AgentSession {
+pub(super) fn request_agent(session: &str) -> AgentSession {
+    AgentSession::from(LogicalAgentSession {
+        requested_signing_key: None,
         id: 0,
         user_id: 1,
         session_id: NonEmptyString(session.into()),
@@ -372,7 +406,7 @@ fn request_agent(session: &str) -> AgentSession {
         approval_code: Some(NonEmptyString("confirm".into())),
         token: None,
         invite: Some(1),
-    }
+    })
 }
 
 fn owner(changes: Vec<Mutation>, operation_id: u32) -> Operation {
@@ -420,16 +454,22 @@ fn agent_requests_expire_without_a_timer_and_only_the_owner_can_decide() -> Resu
         e.submit_fixture(11, agent_request("two"), |_, _| Ok(()))
             .is_err()
     );
-    let events = e.commit(&mut Log::default())?.unwrap().core.unwrap().events;
-    assert_eq!(events.len(), 2);
-    assert_eq!(events[0].header.author_kind, AuthorKind::AgentSessionInvite);
-    assert_eq!(events[1].header.author_kind, AuthorKind::Node);
-    assert_eq!(events[1].mutations[0].header.entity_type, AGENT_INVITE);
+    let block = e.commit(&mut Log::default())?.unwrap();
+    let reports = block.reported.unwrap().events;
+    let core = block.core.unwrap().events;
+    assert_eq!(reports.len(), 1);
+    assert_eq!(core.len(), 1);
+    assert_eq!(
+        reports[0].header.author_kind,
+        AuthorKind::AgentSessionInvite
+    );
+    assert_eq!(core[0].header.author_kind, AuthorKind::Node);
+    assert_eq!(core[0].mutations[0].header.entity_type, AGENT_INVITE);
     let approve = |name, id| {
         let mut s = request_agent(name);
-        s.id = id;
-        s.status = AgentSessionStatus::Approved;
-        s.approved_at = Some(600_010);
+        s.unredacted.id = id;
+        s.unredacted.status = AgentSessionStatus::Approved;
+        s.unredacted.approved_at = Some(600_010);
         update(s, 2)
     };
     assert!(
@@ -454,12 +494,12 @@ fn agent_requests_expire_without_a_timer_and_only_the_owner_can_decide() -> Resu
         |_, _| Ok(()),
     )?;
     let mut link = agent_link();
-    link.id = 1;
-    link.uses = 2;
-    link.revoked_at = Some(600_010);
-    link.link_key.clear();
+    link.unredacted.id = 1;
+    link.unredacted.uses = 2;
+    link.unredacted.revoked_at = Some(600_010);
+    link.redacted.link_key.clear();
     let mut forged = link.clone();
-    forged.uses = 0;
+    forged.unredacted.uses = 0;
     assert!(
         e.submit_fixture(
             600_010,
@@ -483,11 +523,17 @@ fn agent_requests_expire_without_a_timer_and_only_the_owner_can_decide() -> Resu
             .unwrap()
             .value
             .unwrap()
+            .unredacted
             .uses,
         2
     );
     assert_eq!(
-        e.latest::<AgentSession>(1)?.unwrap().value.unwrap().status,
+        e.latest::<AgentSession>(1)?
+            .unwrap()
+            .value
+            .unwrap()
+            .unredacted
+            .status,
         AgentSessionStatus::Pending
     );
     Ok(())
@@ -501,9 +547,9 @@ fn an_agent_session_is_decided_once_and_revoked_only_after_approval() -> Result<
     with_agent_link(&mut e)?;
     let decided = |name, id, status, approved_at, version| {
         let mut s = request_agent(name);
-        s.id = id;
-        s.status = status;
-        s.approved_at = approved_at;
+        s.unredacted.id = id;
+        s.unredacted.status = status;
+        s.unredacted.approved_at = approved_at;
         owner(vec![update(s, version)], VIEWED_UPDATES)
     };
     let refused = |e: &mut Engine, request| {
@@ -533,16 +579,16 @@ fn an_agent_session_is_decided_once_and_revoked_only_after_approval() -> Result<
 fn recovery_closes_sessions_and_open_invites_before_another_request() -> Result<()> {
     let (_file, mut e) = File::create("invite-recover");
     with_agent_link(&mut e)?;
-    let link = UserRecovery {
+    let link = UserRecovery::from(LogicalUserRecovery {
         id: 0,
         user_id: 1,
         link_key: "r".repeat(32),
         expires_at: 300,
         redeemed_at: None,
         revoked_at: None,
-    };
+    });
     e.submit_fixture(10, op(vec![Mutation::Create(link.into())]), |_, _| Ok(()))?;
-    let session = UserSession {
+    let session = UserSession::from(LogicalUserSession {
         id: 1,
         user_id: 1,
         session_id: NonEmptyString("login".into()),
@@ -551,7 +597,7 @@ fn recovery_closes_sessions_and_open_invites_before_another_request() -> Result<
         user_agent: "client".into(),
         expires_at: 2000,
         revoked_at: None,
-    };
+    });
     e.write(10, |w| fixture(w, vec![Mutation::Create(session.into())]))?;
     e.submit_fixture(10, agent_request("one"), |_, _| Ok(()))?;
     let password = Some(NonEmptyString("new-hash".into()));
@@ -575,9 +621,15 @@ fn recovery_closes_sessions_and_open_invites_before_another_request() -> Result<
     assert_eq!(redeemed.header.author_kind, AuthorKind::UserRecovery);
     assert_eq!(redeemed.mutations.len(), 2);
     assert_eq!(closed.header.author_kind, AuthorKind::Node);
-    assert_eq!(closed.mutations.len(), 3);
+    assert_eq!(closed.mutations.len(), 1);
+    assert_eq!(closed.mutations[0].header.entity_type, AGENT_INVITE);
     assert_eq!(
-        e.latest::<AgentSession>(1)?.unwrap().value.unwrap().status,
+        e.latest::<AgentSession>(1)?
+            .unwrap()
+            .value
+            .unwrap()
+            .unredacted
+            .status,
         AgentSessionStatus::Rejected
     );
     assert_eq!(
@@ -585,6 +637,7 @@ fn recovery_closes_sessions_and_open_invites_before_another_request() -> Result<
             .unwrap()
             .value
             .unwrap()
+            .unredacted
             .revoked_at,
         Some(10)
     );
@@ -593,12 +646,13 @@ fn recovery_closes_sessions_and_open_invites_before_another_request() -> Result<
             .unwrap()
             .value
             .unwrap()
+            .unredacted
             .revoked_at,
         Some(10)
     );
     let user = e.latest::<User>(1)?.unwrap().value.unwrap();
-    assert_eq!(user.status, UserStatus::RecoveringLocked);
-    assert_eq!(user.password_hash, password);
+    assert_eq!(user.unredacted.status, UserStatus::RecoveringLocked);
+    assert_eq!(user.redacted.password_hash, password);
     let mut extra = user_decision("Lee", UserStatus::Active, 4);
     extra.changes.push(grant(1));
     assert!(matches!(
@@ -610,7 +664,12 @@ fn recovery_closes_sessions_and_open_invites_before_another_request() -> Result<
     })?;
     e.commit(&mut Log::default())?;
     assert_eq!(
-        e.latest::<User>(1)?.unwrap().value.unwrap().password_hash,
+        e.latest::<User>(1)?
+            .unwrap()
+            .value
+            .unwrap()
+            .redacted
+            .password_hash,
         password
     );
     Ok(())
@@ -621,10 +680,13 @@ fn root_recovery_leaves_the_admin_active_and_discard_restores_open_invites() -> 
     let (_file, mut e) = File::create("invite-root");
     with_agent_link(&mut e)?;
     let root = RootKey {
+        signing_public_key: [4; 32],
         id: 1,
-        smk_version: PositiveU32(1),
-        wrapped_smk: NonEmptyBytes(vec![1]),
-        nonce: NonEmptyBytes(vec![2]),
+        recovery_public_key: WrapKey {
+            scheme: RecoveryScheme::HpkeX25519,
+            public_key: NonEmptyBytes(vec![1; 32]),
+        },
+        smk_recovery: SmkRecovery::Symmetric,
         kdf_salt: NonEmptyBytes(vec![3]),
         revoked_at: None,
     };
@@ -652,12 +714,13 @@ fn root_recovery_leaves_the_admin_active_and_discard_restores_open_invites() -> 
     e.commit(&mut Log::default())?;
     let user = e.latest::<User>(1)?.unwrap();
     assert_eq!(user.metadata.authorship.author_kind, AuthorKind::RootKey);
-    assert_eq!(user.value.unwrap().status, UserStatus::Active);
+    assert_eq!(user.value.unwrap().unredacted.status, UserStatus::Active);
     assert_eq!(
         e.latest::<AgentSessionInvite>(1)?
             .unwrap()
             .value
             .unwrap()
+            .unredacted
             .revoked_at,
         Some(13)
     );
@@ -668,7 +731,7 @@ fn root_recovery_leaves_the_admin_active_and_discard_restores_open_invites() -> 
 fn expired_or_revoked_invites_and_caller_supplied_counts_never_create_users() -> Result<()> {
     let (_file, mut e) = File::create("invite-boundaries");
     let mut link = user_link();
-    link.uses = 1;
+    link.unredacted.uses = 1;
     assert!(
         e.submit_fixture(
             1,
@@ -677,7 +740,7 @@ fn expired_or_revoked_invites_and_caller_supplied_counts_never_create_users() ->
         )
         .is_err()
     );
-    link.uses = 0;
+    link.unredacted.uses = 0;
     e.submit_fixture(
         1,
         op(vec![Mutation::Create(link.clone().into())]),
@@ -685,8 +748,8 @@ fn expired_or_revoked_invites_and_caller_supplied_counts_never_create_users() ->
     )?;
     e.commit(&mut Log::default())?;
     let mut request = accept("Lee");
-    link.id = 1;
-    link.uses = 1;
+    link.unredacted.id = 1;
+    link.unredacted.uses = 1;
     request.changes.push(update(link.clone(), 2));
     assert!(e.submit_fixture(2, request, |_, _| Ok(())).is_err());
     assert!(
@@ -694,17 +757,17 @@ fn expired_or_revoked_invites_and_caller_supplied_counts_never_create_users() ->
             .is_err()
     );
     assert!(!e.has_pending_writes());
-    link.uses = 0;
-    link.revoked_at = Some(1001);
-    link.link_key.clear();
+    link.unredacted.uses = 0;
+    link.unredacted.revoked_at = Some(1001);
+    link.redacted.link_key.clear();
     let mut revoke = op(vec![update(link, 2)]);
     revoke.header.operation_id = VIEWED_UPDATES;
     e.submit_fixture(1001, revoke, |_, _| Ok(()))?;
     e.commit(&mut Log::default())?;
     assert!(e.latest::<User>(1)?.is_none());
     let stored = e.latest::<UserInvite>(1)?.unwrap().value.unwrap();
-    assert_eq!(stored.uses, 0);
-    assert_eq!(stored.link_key, user_link().link_key);
+    assert_eq!(stored.unredacted.uses, 0);
+    assert_eq!(stored.redacted.link_key, user_link().redacted.link_key);
     Ok(())
 }
 

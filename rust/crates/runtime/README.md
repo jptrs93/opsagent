@@ -26,9 +26,11 @@ handle sends a disconnect. The same gateway works in memory. Tests can
 also submit typed exchanges through `Application`.
 
 Each application and engine thread has one shared inbox for its producers.
-Both inboxes remain unbounded. Per-tunnel credit limits inbound messages
-from that tunnel. Blocking work has separate bounded admission. See the
-[networking design](../../../docs/future-work/primary-networking.md).
+Neither inbox has a capacity. Per-tunnel credit limits inbound messages
+from that tunnel. The [admission limits](../../../docs/engineering/primary-networking.md#admission-limits)
+bound the openings that wait for an engine and the rate of each tenant
+and principal. Blocking work has separate bounded admission. See the
+[networking design](../../../docs/engineering/primary-networking.md).
 
 ## Starting and driving the threads
 
@@ -92,7 +94,7 @@ appender handles before joining the log thread.
 
 ## Disaster recovery
 
-The runtime starts one [backup service](../../../docs/future-work/primary-log-backup.md)
+The runtime starts one [backup service](../../../docs/engineering/primary-log-backup.md)
 per log on shared Tokio. A dedicated unmanaged primary follows committed
 backup settings. Supply `Services::backup` for shared or managed logs, or
 to override the tenant setting. Use `Some(backup::Config::Enabled(target))`
@@ -140,34 +142,14 @@ The enums in [protocol.rs](src/protocol.rs) carry the typed payloads.
 `Request::operation_id()` returns the same ID that a write carries into
 the event log. The [model](../../../datamodel/wire/operation_ids.dm)
 assigns the upper 16 bits to Client (1), Cluster (2), System (3) and
-Internal (32768). The lower 16 bits select the operation. Rust assigns
+Internal (4). The lower 16 bits select the operation. Rust assigns
 private IDs. An external handler can issue private requests, each with
 its own operation ID and request number. Message tags are local to one
 external operation.
 
-| Operation ID | Meaning |
-| --- | --- |
-| `0x0001_0001` | Committed head query |
-| `0x0001_0002` through `0x0001_0004` | ResumeSession, logout, subscribe |
-| `0x0001_001e` | EntityWrites, one of the named writes accepted by the engine |
-| `0x0001_0027` | ValidateRepository for Git or public images |
-| `0x0001_0034` through `0x0001_0036` | ClusterCaFingerprint, EnrollmentRequest and EnrollmentStatus |
-| `0x0002_0006` | RenewCertificate |
-| `0x0002_000b` and `0x0002_000d` | FollowProjection and NetworkStatus |
-| `0x0003_0003` | Primary-authored node observation |
-| `0x0003_0009` and `0x0003_000a` | Cluster bootstrap and primary certificate renewal |
-| `0x0003_000b` and `0x0003_000c` | Reconcile inventory and confirm archived chunks |
-| `0x0003_000d` and `0x0003_000e` | Register and attach asset content |
-| `0x8000_0001` | Application-only GitHub token usage check |
-| `0x8000_0002` | Private unsubscribe targeting an engine registration |
-| `0x8000_0003` through `0x8000_0006` | Password, passkey, login opening and own credential lookups |
-| `0x8000_0007` through `0x8000_0009` | Saved deployment source, image and release checks |
-| `0x8000_000a` through `0x8000_000c` | Asset upload, download and user link preparation |
-| `0x8000_000d` through `0x8000_000f` | Root records, key rotation preparation and certificate input |
-| `0x8000_0010` through `0x8000_0012` | Enrollment preparation, peer CA lookup and membership check before release |
-| `0x8000_0013` and `0x8000_0014` | Prepare ACME validation and confirm verified archive objects |
-| `0x8000_0015` and `0x8000_0016` | Prepare asset storage and register the worker result |
-| `0x8000_0017` and `0x8000_0018` | NodeConnected and NodeDisconnected |
+See the [generated IDs](../datamodel/src/operation_id.rs) for client
+and cluster operations. Check private calls in [the runtime](src/protocol.rs)
+and system writes in [the engine](../engine/src/).
 
 The [external decoder](src/tunnel/requests.rs) maps public operations to
 typed requests. Never expose the internal token query or forward its response to
@@ -200,10 +182,11 @@ the verified account revision and a new token digest to the engine. The
 engine rechecks policy and that revision and commits a session. Only then
 does the application return the credential to the caller.
 
-An administrator submits a [cross-space move](../engine/README.md#cross-space-moves)
-through `Exchange::Write`. The engine checks the current version, unchanged
-content ID and administrator access. Asset moves need no storage I/O. Secret
-moves use the host vault to reseal without sending a value to the client.
+For a [cross-space move](../engine/README.md#cross-space-moves) the engine
+checks the current version and administrator access. Asset moves preserve
+the content ID without storage I/O. To move a secret the [client](../client/src/secrets.rs)
+reveals the source version and encrypts it under the destination scope key.
+The keeper seals the new wrap against the assigned ID.
 
 ## Enrollment and cluster certificates
 
@@ -250,8 +233,9 @@ Pass the socket peer IP with `Gateway::connect_from` or
 the connection and its address. Only the latest connection can mark the
 member disconnected. Eviction closes that connection.
 [Node writes](src/node.rs) retain the cluster operation ID. The application
-checks ACME certificate material inline before submission. The engine
-authorizes the attempt, seals the secret and commits both mutations together.
+checks ACME certificate material inline before submission. The issuer encrypts the private key under system custody. The engine
+authorizes the attempt and commits the sealed wrap and encrypted value
+together with the issued attempt.
 The node receives assigned IDs in mutation order after commit.
 
 A browser opens `Exchange::Observe`. The engine authorizes the scope and
@@ -270,8 +254,9 @@ cannot complete another browser exchange with the same ID.
 
 `ChunksSync` goes directly to the engine. Upload work and completion use
 the async [archive service](src/archive.rs) on shared Tokio. Configure
-`Services::archives` per tenant. With persisted settings, backup and
-archive must both be enabled. Without a target the runtime returns no
+`Services::archives` per tenant. An enabled archive uses an explicit bucket
+or the host store. A self-hosted cluster needs backup enabled to archive
+through the host store. Without a target the runtime returns no
 upload work and still reconciles inventory. See the [member tests](tests/runtime/members.rs).
 
 ## Execution and subscriptions
@@ -283,7 +268,7 @@ immediate replies. Run one ready tenant with `run_ready` and drain its output. W
 completion or `next_wakeup` in Unix milliseconds. Both input producers
 and the appender wake the owner after enqueueing.
 
-The [appender](../../../docs/future-work/block-log-appender.md) sends one
+The [appender](../../../docs/engineering/block-log-appender.md) sends one
 ordered batch per participating committer per sync. The publication pass
 can drain multiple batches. Each tenant has at most one outstanding block
 until the engine runs it again, independently of the request budget.
@@ -339,29 +324,104 @@ page counts visible deletions at the committed head used for that read.
 trims the repository, accepts 1 through 512 bytes and returns a scoped
 write receipt. Each request increments the repository's reset version.
 
-A member opens `Exchange::FollowProjection` for a snapshot and subsequent
-updates. A stream stop, disconnect or replacement ends its participation in
-[drain waits](../../../docs/future-work/route-flips-and-instance-draining.md).
-`Exchange::NetworkStatus` reports successful application or a reconciliation
-error. The engine thread handles these reports while log sync is pending.
-They create no log event. A release runs at the next writable turn, ahead
-of ordinary requests.
+### Node subscriptions
 
-The [worker](../worker/README.md) opens `Connect.Hello`. The runtime checks
-the cluster protocol version and returns the status watermarks and the
-configured API endpoint in `Connect.Welcome`. The same exchange delivers
-the full reset set on opening and whenever a reset commits. The
-`Connect.Resets` message carries the repository, time and version of
-each request. Eviction sends `Connect.Evicted` before closing the tunnel.
+The [worker](../worker/README.md) opens one [Connect](../../../datamodel/protocols/cluster/connection.dm)
+exchange over the member tunnel. It supplies the protocol version and last
+durably consumed block of each available history. `Welcome` returns the
+committed status watermarks, API endpoint, mode and published head at
+admission. The primary chooses the mode from committed responsibilities.
+Cursors confer no access. The handoff block H can advance during replay.
 
-The tunnel maps write errors to the classes exposed by the engine. Access
+| Mode | Replay | At handoff | Live |
+| --- | --- | --- | --- |
+| Projection | None | Snapshot at H | Projection delta every block |
+| Redacted | Core batches through H | Projection snapshot at H | Projection delta with the same block's redacted core |
+| Entities | Core batches through H | Full records in the worker's scope at H | Scoped upserts and removals with the same block's redacted core |
+| Full | Canonical blocks through H | `CaughtUp(H)` | One `Full` block per publication |
+
+By default remote custodians receive Redacted. Ordinary workers and the
+local worker on the primary receive Projection. A worker can opt into
+Entities in its hello. The primary checks its committed role and selects
+the records for that authenticated node. Named standbys always receive Full.
+
+An entity entry carries the type, ID, version and full encoded logical
+record. A missing payload withdraws that record from the worker's scope.
+This includes losing relevance when another record changes. A fresh
+snapshot replaces the scope after replay, including on reconnect.
+An empty live delta still accompanies its core frame.
+
+[The follower](src/replication.rs) checks the control history, persists
+blocks and installs the standby's own slots and live primary shares.
+`Runtime::apply_control` submits a signed decision to the tenant owner.
+For a planned promotion withdraw external routing, drain outstanding
+turns, then call `Runtime::retire` with the signed successor. The target
+checks its exact head and local material in `Inventory::promote`, which
+commits the control block before returning an engine ready for attachment.
+See [deployment responsibilities](../../../docs/future-work/primary-replication-and-acceptance-rule.md#rust-implementation).
+
+Both redacted modes receive one core frame for every block. Reported-only
+blocks have no core events and disclose no reported events.
+
+Both histories use `Connect.Replay(ReplayBatch)`. The inclusive range
+`first..=through` starts immediately after the previous cursor. In the
+only current format, `Plain`, `data` is the canonical length-prefixed list
+of full blocks or redacted frames selected by the welcome.
+The [batch decoders](../datamodel/src/replay.rs)
+check the range and record order before the consumer advances its cursor.
+The reader copies full block payloads straight from the log.
+
+The [planned sparse encoding](../../../docs/future-work/event-log-storage.md#sparse-proofs)
+changes historical replay. Redacted readers verify intervals of up to
+ten blocks, including a proof at handoff. Live delivery keeps per-block
+evidence. Transport batch limits remain independent of proof intervals.
+
+The [subscription](src/node_subscription.rs) lives on the engine thread.
+It schedules one read at a time over the whole remaining `(after, target]`
+range up to a published block. A shared, concurrency-limited blocking pool
+reads and redacts a prefix. Today it stops after 64 blocks or 1 MiB of
+source payload, finishing the last record. This lets a future reader choose
+a precompressed batch boundary. There is no compression on this wire path.
+
+After a long replay the engine retargets the published head. For the last
+64 blocks or fewer it retains newly published history by shared reference.
+If this tail exceeds 4 MiB of source records it drops the tail and goes
+back to the log. Once the queued history reaches the head, the engine
+captures the projection or entity snapshot and registers live delivery in one turn.
+A completion or a credit return can finish the handoff on an idle tenant.
+No historical projection or entity deltas are queued.
+
+Each connection can have 16 subscription frames outstanding. The engine
+pauses replay at 4 MiB of undrained delivery charges. It charges replay
+by the size of the batch's data field and live publications by source
+log record size. The application
+also limits outstanding encoded live messages to a 4 MiB soft window to
+account for projection size. Each window admits a final indivisible message
+that can cross its threshold. One cutover snapshot occupies a frame slot
+with its own 128 MiB server message limit. Every frame has this hard limit.
+Credit returns when the last owner of the encoded buffer releases it.
+A slow live subscriber exceeding its window reconnects. The engine ignores
+late reads and credit for the previous connection.
+
+When a committed change requires a different mode the primary closes the
+connection before delivering the affected block. The replacement negotiates
+again. Eviction sends `Connect.Evicted`. `Connect.Resets` carries the full
+set of repository reset times and versions on opening and on change.
+
+Live Projection, Redacted and Entities subscribers participate in [drain waits](../../../docs/engineering/route-flips-and-instance-draining.md).
+Disconnect or replacement ends participation. `NetworkStatus` reports
+successful application or a reconciliation error independently of delivery
+credit. The engine handles these reports even during log sync. They create
+no event. A release runs at the next writable turn before ordinary requests.
+
+The tunnel maps write errors to the classes exposed by the engine. `Busy`
+has a class of its own, which says that nothing was applied. Access
 and version errors lack per-mutation details. The engine reports a general
 invalid, missing or referenced record without a law identity. The tunnel
 currently returns a truncated violation list in those cases.
 
 The [member listener](../edge/README.md#member-listener) performs the live
-cluster handshake over HTTP/2. Heartbeat scheduling and
-backpressure remain separate work. See [workload certificates](../../../docs/future-work/workload-certificates.md)
+cluster handshake over HTTP/2. See [workload certificates](../../../docs/future-work/workload-certificates.md)
 for the deferred workload CA design.
 
 `Host::published` runs after each block of a tenant is durable and before its

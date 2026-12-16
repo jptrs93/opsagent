@@ -83,7 +83,7 @@ pub(super) fn bootstrap(e: &mut Engine) -> Result<()> {
     let mut initial = vec![admin_grant(1, 9).into()];
     for (id, session, name) in [(9, 7, "alice"), (10, 8, "bob")] {
         initial.push(
-            User {
+            User::from(LogicalUser {
                 id,
                 name: Some(NonEmptyString(name.into())),
                 email: None,
@@ -94,11 +94,11 @@ pub(super) fn bootstrap(e: &mut Engine) -> Result<()> {
                 password_hash: None,
                 status: UserStatus::Active,
                 invite: None,
-            }
+            })
             .into(),
         );
         initial.push(
-            UserSession {
+            UserSession::from(LogicalUserSession {
                 id: session,
                 user_id: id,
                 session_id: NonEmptyString(name.into()),
@@ -107,7 +107,7 @@ pub(super) fn bootstrap(e: &mut Engine) -> Result<()> {
                 user_agent: "client".into(),
                 expires_at: 100,
                 revoked_at: None,
-            }
+            })
             .into(),
         );
     }
@@ -299,26 +299,26 @@ fn template_changes_revalidate_users_and_cannot_remove_the_last_admin() -> Resul
             }],
         },
     };
-    let mut grant = admin_grant(1, 10);
-    grant.grant = AuthzGrantGrant::AuthzTemplateGrant(AuthzTemplateGrant {
-        template_id: 1,
-        args: vec![AuthzArgumentBinding {
-            argument_id: PositiveU32(1),
-            values: AuthzArgumentBindingValues::AuthzSpaceValues(AuthzSpaceValues {
-                values: vec![SpaceNumber(1)],
-            }),
-        }],
-    });
-    e.submit(
+    let created = e.submit(
         1,
         ALICE,
         op(vec![
             create("default"),
             Mutation::Create(template.clone().into()),
-            update(grant, 2),
         ]),
     )?;
-    template.id = 1;
+    template.id = created[1].entity_id;
+    let mut grant = admin_grant(1, 10);
+    grant.grant = AuthzGrantGrant::AuthzTemplateGrant(AuthzTemplateGrant {
+        template_id: template.id,
+        args: vec![AuthzArgumentBinding {
+            argument_id: PositiveU32(1),
+            values: AuthzArgumentBindingValues::AuthzSpaceValues(AuthzSpaceValues {
+                values: vec![SpaceNumber(created[0].entity_id)],
+            }),
+        }],
+    });
+    e.submit(1, ALICE, op(vec![update(grant, 2)]))?;
     let mut invalid = template.clone();
     invalid.spec.rules[2] = scoped(AuthzDeploymentTemplateRuleScope::AuthzSpaceValues(
         exact_spaces(&[1]),
@@ -343,7 +343,8 @@ fn template_changes_revalidate_users_and_cannot_remove_the_last_admin() -> Resul
 fn delegation_requires_an_explicit_allow_and_honours_agent_only_denies() -> Result<()> {
     let (_file, mut e) = File::create("auth-delegate");
     bootstrap(&mut e)?;
-    let agent = AgentSession {
+    let agent = AgentSession::from(LogicalAgentSession {
+        requested_signing_key: None,
         id: 7,
         user_id: 9,
         session_id: NonEmptyString("agent".into()),
@@ -357,7 +358,7 @@ fn delegation_requires_an_explicit_allow_and_honours_agent_only_denies() -> Resu
             expires_at: 30,
         }),
         invite: None,
-    };
+    });
     e.write(1, |w| fixture(w, vec![Mutation::Create(agent.into())]))?;
     let caller = Caller::AgentSession(7);
     let agent_create = |name| {
@@ -410,7 +411,7 @@ fn instance_uses_its_pinned_service_account_and_never_inherits_user_grants() -> 
         )
     })?;
     let mut d = crate::tests::deployment(0, 1, 1);
-    d.spec.service_account = Some(1);
+    d.unredacted.spec.as_container_mut().service_account = Some(1);
     let mut all = space_grant(9);
     all.users = all_users(vec![]);
     e.submit(
@@ -421,19 +422,21 @@ fn instance_uses_its_pinned_service_account_and_never_inherits_user_grants() -> 
             Mutation::Create(all.into()),
         ]),
     )?;
-    let instance = InstanceSession {
+    let instance = InstanceSession::from(LogicalInstanceSession {
+        signing_public_key: None,
         id: 0,
         instance_id: 2,
         node_id: 1,
         service_account_id: 1,
         secret_hash: [1; 32],
-    };
+    });
     let create_session = |account| {
         let mut request = op(vec![Mutation::Create(
-            InstanceSession {
+            InstanceSession::from(LogicalInstanceSession {
+                signing_public_key: None,
                 service_account_id: account,
-                ..instance.clone()
-            }
+                ..LogicalInstanceSession::try_from(instance.clone()).unwrap()
+            })
             .into(),
         )]);
         request.header.operation_id = submission::CREATE_INSTANCE_SESSION;
@@ -493,25 +496,23 @@ fn secret_creation_is_authorized_before_the_sealer_runs() -> Result<()> {
     use AuthzSecretPermission::*;
     let (_file, mut e) = File::create("auth-secret");
     bootstrap(&mut e)?;
+    e.submit(1, ALICE, op(vec![create("default")]))?;
     e.submit(
         1,
         ALICE,
-        op(vec![
-            create("default"),
-            Mutation::Create(secret_grant(10, vec![View, Reveal, Delete]).into()),
-        ]),
+        op(vec![Mutation::Create(
+            secret_grant(10, vec![View, Reveal, Delete]).into(),
+        )]),
     )?;
     let request = || {
-        let secret = Secret {
+        let secret = Secret::from(LogicalSecret {
             id: 0,
             space_id: Some(SpaceNumber(1)),
-            fs: SecretFs {
-                key: FileName("key".into()),
-                directory_id: None,
-            },
+            key: FileName("key".into()),
+            directory_id: None,
             value: Some(NonEmptyBytes(vec![4])),
             sealed: None,
-        };
+        });
         let mut request = bob(vec![Mutation::Create(secret.into())]);
         request.header.operation_id = submission::SECRET_VALUE;
         request
@@ -528,11 +529,7 @@ fn secret_creation_is_authorized_before_the_sealer_runs() -> Result<()> {
     e.submit_secret(2, BOB, request(), |id, bytes| {
         assert_eq!(id, 1);
         assert_eq!(bytes, &[4]);
-        Ok(SealedSecret {
-            smk_version: PositiveU32(1),
-            ciphertext: NonEmptyBytes(vec![9]),
-            nonce: NonEmptyBytes(vec![3]),
-        })
+        Ok(crate::tests::content(Some(SpaceNumber(1))))
     })?;
     Ok(())
 }
@@ -550,10 +547,10 @@ fn the_admin_approves_the_invited_user_and_issues_their_grant_together() -> Resu
     let id = e.submit(2, Caller::UserInvite(1), invites::accept("Lee"))?[0].entity_id;
     let decision = || {
         let mut user = invites::invited("Lee");
-        user.id = id;
-        user.status = UserStatus::Active;
-        user.password_hash = None;
-        user.authentication.web_authn_id.clear();
+        user.unredacted.id = id;
+        user.unredacted.status = UserStatus::Active;
+        user.redacted.password_hash = None;
+        user.redacted.authentication.web_authn_id.clear();
         vec![update(user, 2), Mutation::Create(space_grant(id).into())]
     };
     let mut unauthorized = bob(decision());
@@ -568,7 +565,12 @@ fn the_admin_approves_the_invited_user_and_issues_their_grant_together() -> Resu
     assert_eq!(approval.header.author, 9);
     assert_eq!(approval.mutations.len(), 2);
     assert_eq!(
-        e.latest::<User>(id)?.unwrap().value.unwrap().status,
+        e.latest::<User>(id)?
+            .unwrap()
+            .value
+            .unwrap()
+            .unredacted
+            .status,
         UserStatus::Active
     );
     let grant = e
@@ -587,17 +589,17 @@ fn the_admin_approves_the_invited_user_and_issues_their_grant_together() -> Resu
 fn settings_cannot_use_the_cluster_private_key_as_a_credential() -> Result<()> {
     let (_file, mut e) = File::create("internal-settings");
     bootstrap(&mut e)?;
-    e.bootstrap_cluster(1, node(), |_, _| {
-        Ok(SealedSecret {
-            smk_version: PositiveU32(1),
+    e.bootstrap_cluster(1, node(), true, |_, _| {
+        Ok(SecretSealed::PrimarySealed(PrimarySealed {
+            master_key_version: PositiveU32(1),
             ciphertext: NonEmptyBytes(vec![9]),
             nonce: NonEmptyBytes(vec![3]),
-        })
+        }))
     })?;
     e.commit(&mut Log::default())?;
     let (secret_id, _) = e.cluster_secret(crate::cluster::Slot::CaKey)?;
     let mut settings = config();
-    settings.settings.repo.github_token = Some(SecretRef {
+    settings.unredacted.settings.repo.github_token = Some(SecretRef {
         secret_id,
         version: PositiveU32(1),
     });
@@ -620,39 +622,44 @@ fn github_query_uses_committed_access_and_the_configured_secret_version() -> Res
         e.query(1, ALICE, query)?,
         QueryReply::GithubToken(None)
     ));
-    let secret = Secret {
+    let secret = Secret::from(LogicalSecret {
         id: 0,
-        space_id: Some(SpaceNumber(1)),
-        fs: SecretFs {
-            key: FileName("repo".into()),
-            directory_id: None,
-        },
+        space_id: None,
+        key: FileName("repo".into()),
+        directory_id: None,
         value: Some(NonEmptyBytes(vec![4])),
         sealed: None,
-    };
+    });
     let mut request = op(vec![Mutation::Create(secret.clone().into())]);
     request.header.operation_id = submission::SECRET_VALUE;
-    let sealed = SealedSecret {
-        smk_version: PositiveU32(1),
+    let sealed = SecretSealed::PrimarySealed(PrimarySealed {
+        master_key_version: PositiveU32(1),
         ciphertext: NonEmptyBytes(vec![9]),
         nonce: NonEmptyBytes(vec![3]),
-    };
+    });
     e.submit_secret(2, ALICE, request, |_, _| Ok(sealed.clone()))?;
     let mut settings = config();
-    settings.settings.repo.github_token = Some(SecretRef {
+    settings.unredacted.settings.repo.github_token = Some(SecretRef {
         secret_id: 1,
         version: PositiveU32(1),
     });
     e.write(2, |w| fixture(w, vec![Mutation::Create(settings.into())]))?;
     e.commit(&mut Log::default())?;
     // Rotating the secret leaves the repository pinned to version one.
-    let mut rotation = op(vec![update(Secret { id: 1, ..secret }, 2)]);
+    let mut rotation = op(vec![update(
+        Secret::from(LogicalSecret {
+            id: 1,
+            ..LogicalSecret::try_from(secret).unwrap()
+        }),
+        2,
+    )]);
     rotation.header.operation_id = submission::SECRET_VALUE;
     e.submit_secret(3, ALICE, rotation, |_, _| {
-        Ok(SealedSecret {
+        Ok(SecretSealed::PrimarySealed(PrimarySealed {
             ciphertext: NonEmptyBytes(vec![10]),
-            ..sealed.clone()
-        })
+            master_key_version: PositiveU32(1),
+            nonce: NonEmptyBytes(vec![2]),
+        }))
     })?;
     assert!(matches!(e.query(3, BOB, query), Err(Error::Denied)));
     e.submit(
@@ -702,7 +709,7 @@ fn deployment_discovery_authorizes_and_resolves_the_saved_source() -> Result<()>
     let id = e.submit(1, ALICE, op(vec![Mutation::Create(deployment.into())]))?[0].entity_id;
     e.commit(&mut Log::default())?;
     assert!(
-        matches!(e.deployment_source(ALICE,2,id)?,ContainerSpecSource::RemoteImage(i) if i.image.0=="nginx")
+        matches!(e.deployment_source(ALICE,2,id)?,ContainerSource::RemoteImage(i) if i.image.0=="nginx")
     );
     assert!(matches!(
         e.deployment_source(BOB, 2, id),
@@ -746,24 +753,24 @@ fn a_required_passkey_closes_password_sign_in_and_decides_the_credentials_of_a_l
     bootstrap(&mut e)?;
     let mut log = Log::default();
     let mut link = invites::user_link();
-    link.id = 1;
-    link.max_uses = Some(PositiveU32(4));
+    link.unredacted.id = 1;
+    link.unredacted.max_uses = Some(PositiveU32(4));
     let recovery = |id| {
         Mutation::Create(
-            UserRecovery {
+            UserRecovery::from(LogicalUserRecovery {
                 id,
                 user_id: 10,
                 link_key: "r".repeat(32),
                 expires_at: 90,
                 redeemed_at: None,
                 revoked_at: None,
-            }
+            })
             .into(),
         )
     };
     let required = |on, version| {
         let mut c = config();
-        c.settings.auth.require_passkey.value = BoolSettingValue::Bool(on);
+        c.unredacted.settings.auth.require_passkey.value = BoolSettingValue::Bool(on);
         update(c, version)
     };
     let key = |id: u8| WebAuthnCredential {
@@ -776,10 +783,10 @@ fn a_required_passkey_closes_password_sign_in_and_decides_the_credentials_of_a_l
     let joining = |name: &str, password: bool, passkey: Option<u8>| {
         let mut user = invites::invited(name);
         if !password {
-            user.password_hash = None;
+            user.redacted.password_hash = None;
         }
-        user.authentication.web_authn_id = name.as_bytes().to_vec();
-        user.authentication.credentials = passkey.map(key).into_iter().collect();
+        user.redacted.authentication.web_authn_id = name.as_bytes().to_vec();
+        user.redacted.authentication.credentials = passkey.map(key).into_iter().collect();
         user
     };
     let hash = || Some(NonEmptyString("hash".into()));
@@ -894,7 +901,7 @@ fn deployment_history_and_deleted_pages_observe_committed_scope() -> Result<()> 
         ending: None,
     };
     let mut other = crate::tests::deployment(3, 2, 1);
-    other.scheduling.running = false;
+    other.unredacted.scheduling.running = false;
     let mut log = Log::default();
     e.write(1, |w| {
         fixture(
@@ -920,11 +927,13 @@ fn deployment_history_and_deleted_pages_observe_committed_scope() -> Result<()> 
         e.deployment_history(BOB, 2, 999),
         Err(Error::Denied)
     ));
-    let status = |updated_at| InstanceStatus {
-        instance_id: 2,
-        updated_at,
-        preparer: None,
-        runner: None,
+    let status = |updated_at| {
+        InstanceStatus::from(datamodel::entities::reported::LogicalInstanceStatus {
+            instance_id: 2,
+            updated_at,
+            preparer: None,
+            runner: None,
+        })
     };
     // The node clock goes backwards. Both reports are in the same write.
     e.submit(
@@ -935,7 +944,7 @@ fn deployment_history_and_deleted_pages_observe_committed_scope() -> Result<()> 
             vec![Mutation::Create(status(99).into()), update(status(10), 2)],
         ),
     )?;
-    deployment.scheduling.running = false;
+    deployment.unredacted.scheduling.running = false;
     instance.state = InstanceTarget::Finalized;
     instance.ending = Some(InstanceEnding::Confirmed);
     e.write(2, |w| {
@@ -950,7 +959,7 @@ fn deployment_history_and_deleted_pages_observe_committed_scope() -> Result<()> 
     assert_eq!(history.instances, [instance]);
     assert!(
         matches!(history.entries.as_slice(), [Version(v2), Status(new), Status(old), Version(v1)]
-        if v2.value == deployment && new.value.updated_at == 10 && old.value.updated_at == 99
+        if v2.value == deployment && new.value.unredacted.updated_at == 10 && old.value.unredacted.updated_at == 99
         && new.metadata.authorship.version.0 == 2 && old.metadata.authorship.version.0 == 1
         && v1.metadata.authorship.version.0 == 1)
     );
@@ -982,7 +991,7 @@ fn deployment_history_and_deleted_pages_observe_committed_scope() -> Result<()> 
     let page = e.recently_deleted(ALICE, 4, DeletedFilter { limit: 1, ..all })?;
     assert_eq!(page.total, 2);
     assert_eq!(page.items.len(), 1);
-    assert_eq!(page.items[0].last.value.id, 3);
+    assert_eq!(page.items[0].last.value.unredacted.id, 3);
     let page = e.recently_deleted(ALICE, 4, DeletedFilter { offset: 1, ..all })?;
     assert_eq!(page.items, visible.items);
     assert_eq!(
@@ -1047,10 +1056,10 @@ fn repeated_store_resets_share_a_repository_and_replay_as_distinct_writes() -> R
         let m = &e.reset_nix_store(1, ALICE, repo)?[0];
         assert_eq!(
             (m.entity_type, m.entity_id, m.version),
-            (NIX_STORE_RESET, id, version)
+            (NIX_STORE_GENERATION, id, version)
         );
     }
-    assert!(e.latest::<NixStoreReset>(1)?.is_none());
+    assert!(e.latest::<NixStoreGeneration>(1)?.is_none());
     let block = e.commit(&mut Log::default())?.unwrap();
     let events = &block.core.as_ref().unwrap().events;
     assert_eq!(events.len(), 3);
@@ -1069,13 +1078,13 @@ fn repeated_store_resets_share_a_repository_and_replay_as_distinct_writes() -> R
     let mut e = file.reopen();
     e.replay(&block)?;
     assert_eq!(e.indexes().laws.names.resets["repo"], 1);
-    assert_eq!(e.history::<NixStoreReset>(1)?.len(), 2);
+    assert_eq!(e.history::<NixStoreGeneration>(1)?.len(), 2);
     e.start_primary(1, 1, 2)?;
     let third = &e.reset_nix_store(2, ALICE, "repo")?[0];
     assert_eq!((third.entity_id, third.version), (1, 3));
     e.commit(&mut Log::default())?;
     assert_eq!(
-        e.latest::<NixStoreReset>(1)?
+        e.latest::<NixStoreGeneration>(1)?
             .unwrap()
             .metadata
             .acceptance
@@ -1102,8 +1111,8 @@ fn deleted_pages_rebuild_after_creation_and_deletion_in_one_block() -> Result<()
     let mut deletes = Vec::new();
     for n in 0..26 {
         let mut deployment = crate::tests::deployment(0, 1, 1);
-        deployment.name = NonEmptyString(format!("app-{n}"));
-        deployment.scheduling.running = false;
+        deployment.unredacted.name = DeploymentName(format!("app-{n}"));
+        deployment.unredacted.scheduling.running = false;
         let id = e.submit(1, ALICE, op(vec![Mutation::Create(deployment.into())]))?[0].entity_id;
         deletes.push(Mutation::Delete {
             entity_type: EntityType::Deployment,
@@ -1118,8 +1127,8 @@ fn deleted_pages_rebuild_after_creation_and_deletion_in_one_block() -> Result<()
     let page = e.recently_deleted(ALICE, 2, filter)?;
     assert_eq!(page.total, 26);
     assert_eq!(page.items.len(), 25);
-    assert_eq!(page.items[0].last.value.id, 2);
-    assert_eq!(page.items[24].last.value.id, 26);
+    assert_eq!(page.items[0].last.value.unredacted.id, 2);
+    assert_eq!(page.items[24].last.value.unredacted.id, 26);
     e.close()?;
     let e = file.reopen();
     assert_eq!(
@@ -1142,7 +1151,7 @@ fn deleted_pages_rebuild_after_creation_and_deletion_in_one_block() -> Result<()
         },
     )?;
     assert_eq!(end.items.len(), 1);
-    assert_eq!(end.items[0].last.value.id, 27);
+    assert_eq!(end.items[0].last.value.unredacted.id, 27);
     Ok(())
 }
 
@@ -1164,33 +1173,35 @@ fn member_inputs_follow_running_pins_while_reports_keep_their_history() -> Resul
         version: PositiveU32(1),
     };
     let mut d = crate::tests::deployment(2, 1, 1);
-    let DeploymentSpecWorkload::ContainerSpec(c) = &mut d.spec.workload;
-    c.source = ContainerSpecSource::RemoteImage(RemoteImage {
+    d.unredacted.dependencies.assets.push(asset.clone());
+    d.unredacted.dependencies.secrets.push(secret.clone());
+    d.unredacted.dependencies.plain_values.push(plain.clone());
+    let c = d.redacted.spec.as_container_mut();
+    c.container.source = ContainerSource::RemoteImage(RemoteImage {
         image: NonEmptyString("ghcr.io/org/pkg".into()),
         version: Some(NonEmptyString("1".into())),
     });
-    c.runtime.env_vars = std::collections::BTreeMap::from([
+    c.container.runtime.env_vars = std::collections::BTreeMap::from([
         (
             EnvKey("TOKEN".into()),
-            ContainerRuntimeEnvVars::SecretEnv(SecretEnv {
-                secret: secret.clone(),
-            }),
+            ContainerRuntimeEnvVars::SecretEnv(SecretEnv { secret_index: 0 }),
         ),
         (
             EnvKey("NAME".into()),
             ContainerRuntimeEnvVars::PlainValueEnv(PlainValueEnv {
-                plain_value: plain.clone(),
+                plain_value_index: 0,
             }),
         ),
         (
             EnvKey("FILE".into()),
-            ContainerRuntimeEnvVars::AssetEnv(AssetEnv {
-                asset: asset.clone(),
-            }),
+            ContainerRuntimeEnvVars::AssetEnv(AssetEnv { asset_index: 0 }),
         ),
     ]);
     let mut config = config();
-    config.settings.repo.github_token = Some(secret.clone());
+    config.unredacted.settings.repo.github_token = Some(SecretRef {
+        secret_id: 2,
+        version: PositiveU32(1),
+    });
     let mut i = Instance {
         id: 2,
         node_id: 1,
@@ -1203,39 +1214,40 @@ fn member_inputs_follow_running_pins_while_reports_keep_their_history() -> Resul
         pending_resource: None,
         ending: None,
     };
-    let sealed = SealedSecret {
-        smk_version: PositiveU32(1),
-        ciphertext: NonEmptyBytes(vec![8]),
-        nonce: NonEmptyBytes(vec![2]),
-    };
-    let s = Secret {
+    let sealed = crate::tests::content(Some(SpaceNumber(1)));
+    let s = Secret::from(LogicalSecret {
         id: 1,
         space_id: Some(SpaceNumber(1)),
-        fs: SecretFs {
-            key: FileName("token".into()),
-            directory_id: None,
-        },
+        key: FileName("token".into()),
+        directory_id: None,
         value: None,
         sealed: Some(sealed.clone()),
-    };
-    let value = PlainValue {
+    });
+    let github = SecretSealed::PrimarySealed(PrimarySealed {
+        master_key_version: PositiveU32(1),
+        nonce: NonEmptyBytes(vec![2]),
+        ciphertext: NonEmptyBytes(vec![8]),
+    });
+    let token = Secret::from(LogicalSecret {
+        id: 2,
+        space_id: None,
+        sealed: Some(github.clone()),
+        ..LogicalSecret::try_from(s.clone()).unwrap()
+    });
+    let value = PlainValue::from(LogicalPlainValue {
         id: 1,
         space_id: SpaceNumber(1),
-        fs: PlainValueFs {
-            key: FileName("name".into()),
-            directory_id: None,
-        },
+        key: FileName("name".into()),
+        directory_id: None,
         value: "v1".into(),
-    };
-    let file = Asset {
+    });
+    let file = Asset::from(LogicalAsset {
         id: 1,
         space_id: SpaceNumber(1),
-        fs: AssetFs {
-            key: FileName("file".into()),
-            directory_id: None,
-        },
+        key: FileName("file".into()),
+        directory_id: None,
         content_id: 1,
-    };
+    });
     e.write(1, |w| {
         fixture(
             w,
@@ -1244,9 +1256,10 @@ fn member_inputs_follow_running_pins_while_reports_keep_their_history() -> Resul
                 Mutation::Create(node().into()),
                 Mutation::Create(allow_nodes().into()),
                 Mutation::Create(s.into()),
+                Mutation::Create(token.into()),
                 Mutation::Create(value.clone().into()),
                 Mutation::Create(
-                    AssetContent {
+                    AssetContent::from(LogicalAssetContent {
                         id: 1,
                         storage_key: NonEmptyString("a".repeat(64)),
                         sha256: [3; 32],
@@ -1257,7 +1270,7 @@ fn member_inputs_follow_running_pins_while_reports_keep_their_history() -> Resul
                             session_id: 7,
                             expires_at: 10,
                         }),
-                    }
+                    })
                     .into(),
                 ),
                 Mutation::Create(file.into()),
@@ -1276,10 +1289,10 @@ fn member_inputs_follow_running_pins_while_reports_keep_their_history() -> Resul
             vec![
                 claim,
                 w.put(i.clone())?,
-                w.put(PlainValue {
+                w.put(PlainValue::from(LogicalPlainValue {
                     value: "v2".into(),
-                    ..value
-                })?,
+                    ..LogicalPlainValue::try_from(value).unwrap()
+                }))?,
                 w.put(crate::tests::deployment(2, 1, 1))?,
                 scheduler::status(2, 2, RunningStatus::Crashed),
             ],
@@ -1293,9 +1306,9 @@ fn member_inputs_follow_running_pins_while_reports_keep_their_history() -> Resul
     let inputs = e.node_inputs(1, batch.clone())?;
     assert_eq!(inputs.secrets, [(secret, sealed.clone())]);
     assert_eq!(inputs.plain_values, [(plain, "v1".into())]);
-    assert_eq!(e.node_github(1)?.unwrap().1, sealed);
+    assert_eq!(e.node_github(1)?.unwrap().1, github);
     let pinned = e.node_asset(1, asset.clone())?;
-    assert_eq!(e.asset_content(pinned)?.0.sha256, [3; 32]);
+    assert_eq!(e.asset_content(pinned)?.0.unredacted.sha256, [3; 32]);
     let mut wrong = batch.clone();
     wrong.plain_values[0].version = PositiveU32(2);
     assert!(matches!(e.node_inputs(1, wrong), Err(Error::Denied)));
@@ -1355,7 +1368,7 @@ fn an_invite_holds_nothing_that_its_suggested_grants_name() -> Result<()> {
     let (_file, mut e) = File::create("auth-invite-suggestions");
     bootstrap(&mut e)?;
     let mut web = crate::tests::deployment(2, 1, 1);
-    web.scheduling.running = false;
+    web.unredacted.scheduling.running = false;
     e.write(1, |w| {
         fixture(
             w,
@@ -1369,7 +1382,7 @@ fn an_invite_holds_nothing_that_its_suggested_grants_name() -> Result<()> {
     })?;
     let suggesting = |deployment| {
         let mut invite = super::invites::user_link();
-        invite.grants = vec![UserInviteGrants::AuthzRules(AuthzRules {
+        invite.unredacted.grants = vec![UserInviteGrants::AuthzRules(AuthzRules {
             rules: vec![deployment_rule(vec![View], Some(vec![deployment]))],
         })];
         invite
@@ -1391,7 +1404,7 @@ fn an_invite_holds_nothing_that_its_suggested_grants_name() -> Result<()> {
     e.commit(&mut Log::default())?;
     let id = e.live(USER_INVITE).next().unwrap();
     let mut revoked = e.latest::<UserInvite>(id)?.unwrap().value.unwrap();
-    revoked.revoked_at = Some(1);
+    revoked.unredacted.revoked_at = Some(1);
     let mut revoke = op(vec![update(revoked, 2)]);
     revoke.header.operation_id = crate::submission::VIEWED_UPDATES;
     e.submit(1, ALICE, revoke)?;
@@ -1402,20 +1415,14 @@ fn an_invite_holds_nothing_that_its_suggested_grants_name() -> Result<()> {
 fn a_pin_of_a_secret_asks_the_view_permission_of_a_secret() -> Result<()> {
     let (_file, mut e) = File::create("auth-pin");
     bootstrap(&mut e)?;
-    let token = Secret {
+    let token = Secret::from(LogicalSecret {
         id: 1,
         space_id: Some(SpaceNumber(1)),
-        fs: SecretFs {
-            key: FileName("token".into()),
-            directory_id: None,
-        },
+        key: FileName("token".into()),
+        directory_id: None,
         value: None,
-        sealed: Some(SealedSecret {
-            smk_version: PositiveU32(1),
-            ciphertext: NonEmptyBytes(vec![8]),
-            nonce: NonEmptyBytes(vec![2]),
-        }),
-    };
+        sealed: Some(crate::tests::content(Some(SpaceNumber(1)))),
+    });
     e.write(1, |w| {
         fixture(
             w,
@@ -1435,16 +1442,15 @@ fn a_pin_of_a_secret_asks_the_view_permission_of_a_secret() -> Result<()> {
     e.submit(1, ALICE, give(vec![deployment_rule(write, None)]))?;
     let pinning = || {
         let mut d = crate::tests::deployment(0, 1, 1);
-        d.scheduling.running = false;
-        let DeploymentSpecWorkload::ContainerSpec(c) = &mut d.spec.workload;
-        c.runtime.env_vars.insert(
+        d.unredacted.dependencies.secrets.push(SecretRef {
+            secret_id: 1,
+            version: PositiveU32(1),
+        });
+        d.unredacted.scheduling.running = false;
+        let c = d.redacted.spec.as_container_mut();
+        c.container.runtime.env_vars.insert(
             EnvKey("TOKEN".into()),
-            ContainerRuntimeEnvVars::SecretEnv(SecretEnv {
-                secret: SecretRef {
-                    secret_id: 1,
-                    version: PositiveU32(1),
-                },
-            }),
+            ContainerRuntimeEnvVars::SecretEnv(SecretEnv { secret_index: 0 }),
         );
         bob(vec![Mutation::Create(d.into())])
     };
@@ -1467,10 +1473,10 @@ fn a_rule_of_exact_deployments_covers_those_and_no_create() -> Result<()> {
     bootstrap(&mut e)?;
     let stopped = |id, name: &str, version: &str| {
         let mut d = crate::tests::deployment(id, 1, 1);
-        d.scheduling.running = false;
-        d.name = NonEmptyString(name.into());
-        let DeploymentSpecWorkload::ContainerSpec(c) = &mut d.spec.workload;
-        let ContainerSpecSource::RemoteImage(image) = &mut c.source else {
+        d.unredacted.scheduling.running = false;
+        d.unredacted.name = DeploymentName(name.into());
+        let c = d.redacted.spec.as_container_mut();
+        let ContainerSource::RemoteImage(image) = &mut c.container.source else {
             unreachable!()
         };
         image.version = Some(NonEmptyString(version.into()));
@@ -1535,7 +1541,7 @@ fn a_space_is_visible_through_what_is_held_in_it_after_the_denies() -> Result<()
     let (_file, mut e) = File::create("auth-space-visible");
     bootstrap(&mut e)?;
     let mut web = crate::tests::deployment(2, 2, 1);
-    web.scheduling.running = false;
+    web.unredacted.scheduling.running = false;
     e.write(1, |w| {
         fixture(
             w,
@@ -1644,7 +1650,7 @@ fn a_rule_a_template_and_a_binding_list_existing_deployments_and_service_account
     let (_file, mut e) = File::create("auth-lists");
     bootstrap(&mut e)?;
     let mut stopped = crate::tests::deployment(2, 1, 1);
-    stopped.scheduling.running = false;
+    stopped.unredacted.scheduling.running = false;
     e.write(1, |w| {
         fixture(
             w,
@@ -2000,20 +2006,18 @@ fn a_system_secret_is_under_the_permissions_of_the_cluster() -> Result<()> {
     use AuthzSecretPermission::*;
     let (_file, mut e) = File::create("auth-system-secret");
     bootstrap(&mut e)?;
-    let internal = Secret {
+    let internal = Secret::from(LogicalSecret {
         id: 1,
         space_id: None,
-        fs: SecretFs {
-            key: FileName("internal.cluster.ca.key".into()),
-            directory_id: None,
-        },
+        key: FileName("internal.cluster.ca.key".into()),
+        directory_id: None,
         value: None,
-        sealed: Some(SealedSecret {
-            smk_version: PositiveU32(1),
+        sealed: Some(SecretSealed::PrimarySealed(PrimarySealed {
+            master_key_version: PositiveU32(1),
             ciphertext: NonEmptyBytes(vec![9]),
             nonce: NonEmptyBytes(vec![3]),
-        }),
-    };
+        })),
+    });
     e.write(1, |w| {
         fixture(
             w,
@@ -2054,32 +2058,33 @@ fn a_system_secret_is_under_the_permissions_of_the_cluster() -> Result<()> {
         secrets(AuthzSecretRuleSpaces::AuthzAllSpaces(AuthzAllSpaces {})),
     )?;
     let request = |space: Option<u64>, directory_id| {
-        let secret = Secret {
+        let secret = Secret::from(LogicalSecret {
             id: 0,
             space_id: space.map(SpaceNumber),
-            fs: SecretFs {
-                key: FileName("key".into()),
-                directory_id,
-            },
+            key: FileName("key".into()),
+            directory_id,
             value: Some(NonEmptyBytes(vec![4])),
             sealed: None,
-        };
+        });
         let mut request = bob(vec![Mutation::Create(secret.into())]);
         request.header.operation_id = submission::SECRET_VALUE;
         request
     };
     let seal = |_: u64, _: &[u8]| {
-        Ok(SealedSecret {
-            smk_version: PositiveU32(1),
+        Ok(SecretSealed::PrimarySealed(PrimarySealed {
+            master_key_version: PositiveU32(1),
             ciphertext: NonEmptyBytes(vec![9]),
             nonce: NonEmptyBytes(vec![3]),
-        })
+        }))
     };
     assert!(matches!(
         e.submit_secret(2, BOB, request(None, None), |_, _| unreachable!()),
         Err(Error::Denied)
     ));
-    let ordinary = e.submit_secret(2, BOB, request(Some(1), None), seal)?[0].entity_id;
+    let ordinary = e.submit_secret(2, BOB, request(Some(1), None), |_, _| {
+        Ok(crate::tests::content(Some(SpaceNumber(1))))
+    })?[0]
+        .entity_id;
     let cluster = |permissions| {
         op(vec![Mutation::Create(
             grant_of(
@@ -2170,7 +2175,7 @@ fn an_update_and_a_delete_ask_the_view_permission_as_well() -> Result<()> {
     };
     let settings = || {
         let mut changed = config();
-        changed.settings.large_assets.keep_local_copy.value = BoolSettingValue::Bool(true);
+        private_host(&mut changed).keep_local_copy.value = BoolSettingValue::Bool(true);
         bob(vec![update(changed, 2)])
     };
     for request in [edited(), removed(2), settings()] {
@@ -2184,5 +2189,113 @@ fn an_update_and_a_delete_ask_the_view_permission_as_well() -> Result<()> {
     e.submit(1, BOB, settings())?;
     e.submit(1, BOB, edited())?;
     e.submit(1, BOB, removed(3))?;
+    Ok(())
+}
+
+#[test]
+fn ingress_authorizes_old_and_new_targets_separately_from_workload_writes() -> Result<()> {
+    use AuthzDeploymentPermission::*;
+    let (_file, mut e) = File::create("ingress-permission");
+    bootstrap(&mut e)?;
+    let mut api = crate::tests::deployment(3, 1, 1);
+    api.unredacted.name = DeploymentName("api".into());
+    let token = Secret::from(LogicalSecret {
+        id: 1,
+        space_id: Some(SpaceNumber(1)),
+        key: FileName("tls".into()),
+        directory_id: None,
+        value: None,
+        sealed: Some(crate::tests::content(Some(SpaceNumber(1)))),
+    });
+    e.write(1, |w| {
+        fixture(
+            w,
+            vec![
+                Mutation::Create(space(1, "default").into()),
+                Mutation::Create(node().into()),
+                Mutation::Create(allow_nodes().into()),
+                Mutation::Create(domain_policy(1).into()),
+                Mutation::Create(token.into()),
+                Mutation::Create(crate::tests::deployment(2, 1, 1).into()),
+                Mutation::Create(api.into()),
+            ],
+        )
+    })?;
+    let grant = |perms, ids| {
+        op(vec![Mutation::Create(
+            grant_of(0, 10, vec![deployment_rule(perms, Some(ids))]).into(),
+        )])
+    };
+    e.submit(1, ALICE, grant(vec![View, Write], vec![2]))?;
+    let create = || bob(vec![Mutation::Create(crate::tests::https(2, "/").into())]);
+    assert!(matches!(e.submit(1, BOB, create()), Err(Error::Denied)));
+    e.submit(1, ALICE, grant(vec![ManageIngress], vec![2]))?;
+    e.submit(1, BOB, create())?;
+    let mut i = crate::tests::https(3, "/login");
+    i.id = 1;
+    let retarget = || bob(vec![update(i.clone(), 2)]);
+    assert!(matches!(e.submit(1, BOB, retarget()), Err(Error::Denied)));
+    let granted = e.submit(1, ALICE, grant(vec![ManageIngress], vec![3]))?;
+    assert!(matches!(e.submit(1, BOB, retarget()), Err(Error::Denied)));
+    e.submit(1, ALICE, grant(vec![View], vec![3]))?;
+    e.submit(1, BOB, retarget())?;
+
+    // Remove the old target's grant. Authority over the proposed target
+    // alone cannot take a hostname back.
+    e.submit(
+        1,
+        ALICE,
+        op(vec![Mutation::Delete {
+            entity_type: EntityType::AuthzGrant,
+            id: granted[0].entity_id,
+            version: 2,
+        }]),
+    )?;
+    let mut back = crate::tests::https(2, "/");
+    back.id = 1;
+    assert!(matches!(
+        e.submit(1, BOB, bob(vec![update(back, 3)])),
+        Err(Error::Denied)
+    ));
+    e.submit(1, ALICE, grant(vec![ManageIngress], vec![3]))?;
+    let IngressConfig::HttpsConfig(h) = &mut i.config else {
+        unreachable!()
+    };
+    h.cert_source = Some(HttpsConfigCertSource::SecretCertSource(SecretCertSource {
+        secret: SecretRef {
+            secret_id: 1,
+            version: PositiveU32(1),
+        },
+    }));
+    let custom = || bob(vec![update(i.clone(), 3)]);
+    assert!(matches!(e.submit(1, BOB, custom()), Err(Error::Denied)));
+    e.submit(
+        1,
+        ALICE,
+        op(vec![Mutation::Create(
+            secret_grant(10, vec![AuthzSecretPermission::View]).into(),
+        )]),
+    )?;
+    e.submit(1, BOB, custom())?;
+    i.config = IngressConfig::TlsPassthroughConfig(TlsPassthroughConfig {
+        host_port: Some(Port(22)),
+        target: IngressTarget {
+            deployment_id: 3,
+            container_port: Port(2222),
+        },
+    });
+    let tunnel = || bob(vec![update(i.clone(), 4)]);
+    assert!(matches!(e.submit(1, BOB, tunnel()), Err(Error::Denied)));
+    e.submit(1, ALICE, grant(vec![UsePrivilegedPorts], vec![3]))?;
+    e.submit(1, BOB, tunnel())?;
+    e.submit(
+        1,
+        BOB,
+        bob(vec![Mutation::Delete {
+            entity_type: EntityType::Ingress,
+            id: 1,
+            version: 5,
+        }]),
+    )?;
     Ok(())
 }

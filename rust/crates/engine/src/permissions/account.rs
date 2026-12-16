@@ -2,6 +2,7 @@
 //! used for verification and recheck it against the writer before accepting.
 use super::*;
 use crate::{Mutation, series};
+use datamodel::Record as _;
 use datamodel::{
     block::{EventHeader, MutationHeader},
     operation_id::client,
@@ -14,7 +15,14 @@ pub struct Revision {
     pub version: u32,
 }
 
+#[derive(Debug)]
+pub enum LoginKey {
+    Embedded(Vec<u8>, Vec<u8>),
+    Permanent(u64),
+}
+
 pub struct Record {
+    pub permanent: Option<UserKey>,
     pub revision: Revision,
     pub hash: Option<String>,
     pub handle: Vec<u8>,
@@ -32,6 +40,7 @@ impl fmt::Debug for Record {
 
 #[derive(Debug)]
 pub struct Account {
+    pub signing: Option<datamodel::protocols::SigningContext>,
     pub user_id: u64,
     pub name: Option<String>,
     pub email: Option<String>,
@@ -51,13 +60,15 @@ pub struct KeyInfo {
 impl Account {
     fn from_user(user: User, cluster_admin: bool) -> Self {
         Self {
-            user_id: user.id,
-            name: user.name.map(|n| n.0),
-            email: user.email.map(|e| e.0),
-            has_password: user.password_hash.is_some(),
-            status: user.status,
+            signing: None,
+            user_id: user.unredacted.id,
+            name: user.redacted.name.map(|n| n.0),
+            email: user.redacted.email.map(|e| e.0),
+            has_password: user.redacted.password_hash.is_some(),
+            status: user.unredacted.status,
             cluster_admin,
             passkeys: user
+                .redacted
                 .authentication
                 .credentials
                 .into_iter()
@@ -88,7 +99,11 @@ impl State<'_> {
                 }
                 .and_then(|v| v.value)
                 .ok_or(Error::Denied)?;
-                value.value.parse::<bool>().map_err(|_| Error::Denied)
+                value
+                    .redacted
+                    .value
+                    .parse::<bool>()
+                    .map_err(|_| Error::Denied)
             }
         }
     }
@@ -103,7 +118,7 @@ impl State<'_> {
             });
         };
         Ok(Policy {
-            passkey_required: self.setting(c.settings.auth.require_passkey)?,
+            passkey_required: self.setting(c.unredacted.settings.auth.require_passkey)?,
         })
     }
 
@@ -121,7 +136,7 @@ impl State<'_> {
         let row = self.latest::<User>(revision.user)?;
         let user = row.value.ok_or(Error::Denied)?;
         if row.metadata.authorship.version.0 != revision.version
-            || user.status != UserStatus::Active
+            || user.unredacted.status != UserStatus::Active
         {
             return Err(Error::Denied);
         }
@@ -144,18 +159,19 @@ impl Engine {
     fn record(&self, id: u64) -> Result<Option<Record>> {
         let row = State::Committed(self).latest::<User>(id)?;
         let user = row.value.ok_or(Error::Denied)?;
-        if user.status != UserStatus::Active {
+        if user.unredacted.status != UserStatus::Active {
             return Ok(None);
         }
         Ok(Some(Record {
+            permanent: None,
             revision: Revision {
                 user: id,
                 version: row.metadata.authorship.version.0,
             },
-            hash: user.password_hash.map(|s| s.0),
-            name: user.name.map(|s| s.0).unwrap_or_default(),
-            handle: user.authentication.web_authn_id,
-            keys: user.authentication.credentials,
+            hash: user.redacted.password_hash.map(|s| s.0),
+            name: user.redacted.name.map(|s| s.0).unwrap_or_default(),
+            handle: user.redacted.authentication.web_authn_id,
+            keys: user.redacted.authentication.credentials,
         }))
     }
 
@@ -174,9 +190,25 @@ impl Engine {
             .laws
             .access
             .credentials
-            .get(&NonEmptyBytes(key))
+            .get(&NonEmptyBytes(key.clone()))
             .ok_or(Error::Denied)?;
-        self.record(*id)?.ok_or(Error::Denied)
+        let mut record = self.record(*id)?.ok_or(Error::Denied)?;
+        for (_, kid) in self
+            .indexes()
+            .laws
+            .referring_to(series::USER, *id)
+            .filter(|(s, _)| *s == series::USER_KEY)
+        {
+            let k = State::Committed(self).require::<UserKey>(kid)?;
+            if matches!(&k.material,UserKeyMaterial::WebAuthnKey(w) if w.credential_id.0==key) {
+                if k.revoked_at.is_some() {
+                    return Err(Error::Denied);
+                }
+                record.permanent = Some(k);
+                break;
+            }
+        }
+        Ok(record)
     }
     pub fn own_record(&self, caller: Caller, now: i64) -> Result<Record> {
         let id = State::Committed(self).human(caller, now)?;
@@ -189,14 +221,24 @@ impl Engine {
         revision: Revision,
         handle: String,
         hash: [u8; 32],
-        passkey: Option<(Vec<u8>, Vec<u8>)>,
+        passkey: Option<LoginKey>,
     ) -> Result<Identity> {
         self.write(now, |w| {
             let state = State::Writer(w);
             let mut user = state.verified(revision)?;
             let mut changes = vec![];
-            let operation = if let Some((id, data)) = passkey {
+            let operation = if let Some(LoginKey::Permanent(id)) = passkey {
+                let k = state.require::<UserKey>(id)?;
+                if k.user_id != revision.user
+                    || k.revoked_at.is_some()
+                    || !matches!(k.material, UserKeyMaterial::WebAuthnKey(_))
+                {
+                    return Err(Error::Denied);
+                }
+                client::PASSKEY_LOGIN
+            } else if let Some(LoginKey::Embedded(id, data)) = passkey {
                 let key = user
+                    .redacted
                     .authentication
                     .credentials
                     .iter_mut()
@@ -207,7 +249,7 @@ impl Engine {
                 changes.push(w.put(user)?);
                 client::PASSKEY_LOGIN
             } else {
-                if user.password_hash.is_none() || state.policy()?.passkey_required {
+                if user.redacted.password_hash.is_none() || state.policy()?.passkey_required {
                     return Err(Error::Denied);
                 }
                 client::PASSWORD_LOGIN
@@ -239,10 +281,13 @@ impl Engine {
             let mutation = match change {
                 Change::Revoke(other) => {
                     let mut row = state.require::<UserSession>(other)?;
-                    if row.user_id != id || row.revoked_at.is_some() {
+                    if row.unredacted.user_id != id
+                        || row.unredacted.revoked_at.is_some()
+                        || !w.active_signers(id, other)?.is_empty()
+                    {
                         return Err(Error::Denied);
                     }
-                    row.revoked_at = Some(now);
+                    row.unredacted.revoked_at = Some(now);
                     w.put(row)?
                 }
                 change => {
@@ -251,16 +296,16 @@ impl Engine {
                             if name.is_empty() || name.trim() != name {
                                 return Err(Error::Invalid("invalid name"));
                             }
-                            user.name = Some(NonEmptyString(name))
+                            user.redacted.name = Some(NonEmptyString(name))
                         }
                         Change::Password(revision, hash) => {
                             if revision.user != id {
                                 return Err(Error::Denied);
                             }
                             user = state.verified(revision)?;
-                            user.password_hash = hash.map(NonEmptyString);
-                            if user.password_hash.is_none()
-                                && user.authentication.credentials.is_empty()
+                            user.redacted.password_hash = hash.map(NonEmptyString);
+                            if user.redacted.password_hash.is_none()
+                                && user.redacted.authentication.credentials.is_empty()
                             {
                                 return Err(Error::Denied);
                             }
@@ -270,23 +315,26 @@ impl Engine {
                                 return Err(Error::Denied);
                             }
                             user = state.verified(revision)?;
-                            user.authentication.credentials.push(WebAuthnCredential {
-                                id: NonEmptyBytes(key),
-                                data: NonEmptyBytes(data),
-                                label: String::new(),
-                                created_at: now,
-                                last_used_at: None,
-                            });
+                            user.redacted
+                                .authentication
+                                .credentials
+                                .push(WebAuthnCredential {
+                                    id: NonEmptyBytes(key),
+                                    data: NonEmptyBytes(data),
+                                    label: String::new(),
+                                    created_at: now,
+                                    last_used_at: None,
+                                });
                         }
                         Change::DeleteKey(key) => {
-                            let keys = &mut user.authentication.credentials;
+                            let keys = &mut user.redacted.authentication.credentials;
                             let pos = keys
                                 .iter()
                                 .position(|k| k.id.0 == key)
                                 .ok_or(Error::Denied)?;
                             keys.remove(pos);
                             if keys.is_empty()
-                                && (user.password_hash.is_none()
+                                && (user.redacted.password_hash.is_none()
                                     || state.policy()?.passkey_required)
                             {
                                 return Err(Error::Denied);
@@ -357,8 +405,8 @@ impl Engine {
     pub fn accept_credentials(&mut self, now: i64, invite: u64, user: User) -> Result<u64> {
         self.write(now, |w| {
             w.check_new_credentials(
-                user.password_hash.is_some(),
-                !user.authentication.credentials.is_empty(),
+                user.redacted.password_hash.is_some(),
+                !user.redacted.authentication.credentials.is_empty(),
             )?;
             let op = Operation {
                 header: EventHeader {
@@ -389,7 +437,8 @@ impl Engine {
                 unreachable!()
             };
             let id = w.next_id(series::AGENT_SESSION);
-            let row = AgentSession {
+            let row = AgentSession::from(datamodel::entities::reported::LogicalAgentSession {
+                requested_signing_key: None,
                 id,
                 user_id,
                 session_id: NonEmptyString(handle),
@@ -399,7 +448,7 @@ impl Engine {
                 approval_code: None,
                 token: Some(token),
                 invite: None,
-            };
+            });
             let delta = w.prepare_changes([Mutation::Create(row.into())])?;
             w.apply(
                 EventHeader {
@@ -421,26 +470,78 @@ impl Engine {
         now: i64,
         id: u64,
         token: AgentToken,
+        activation: Option<Operation>,
     ) -> Result<AgentSessionStatus> {
         self.write(now, |w| {
             let mut row = State::Writer(w).require::<AgentSession>(id)?;
-            if row.token.is_some()
-                || (row.status == AgentSessionStatus::Pending && w.request_expired(id)?)
+            if row.unredacted.token.is_some()
+                || (row.unredacted.status == AgentSessionStatus::Pending
+                    && w.request_expired(id)?)
                 || row
+                    .unredacted
                     .approved_at
                     .is_some_and(|at| now.saturating_sub(at) >= 15 * 60_000)
             {
                 return Err(Error::Denied);
             }
-            if row.status != AgentSessionStatus::Approved {
-                return Ok(row.status);
+            if row.unredacted.status != AgentSessionStatus::Approved {
+                return Ok(row.unredacted.status);
             }
-            if State::Writer(w).require::<User>(row.user_id)?.status != UserStatus::Active {
+            if State::Writer(w)
+                .require::<User>(row.unredacted.user_id)?
+                .unredacted
+                .status
+                != UserStatus::Active
+            {
                 return Err(Error::Denied);
             }
-            row.token = Some(token);
-            let delta = w.prepare_changes([w.put(row)?])?;
-            w.apply(w.primary_header(client::COLLECT_AGENT_SESSION), None, delta)?;
+            let (private, public) = datamodel::partitions::split_agent_token(token);
+            let mut op = match (row.unredacted.requested_signing_key, activation) {
+                (None, None) => Operation {
+                    header: w.primary_header(client::COLLECT_AGENT_SESSION),
+                    changes: vec![],
+                    signature: None,
+                },
+                (Some(pk), Some(op)) => {
+                    let [
+                        Mutation::Update {
+                            entity: crate::Entity::AgentSigningKey(k),
+                            ..
+                        },
+                    ] = op.changes.as_slice()
+                    else {
+                        return Err(Error::Denied);
+                    };
+                    let h = &op.header;
+                    let proof = datamodel::authority::WriteProof::decode(
+                        &op.signature.as_ref().ok_or(Error::Denied)?.0,
+                    )
+                    .map_err(|_| Error::Denied)?;
+                    if h.operation_id != client::COLLECT_AGENT_SESSION
+                        || h.author_kind != AuthorKind::User
+                        || h.session != Some(EventHeaderSession::AgentSessionId(id))
+                        || h.author != row.unredacted.user_id
+                        || proof.key_id != k.id
+                        || k.agent_session_id != id
+                        || k.public_key != pk
+                        || k.user_id != h.author
+                        || k.revoked_at.is_some()
+                        || k.expires_at > public.expires_at
+                        || !k.activated_at.is_some_and(|t| {
+                            (row.unredacted.approved_at.unwrap()..=w.time()).contains(&t)
+                        })
+                    {
+                        return Err(Error::Denied);
+                    }
+                    op
+                }
+                _ => return Err(Error::Denied),
+            };
+            row.redacted.token = Some(private);
+            row.unredacted.token = Some(public);
+            op.changes.push(w.put(row)?);
+            let delta = w.prepare_changes(op.changes)?;
+            w.apply(op.header, op.signature, delta)?;
             Ok(AgentSessionStatus::Approved)
         })
     }
@@ -457,10 +558,10 @@ impl Engine {
                 _ => return Err(Error::Denied),
             };
             let mut row = state.require::<AgentSession>(id)?;
-            if row.user_id != user {
+            if row.unredacted.user_id != user || w.live_agent_key(user, id)? {
                 return Err(Error::Denied);
             }
-            row.status = match row.status {
+            row.unredacted.status = match row.unredacted.status {
                 AgentSessionStatus::Pending => AgentSessionStatus::Rejected,
                 AgentSessionStatus::Approved => AgentSessionStatus::Revoked,
                 _ => return Err(Error::Denied),
@@ -495,7 +596,7 @@ impl WriteContext<'_> {
         let id = self.next_id(series::USER_SESSION);
         let expires_at = now.saturating_add(2 * 24 * 3_600_000);
         changes.push(Mutation::Create(
-            UserSession {
+            UserSession::from(datamodel::entities::reported::LogicalUserSession {
                 id,
                 session_id: NonEmptyString(handle),
                 user_id: user,
@@ -504,7 +605,7 @@ impl WriteContext<'_> {
                 requesting_address: String::new(),
                 user_agent: String::new(),
                 token_hash: Some(NonEmptyBytes(hash.to_vec())),
-            }
+            })
             .into(),
         ));
         let delta = self.prepare_changes(changes)?;

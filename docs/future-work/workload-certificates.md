@@ -6,18 +6,14 @@ New clusters have an independent workload certificate authority. The primary
 stores its root certificate and matching private signing key as encrypted
 internal secrets, `internal.workload.ca.cert` and `internal.workload.ca.key`.
 [Rust genesis](../../rust/crates/runtime/src/enrollment.rs) seals both in the
-bootstrap operation. [Go installation](../../backend/app/primary/domain/pki/material.go)
-creates them alongside the primary's cluster credentials. Loading an existing
-cluster leaves its keys alone.
+bootstrap operation.
 
 Workload certificate issuance is deferred. We removed the deployment mount,
 extra names, cluster operation and worker cache. The active clusters have no
 deployments using them. Member mTLS, Web UI certificates and ingress ACME
 remain independent.
 
-Older Go installations created this CA on the first request. An installation
-that never issued a certificate may have no workload CA. When introducing
-issuance, provision a missing authority once and preserve existing trust
+When introducing issuance, provision a missing authority once and preserve existing trust
 where the pair already exists.
 
 ## Agreed direction
@@ -28,7 +24,7 @@ also be able to deploy an existing server that only knows how to load a
 certificate and key from files.
 
 Use one signing operation for both runtime-managed and application-managed
-certificates. NetProxy continues to serve [internal DNS](../engineering/networking.md).
+certificates. NetProxy continues to serve [internal DNS](../../user-docs/src/routes/design/networking/+page.svelte).
 The primary has the authoritative assignment and can determine the identities
 an instance may use without asking it to prove control of DNS.
 

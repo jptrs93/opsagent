@@ -218,12 +218,9 @@ pub(super) async fn install(cmd: Install) -> Result<()> {
                 .unwrap()
                 .prepare(base, &version, None)
                 .await?;
+            worker::initialize_identity(&data).map_err(anyhow::Error::from_boxed)?;
             if let Some(link) = invite {
                 let member = data.join("member");
-                fs::DirBuilder::new()
-                    .recursive(true)
-                    .mode(0o700)
-                    .create(&member)?;
                 persist(&member.join("invite"), link.as_bytes())?;
             }
             (prepared, roles)

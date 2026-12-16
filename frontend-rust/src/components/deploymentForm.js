@@ -2,8 +2,8 @@ import van from "vanjs-core";
 import {caretRightIcon, chevronDownIcon, editIcon, eyeOpenIcon, refreshIcon, xIcon} from "../lib/icons.js";
 import {groupEnvRows, isBooleanRow, isTruthyEnvValue} from "../lib/envVarGrouping.js";
 import {nodeAllowsSpace} from "../lib/nodeSpaces.js";
-import {containerWorkload, deploymentDeleted, deploymentId, deploymentOf, placementNodeId, rolloverOf} from "../lib/deployment.js";
-import {formatIpPrefix, IPV4_ANY_PREFIX, IPV6_ANY_PREFIX, parseIpPrefix} from "../lib/ipaddr.js";
+import {containerWorkload, deploymentDnsLabel, deploymentDeleted, deploymentId, deploymentOf, placementNodeId, rolloverOf} from "../lib/deployment.js";
+import {formatIpPrefix, parseIpPrefix} from "../lib/ipaddr.js";
 import {assetEditorOverlay} from "./assetEditor.js";
 import {referencePicker} from "./referencePicker.js";
 import {imageRepositoryFromReference} from "./deploymentSource.js";
@@ -12,7 +12,6 @@ import {
     SOURCE_NIX_IMAGE_BUILD,
     validateLocalFlakePath,
 } from "./deploymentSource.js";
-import {acmeHostnamesOfRoutes, acmeStatusOf, describeAcmeStatus} from "../lib/acmeAttempts.js";
 import {MEMORY_UNITS, cpuMillisOf, cpusText, gpuCount, memoryFormState, memoryUnitFactor, resourceProblems, resourcesOf} from "../lib/containerResources.js";
 import {placeable} from "../lib/nodeCapacity.js";
 import {formatValue} from "./lineChart.js";
@@ -66,7 +65,6 @@ let nextEnvID = 1;
 let nextAssetMountID = 1;
 let nextVolumeMountID = 1;
 let nextPortForwardID = 1;
-let nextIngressID = 1;
 
 export function emptyDeploymentForm() {
     return makeFormState({
@@ -81,8 +79,6 @@ export function emptyDeploymentForm() {
         containerImage: '',
         networkingMode: String(NETWORKING_MODE_VIRTUAL),
         portForwarding: [],
-        ingress: [],
-        httpsIngress: [],
         runnerType: RUNNER_CONTAINER,
         containerUser: '',
         containerCommand: '',
@@ -139,8 +135,6 @@ export function deploymentToForm(record) {
         containerImage: containerImage.image || '',
         networkingMode: String(networking.mode || NETWORKING_MODE_HOST),
         portForwarding: portForwardingToFormRows(networking.portForwarding),
-        ingress: ingressToFormRows(networking.ingress),
-        httpsIngress: (networking.ingress || []).filter(route => route?.config?.value?.https),
         runnerType: RUNNER_CONTAINER,
         containerUser: runtime.user || '',
         containerCommand: (runtime.overrideCommand || []).join('\n'),
@@ -303,8 +297,6 @@ const DEPLOYMENT_FORM_DOCUMENT_FIELDS = [
     'containerImage',
     'networkingMode',
     'portForwarding',
-    'ingress',
-    'httpsIngress',
     'runnerType',
     'containerUser',
     'containerCommand',
@@ -377,8 +369,6 @@ export function formToSpec(form, workloadState = {}) {
     };
     const portForwarding = formPortForwarding(form);
     if (portForwarding.length) spec.networking.portForwarding = portForwarding;
-    const ingress = formIngress(form);
-    if (ingress.length) spec.networking.ingress = ingress;
     if (Number(form.containerUpgradeStrategy.val) === CONTAINER_UPGRADE_ROLLOVER) {
         // An absent timeout is the server default.
         const timeoutSeconds = Number(form.containerReadinessTimeoutSeconds.val || 0);
@@ -412,7 +402,8 @@ export function isFormValid(form, opts = {}) {
 }
 
 export function formInvalidReason(form, opts = {}) {
-    if (!nameValid(form)) return 'Deployment name is required.';
+    if (!form.name.val.trim()) return 'Deployment name is required.';
+    if (!nameValid(form)) return 'Use 1–63 letters, digits, hyphens or underscores. Start and end with a letter or digit.';
     if (deploymentNameTaken(form, opts.deployments || [])) return 'A deployment with this name already exists in this space.';
     const nodeId = Number(form.nodeId.val || 0);
     if (!nodeId) return 'Node is required.';
@@ -443,7 +434,6 @@ export function formInvalidReason(form, opts = {}) {
         || invalidFileDescriptorLimitReason(form)
         || invalidResourcesReason(form, selectedNode)
         || invalidPortForwardingReason(form)
-        || invalidIngressReason(form)
         || '';
 }
 
@@ -460,8 +450,6 @@ function makeFormState(values) {
         containerImage: van.state(values.containerImage || ''),
         networkingMode: van.state(String(values.networkingMode || NETWORKING_MODE_VIRTUAL)),
         portForwarding: van.state(values.portForwarding || []),
-        ingress: van.state(values.ingress || []),
-        httpsIngress: van.state(values.httpsIngress || []),
         runnerType: van.state(values.runnerType),
         containerUser: van.state(values.containerUser || ''),
         containerCommand: van.state(values.containerCommand || ''),
@@ -753,18 +741,12 @@ function networkingSummary(form) {
 function networkingSummaryText(form) {
     if (Number(form.networkingMode.val) === NETWORKING_MODE_HOST) return "Host";
     const portCount = formPortForwarding(form).length;
-    const ingressCount = formIngress(form).length;
     const parts = [];
     if (portCount) parts.push(`${portCount} forwarded port${portCount === 1 ? '' : 's'}`);
-    if (ingressCount) parts.push(`${ingressCount} ingress route${ingressCount === 1 ? '' : 's'}`);
     return parts.length === 0 ? "Virtual" : `Virtual, ${parts.join(', ')}`;
 }
 
-// opts.nodes lists cluster nodes for listen summaries; opts.ingressDiagnostics
-// is the per-deployment warning list from the state stream; opts.acmeAttempts
-// is the list of ACME attempts the viewer sees. Each may be a van state or a
-// plain array.
-export function networkingPane(form, opts = {}) {
+export function networkingPane(form) {
     return div(
         {class: () => configurationPaneClass(form.networkingPaneOpen.val)},
         div(
@@ -791,8 +773,8 @@ export function networkingPane(form, opts = {}) {
                     ? "Host mode shares the node network namespace and binds host ports directly. Creating or updating this deployment requires use_host_network, including version changes and start/stop."
                     : "Virtual mode gives the container an isolated network namespace on the OpenDeploy virtual network. Add port forwarding when the workload must be reachable from the node's host interfaces."),
             ),
+            p({class: "text-xs text-gray-400"}, "Manage HTTPS and TLS hostnames independently under Ingress in the deployment’s Details tab."),
             () => Number(form.networkingMode.val) === NETWORKING_MODE_VIRTUAL ? portForwardingSection(form) : '',
-            () => Number(form.networkingMode.val) === NETWORKING_MODE_VIRTUAL ? ingressSection(form, opts) : '',
         ),
     );
 }
@@ -889,129 +871,6 @@ function portForwardingSection(form) {
     );
 }
 
-const unwrapState = (value) => value && typeof value === 'object' && 'val' in value ? value.val : value;
-
-function ingressSection(form, opts = {}) {
-    const nodes = () => unwrapState(opts.nodes) || [];
-    const diagnostics = () => unwrapState(opts.ingressDiagnostics) || [];
-    const attempts = () => unwrapState(opts.acmeAttempts) || [];
-    const nodeName = id => nodes().find(node => Number(node.id) === Number(id))?.name || `node ${id}`;
-    const rows = () => form.ingress.val || [];
-    const update = (row, patch) => {
-        form.ingress.val = rows().map(route => route.id === row.id ? {...route, ...patch} : route);
-    };
-    const remove = (row) => {
-        form.ingress.val = rows().filter(route => route.id !== row.id);
-    };
-    const httpsRoutes = () => form.httpsIngress.val || [];
-    const removeHTTPS = (index) => {
-        form.httpsIngress.val = httpsRoutes().filter((_, i) => i !== index);
-    };
-    const httpsRowsBody = () => tbody(httpsRoutes().map((route, index) => tr(
-        {"data-testid": "deployment-https-ingress-row"},
-        td({class: "pr-2 py-1 text-gray-300 whitespace-nowrap"}, "HTTPS"),
-        td({class: "pr-2 py-1 text-gray-400", title: `Published on ${listenSummary(route.listen, nodes())}`},
-            `${route.hostname || ''}${route.config?.value?.https?.pathPrefix && route.config.value.https.pathPrefix !== "/" ? route.config.value.https.pathPrefix : ''}`),
-        td({class: "pr-2 py-1 text-gray-500"}, "443"),
-        td({class: "pr-2 py-1 text-gray-400"}, String(route.config?.value?.https?.containerPort || '')),
-        td({class: "py-1 text-right"}, button({
-            type: "button",
-            class: "text-gray-500 hover:text-red-300 cursor-pointer",
-            title: "Remove HTTPS route",
-            "data-testid": "deployment-remove-https-ingress-route",
-            onclick: () => removeHTTPS(index),
-        }, xIcon({class: "w-4 h-4"}))),
-    )));
-    const rowsBody = stableRowsBody(rows, row => tr(
-        {"data-testid": "deployment-ingress-row"},
-        td({class: "pr-2 py-1 text-gray-300 whitespace-nowrap", title: `Published on ${listenSummary(row.listen, nodes())}`}, "TLS passthrough"),
-        td({class: "pr-2 py-1"}, input({
-            type: "text",
-            "data-testid": "deployment-ingress-hostname-input",
-            value: row.hostname || '',
-            class: `${textInputClass(false, false)} !px-2 !py-1`,
-            placeholder: "db.example.com",
-            oninput: e => update(row, {hostname: e.target.value}),
-        })),
-        td({class: "pr-2 py-1"}, input({
-            type: "number",
-            "data-testid": "deployment-ingress-host-port-input",
-            min: "1",
-            max: "65535",
-            value: row.hostPort || '',
-            class: `${textInputClass(false, false)} !px-2 !py-1`,
-            placeholder: "443",
-            oninput: e => update(row, {hostPort: e.target.value}),
-        })),
-        td({class: "pr-2 py-1"}, input({
-            type: "number",
-            "data-testid": "deployment-ingress-container-port-input",
-            min: "1",
-            max: "65535",
-            value: row.containerPort || '',
-            class: `${textInputClass(false, false)} !px-2 !py-1`,
-            placeholder: "443",
-            oninput: e => update(row, {containerPort: e.target.value}),
-        })),
-        td({class: "py-1 text-right"}, button({
-            type: "button",
-            class: "text-gray-500 hover:text-red-300 cursor-pointer",
-            title: "Remove ingress route",
-            "data-testid": "deployment-remove-ingress-route",
-            onclick: () => remove(row),
-        }, xIcon({class: "w-4 h-4"}))),
-    ));
-    return div(
-        {class: "editor-group-quiet flex flex-col gap-1.5 border p-2.5", "data-testid": "deployment-ingress-section"},
-        div(
-            {class: "flex items-center justify-between gap-3"},
-            div(
-                span({class: "text-xs text-gray-300"}, "Ingress"),
-                p({class: "text-[11px] leading-tight text-gray-500 mt-0.5"}, "TLS passthrough routes by SNI without termination; HTTPS routes terminate TLS and route by hostname and path prefix. HTTPS routes and listen selectors (which node addresses a route is published on) are edited in the HCL editor; hover a route for its listen summary."),
-            ),
-            button({
-                type: "button",
-                class: "editor-btn-sm px-2 py-0.5 text-xs cursor-pointer",
-                "data-testid": "deployment-add-ingress-route",
-                onclick: () => { form.ingress.val = [...rows(), newIngressRow()]; },
-            }, "Add route"),
-        ),
-        p({class: () => rows().length === 0 && httpsRoutes().length === 0 ? "text-[11px] text-gray-500" : "hidden"}, "No ingress routes configured."),
-        () => {
-            const deploymentId = Number(form.deploymentId?.val || 0);
-            const items = deploymentId ? diagnostics().filter(item => Number(item.deploymentId) === deploymentId) : [];
-            if (!items.length) return '';
-            return div({class: "flex flex-col gap-0.5", "data-testid": "deployment-ingress-warnings"},
-                ...items.map(item => p({class: "editor-attention text-[11px] leading-tight", "data-testid": "deployment-ingress-warning"}, item.message)));
-        },
-        () => {
-            if (!Number(form.deploymentId?.val || 0)) return '';
-            const hostnames = acmeHostnamesOfRoutes(httpsRoutes());
-            if (!hostnames.length) return '';
-            return div({class: "flex flex-col gap-0.5", "data-testid": "deployment-acme-status"},
-                ...hostnames.map(hostname => {
-                    const status = describeAcmeStatus(acmeStatusOf(attempts(), hostname), {nodeName});
-                    return p({
-                        class: status.tone === 'attention' ? "editor-attention text-[11px] leading-tight" : "text-[11px] leading-tight text-gray-500",
-                        "data-testid": "deployment-acme-status-row",
-                    }, span({class: "text-gray-300"}, hostname), ` ${status.text}`);
-                }));
-        },
-        table(
-            {class: () => rows().length === 0 && httpsRoutes().length === 0 ? "hidden" : "w-full text-xs"},
-            thead(tr(
-                th({class: "editor-th text-left text-gray-500 pb-1"}, "Kind"),
-                th({class: "editor-th text-left text-gray-500 pb-1"}, "Hostname"),
-                th({class: "editor-th text-left text-gray-500 pb-1"}, "Host port"),
-                th({class: "editor-th text-left text-gray-500 pb-1"}, "Container port"),
-                th({class: "w-8"}),
-            )),
-            httpsRowsBody,
-            rowsBody,
-        ),
-    );
-}
-
 function newPortForwardingRow(values = {}) {
     return {
         id: nextPortForwardID++,
@@ -1036,46 +895,6 @@ function portForwardingToFormRows(portForwarding) {
 
 function allowEntries(row) {
     return (row.allow || '').split(',').map(entry => entry.trim()).filter(Boolean);
-}
-
-function newIngressRow(values = {}) {
-    return {
-        id: nextIngressID++,
-        hostname: values.hostname || '',
-        hostPort: values.hostPort ? String(values.hostPort) : '',
-        containerPort: values.containerPort ? String(values.containerPort) : '',
-        // Listen selectors are edited in HCL only; the form carries them
-        // through unchanged so a form save cannot widen a route.
-        listen: values.listen || [],
-    };
-}
-
-function ingressToFormRows(ingress) {
-    return (ingress || [])
-        .filter(route => route?.config?.value?.tlsPassthrough)
-        .map(route => newIngressRow({
-            hostname: route.hostname || '',
-            hostPort: route.config.value.tlsPassthrough.hostPort || '',
-            containerPort: route.config.value.tlsPassthrough.containerPort || '',
-            listen: route.listen || [],
-        }));
-}
-
-// listenSummary renders a route's listen selectors the way the HCL does,
-// with node ids resolved to names and the whole-family prefixes read as
-// the ipv4() / ipv6() selectors.
-export function listenSummary(listen, nodes = []) {
-    if (!listen?.length) return "scheduled node, any address";
-    const nodeName = id => nodes.find(node => Number(node.id) === Number(id))?.name || `#${id}`;
-    return listen.map(entry => {
-        const selector = entry?.node?.value || {};
-        const node = selector.any ? "any node" : selector.specific?.nodeId ? `node ${nodeName(selector.specific.nodeId)}` : "scheduled node";
-        const prefixes = (entry?.addresses || []).map(formatIpPrefix);
-        const address = prefixes.length === 1 && prefixes[0] === IPV4_ANY_PREFIX ? "any IPv4 address"
-            : prefixes.length === 1 && prefixes[0] === IPV6_ANY_PREFIX ? "any IPv6 address"
-                : prefixes.length ? prefixes.join(", ") : "any address";
-        return `${node}, ${address}`;
-    }).join("; ");
 }
 
 function resourcesSummary(form) {
@@ -1956,7 +1775,8 @@ function envVarRow(form, row, catalogs, toggles) {
                 option({value: "value", selected: type === 'value'}, "Value"),
                 option({value: "plainValue", selected: type === 'plainValue'}, "Plain value"),
                 option({value: "secret", selected: type === 'secret'}, "Secret"),
-                option({value: "address", selected: type === 'address'}, "Address"),
+                option({value: "address", selected: type === 'address'}, "Peer address"),
+                option({value: "ownAddress", selected: type === 'ownAddress'}, "Own address"),
                 option({value: "asset", selected: type === 'asset'}, "Asset"),
             ),
         ),
@@ -2020,6 +1840,7 @@ function envValueInput(form, row, catalogs, toggles) {
             assetPreviewButton(selectedAsset, catalogs.previewAsset),
         );
     }
+    if (row.type === 'ownAddress') return span({class: 'text-gray-400'}, 'This instance’s inbound address');
     if (row.type === 'address') return envAddressAutocomplete(form, row, catalogs);
     return envReferenceAutocomplete(form, row, catalogs);
 }
@@ -2153,10 +1974,7 @@ function updateEnvRow(form, id, patch) {
 }
 
 function envTypePatch(row, type) {
-    if (type === 'secret') return {type, value: '', secretId: 0, plainValueId: 0, addressDeploymentId: 0, addressSpaceId: 0, asset: '', assetId: 0, version: 0, refSearch: ''};
-    if (type === 'plainValue') return {type, value: '', secretId: 0, plainValueId: 0, addressDeploymentId: 0, addressSpaceId: 0, asset: '', assetId: 0, version: 0, refSearch: ''};
-    if (type === 'address') return {type, value: '', secretId: 0, plainValueId: 0, addressDeploymentId: 0, addressSpaceId: 0, asset: '', assetId: 0, version: 0, refSearch: ''};
-    if (type === 'asset') return {type, value: '', secretId: 0, plainValueId: 0, addressDeploymentId: 0, addressSpaceId: 0, asset: '', assetId: 0, version: 0, refSearch: ''};
+    if (type !== 'value') return {type, value: '', secretId: 0, plainValueId: 0, addressDeploymentId: 0, addressSpaceId: 0, asset: '', assetId: 0, version: 0, refSearch: ''};
     return {type: 'value', secretId: 0, plainValueId: 0, addressDeploymentId: 0, addressSpaceId: 0, asset: '', assetId: 0, version: 0, refSearch: '', value: row.value || ''};
 }
 
@@ -2171,6 +1989,7 @@ function formEnvVars(form) {
             if (!key) return null;
             if (v.type === 'secret') return valueRefKey(v.secretId, v.version) ? [key, {value: {secret: {secret: {secretId: Number(v.secretId), version: Number(v.version)}}}}] : null;
             if (v.type === 'plainValue') return valueRefKey(v.plainValueId, v.version) ? [key, {value: {plainValue: {plainValue: {plainValueId: Number(v.plainValueId), version: Number(v.version)}}}}] : null;
+            if (v.type === 'ownAddress') return [key, {value: {ownAddressEnv: {}}}];
             if (v.type === 'address') return Number(v.addressDeploymentId || 0) ? [key, {value: {address: {deploymentId: Number(v.addressDeploymentId), spaceId: Number(v.addressSpaceId || 0)}}}] : null;
             if (v.type === 'asset') return valueRefKey(v.assetId, v.version) ? [key, {value: {asset: {asset: {assetId: Number(v.assetId), version: Number(v.version)}}}}] : null;
             return [key, {value: {literal: {value: v.value || ''}}}];
@@ -2197,52 +2016,11 @@ function formPortForwarding(form) {
         .filter(port => port.hostPort > 0 || port.containerPort > 0);
 }
 
-function formIngress(form) {
-    if (Number(form.networkingMode.val) !== NETWORKING_MODE_VIRTUAL) return [];
-    return [...(form.httpsIngress.val || []), ...formTlsPassthroughIngress(form)];
-}
-
-// formTlsPassthroughIngress keeps the row's listen selectors, which only
-// the HCL edits, so a form save cannot widen a route. An empty host port is
-// left absent: the server reads it as 443.
-function formTlsPassthroughIngress(form) {
-    return (form.ingress.val || [])
-        .map(route => {
-            const hostPort = Number(route.hostPort || 0);
-            const tlsPassthrough = {containerPort: Number(route.containerPort || 0)};
-            if (hostPort) tlsPassthrough.hostPort = hostPort;
-            const entry = {hostname: (route.hostname || '').trim(), config: {value: {tlsPassthrough}}};
-            if (route.listen?.length) entry.listen = route.listen;
-            return entry;
-        })
-        .filter(route => route.hostname || route.config.value.tlsPassthrough.hostPort > 0 || route.config.value.tlsPassthrough.containerPort > 0);
-}
-
 function invalidPortForwardingReason(form) {
     if (Number(form.networkingMode.val) !== NETWORKING_MODE_VIRTUAL) return '';
     for (const row of form.portForwarding.val || []) {
         const bad = allowEntries(row).find(entry => !parseIpPrefix(entry));
         if (bad) return `Allowed IP "${bad}" must be an IP address or CIDR prefix.`;
-    }
-    return '';
-}
-
-function invalidIngressReason(form) {
-    if (Number(form.networkingMode.val) !== NETWORKING_MODE_VIRTUAL) return '';
-    const seen = new Set();
-    for (const route of formTlsPassthroughIngress(form)) {
-        const hostname = route.hostname.toLowerCase().replace(/\.$/, '');
-        const {containerPort} = route.config.value.tlsPassthrough;
-        const hostPort = route.config.value.tlsPassthrough.hostPort || 0;
-        if (!hostname) return 'Ingress hostname is required.';
-        if (!/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(hostname)) {
-            return 'Ingress hostname must be a valid DNS hostname.';
-        }
-        if (hostPort < 0 || hostPort > 65535) return 'Ingress host port must be between 1 and 65535, or empty for 443.';
-        if (containerPort < 1 || containerPort > 65535) return 'Ingress container port must be between 1 and 65535.';
-        const key = `${hostPort || 443}:${hostname}`;
-        if (seen.has(key)) return `Duplicate ingress route for ${hostname} on host port ${hostPort || 443}.`;
-        seen.add(key);
     }
     return '';
 }
@@ -2445,6 +2223,7 @@ function invalidEnvVarsReason(form) {
             if (!Number(row.assetId || 0)) return `Select an asset for environment variable "${key}".`;
             continue;
         }
+        if (row.type === 'ownAddress') continue;
         if (row.type === 'address') {
             if (!Number(row.addressDeploymentId || 0)) return `Select a deployment address for environment variable "${key}".`;
             if (Number(row.addressSpaceId) < 0) return `Select a valid deployment address for environment variable "${key}".`;
@@ -2464,6 +2243,7 @@ function envVarsToFormRows(envVars) {
         if (value.secret) return newEnvRow({key, type: 'secret', secretId: Number(value.secret.secret?.secretId || 0), version: Number(value.secret.secret?.version || 0)});
         if (value.plainValue) return newEnvRow({key, type: 'plainValue', plainValueId: Number(value.plainValue.plainValue?.plainValueId || 0), version: Number(value.plainValue.plainValue?.version || 0)});
         if (value.asset) return newEnvRow({key, type: 'asset', assetId: Number(value.asset.asset?.assetId || 0), version: Number(value.asset.asset?.version || 0)});
+        if (value.ownAddressEnv) return newEnvRow({key, type: 'ownAddress'});
         if (value.address) return newEnvRow({key, type: 'address', addressDeploymentId: Number(value.address.deploymentId || 0), addressSpaceId: Number(value.address.spaceId || 0)});
         return newEnvRow({key, type: 'value', value: value.literal?.value || ''});
     });
@@ -2823,11 +2603,11 @@ function nodePlaceholder(loaded, options) {
 }
 
 function nameValid(form) {
-    return Boolean(form.name.val.trim());
+    return /^[A-Za-z0-9]([A-Za-z0-9_-]{0,61}[A-Za-z0-9])?$/.test(form.name.val.trim());
 }
 
 function deploymentNameTaken(form, deployments) {
-    const name = form.name.val.trim();
+    const label = deploymentDnsLabel(form.name.val.trim());
     const spaceId = Number(form.spaceId.val);
     const ownId = Number(form.deploymentId.val || 0);
     return deployments.some(item => {
@@ -2836,7 +2616,7 @@ function deploymentNameTaken(form, deployments) {
         if (ownId && candidateId === ownId) return false;
         const deployment = deploymentOf(config);
         return !deploymentDeleted(config)
-            && deployment?.name === name
-            && Number(deployment?.spaceId) === spaceId;
+            && Number(deployment?.spaceId) === spaceId
+            && deploymentDnsLabel(deployment.name) === label;
     });
 }

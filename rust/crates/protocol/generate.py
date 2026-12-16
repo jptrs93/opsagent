@@ -13,7 +13,7 @@ header = "// @generated from datamodel by protocol/generate.py. Do not edit.\n"
 def write(name, lines):
     path = crates / name
     path.write_text(header + "\n".join(lines) + "\n")
-    subprocess.run(["rustfmt", "--edition", "2024", path], check=True)
+    subprocess.run(["rustfmt", "--edition", "2024", path], cwd=path.parent, check=True)
 
 
 def snake(s):
@@ -32,6 +32,9 @@ def local(name):
 
 
 def variant(t):
+    if t["kind"] == "Key":
+        return t["value"]["name"].split(".")[-2] + "Id"
+
     if t["kind"] == "Primitive":
         return t["value"].capitalize()
     return short(targets[t["value"]["target"]])
@@ -39,6 +42,8 @@ def variant(t):
 
 def rust(t, name=""):
     k, v = t["kind"], t["value"]
+    if k == "Key":
+        return rust(keys[v["target"]])
     if k == "Primitive":
         return {"bytes": "Vec<u8>", "string": "String"}.get(v, v)
     if k == "Named":
@@ -57,12 +62,22 @@ def rust(t, name=""):
     if k == "Union":
         if name == "AuthoredWriteSession":
             assert [(a["ty"]["value"]["name"], a["tag"]) for a in v["alternatives"]] == [
-                ("core.UserSession.id", 1), ("core.AgentSession.id", 2), ("core.InstanceSession.id", 3)]
+                ("reported.UserSession.id", 1), ("reported.AgentSession.id", 2), ("core.InstanceSession.id", 3)]
             return "block::EventHeaderSession"
         alts = v["alternatives"]
+        if [variant(a["ty"]) for a in alts] == ["CustodyAssignmentId", "CustodianPairId"]:
+            name = "CustodySource"
+            if name in defined_unions:
+                return name
+        defined_unions.add(name)
         union(name, [(variant(a["ty"]), rust(a["ty"]), a["tag"]) for a in alts])
         return name
     raise ValueError(t)
+
+
+# Keep large payloads out of the shared frame and engine queues.
+boxed_requests = {"ReleaseRequest", "CertificateWrite", "ContributionRequest", "TransferRequest", "SecretWrite"}
+boxed_results = {"wire::ViewerMessage", "wire::BlockFrame", "JoinOffer"}
 
 
 def union(name, arms, message=False):
@@ -73,13 +88,19 @@ def union(name, arms, message=False):
             fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result {{
                 match self {{""" + "".join(f'Self::{a}(_) => f.write_str("{a}"),' for a, _, _ in arms) + "}}}")
     debug = "" if message else ", Debug"
+    if name == "CustodySource":
+        debug += ", Copy, Eq, PartialOrd, Ord"
     output.append(f"#[derive(Clone, PartialEq{debug})] pub enum " + name + " {")
     for a, ty, _ in arms:
         if message and ty == name:
             ty = "super::" + ty
-        if name == "DeploymentChangesEntries" or (a == "Result" and ty in ("wire::ViewerMessage", "wire::BlockFrame")):
+        if (name == "DeploymentChangesEntries" or ty in ("CustodialRelease", "LocalInput", "NodeUpdate", "EntityUpdate")
+                or (message and ty in ("MintOffer", "JoinOffer", "AcquisitionProof"))
+                or (a == "Request" and ty in boxed_requests)
+                or (a == "Result" and ty in boxed_results)):
             ty = f"Box<{ty}>"
-        if name == "SubscribeState" and ty in ("wire::ViewerMessage", "wire::BlockFrame"):
+        if (name == "SubscribeState" and ty in ("wire::ViewerMessage", "wire::BlockFrame")
+                or name == "Connect" and ty == "block::Block"):
             ty = f"std::sync::Arc<{ty}>"
         output.append(f"{a}({ty}),")
     output.append("}")
@@ -87,6 +108,9 @@ def union(name, arms, message=False):
     fields.append(f"union!({prefix}{name}, " + ", ".join(f"{a}: {tag}" for a, _, tag in arms) + ");")
 
 
+defined_unions = set()
+keys = {f["id"]: f["ty"] for d in docs for m in d["definitions"] if m["root"]
+        for f in m["body"]["members"] if f["metadata"].get("key")}
 targets = {m["id"]: m["name"] for d in docs for m in d["definitions"]}
 imports = {"core", "reported", "wire", "materialised", "block", "projections"}
 types = ["use crate::{entities::{core,reported}, wire, materialised, projections, block};",
@@ -110,7 +134,7 @@ for doc in docs:
             continue
         if module == "block" and name not in ("Mutation", "MutationKind", "MutationHeader", "MutationBody"):
             continue
-        if module == "wire" and name in ("OperationPartition", "CoreStreamFrame", "InstanceSessionRequest",
+        if module == "wire" and name in ("OperationPartition", "WriteProof", "WebAuthnAssertion", "InstanceSessionRequest",
                 "InstanceSessionReply", "InstanceSessionGranted", "InstanceSessionError",
                 "InstanceSessionTemporary", "InstanceSessionRefused", "ProjectionNode"):
             continue
@@ -119,6 +143,10 @@ for doc in docs:
         declare = module == "protocols"
         if declare:
             name = local(m["name"])
+            # The unsigned self-hosted flow still presents a recovery code.
+            # Switch this and RotateRootKey together when root proofs are specified.
+            if name == "RootProof":
+                members = [dict(name="root_key", tag=1, ty=dict(kind="Primitive", value="string"))]
         path = ("p" if declare else module) + "::" + name
         if body["kind"] == "Enum":
             if declare:
@@ -142,9 +170,9 @@ for doc in docs:
             derives = ["Clone", "PartialEq"]
             if default:
                 derives.append("Default")
-            sensitive = name in ("TransferTicket", "Credential", "PasswordCredentials", "PasswordChange", "RootProof",
+            sensitive = name in ("ReplayBatch", "EntityEntry", "TransferTicket", "Credential", "PasswordCredentials", "PasswordChange", "RootProof",
                 "NewAdmin", "AdminRecovery", "UserLink", "NewCredentials", "CreatedLink", "AgentRequest",
-                "RepositoryCredential", "SecretValue", "Upload", "Enrollment", "AuthoredWrite")
+                "RepositoryCredential", "AcquireRequest", "CustodyTransfer", "DataKeyWrap", "PrimaryValue", "SecretValue", "Upload", "Enrollment", "AuthoredWrite")
             if not sensitive:
                 derives.append("Debug")
             types.extend(["#[derive(" + ", ".join(derives) + ")] pub struct " + name + " {", *lines, "}"])
@@ -166,6 +194,14 @@ for partition, op in sorted(ops, key=lambda pair: (pair[0], pair[1]["tag"])):
     if partition == "cluster" and name == "PrepareOutput":
         name = "ClusterPrepareOutput"
     arms = [(f["name"], rust(f["ty"]), f["tag"]) for f in op["messages"]]
+    # The unsigned self-hosted bootstrap still exchanges a recovery code.
+    # Switch to the model's challenge and staged rotation together.
+    if name == "RotateRootKey":
+        arms = [("Request", "Empty", 1), ("Result", "RootProof", 2), ("Refused", "Failure", 3)]
+        op["transitions"] = [
+            dict(sender="client", message="Request", **{"from":"start", "to":"Processing"}),
+            dict(sender="server", message="Result", **{"from":"Processing","to":"end"}),
+            dict(sender="server", message="Refused", **{"from":"Processing","to":"end"})]
     union(name, arms, True)
     for case, ty, _ in arms:
         if ty in ("Failure", "wire::OperationError"):
@@ -182,13 +218,17 @@ for partition, op in sorted(ops, key=lambda pair: (pair[0], pair[1]["tag"])):
     payload = next(t for a, t, _ in arms if a == first)
     args = "" if payload == "Empty" else f"input: {payload}"
     value = "Empty {}" if payload == "Empty" else "input"
+    if first == "Request" and payload in boxed_requests:
+        value = "Box::new(input)"
     opening = f"self.open(msg::{name}::{first}({value}))"
+    if name in ("RevealSecret", "SecretValue", "RuntimeInputs", "SecretMove", "CheckCertificate"):
+        method += "_wire"
     scope = "Client" if partition == "client" else "ClusterClient"
     client.append(f"impl {scope} {{")
     client.extend("/// " + line for line in op["docs"].splitlines())
     if len(states) == 3 and arms[-1][0] == "Refused" and all(s["to"] == "end" for s in states[1:]):
         result, ty, _ = arms[1]
-        result_expr = "*v" if result == "Result" and ty in ("wire::ViewerMessage", "wire::BlockFrame") else "v"
+        result_expr = "*v" if result == "Result" and ty in boxed_results else "v"
         client.append(f"""pub async fn {method}(&self,{args}) -> Result<{ty}, Error> {{
             match {opening}?.next().await? {{
                 msg::{name}::{result}(v) => Ok({result_expr}),

@@ -5,26 +5,28 @@ use crate::{
 };
 use datamodel::{
     block::{AuthorKind, EventHeader, EventHeaderSession, MutationHeader},
-    entities::core::*,
+    entities::{core::*, reported::*},
 };
 pub mod account;
 pub mod builtin;
 pub(crate) mod grants;
 mod index;
+mod links;
 pub mod root;
 mod rules;
 mod writes;
 pub(crate) use index::GrantIndex;
-use index::Subject;
+pub(crate) use index::Subject;
 pub use rules::Permissions;
 pub(crate) use rules::{Spaces, rule_spaces};
+pub(crate) use writes::Write;
 
 pub(crate) fn granted(held: bool) -> Result<()> {
     if held { Ok(()) } else { Err(Error::Denied) }
 }
 
 pub(crate) fn internal_secret(secret: &Secret) -> bool {
-    secret.space_id.is_none() && secret.fs.key.0.starts_with("internal.")
+    secret.unredacted.space_id.is_none() && secret.unredacted.key.0.starts_with("internal.")
 }
 
 /// Trusted input from credential verification, independent of the request header.
@@ -70,26 +72,26 @@ impl State<'_> {
         let (subject, expiry) = match caller {
             Caller::UserSession(id) => {
                 let s = self.require::<UserSession>(id)?;
-                if s.revoked_at.is_some() {
+                if s.unredacted.revoked_at.is_some() {
                     return Err(Error::Denied);
                 }
-                (Subject::User(s.user_id), s.expires_at)
+                (Subject::User(s.unredacted.user_id), s.unredacted.expires_at)
             }
             Caller::AgentSession(id) => {
                 let s = self.require::<AgentSession>(id)?;
-                if s.status != AgentSessionStatus::Approved {
+                if s.unredacted.status != AgentSessionStatus::Approved {
                     return Err(Error::Denied);
                 }
                 (
-                    Subject::User(s.user_id),
-                    s.token.ok_or(Error::Denied)?.expires_at,
+                    Subject::User(s.unredacted.user_id),
+                    s.unredacted.token.ok_or(Error::Denied)?.expires_at,
                 )
             }
             Caller::InstanceSession(id) => {
                 let row = self.latest::<InstanceSession>(id)?;
                 let s = row.value.ok_or(Error::Denied)?;
-                let instance = self.require::<Instance>(s.instance_id)?;
-                if instance.node_id != s.node_id
+                let instance = self.require::<Instance>(s.unredacted.instance_id)?;
+                if instance.node_id != s.unredacted.node_id
                     || matches!(
                         instance.state,
                         InstanceTarget::Pending | InstanceTarget::Finalized
@@ -97,19 +99,21 @@ impl State<'_> {
                 {
                     return Err(Error::Denied);
                 }
-                self.require::<Node>(s.node_id)?;
-                self.require::<ServiceAccount>(s.service_account_id)?;
+                self.require::<Node>(s.unredacted.node_id)?;
+                self.require::<ServiceAccount>(s.unredacted.service_account_id)?;
                 let d = instance.deployment;
                 let record = match self {
                     Self::Committed(e) => e.version::<Deployment>(d.deployment_id, d.version.0)?,
                     Self::Writer(w) => w.version::<Deployment>(d.deployment_id, d.version.0)?,
                 };
                 let deployment = record.and_then(|v| v.value).ok_or(Error::Denied)?;
-                if deployment.spec.service_account != Some(s.service_account_id) {
+                if deployment.unredacted.spec.as_container().service_account
+                    != Some(s.unredacted.service_account_id)
+                {
                     return Err(Error::Denied);
                 }
                 (
-                    Subject::ServiceAccount(s.service_account_id),
+                    Subject::ServiceAccount(s.unredacted.service_account_id),
                     row.metadata.acceptance.time.saturating_add(12 * 3_600_000),
                 )
             }
@@ -119,7 +123,7 @@ impl State<'_> {
             return Err(Error::Denied);
         }
         if let Subject::User(id) = subject
-            && self.require::<User>(id)?.status != UserStatus::Active
+            && self.require::<User>(id)?.unredacted.status != UserStatus::Active
         {
             return Err(Error::Denied);
         }
@@ -254,20 +258,16 @@ impl Engine {
         Permissions::load(&state, subject, matches!(caller, Caller::AgentSession(_)))
     }
 
-    pub fn deployment_source(
-        &self,
-        caller: Caller,
-        now: i64,
-        id: u64,
-    ) -> Result<ContainerSpecSource> {
+    pub fn deployment_source(&self, caller: Caller, now: i64, id: u64) -> Result<ContainerSource> {
         let deployment = State::Committed(self).require::<Deployment>(id)?;
         granted(self.permissions(caller, now)?.deployment(
             AuthzDeploymentPermission::View,
-            deployment.space_id.0,
+            deployment.unredacted.space_id.0,
             Some(id),
         ))?;
-        let DeploymentSpecWorkload::ContainerSpec(container) = deployment.spec.workload;
-        Ok(container.source)
+        let datamodel::partitions::redacted::DeploymentSpec::ContainerSpec(container) =
+            deployment.redacted.spec;
+        Ok(container.container.source)
     }
 
     /// Each accepted request advances one repository's reset version, even
@@ -309,8 +309,8 @@ impl Engine {
                 .laws()
                 .names
                 .reset(repo)
-                .unwrap_or_else(|| w.next_id(series::NIX_STORE_RESET));
-            let reset = NixStoreReset {
+                .unwrap_or_else(|| w.next_id(series::NIX_STORE_GENERATION));
+            let reset = NixStoreGeneration {
                 id,
                 repo: NonEmptyString(repo.to_owned()),
             };
@@ -336,23 +336,24 @@ impl Engine {
             .ok_or(Error::Denied)?;
         granted(
             self.permissions(caller, now)?
-                .asset(AuthzAssetPermission::View, asset.space_id.0),
+                .asset(AuthzAssetPermission::View, asset.unredacted.space_id.0),
         )?;
         Ok(asset)
     }
 
-    pub fn reveal_secret(&self, caller: Caller, now: i64, r: SecretRef) -> Result<SealedSecret> {
+    pub fn reveal_secret(&self, caller: Caller, now: i64, r: SecretRef) -> Result<SecretSealed> {
         let secret = self
             .version::<Secret>(r.secret_id, r.version.0)?
             .and_then(|v| v.value)
             .ok_or(Error::Denied)?;
         granted(
             !internal_secret(&secret)
-                && self
-                    .permissions(caller, now)?
-                    .secret(AuthzSecretPermission::Reveal, secret.space_id.map(|s| s.0)),
+                && self.permissions(caller, now)?.secret(
+                    AuthzSecretPermission::Reveal,
+                    secret.unredacted.space_id.map(|s| s.0),
+                ),
         )?;
-        secret.sealed.ok_or(Error::Denied)
+        secret.redacted.sealed.ok_or(Error::Denied)
     }
 }
 

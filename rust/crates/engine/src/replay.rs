@@ -106,12 +106,16 @@ fn decode(m: &Mutation, reported: bool) -> Result<Option<Entity>> {
     // ciphertext only, including on recovery.
     match &v {
         Entity::Deployment(d) => {
-            let SchedulingPlacement::DedicatedNodesScheduling(p) = &d.scheduling.placement;
+            let SchedulingPlacement::DedicatedNodesScheduling(p) =
+                &d.unredacted.scheduling.placement;
             if p.nodes.len() != 1 {
                 return Err(Error::Malformed);
             }
         }
-        Entity::Secret(s) if s.value.is_some() || s.sealed.is_none() => {
+        Entity::Ingress(i) => {
+            crate::validation::ingress::change(i, None).map_err(|_| Error::Malformed)?;
+        }
+        Entity::Secret(s) if s.redacted.value.is_some() || s.redacted.sealed.is_none() => {
             return Err(Error::Malformed);
         }
         _ => {}

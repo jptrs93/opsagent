@@ -9,19 +9,23 @@ impl Engine {
     pub fn node_connected(&mut self, now: i64, id: u64, address: String) -> Result<()> {
         self.write(now, |w| {
             w.observe_member(id, |s| {
-                s.is_connected = true;
-                s.last_connected_at = Some(now);
-                s.remote_address = address;
+                s.unredacted.is_connected = true;
+                s.unredacted.last_connected_at = Some(now);
+                s.redacted.remote_address = address;
             })
         })
     }
 
     pub fn node_requested(&mut self, now: i64, id: u64, address: String) -> Result<()> {
-        self.write(now, |w| w.observe(id, |s| s.remote_address = address))
+        self.write(now, |w| {
+            w.observe(id, |s| s.redacted.remote_address = address)
+        })
     }
 
     pub fn node_disconnected(&mut self, now: i64, id: u64) -> Result<()> {
-        self.write(now, |w| w.observe_member(id, |s| s.is_connected = false))
+        self.write(now, |w| {
+            w.observe_member(id, |s| s.unredacted.is_connected = false)
+        })
     }
 
     /// Clear the restored node's observations without evicting it.
@@ -35,20 +39,20 @@ impl Engine {
 }
 
 fn observation(node_id: u64, now: i64) -> NodeObservedStatus {
-    NodeObservedStatus {
+    NodeObservedStatus::from(datamodel::entities::reported::LogicalNodeObservedStatus {
         node_id,
         updated_at: now,
         is_connected: false,
         last_connected_at: None,
         remote_address: String::new(),
-    }
+    })
 }
 
 impl WriteContext<'_> {
     pub(crate) fn disconnect_previous_sessions(&mut self) -> Result<()> {
         let connected = self.engine.certificates.connected.clone();
         for id in connected {
-            self.observe(id, |s| s.is_connected = false)?;
+            self.observe(id, |s| s.unredacted.is_connected = false)?;
         }
         Ok(())
     }
@@ -72,14 +76,16 @@ impl WriteContext<'_> {
     fn observe(&mut self, id: u64, update: impl FnOnce(&mut NodeObservedStatus)) -> Result<()> {
         let mut status = match self.view().latest::<NodeObservedStatus>(id)? {
             Some(mut previous) => {
-                previous.updated_at = self.now.max(previous.updated_at.saturating_add(1));
+                previous.unredacted.updated_at = self
+                    .now
+                    .max(previous.unredacted.updated_at.saturating_add(1));
                 previous
             }
             None => observation(id, self.now),
         };
-        let was_connected = status.is_connected;
+        let was_connected = status.unredacted.is_connected;
         update(&mut status);
-        let connected = status.is_connected;
+        let connected = status.unredacted.is_connected;
         let delta = self.prepare_changes([self.put(status)?])?;
         self.apply(self.primary_header(system::OBSERVE_NODE), None, delta)?;
         if was_connected != connected {
@@ -102,7 +108,8 @@ impl WriteContext<'_> {
         let mut closing = observation(id, self.now);
         let previous = self.view().latest::<NodeObservedStatus>(id)?;
         if let Some(old) = &previous {
-            closing.updated_at = self.now.max(old.updated_at.saturating_add(1));
+            closing.unredacted.updated_at =
+                self.now.max(old.unredacted.updated_at.saturating_add(1));
         }
         changes.push(self.put(closing)?);
         let refs: BTreeSet<_> = self.view().referring_to(NODE, id).collect();
@@ -118,12 +125,15 @@ impl WriteContext<'_> {
                         deployments.insert(instance.deployment.deployment_id);
                     }
                     if let Some(old) = status {
-                        changes.push(self.put(InstanceStatus {
-                            instance_id: subject,
-                            updated_at: self.now.max(old.updated_at.saturating_add(1)),
-                            runner: None,
-                            preparer: None,
-                        })?);
+                        changes.push(self.put(InstanceStatus::from(
+                            datamodel::entities::reported::LogicalInstanceStatus {
+                                instance_id: subject,
+                                updated_at:
+                                    self.now.max(old.unredacted.updated_at.saturating_add(1)),
+                                runner: None,
+                                preparer: None,
+                            },
+                        ))?);
                     }
                 }
                 SECRET_KEYSLOT if evicted => {
@@ -139,9 +149,9 @@ impl WriteContext<'_> {
                             .into(),
                     };
                     let location = match &mut entity {
-                        Entity::LogChunk(c) => &mut c.location,
-                        Entity::NodeMetricsChunk(c) => &mut c.location,
-                        Entity::DeploymentMetricsChunk(c) => &mut c.location,
+                        Entity::LogChunk(c) => &mut c.redacted.location,
+                        Entity::NodeMetricsChunk(c) => &mut c.redacted.location,
+                        Entity::DeploymentMetricsChunk(c) => &mut c.redacted.location,
                         _ => unreachable!(),
                     };
                     if location.archive.is_none() {
@@ -156,7 +166,7 @@ impl WriteContext<'_> {
         }
         let delta = self.prepare_changes(changes)?;
         self.apply(self.primary_header(system::OBSERVE_NODE), None, delta)?;
-        if evicted || previous.is_some_and(|s| s.is_connected) {
+        if evicted || previous.is_some_and(|s| s.unredacted.is_connected) {
             self.connection_changed(id, false)?;
         }
         Ok(())
@@ -165,7 +175,7 @@ impl WriteContext<'_> {
 
 impl WriteContext<'_> {
     pub(crate) fn node_invite_used(&mut self, mut invite: NodeInvite) -> Result<()> {
-        invite.uses += 1;
+        invite.unredacted.uses += 1;
         let delta = self.prepare_changes([self.put(invite)?])?;
         self.apply(
             self.primary_header(system::CONSUME_NODE_INVITE),

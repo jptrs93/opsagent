@@ -44,7 +44,7 @@ impl Engine {
         let latest = self.last_deployment(id)?.value;
         if !p.deployment(
             AuthzDeploymentPermission::ViewLogs,
-            latest.space_id.0,
+            latest.unredacted.space_id.0,
             Some(id),
         ) {
             return Err(Error::Denied);
@@ -138,15 +138,20 @@ impl Engine {
         let mut report = None;
         for row in self.history::<InstanceStatus>(instance)? {
             let Some(status) = row.value else { continue };
-            let Some(r) = status.runner.filter(|r| r.number_of_restarts == restart) else {
+            let Some(r) = status
+                .unredacted
+                .runner
+                .filter(|r| r.number_of_restarts == restart)
+            else {
                 continue;
             };
+            let details = status.redacted.runner.expect("runner partitions agree");
             let result = report.get_or_insert_with(|| Report {
                 deployment: i.deployment.clone(),
                 node_id: i.node_id,
                 instance_ordinal: i.instance_ordinal,
                 run,
-                started_at: r.last_restart_at.unwrap_or(status.updated_at),
+                started_at: r.last_restart_at.unwrap_or(status.unredacted.updated_at),
                 stopped_at: None,
                 exit_code: None,
                 log_lines: vec![],
@@ -157,12 +162,12 @@ impl Engine {
             if result.stopped_at.is_none() {
                 result.status = r.status;
                 if matches!(r.status, RunningStatus::Stopped | RunningStatus::Crashed) {
-                    result.stopped_at = Some(status.updated_at);
-                    result.exit_code = r.exit_code;
+                    result.stopped_at = Some(status.unredacted.updated_at);
+                    result.exit_code = details.exit_code;
                 }
             }
-            if r.crash_reason.is_some() {
-                result.crash_reason = r.crash_reason
+            if details.crash_reason.is_some() {
+                result.crash_reason = details.crash_reason
             }
         }
         report.ok_or(Error::Invalid("run not found"))

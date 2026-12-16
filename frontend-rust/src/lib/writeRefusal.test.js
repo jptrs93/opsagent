@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {laws} from './lawTable.js';
-import {ACCESS, GROUP, LAWS, RULE_UNCHANGED, STALE, WriteRefused, breaksLaw, lawName, pathText, refusalOf, refusedBy} from './writeRefusal.js';
+import {ACCESS, BUSY, GROUP, LAWS, RULE_UNCHANGED, STALE, WriteRefused, breaksLaw, lawName, pathText, refusalOf, refusedBy} from './writeRefusal.js';
 
 const identityOf = (name) => {
     const [key] = Object.entries(laws).find(([, v]) => v[1] === name);
@@ -34,6 +34,7 @@ test('each class of refusal is read', () => {
     assert.equal(refusedBy(new Error('x'), RULE_UNCHANGED), false);
     assert.equal(refusalOf({rejection: {value: {access: {items: [{mutation: 0, paths: [], verb: 2, kind: 1}]}}}}).class, ACCESS);
     assert.equal(refusalOf({rejection: {value: {stale: {mutations: [1]}}}}).class, STALE);
+    assert.equal(refusalOf({rejection: {value: {busy: {}}}}).class, BUSY);
 
     const law = identityOf('Deployment.volume_held_once');
     const broken = new WriteRefused({rejection: {value: {laws: {truncated: true, mutations: [{violations: []}, {violations: [{law, paths: [{steps: [{kind: 1, n: 7}]}]}]}]}}}});

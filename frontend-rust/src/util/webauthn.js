@@ -23,6 +23,8 @@ export async function assertPasskey(options) {
     const credential = await navigator.credentials.get({publicKey: {
         challenge: options.challenge,
         rpId: options.relyingPartyId,
+        allowCredentials: options.credentialId
+            ? [{type: 'public-key', id: options.credentialId}] : undefined,
         userVerification: verification(options),
     }});
     const {rawId, response} = credential;
@@ -49,6 +51,12 @@ export async function enrollPasskey(request) {
         },
     }});
     const {rawId, response} = credential;
+    if (request.exportPublicKey) {
+        const spki = response.getPublicKey?.();
+        if (!spki || response.getPublicKeyAlgorithm() !== -7) throw new Error("An ES256 passkey is required.");
+        const key = await crypto.subtle.importKey("spki", spki, {name: "ECDSA", namedCurve: "P-256"}, true, ["verify"]);
+        return {credentialId: bytes(rawId), publicKey: bytes(await crypto.subtle.exportKey("raw", key))};
+    }
     return {
         credentialId: bytes(rawId),
         clientDataJson: bytes(response.clientDataJSON),

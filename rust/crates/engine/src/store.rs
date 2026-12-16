@@ -29,6 +29,7 @@ impl<T: EntityRecord> Version<T> {
 
 #[derive(Debug)]
 pub struct Engine {
+    pub(crate) replay: crate::verifier::admission::ReplayWindow,
     pub(crate) db: Database<TenantIndexes>,
     pub(crate) head: Option<BlockMeta>,
     pub(crate) recovery_required: bool,
@@ -44,6 +45,7 @@ impl Engine {
         Ok(Self {
             db,
             head: None,
+            replay: Default::default(),
             recovery_required: false,
             scheduler: None,
             certificates: Default::default(),
@@ -61,6 +63,9 @@ impl Engine {
         };
         Ok(Self {
             db,
+            replay: crate::verifier::admission::ReplayWindow::from_checkpoint(
+                head.as_ref().map(|h| h.time),
+            ),
             head,
             recovery_required: false,
             scheduler: None,
@@ -205,10 +210,19 @@ impl Engine {
             return Err(error.into());
         }
         if let Some(scheduler) = &mut self.scheduler {
+            scheduler.epoch = block.epoch;
             scheduler
                 .released
                 .retain(|id| self.db.indexes.drains.contains_key(id));
         }
+        self.replay.advance(
+            block.time,
+            block
+                .core
+                .iter()
+                .flat_map(|s| &s.events)
+                .filter_map(crate::verifier::admission::committed_marker),
+        );
         self.head = Some(facts.block);
         self.recovery_required = false;
         Ok(())

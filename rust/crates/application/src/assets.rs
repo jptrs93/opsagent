@@ -179,8 +179,8 @@ impl Storage {
         content: &AssetContent,
         bucket: Option<&Bucket>,
     ) -> io::Result<File> {
-        let key = &content.storage_key.0;
-        if content.archive.as_ref().is_none_or(|a| a.keep_local_copy) {
+        let key = &content.redacted.storage_key.0;
+        {
             let local = async {
                 let reader = self.local.reader(tenant, key).await?;
                 verify(reader, content).await
@@ -210,13 +210,13 @@ async fn verify(mut source: Box<Reader>, content: &AssetContent) -> io::Result<F
             break;
         }
         size += n as u64;
-        if size > content.size_bytes {
+        if size > content.unredacted.size_bytes {
             return Err(io::ErrorKind::InvalidData.into());
         }
         digest.update(&buf[..n]);
         file.write_all(&buf[..n]).await?;
     }
-    if size != content.size_bytes || digest.finalize()[..] != content.sha256 {
+    if size != content.unredacted.size_bytes || digest.finalize()[..] != content.unredacted.sha256 {
         return Err(io::ErrorKind::InvalidData.into());
     }
     file.flush().await?;
@@ -494,17 +494,16 @@ mod tests {
         });
         let local = storage();
         let saved = upload(&local, tenant, payload.as_bytes(), Some(&bucket), true).await?;
-        let content = AssetContent {
+        let content = AssetContent::from(datamodel::entities::core::LogicalAssetContent {
             id: 1,
             storage_key: NonEmptyString(saved.storage_key),
             size_bytes: saved.size_bytes,
             sha256: saved.sha256,
             archive: Some(AssetArchive {
                 settings_version: PositiveU32(1),
-                keep_local_copy: true,
             }),
             state: AssetContentState::Attached(Attached {}),
-        };
+        });
         assert_eq!(
             &*download(&local, tenant, &content, Some(&bucket)).await?,
             payload.as_bytes()

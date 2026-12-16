@@ -1,11 +1,11 @@
 //! Operations on a trusted, authenticated node tunnel. Node identity comes
 //! from the adapter. The caller cannot select a node in a resource request.
 use crate::archive::{self, Chunk, ChunkRef, Inventory, WorkRequest};
+use crate::dispatch::Context;
 use crate::{
     Credential, Host, Reply, Request,
     services::{Step, Task},
 };
-use blocklog::TenantId;
 use datamodel::{
     entities::core::*,
     operation_id::{INTERNAL, cluster},
@@ -18,15 +18,15 @@ pub enum NodeRequest {
     ChunksUploadWork(WorkRequest),
     ChunksUploaded(Vec<ChunkRef>),
     Write(Operation),
-    RuntimeInputs(InputRefs),
+    IngressKey,
+    Certificate(Operation, Box<datamodel::protocols::CustodialWriteParts>),
+    RuntimeInputs(datamodel::protocols::InputRequest),
     Asset(AssetRef),
+    Acquire(datamodel::protocols::AcquireRequest),
+    PrimaryMaterial(Box<datamodel::protocols::PrimaryMaterialRequest>),
+    InstallSlot(Box<datamodel::protocols::AuthoredWrite>),
+    Confirm(Box<datamodel::protocols::messages::AcquireCustody>),
     GithubCredentials,
-}
-
-#[derive(Debug)]
-pub struct RuntimeInputs {
-    pub secrets: Vec<(SecretRef, Credential)>,
-    pub plain_values: Vec<(PlainValueRef, String)>,
 }
 
 #[derive(Debug)]
@@ -42,22 +42,27 @@ pub struct Call {
 }
 #[derive(Debug)]
 enum Command {
-    Confirm(Vec<Chunk>),
+    Transferred(Box<crate::secrets::TransferReply>),
+    Confirm(PositiveU32, Vec<Chunk>),
     PrepareCertificate,
     Run(NodeRequest),
 }
 
 #[derive(Debug)]
 pub(super) enum Action {
-    Verify(u64, Box<Operation>),
+    Verify(
+        u64,
+        Box<Operation>,
+        Box<datamodel::protocols::CustodialWriteParts>,
+    ),
 }
 
 impl Action {
     pub(super) fn start(self, reply: Reply) -> Result<Step> {
         match (self, reply) {
-            (Self::Verify(node, op), Reply::NodeClock(now)) => {
+            (Self::Verify(node, op, parts), Reply::NodeClock(now)) => {
                 let [
-                    secret,
+                    _,
                     Mutation::Update {
                         entity: Entity::AcmeIssuanceAttempt(attempt),
                         ..
@@ -66,24 +71,12 @@ impl Action {
                 else {
                     return Err(Error::Invalid("expected ACME certificate write"));
                 };
-                let (Mutation::Create(Entity::Secret(secret))
-                | Mutation::Update {
-                    entity: Entity::Secret(secret),
-                    ..
-                }) = secret
-                else {
-                    return Err(Error::Invalid("expected certificate secret"));
-                };
                 let cert = attempt
                     .certificate
                     .as_ref()
                     .ok_or(Error::Invalid("missing issued certificate"))?;
-                let pem = secret
-                    .value
-                    .as_ref()
-                    .ok_or(Error::Invalid("missing certificate PEM"))?;
                 if !::application::certificate::matches_report(
-                    &pem.0,
+                    &cert.certificate_chain,
                     &attempt.hostname.0,
                     cert.not_before,
                     cert.not_after,
@@ -91,7 +84,10 @@ impl Action {
                 ) {
                     return Err(Error::Invalid("certificate does not match ACME report"));
                 }
-                Ok(Step::Call(Call::run(node, NodeRequest::Write(*op)), None))
+                Ok(Step::Call(
+                    Call::run(node, NodeRequest::Certificate(*op, parts)),
+                    None,
+                ))
             }
             _ => unreachable!(),
         }
@@ -99,13 +95,19 @@ impl Action {
 }
 
 impl Call {
-    pub(super) fn confirm(node: u64, verified: Vec<Chunk>) -> Self {
+    pub(super) fn confirm(node: u64, version: PositiveU32, verified: Vec<Chunk>) -> Self {
         Self {
             node,
-            command: Command::Confirm(verified),
+            command: Command::Confirm(version, verified),
         }
     }
-    fn run(node: u64, request: NodeRequest) -> Request {
+    pub(super) fn transferred(reply: crate::secrets::TransferReply) -> Request {
+        Request::Node(Self {
+            node: reply.transfer.node,
+            command: Command::Transferred(Box::new(reply)),
+        })
+    }
+    pub(super) fn run(node: u64, request: NodeRequest) -> Request {
         Request::Node(Self {
             node,
             command: Command::Run(request),
@@ -113,17 +115,13 @@ impl Call {
     }
     pub(super) fn open(node: u64, request: NodeRequest) -> (Request, Option<Task>) {
         match request {
-            NodeRequest::Write(op)
-                if op.header.operation_id == cluster::ACME_ATTEMPT_CERTIFICATE =>
-            {
-                (
-                    Request::Node(Self {
-                        node,
-                        command: Command::PrepareCertificate,
-                    }),
-                    Some(Task::Node(Action::Verify(node, Box::new(op)))),
-                )
-            }
+            NodeRequest::Certificate(op, parts) => (
+                Request::Node(Self {
+                    node,
+                    command: Command::PrepareCertificate,
+                }),
+                Some(Task::Node(Action::Verify(node, Box::new(op), parts))),
+            ),
             NodeRequest::ChunksUploadWork(_) => (
                 Self::run(node, request),
                 Some(Task::Archive(archive::Action::Assign(node))),
@@ -143,21 +141,34 @@ impl Call {
     pub(super) fn writes(&self) -> bool {
         matches!(
             self.command,
-            Command::Run(NodeRequest::Write(_) | NodeRequest::ChunksSync(_)) | Command::Confirm(_)
+            Command::Run(
+                NodeRequest::Confirm(_)
+                    | NodeRequest::InstallSlot(_)
+                    | NodeRequest::Certificate(..)
+                    | NodeRequest::Write(_)
+                    | NodeRequest::ChunksSync(_)
+            ) | Command::Confirm(..)
         )
     }
 
     pub(super) fn operation_id(&self) -> u32 {
         match &self.command {
-            Command::Confirm(_) => INTERNAL | 20,
+            Command::Confirm(..) => INTERNAL | 20,
             Command::PrepareCertificate => INTERNAL | 19,
+            Command::Transferred(_) => cluster::ACQUIRE_CUSTODY,
             Command::Run(request) => match request {
                 NodeRequest::ChunksSync(_) => cluster::CHUNKS_SYNC,
                 NodeRequest::ChunksUploaded(_) => cluster::CHUNKS_UPLOADED,
                 NodeRequest::ChunksUploadWork(_) => cluster::CHUNKS_UPLOAD_WORK,
+                NodeRequest::IngressKey => cluster::INGRESS_KEY,
+                NodeRequest::Certificate(..) => cluster::ACME_ATTEMPT_CERTIFICATE,
                 NodeRequest::Write(op) => op.header.operation_id,
                 NodeRequest::RuntimeInputs(_) => cluster::RUNTIME_INPUTS,
                 NodeRequest::Asset(_) => cluster::ASSET,
+                NodeRequest::PrimaryMaterial(_) | NodeRequest::InstallSlot(_) => {
+                    cluster::ACQUIRE_PRIMARY_MATERIAL
+                }
+                NodeRequest::Acquire(_) | NodeRequest::Confirm(_) => cluster::ACQUIRE_CUSTODY,
                 NodeRequest::GithubCredentials => cluster::GITHUB_CREDENTIALS,
             },
         }
@@ -166,55 +177,131 @@ impl Call {
     pub(super) fn execute(
         self,
         engine: &mut Engine,
-        now: i64,
-        tenant: TenantId,
-        host: &impl Host,
+        context: &Context<'_, impl Host>,
+        session: crate::secrets::Session,
+        members: &std::collections::BTreeMap<u64, crate::ConnectionId>,
+        acquisitions: &mut crate::secrets::Acquisitions,
     ) -> Result<Reply> {
+        let Context { tenant, now, host } = *context;
         let node = self.node;
         let request = match self.command {
-            Command::Confirm(rows) => {
+            Command::Confirm(version, rows) => {
                 return engine
-                    .mark_archived(now, node, rows)
+                    .mark_archived(now, node, version, rows)
                     .map(Reply::ChunksUploaded);
             }
             Command::PrepareCertificate => {
                 engine.require_member(node)?;
                 return Ok(Reply::NodeClock(now));
             }
+            Command::Transferred(reply) => {
+                let master = crate::secrets::master(host, tenant)?;
+                return acquisitions.transferred(engine, context, session, node, &master, *reply);
+            }
             Command::Run(request) => request,
         };
-        let open = |id, sealed: &SealedSecret| host.unseal(tenant, id, sealed).map(Credential);
+        let open = |id, sealed: &SecretSealed| host.unseal(tenant, id, sealed).map(Credential);
         match request {
             NodeRequest::ChunksSync(inv) => {
                 engine.sync_chunks(now, node, inv).map(Reply::ChunksSync)
             }
             NodeRequest::ChunksUploadWork(req) => {
                 engine.require_member(node)?;
-                if !engine.archive_enabled()? {
-                    return Ok(Reply::Candidates(vec![]));
-                }
-                engine.upload_candidates(node, req).map(Reply::Candidates)
+                Ok(Reply::Candidates(
+                    engine
+                        .archive_version()?
+                        .map(|v| engine.upload_candidates(node, req).map(|rows| (v, rows)))
+                        .transpose()?,
+                ))
             }
             NodeRequest::ChunksUploaded(refs) => {
                 engine.require_member(node)?;
-                if !engine.archive_enabled()? {
-                    return Ok(Reply::Candidates(vec![]));
-                }
-                engine.reported_uploads(node, refs).map(Reply::Candidates)
+                Ok(Reply::Candidates(
+                    engine
+                        .archive_version()?
+                        .map(|v| engine.reported_uploads(node, refs).map(|rows| (v, rows)))
+                        .transpose()?,
+                ))
             }
-            NodeRequest::RuntimeInputs(refs) => {
-                let inputs = engine.node_inputs(node, refs)?;
-                let secrets = inputs
-                    .secrets
+            NodeRequest::PrimaryMaterial(request) => {
+                let master = crate::secrets::master(host, tenant)?;
+                let response =
+                    crate::replication::supply(engine, &tenant, &master, node, &request)?;
+                if matches!(
+                    response,
+                    datamodel::protocols::messages::AcquirePrimaryMaterial::MasterKey(_)
+                ) {
+                    acquisitions
+                        .replicas
+                        .insert(session, (now + 30_000, *request));
+                }
+                Ok(Reply::PrimaryMaterial(Box::new(response)))
+            }
+            NodeRequest::InstallSlot(write) => {
+                let (_, request) = acquisitions
+                    .replicas
+                    .remove(&session)
+                    .ok_or(Error::Denied)?;
+                let id = engine.install_replica_slot(now, &tenant, node, &request, *write)?;
+                Ok(Reply::PrimaryMaterial(Box::new(
+                    datamodel::protocols::messages::AcquirePrimaryMaterial::Installed(
+                        datamodel::protocols::NodeReceipt {
+                            entity_ids: vec![id],
+                        },
+                    ),
+                )))
+            }
+            NodeRequest::Acquire(request) => {
+                acquisitions.acquire(engine, context, members, session, node, request)
+            }
+            NodeRequest::Confirm(proof) => {
+                let master = crate::secrets::master(host, tenant)?;
+                acquisitions.confirm(engine, session, node, now, &master, *proof)
+            }
+            NodeRequest::RuntimeInputs(input) => {
+                use datamodel::protocols as p;
+                let inputs = engine.node_inputs(
+                    node,
+                    InputRefs {
+                        secrets: input.refs.secrets,
+                        plain_values: input.refs.plain_values,
+                    },
+                )?;
+                let mut secrets = Vec::new();
+                for (reference, sealed) in inputs.secrets {
+                    let certificate_chain = inputs
+                        .certificates
+                        .get(&(reference.secret_id, reference.version))
+                        .cloned();
+                    let context = crate::secrets::context(
+                        engine,
+                        tenant,
+                        now,
+                        Caller::Node(node),
+                        reference,
+                        &sealed,
+                    )?;
+                    let request = p::ReleaseRequest {
+                        context,
+                        recipient: input.recipient.clone(),
+                        signature: None,
+                    };
+                    let vault = crate::secrets::master(host, tenant)?;
+                    let released = acquisitions.input(engine, &vault, &sealed, &request)?;
+                    secrets.push(p::InputRelease {
+                        context: request.context,
+                        released,
+                        certificate_chain,
+                    });
+                }
+                let plain_values = inputs
+                    .plain_values
                     .into_iter()
-                    .map(|(r, s)| {
-                        let value = open(r.secret_id, &s)?;
-                        Ok((r, value))
-                    })
-                    .collect::<Result<_>>()?;
-                Ok(Reply::RuntimeInputs(RuntimeInputs {
+                    .map(|(reference, value)| p::PlainValue { reference, value })
+                    .collect();
+                Ok(Reply::RuntimeInputs(p::InputReleases {
                     secrets,
-                    plain_values: inputs.plain_values,
+                    plain_values,
                 }))
             }
             NodeRequest::GithubCredentials => Ok(Reply::GithubCredentials(
@@ -231,17 +318,36 @@ impl Call {
             NodeRequest::Asset(r) => {
                 crate::dispatch::download(engine, host, tenant, engine.node_asset(node, r)?)
             }
+            NodeRequest::IngressKey => {
+                engine.require_member(node)?;
+                let master = crate::secrets::master(host, tenant)?;
+                let key = crate::secrets::current(engine, tenant, None, &master)?;
+                Ok(Reply::IngressKey(key))
+            }
+            NodeRequest::Certificate(op, parts) => {
+                engine.require_member(node)?;
+                let master = crate::secrets::master(host, tenant)?;
+                if op.custody_origin() != Some(parts.wrap.origin)
+                    || crate::secrets::current(engine, tenant, None, &master)? != parts.custody
+                {
+                    return Err(Error::Invalid("expected system custody key"));
+                }
+                let changes =
+                    engine.submit_certificate(now, Caller::Node(node), op, |id, _, cert| {
+                        if now >= cert.not_after {
+                            return Err(Error::Invalid("expired ACME certificate"));
+                        }
+                        master
+                            .protect(id, &parts)
+                            .ok_or(Error::Invalid("invalid encrypted private key"))
+                    })?;
+                Ok(Reply::NodeReceipt(
+                    changes.into_iter().map(|m| m.entity_id).collect(),
+                ))
+            }
             NodeRequest::Write(op) => {
                 let caller = Caller::Node(node);
                 let changes = match op.header.operation_id {
-                    cluster::ACME_ATTEMPT_CERTIFICATE => {
-                        engine.submit_certificate(now, caller, op, |id, _, cert, bytes| {
-                            if now >= cert.not_after {
-                                return Err(Error::Invalid("expired ACME certificate"));
-                            }
-                            host.seal(tenant, id, bytes)
-                        })
-                    }
                     cluster::INSTANCE_STATUSES
                     | cluster::INSTANCE_SESSION
                     | cluster::NODE_STATUS

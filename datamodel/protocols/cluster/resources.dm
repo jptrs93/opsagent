@@ -5,9 +5,36 @@ type RepositoryCredential {
     changed_at@2: i64
 }
 
+type InputRequest {
+    refs@1: RuntimeInputRefs
+    recipient@2: ReleaseRecipient
+}
+
+type InputRelease {
+    context@1: ReleaseContext
+    /// A joined recipient already holds the customer key or share. Only
+    /// the primary contribution crosses the wire for a local threshold
+    /// release. Otherwise an assigned custodian serves the pinned epoch.
+    released@2: oneof {
+        type LocalInput {
+            parts@1: CustodialWriteParts
+            primary@2: ?EncryptedContribution
+            source@3: oneof { core.CustodyAssignment.id@1 | core.CustodianPair.id@2 }
+        }@1
+        ReleasedValue.CustodialRelease@2
+    }
+    certificate_chain@3: ?bytes
+}
+
+type InputReleases {
+    secrets@1: []InputRelease
+    plain_values@2: []PlainValue
+}
+
 type SecretValue {
     reference@1: core.SecretRef
     value@2: bytes
+    certificate_chain@3: ?bytes
 }
 
 type PlainValue {
@@ -32,7 +59,6 @@ type RenewedCertificate {
 }
 
 protocol Cluster@2 {
-    reserve @4
     /// Only an entitled node can obtain the repository credential. Absent if
     /// none is configured.
     operation GithubCredentials@1 {
@@ -83,8 +109,8 @@ protocol Cluster@2 {
     /// if any requested version is outside the node's current inputs.
     operation RuntimeInputs@3 {
         messages {
-            Request@1: RuntimeInputRefs
-            Result@2: RuntimeInputValues
+            Request@1: InputRequest
+            Result@2: InputReleases
             Refused@3: Failure
         }
 
@@ -96,14 +122,14 @@ protocol Cluster@2 {
 
         laws access {
             pinned@1 {
-                prose "The author is a member node. Each secret and plain value version is pinned by the deployment version of an instance on the node that wants to run, or is a certificate published to the node."
+                prose "The author is a member node. Each requested version is pinned by the deployment version of an instance on the node that wants to run, or is the exact certificate secret for a hostname the node currently publishes. The current Ingress pins a custom certificate directly. For ACME the issued attempt pins the certificate."
             }
         }
     }
 
     /// Renew for the authenticated secondary's own key. Apply the same
     /// membership and issuance rules as Client.EnrollmentStatus.
-    operation RenewCertificate@6 {
+    operation RenewCertificate@4 {
         messages {
             Request@1: Empty
             Result@2: RenewedCertificate
@@ -119,6 +145,30 @@ protocol Cluster@2 {
         laws access {
             certificate@1 {
                 prose "The author is a member node."
+            }
+        }
+    }
+}
+
+protocol Cluster@2 {
+    /// The latest system epoch must be established. Return Unavailable
+    /// while a custodian is minting it.
+    operation IngressKey@25 {
+        messages {
+            Request@1: Empty
+            Result@2: CustodyKeyContext
+            Refused@3: Failure
+        }
+
+        transitions {
+            start on client.Request -> Processing
+            Processing on server.Result -> end
+            Processing on server.Refused -> end
+        }
+
+        laws access {
+            member@1 {
+                prose "Only members request the public system key for ingress private keys."
             }
         }
     }

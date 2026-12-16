@@ -2,8 +2,7 @@ import assert from "node:assert/strict";
 import {test} from "node:test";
 import {flakePath, normalDeployment, normalSpec, pathClean} from "./deploymentNormal.js";
 
-const container = (fields) => ({workload: {value: {container: fields}}, networking: {ingress: []}});
-const prefix = (family, octets, prefixLength) => ({value: {[family]: {address: {octets: Uint8Array.from(octets)}, prefixLength}}});
+const container = (fields) => ({workload: {value: {container: fields}}, networking: {mode: 1}});
 
 test("a path is cleaned as the primary cleans it", () => {
     assert.deepEqual(["", "a//b/", "./a/../b", "../a", "/../a", "a/..", "/"].map(pathClean), [".", "a/b", "b", "../a", "/a", ".", "/"]);
@@ -25,11 +24,6 @@ test("the normal form of a spec trims, cleans and clears what the primary does",
             assetMounts: [{asset: {assetId: 2, version: 1}, containerPath: " /ca.pem ", permission: 1}],
         },
     });
-    spec.networking.ingress = [{
-        hostname: " App.Example.COM. ",
-        listen: [{node: undefined, addresses: [prefix("ipv4", [10, 1, 2, 3], 16), prefix("ipv6", [0x20, 0x01, 0x0d, 0xb8, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], 36)]}],
-        config: {value: {https: {containerPort: 80, pathPrefix: " /api/ "}}},
-    }];
     const normal = normalSpec(spec);
     const c = normal.workload.value.container;
     assert.equal(c.source.value.nixImageBuild.flake, "flake.nix");
@@ -39,20 +33,12 @@ test("the normal form of a spec trims, cleans and clears what the primary does",
     assert.deepEqual(c.runtime.hostMounts[0], {hostPath: "/srv", containerPath: "/srv", permission: 1});
     assert.equal(c.runtime.crossDeploymentMounts[0].containerPath, "/peer");
     assert.equal(c.runtime.assetMounts[0].containerPath, "/ca.pem");
-    const route = normal.networking.ingress[0];
-    assert.equal(route.hostname, "app.example.com");
-    assert.equal(route.config.value.https.pathPrefix, "/api");
-    assert.deepEqual(Array.from(route.listen[0].addresses[0].value.ipv4.address.octets), [10, 1, 0, 0]);
-    assert.deepEqual(Array.from(route.listen[0].addresses[1].value.ipv6.address.octets), [0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-    assert.equal(spec.networking.ingress[0].hostname, " App.Example.COM. ");
 });
 
-test("a rollover keeps its readiness signal and a root path prefix is a slash", () => {
+test("a rollover keeps its readiness signal", () => {
     const spec = container({upgradeStrategy: {value: {rollover: {readinessSignal: {}}}}, runtime: {envVars: {}}});
-    spec.networking.ingress = [{hostname: "a.example", listen: [], config: {value: {https: {pathPrefix: ""}}}}];
     const normal = normalSpec(spec);
     assert.deepEqual(normal.workload.value.container.upgradeStrategy, {value: {rollover: {readinessSignal: {}}}});
-    assert.equal(normal.networking.ingress[0].config.value.https.pathPrefix, "/");
 });
 
 test("resources that state nothing are left out, and devices are by kind with no zero count", () => {

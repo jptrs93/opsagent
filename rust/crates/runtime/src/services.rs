@@ -11,7 +11,7 @@ use ::application::{
     work::{Completion, Executor},
 };
 use blocklog::TenantId;
-use datamodel::entities::core::ContainerSpecSource;
+use datamodel::entities::core::ContainerSource;
 use engine::{
     Error, Result,
     account::{Change, Revision},
@@ -60,7 +60,7 @@ pub(super) enum Step {
     Submitted,
 }
 
-fn issue(revision: Revision, key: Option<(Vec<u8>, Vec<u8>)>) -> Result<Step> {
+fn issue(revision: Revision, key: Option<engine::account::LoginKey>) -> Result<Step> {
     let (handle, credential) = session::mint()?;
     Ok(Step::Call(
         Request::Issue {
@@ -153,12 +153,12 @@ impl Dispatch<'_> {
         match (task, reply) {
             (Task::Archive(action), reply) => action.start(self, reply),
             (Task::Node(action), reply) => action.start(reply),
-            (Task::Cluster(action), reply) => action.start(reply, self.source),
+            (Task::Cluster(action), reply) => action.start(reply, self.source, tenant),
             (Task::Root(action), Reply::RootRecords(keys)) => {
                 self.expensive(move || crate::root::prove(action, keys))
             }
-            (Task::Root(crate::root::Action::Rotate), Reply::Rotation(ids, master)) => {
-                self.expensive(move || crate::root::rotate(ids, master))
+            (Task::Root(crate::root::Action::Rotate), Reply::Rotation(rotation)) => {
+                self.expensive(move || crate::root::rotate(rotation))
             }
             (Task::Rotated(code), Reply::Done) => Ok(Step::Reply(Reply::RootKey(code))),
             (Task::Enroll(name, credentials), Reply::Enrollment(mut data)) => {
@@ -209,7 +209,7 @@ impl Dispatch<'_> {
             (Task::Releases(tag), Reply::Done) => self.discover(Lookup::Releases(tag), false),
             (Task::Versions(branch), Reply::Source(source, token)) => {
                 let lookup = match source {
-                    ContainerSpecSource::NixImageBuild(nix) => Lookup::Git(
+                    ContainerSource::NixImageBuild(nix) => Lookup::Git(
                         git::Check {
                             url: nix.repo.0,
                             branch,
@@ -219,7 +219,7 @@ impl Dispatch<'_> {
                         },
                         token,
                     ),
-                    ContainerSpecSource::RemoteImage(image) => Lookup::Image(registry::Check {
+                    ContainerSource::RemoteImage(image) => Lookup::Image(registry::Check {
                         image: image.image.0,
                         list_tags: true,
                     }),
@@ -229,11 +229,13 @@ impl Dispatch<'_> {
             (
                 Task::Methods,
                 Reply::Methods {
+                    admin,
                     passkey_required,
                     local_ca_available,
                     ..
                 },
             ) => Ok(Step::Reply(Reply::Methods {
+                admin,
                 passkey_required,
                 passkey_enabled: self.services.passkeys.contains_key(&tenant),
                 local_ca_available,
@@ -297,6 +299,35 @@ impl Dispatch<'_> {
             (Task::Verify(pair), Reply::Record(Some(record))) => {
                 let rp = self.rp()?;
                 let (state, proof) = *pair;
+                if let Some(key) = record.permanent {
+                    let (challenge, rp_id) = state.into_challenge().ok_or(Error::Denied)?;
+                    let origin = rp
+                        .get_allowed_origins()
+                        .first()
+                        .ok_or(Error::Denied)?
+                        .origin()
+                        .ascii_serialization();
+                    let policy = engine::verifier::AuthorityPolicy {
+                        tenant: self.tenant,
+                        rp_id,
+                        origin,
+                        verify_invites: true,
+                        allow_external_keys: false,
+                    };
+                    policy.verify_login(
+                        &key,
+                        challenge,
+                        proof.response.signature.to_vec(),
+                        datamodel::authority::WebAuthnAssertion {
+                            authenticator_data: proof.response.authenticator_data.to_vec(),
+                            client_data_json: proof.response.client_data_json.to_vec(),
+                        },
+                    )?;
+                    return issue(
+                        record.revision,
+                        Some(engine::account::LoginKey::Permanent(key.id)),
+                    );
+                }
                 let key = record
                     .keys
                     .into_iter()
@@ -305,13 +336,20 @@ impl Dispatch<'_> {
                 let data = state
                     .verify(&rp, &proof, &record.handle, &key.data.0)
                     .ok_or(Error::Denied)?;
-                issue(record.revision, Some((key.id.0, data)))
+                issue(
+                    record.revision,
+                    Some(engine::account::LoginKey::Embedded(key.id.0, data)),
+                )
             }
             (Task::Upload(size), Reply::Ready) => Ok(Step::Transfer(Box::new(
                 crate::application::transfer::Plan::Upload(size),
             ))),
             (Task::Download(pin, node), Reply::Asset(asset)) => Ok(Step::Transfer(Box::new(
-                crate::application::transfer::Plan::Download(asset.0.size_bytes, pin, node),
+                crate::application::transfer::Plan::Download(
+                    asset.0.unredacted.size_bytes,
+                    pin,
+                    node,
+                ),
             ))),
             (Task::Certificate(hostname), Reply::CertificateData(data, now)) => Ok(Step::Reply(
                 Reply::Certificate(certificate::check(&data.0, &hostname, now)),
@@ -385,7 +423,7 @@ mod tests {
             tenant: [1; 32],
             id: RequestId(22),
         };
-        let source = ContainerSpecSource::NixImageBuild(datamodel::entities::core::NixImageBuild {
+        let source = ContainerSource::NixImageBuild(datamodel::entities::core::NixImageBuild {
             repo: datamodel::entities::core::NonEmptyString(url.into()),
             flake: String::new(),
             target: Some(datamodel::entities::core::NixTarget("web".into())),

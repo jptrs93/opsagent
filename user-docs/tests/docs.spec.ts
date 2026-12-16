@@ -270,33 +270,27 @@ test.describe('without JavaScript', () => {
   }
 });
 
-test('getting started defaults to the managed certificate and remembers a switch', async ({ page }) => {
+test('getting started remembers the web CA and supports keyboard selection', async ({ page }) => {
   await page.goto('/guides/getting-started/');
   const tabs = page.getByRole('tablist', { name: 'Certificate management', exact: true });
+  const publicCA = tabs.getByRole('tab', { name: 'Public CA' });
+  const privateCA = tabs.getByRole('tab', { name: 'Private CA' });
   const panel = page.getByRole('tabpanel');
-  await expect(tabs.getByRole('tab', { name: 'OpenDeploy managed (most common)', exact: true })).toHaveAttribute('aria-selected', 'true');
-  await expect(panel).toContainText('--web-hosts opendeploy.example.com');
-  await expect(panel).not.toContainText('--web-tls-self-signed');
-  await expect(page.locator('#install')).toContainText('--http-only true');
-
-  await tabs.getByRole('tab', { name: 'Self managed', exact: true }).click();
-  await expect(tabs.getByRole('tab', { name: 'Self managed', exact: true })).toHaveAttribute('aria-selected', 'true');
-  await expect(panel).toContainText('--web-tls-cert-pem-file');
-  await expect(page).toHaveURL(/\/guides\/getting-started\/\?cert=self-managed$/);
-
+  await expect(publicCA).toHaveAttribute('aria-selected', 'true');
+  await expect(panel).toContainText('opendeploy-node install primary');
+  await expect(panel).toContainText('--cert');
+  await expect(panel).not.toContainText('--web-ca');
+  await privateCA.click();
+  await expect(panel).toContainText('--web-ca');
+  await expect(page).toHaveURL(/\/guides\/getting-started\/\?cert=private$/);
   await page.reload();
-  await expect(tabs.getByRole('tab', { name: 'Self managed', exact: true })).toHaveAttribute('aria-selected', 'true');
+  await expect(privateCA).toHaveAttribute('aria-selected', 'true');
   await page.goto('/guides/getting-started/');
-  await expect(tabs.getByRole('tab', { name: 'Self managed', exact: true })).toHaveAttribute('aria-selected', 'true');
-
-  await tabs.getByRole('tab', { name: 'Self managed', exact: true }).focus();
-  await page.keyboard.press('ArrowRight');
-  await expect(tabs.getByRole('tab', { name: 'OpenDeploy self-signed', exact: true })).toHaveAttribute('aria-selected', 'true');
-  await expect(tabs.getByRole('tab', { name: 'OpenDeploy self-signed', exact: true })).toBeFocused();
-  await expect(panel).toContainText('--web-tls-self-signed true');
-  await expect(panel).not.toContainText('--web-tls-cert-pem-file');
-  await page.keyboard.press('Home');
-  await expect(tabs.getByRole('tab', { name: 'OpenDeploy managed (most common)', exact: true })).toHaveAttribute('aria-selected', 'true');
+  await expect(privateCA).toHaveAttribute('aria-selected', 'true');
+  await privateCA.focus();
+  await page.keyboard.press('ArrowLeft');
+  await expect(publicCA).toBeFocused();
+  await expect(publicCA).toHaveAttribute('aria-selected', 'true');
   await expect(page).toHaveURL(/\/guides\/getting-started\/$/);
 
   await page.getByRole('main').getByRole('link', { name: 'What does the installation do?', exact: true }).click();
@@ -307,11 +301,11 @@ test('getting started defaults to the managed certificate and remembers a switch
 test.describe('getting started without JavaScript', () => {
   test.use({ javaScriptEnabled: false });
 
-  test('renders the managed certificate install', async ({ page }) => {
-    await page.goto('/guides/getting-started/?cert=self-managed');
-    await expect(page.getByRole('tab', { name: 'OpenDeploy managed (most common)', exact: true })).toHaveAttribute('aria-selected', 'true');
-    await expect(page.getByRole('tabpanel')).toContainText('--web-hosts');
-    await expect(page.locator('#install')).toContainText('--http-only true');
+  test('renders the public CA install', async ({ page }) => {
+    await page.goto('/guides/getting-started/?cert=private');
+    await expect(page.getByRole('tab', { name: 'Public CA', exact: true })).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByRole('tabpanel')).toContainText('--https');
+    await expect(page.locator('#install')).toContainText('--key');
     await assertDocument(page);
   });
 });

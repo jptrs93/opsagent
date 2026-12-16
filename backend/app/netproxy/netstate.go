@@ -20,6 +20,7 @@ import (
 	"github.com/jptrs93/goutil/logu"
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/lib/acmenode"
+	"github.com/jptrs93/opsagent/backend/lib/netmapstate"
 	"github.com/jptrs93/opsagent/backend/lib/network"
 	"github.com/jptrs93/opsagent/backend/storage"
 )
@@ -38,12 +39,12 @@ type CertSecretResolverFunc func(ref apigen.ValueRef) (string, bool)
 func (f CertSecretResolverFunc) ResolveSecret(ref apigen.ValueRef) (string, bool) { return f(ref) }
 
 type NetSource interface {
-	SnapshotAndSubscribe() (*apigen.NodeNet, <-chan *apigen.NodeNet, func())
+	SnapshotAndSubscribe() (*netmapstate.Snapshot, <-chan *netmapstate.Snapshot, func())
 }
 
-type NetSourceFunc func() (*apigen.NodeNet, <-chan *apigen.NodeNet, func())
+type NetSourceFunc func() (*netmapstate.Snapshot, <-chan *netmapstate.Snapshot, func())
 
-func (f NetSourceFunc) SnapshotAndSubscribe() (*apigen.NodeNet, <-chan *apigen.NodeNet, func()) {
+func (f NetSourceFunc) SnapshotAndSubscribe() (*netmapstate.Snapshot, <-chan *netmapstate.Snapshot, func()) {
 	return f()
 }
 
@@ -94,8 +95,8 @@ func (w NetStateWriter) Run(ctx context.Context) {
 		acmeUpdates, unsubAcme = w.Acme.Subscribe()
 		defer unsubAcme()
 	}
-	net := &apigen.NodeNet{}
-	var netUpdates <-chan *apigen.NodeNet
+	net := &netmapstate.Snapshot{NodeNet: &apigen.NodeNet{}}
+	var netUpdates <-chan *netmapstate.Snapshot
 	if w.Nets != nil {
 		var unsubNets func()
 		net, netUpdates, unsubNets = w.Nets.SnapshotAndSubscribe()
@@ -109,7 +110,11 @@ func (w NetStateWriter) Run(ctx context.Context) {
 		if w.Acme != nil {
 			attempts = w.Acme.Get().Attempts
 		}
-		bundle := RenderCertBundle(ctx, held, items, w.Certs, acmenode.Bindings(attempts))
+		ingress := net.Ingress
+		if ingress == nil {
+			ingress = assignedIngress(items)
+		}
+		bundle := renderCertBundle(ctx, held, ingress, w.Certs, acmenode.Bindings(attempts))
 		if !sameCerts(bundle, held) {
 			bundleSeq++
 			bundle.Seq = bundleSeq
@@ -119,7 +124,7 @@ func (w NetStateWriter) Run(ctx context.Context) {
 				held = bundle
 			}
 		}
-		state := RenderNetState(0, w.NodeIdentifier, items, acmenode.Answers(attempts), net.Services)
+		state := renderNetState(0, w.NodeIdentifier, ingress, acmenode.Answers(attempts), net.Services)
 		if b := state.Encode(); !bytes.Equal(b, lastState) {
 			netSeq++
 			state.Seq = netSeq
@@ -201,13 +206,17 @@ func initialArtifactSequence(ctx context.Context, path string, seqOf func([]byte
 // service that exists but has no established ordinal instead of leaking the
 // lookup upstream.
 func RenderNetState(seq int64, nodeIdentifier string, items []apigen.InstanceState, challenges []apigen.AcmeHttpChallenge, catalog []apigen.ProjectionDnsService) *apigen.WorkerLocalNetState {
-	prefix, _ := network.Default.PrefixValue()
+	return renderNetState(seq, nodeIdentifier, assignedIngress(items), challenges, catalog)
+}
+
+// Keep the Go core's deterministic ordering for legacy assignment routes.
+func assignedIngress(items []apigen.InstanceState) []netmapstate.Ingress {
 	virtual := make([]apigen.InstanceState, 0, len(items))
 	for _, item := range items {
-		if item.Config.Deployment.Spec.Networking.Mode != apigen.NetworkingMode_NETWORKING_MODE_VIRTUAL {
-			continue
+		cfg := item.Config.Deployment.Spec.Networking
+		if cfg.Mode == apigen.NetworkingMode_NETWORKING_MODE_VIRTUAL && len(cfg.Ingress) > 0 {
+			virtual = append(virtual, item)
 		}
-		virtual = append(virtual, item)
 	}
 	sort.SliceStable(virtual, func(i, j int) bool {
 		if a, b := virtual[i].Config.Deployment.ID, virtual[j].Config.Deployment.ID; a != b {
@@ -215,7 +224,16 @@ func RenderNetState(seq int64, nodeIdentifier string, items []apigen.InstanceSta
 		}
 		return virtual[i].Instance.ID < virtual[j].Instance.ID
 	})
+	result := make([]netmapstate.Ingress, 0, len(virtual))
+	for _, item := range virtual {
+		d := item.Config.Deployment
+		result = append(result, netmapstate.Ingress{DeploymentID: d.ID, Routes: d.Spec.Networking.Ingress})
+	}
+	return result
+}
 
+func renderNetState(seq int64, nodeIdentifier string, publications []netmapstate.Ingress, challenges []apigen.AcmeHttpChallenge, catalog []apigen.ProjectionDnsService) *apigen.WorkerLocalNetState {
+	prefix, _ := network.Default.PrefixValue()
 	services := make([]*apigen.DnsService, 0)
 	serviceByName := make(map[string]*apigen.DnsService)
 	addService := func(name, env string, endpoints []apigen.Endpoint) {
@@ -257,9 +275,9 @@ func RenderNetState(seq int64, nodeIdentifier string, items []apigen.InstanceSta
 	ingressByRoute := make(map[string]*apigen.NetIngress)
 	routeOwner := make(map[string]uint64)
 	hosts := make(map[string]hostClaim)
-	for _, item := range virtual {
-		deploymentID := item.Config.Deployment.ID
-		for _, route := range renderIngress(item, endpointsByDeployment[deploymentID]) {
+	for _, publication := range publications {
+		deploymentID := publication.DeploymentID
+		for _, route := range renderIngress(publication.Routes, endpointsByDeployment[deploymentID]) {
 			host := ingressHostKey(route)
 			held, claimed := hosts[host]
 			if claimed && held.deploymentID != deploymentID && held.kind != route.Kind {
@@ -307,9 +325,9 @@ func RenderNetState(seq int64, nodeIdentifier string, items []apigen.InstanceSta
 	return state
 }
 
-func renderIngress(item apigen.InstanceState, endpoints []apigen.Endpoint) []*apigen.NetIngress {
+func renderIngress(routes []apigen.Ingress, endpoints []apigen.Endpoint) []*apigen.NetIngress {
 	var out []*apigen.NetIngress
-	for _, route := range item.Config.Deployment.Spec.Networking.Ingress {
+	for _, route := range routes {
 		hostname := route.Hostname
 		switch {
 		case route.Config.Value.TlsPassthrough != nil:
@@ -430,12 +448,15 @@ const CertBundleFileName = "certbundle.pb"
 // instances serve, by the id opendeploy-net knows it under. A route whose
 // hostname has no issued attempt has an id and no reference.
 func CertRefs(items []apigen.InstanceState, acmeBindings map[string]apigen.ValueRef) map[string]apigen.Maybe[apigen.ValueRef] {
+	return IngressCertRefs(assignedIngress(items), acmeBindings)
+}
+
+// IngressCertRefs resolves certificates from the current published routes,
+// regardless of whether the deployment currently has any serving instances.
+func IngressCertRefs(publications []netmapstate.Ingress, acmeBindings map[string]apigen.ValueRef) map[string]apigen.Maybe[apigen.ValueRef] {
 	wanted := map[string]apigen.Maybe[apigen.ValueRef]{}
-	for _, item := range items {
-		if item.Config.Deployment.Spec.Networking.Mode != apigen.NetworkingMode_NETWORKING_MODE_VIRTUAL {
-			continue
-		}
-		for _, route := range item.Config.Deployment.Spec.Networking.Ingress {
+	for _, publication := range publications {
+		for _, route := range publication.Routes {
 			https := route.Config.Value.Https
 			if https == nil {
 				continue
@@ -462,7 +483,11 @@ func CertRefs(items []apigen.InstanceState, acmeBindings map[string]apigen.Value
 // entry stays as it is, so a certificate is served until its successor can
 // be. An entry no route serves is removed.
 func RenderCertBundle(ctx context.Context, held *apigen.CertBundle, items []apigen.InstanceState, certs CertSecretResolver, acmeBindings map[string]apigen.ValueRef) *apigen.CertBundle {
-	wanted := CertRefs(items, acmeBindings)
+	return renderCertBundle(ctx, held, assignedIngress(items), certs, acmeBindings)
+}
+
+func renderCertBundle(ctx context.Context, held *apigen.CertBundle, publications []netmapstate.Ingress, certs CertSecretResolver, acmeBindings map[string]apigen.ValueRef) *apigen.CertBundle {
+	wanted := IngressCertRefs(publications, acmeBindings)
 	kept := make(map[string][]byte)
 	if held != nil {
 		for _, entry := range held.Certs {

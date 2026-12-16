@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "crates/admin-key",
     "crates/application",
     "crates/auth",
     "crates/backup",
@@ -7,6 +8,7 @@ members = [
     "crates/codec",
     "crates/protocol",
     "crates/client",
+    "crates/custody",
     "crates/datamodel",
     "crates/engine",
     "crates/edge",

@@ -1,0 +1,466 @@
+//! The engine owns every cursor and hands snapshots to live publication.
+//! A replay job only reads an authorized range of the already published log.
+use crate::{
+    ConnectionId, Incoming, Input, Message, Output, Reply, RequestId, router::EngineSender,
+};
+use blocklog::{Reader, TenantId};
+use datamodel::{
+    Record,
+    block::Block,
+    codec,
+    protocols::{
+        self as p,
+        SubscriptionMode::{self, *},
+    },
+    wire::CoreStreamFrame,
+};
+use std::{
+    collections::VecDeque,
+    io,
+    sync::{Arc, OnceLock, Weak},
+};
+use tokio::{runtime::Handle, sync::Semaphore};
+
+const READ_BLOCKS: u64 = 64;
+const READ_BYTES: usize = 1024 * 1024;
+const TAIL_BYTES: usize = 4 * READ_BYTES;
+pub(crate) const CREDIT_BYTES: usize = 4 * READ_BYTES;
+// Leave space for unrelated replies in the shared tunnel.
+const CREDIT_FRAMES: usize = crate::wire::RETURN_CAPACITY / 2;
+
+#[derive(Debug)]
+pub struct Delivery {
+    pub(crate) charge: usize,
+    pub(crate) credit: Option<crate::wire::DeliveryCredit>,
+    pub data: Data,
+}
+
+pub enum Data {
+    Replay(Arc<p::ReplayBatch>),
+    CaughtUp(u64),
+    Full(Arc<Block>),
+    Projection(projection::NodeFrame, Option<Arc<CoreStreamFrame>>),
+    EntitySnapshot(p::EntityFrame),
+    EntityUpdate(p::EntityFrame, Arc<CoreStreamFrame>),
+}
+
+impl std::fmt::Debug for Data {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Replay(b) => write!(f, "Replay({}..={})", b.first, b.through),
+            Self::CaughtUp(h) => write!(f, "CaughtUp({h})"),
+            Self::Full(b) => write!(f, "Full({})", b.block_seq.0),
+            Self::Projection(frame, _) => write!(f, "Projection({})", frame.block_seq),
+            Self::EntitySnapshot(frame) => write!(f, "EntitySnapshot({})", frame.block_seq),
+            Self::EntityUpdate(frame, _) => write!(f, "EntityUpdate({})", frame.block_seq),
+        }
+    }
+}
+
+impl Data {
+    pub fn message(self) -> p::messages::Connect {
+        use p::messages::Connect as C;
+        match self {
+            Self::Replay(b) => C::Replay(Arc::unwrap_or_clone(b)),
+            Self::CaughtUp(h) => C::CaughtUp(h),
+            Self::Full(b) => C::Full(b),
+            Self::Projection(f, _) if f.snapshot => C::Snapshot(f.into()),
+            Self::Projection(f, core) => C::Update(Box::new(p::NodeUpdate {
+                projection: f.into(),
+                core: core.map(Arc::unwrap_or_clone),
+            })),
+            Self::EntitySnapshot(entities) => C::EntitySnapshot(entities),
+            Self::EntityUpdate(entities, core) => C::EntityUpdate(Box::new(p::EntityUpdate {
+                entities,
+                core: Arc::unwrap_or_clone(core),
+            })),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct Read {
+    pub tenant: TenantId,
+    pub connection: ConnectionId,
+    mode: SubscriptionMode,
+    after: u64,
+    target: u64,
+    active: Weak<()>,
+}
+
+impl Read {
+    /// The engine authorizes the whole remaining (after, target] range.
+    /// The reader picks the prefix, so a future store of compressed batches
+    /// can return a natural batch without changing the subscription.
+    fn batch(&self, reader: &Reader) -> io::Result<p::ReplayBatch> {
+        let mut through = self.after;
+        let mut data = Vec::new();
+        let mut bytes = 0;
+        // Never split a record. The last one may exceed the byte budget.
+        while through < self.target && through - self.after < READ_BLOCKS && bytes < READ_BYTES {
+            through += 1;
+            let r = reader.get(self.tenant, through)?;
+            bytes += r.payload().len();
+            match self.mode {
+                // The log already contains the canonical Block bytes.
+                Full => codec::put_len_prefixed(&mut data, r.payload()),
+                Redacted | Entities => {
+                    let b = Block::decode(r.payload()).map_err(|_| io::ErrorKind::InvalidData)?;
+                    let frame = CoreStreamFrame::from_block(&b);
+                    codec::put_len_prefixed(&mut data, &frame.encoded());
+                }
+                Projection => unreachable!(),
+            }
+        }
+        Ok(p::ReplayBatch {
+            first: self.after + 1,
+            through,
+            format: p::BatchFormat::Plain,
+            data,
+        })
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct ReplayPool {
+    io: Handle,
+    slots: Arc<Semaphore>,
+}
+#[derive(Debug)]
+pub(super) struct CheckCursor {
+    pub tenant: TenantId,
+    pub connection: ConnectionId,
+    pub id: RequestId,
+    pub hello: p::NodeHello,
+}
+
+impl CheckCursor {
+    fn matches(&self, reader: &Reader) -> io::Result<bool> {
+        let cursor = self.hello.full_through.as_ref().unwrap();
+        let record = reader.get(self.tenant, cursor.block_seq.0)?;
+        let block = Block::decode(record.payload()).map_err(|_| io::ErrorKind::InvalidData)?;
+        Ok(engine::control::reference(block.epoch, block.block_seq, &block.seal) == *cursor)
+    }
+}
+
+impl ReplayPool {
+    /// Check both stream heads on a resumed full subscription before
+    /// Welcome. Share the replay pool's I/O budget with historical reads.
+    pub(super) fn check(&self, check: CheckCursor, reader: Reader, engine: EngineSender) {
+        let slots = self.slots.clone();
+        self.io.spawn(async move {
+            let permit = slots.acquire_owned().await.unwrap();
+            tokio::task::spawn_blocking(move || {
+                let matched = check.matches(&reader);
+                drop(permit);
+                let _ = engine.send(Input {
+                    charge: None,
+                    tenant: check.tenant,
+                    connection: check.connection,
+                    message: Incoming::CheckedHello {
+                        id: check.id,
+                        hello: check.hello,
+                        matched,
+                    },
+                });
+            });
+        });
+    }
+
+    pub(super) fn new(io: Handle, limit: usize) -> Self {
+        Self {
+            io,
+            slots: Arc::new(Semaphore::new(limit)),
+        }
+    }
+    pub(super) fn start(&self, read: Read, reader: Reader, engine: EngineSender) {
+        let slots = self.slots.clone();
+        self.io.spawn(async move {
+            // Only one range per subscription may be waiting or running.
+            let permit = slots.acquire_owned().await.unwrap();
+            if read.active.upgrade().is_none() {
+                return;
+            }
+            tokio::task::spawn_blocking(move || {
+                let batch = read.batch(&reader);
+                drop(permit);
+                let _ = engine.send(Input {
+                    charge: None,
+                    tenant: read.tenant,
+                    connection: read.connection,
+                    message: Incoming::Replay(batch),
+                });
+            });
+        });
+    }
+}
+
+// Build each representation once per published block. A tail retains just
+// the subscribed view, never per-node projection deltas.
+pub(super) struct Publication<'a> {
+    block: &'a Block,
+    bytes: usize,
+    redacted: OnceLock<Arc<CoreStreamFrame>>,
+    full: OnceLock<Arc<Block>>,
+    redacted_tail: OnceLock<Arc<p::ReplayBatch>>,
+    full_tail: OnceLock<Arc<p::ReplayBatch>>,
+}
+impl<'a> Publication<'a> {
+    pub(super) fn new(block: &'a Block, bytes: u64) -> Self {
+        Self {
+            block,
+            bytes: bytes as usize,
+            redacted: OnceLock::new(),
+            full: OnceLock::new(),
+            redacted_tail: OnceLock::new(),
+            full_tail: OnceLock::new(),
+        }
+    }
+    fn redacted(&self) -> Arc<CoreStreamFrame> {
+        self.redacted
+            .get_or_init(|| Arc::new(CoreStreamFrame::from_block(self.block)))
+            .clone()
+    }
+
+    // A buffered publication is still history until the handoff. Use the
+    // exact same list encoding as disk replay, including reported-only blocks.
+    fn tail(&self, mode: SubscriptionMode) -> Arc<p::ReplayBatch> {
+        let slot = match mode {
+            Redacted | Entities => &self.redacted_tail,
+            Full => &self.full_tail,
+            Projection => unreachable!(),
+        };
+        slot.get_or_init(|| {
+            let seq = self.block.block_seq.0;
+            let mut data = Vec::new();
+            match mode {
+                Redacted | Entities => {
+                    codec::put_len_prefixed(&mut data, &self.redacted().encoded());
+                }
+                Full => codec::put_len_prefixed(&mut data, &self.block.encoded()),
+                Projection => unreachable!(),
+            }
+            Arc::new(p::ReplayBatch {
+                first: seq,
+                through: seq,
+                format: p::BatchFormat::Plain,
+                data,
+            })
+        })
+        .clone()
+    }
+}
+
+#[derive(Debug)]
+enum Phase {
+    Replaying {
+        target: u64,
+    },
+    CatchingUp {
+        target: u64,
+        tail: VecDeque<(usize, Arc<p::ReplayBatch>)>,
+        bytes: usize,
+    },
+    Live,
+}
+
+#[derive(Debug)]
+pub(super) struct Subscription {
+    pub connection: ConnectionId,
+    pub request: RequestId,
+    pub mode: SubscriptionMode,
+    through: u64,
+    phase: Phase,
+    reading: bool,
+    active: Arc<()>,
+    bytes: usize,
+    frames: usize,
+}
+
+impl Subscription {
+    pub(super) fn new(
+        connection: ConnectionId,
+        request: RequestId,
+        mode: SubscriptionMode,
+        through: u64,
+        head: u64,
+    ) -> Self {
+        Self {
+            connection,
+            request,
+            mode,
+            through,
+            phase: Self::phase(through, head),
+            reading: false,
+            active: Arc::new(()),
+            bytes: 0,
+            frames: 0,
+        }
+    }
+    fn phase(through: u64, head: u64) -> Phase {
+        if head - through > READ_BLOCKS {
+            Phase::Replaying { target: head }
+        } else {
+            Phase::CatchingUp {
+                target: head,
+                tail: VecDeque::new(),
+                bytes: 0,
+            }
+        }
+    }
+    pub(super) fn projecting(&self) -> bool {
+        matches!(self.phase, Phase::Live) && self.mode != Full
+    }
+
+    fn capacity(&self) -> bool {
+        self.bytes < CREDIT_BYTES && self.frames < CREDIT_FRAMES
+    }
+    pub(super) fn drained(&mut self, charge: usize) {
+        self.bytes -= charge;
+        self.frames -= 1;
+    }
+    fn queue(&mut self, delivery: Box<Delivery>, out: &mut VecDeque<Output>) {
+        self.bytes += delivery.charge;
+        self.frames += 1;
+        out.push_back(Output::Send {
+            connection: self.connection,
+            message: Message::Reply {
+                id: self.request,
+                result: Ok(Reply::NodeData(delivery)),
+            },
+        });
+    }
+    pub(super) fn received(&mut self, batch: p::ReplayBatch, out: &mut VecDeque<Output>) {
+        self.reading = false;
+        self.replay(Arc::new(batch), out);
+    }
+
+    fn replay(&mut self, batch: Arc<p::ReplayBatch>, out: &mut VecDeque<Output>) {
+        self.through = batch.through;
+        self.queue(
+            Box::new(Delivery {
+                charge: batch.data.len(),
+                data: Data::Replay(batch),
+                credit: None,
+            }),
+            out,
+        );
+    }
+
+    /// Called after Welcome, replay completion and delivery credit. No new
+    /// publication is required for the handoff on an idle tenant.
+    pub(super) fn advance(
+        &mut self,
+        tenant: TenantId,
+        head: u64,
+        snapshot: impl FnOnce() -> Data,
+        out: &mut VecDeque<Output>,
+    ) -> Option<Read> {
+        if self.reading || matches!(self.phase, Phase::Live) {
+            return None;
+        }
+        while self.capacity() {
+            if self.mode == Projection || self.through == head {
+                let data = if self.mode == Full {
+                    Data::CaughtUp(head)
+                } else {
+                    snapshot()
+                };
+                // One cutover frame per connection, independently bounded
+                // by SERVER_LIMIT. It uses a frame slot, no replay bytes.
+                self.queue(
+                    Box::new(Delivery {
+                        charge: 0,
+                        data,
+                        credit: None,
+                    }),
+                    out,
+                );
+                self.through = head;
+                self.phase = Phase::Live;
+                return None;
+            }
+            let target = match &mut self.phase {
+                Phase::Replaying { target } if self.through == *target => {
+                    self.phase = Self::phase(self.through, head);
+                    continue;
+                }
+                Phase::CatchingUp {
+                    target,
+                    tail,
+                    bytes,
+                } if self.through >= *target => {
+                    let (size, batch) = tail.pop_front().unwrap();
+                    *bytes -= size;
+                    self.replay(batch, out);
+                    continue;
+                }
+                Phase::Replaying { target } | Phase::CatchingUp { target, .. } => *target,
+                Phase::Live => unreachable!(),
+            };
+            self.reading = true;
+            return Some(Read {
+                tenant,
+                connection: self.connection,
+                mode: self.mode,
+                after: self.through,
+                target,
+                active: Arc::downgrade(&self.active),
+            });
+        }
+        None
+    }
+    /// Live overflow ends the subscription. Replaying consumers can always
+    /// fall back to the durable log from the last queued sequence.
+    pub(super) fn published(
+        &mut self,
+        publication: &Publication<'_>,
+        frame: Option<projection::NodeFrame>,
+        entities: impl FnOnce() -> p::EntityFrame,
+        out: &mut VecDeque<Output>,
+    ) -> bool {
+        let seq = publication.block.block_seq.0;
+        match &mut self.phase {
+            Phase::Replaying { .. } => {}
+            Phase::CatchingUp { tail, bytes, .. } => {
+                // The source record size also bounds reported-only blocks.
+                if *bytes + publication.bytes > TAIL_BYTES {
+                    self.phase = Phase::Replaying { target: seq };
+                } else {
+                    *bytes += publication.bytes;
+                    tail.push_back((publication.bytes, publication.tail(self.mode)));
+                }
+            }
+            Phase::Live => {
+                if !self.capacity() {
+                    return false;
+                }
+                let data = match self.mode {
+                    Full => Data::Full(
+                        publication
+                            .full
+                            .get_or_init(|| Arc::new(publication.block.clone()))
+                            .clone(),
+                    ),
+                    Projection => Data::Projection(frame.unwrap(), None),
+                    Redacted => Data::Projection(frame.unwrap(), Some(publication.redacted())),
+                    Entities => Data::EntityUpdate(entities(), publication.redacted()),
+                };
+                // The transport also accounts for actual encoded live bytes.
+                self.queue(
+                    Box::new(Delivery {
+                        credit: None,
+                        charge: publication.bytes,
+                        data,
+                    }),
+                    out,
+                );
+                self.through = seq;
+            }
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -15,7 +15,7 @@ pub(super) fn branch(e: &Engine, (s, id): Source) -> Result<Branch> {
     let (path, leaf) = match s {
         SYSTEM_CONFIG => {
             let config = current::<SystemConfig>(e, id)?;
-            engine::settings_pins(&config.value.settings, |s, id, v| {
+            engine::settings_pins(&config.value, |s, id, v| {
                 b.pins.insert((s, id, v));
             });
             (vec![1, 1], C::SystemConfigWrapper(config))
@@ -29,68 +29,82 @@ pub(super) fn branch(e: &Engine, (s, id): Source) -> Result<Branch> {
             C::AuthzGrantTemplateWrapper(current(e, id)?),
         ),
         GRANT => (vec![1, 7, id], C::AuthzGrantWrapper(current(e, id)?)),
-        NIX_STORE_RESET => (vec![1, 8, id], C::NixStoreResetWrapper(current(e, id)?)),
+        NIX_STORE_GENERATION => (
+            vec![1, 8, id],
+            C::NixStoreGenerationWrapper(current(e, id)?),
+        ),
         ACME_ISSUANCE => {
             let v = current::<AcmeIssuanceAttempt>(e, id)?;
             let key = hostname_key(&v.value.hostname.0) >> 11;
-            (vec![1, 11, key, 2, id], C::AcmeIssuanceAttemptWrapper(v))
+            (vec![1, 9, key, 2, id], C::AcmeIssuanceAttemptWrapper(v))
         }
         USER_INVITE => {
-            let mut v = current::<UserInvite>(e, id)?;
-            v.value.link_key.clear();
-            (vec![1, 12, id], C::UserInviteWrapper(v))
+            let v = current::<UserInvite>(e, id)?;
+            (vec![1, 10, id], C::UserInviteWrapper(v))
         }
         USER_RECOVERY => {
-            let mut v = current::<UserRecovery>(e, id)?;
-            v.value.link_key.clear();
-            (vec![1, 13, id], C::UserRecoveryWrapper(v))
+            let v = current::<UserRecovery>(e, id)?;
+            (vec![1, 11, id], C::UserRecoveryWrapper(v))
         }
         NODE_INVITE => {
-            let mut v = current::<NodeInvite>(e, id)?;
-            v.value.link_key.clear();
-            (vec![1, 14, id], C::NodeInviteWrapper(v))
+            let v = current::<NodeInvite>(e, id)?;
+            (vec![1, 12, id], C::NodeInviteWrapper(v))
         }
-        NODE_PROFILE => (vec![1, 15, id], C::NodeProfileWrapper(current(e, id)?)),
-        SERVICE_ACCOUNT => (vec![1, 16, id], C::ServiceAccountWrapper(current(e, id)?)),
+        NODE_PROFILE => (vec![1, 13, id], C::NodeProfileWrapper(current(e, id)?)),
+        SERVICE_ACCOUNT => (vec![1, 14, id], C::ServiceAccountWrapper(current(e, id)?)),
         SPACE => (vec![2, id, 1], C::SpaceWrapper(current(e, id)?)),
+        INGRESS => {
+            let ingress = current::<Ingress>(e, id)?;
+            let target = ingress.value.deployment_id().unwrap();
+            let space = current::<Deployment>(e, target)?.value.unredacted.space_id;
+            engine::ingress_pins(&ingress.value, |s, id, v| {
+                b.pins.insert((s, id, v));
+            });
+            (vec![2, space.0, 9, id], C::IngressWrapper(ingress))
+        }
         VAULT_DIRECTORY => {
             let v = current::<VaultDirectory>(e, id)?;
             (
-                vec![2, v.value.space_id.0, 5, id],
+                vec![2, v.value.unredacted.space_id.0, 5, id],
                 C::VaultDirectoryWrapper(v),
             )
         }
         ASSET_DIRECTORY => {
             let v = current::<AssetDirectory>(e, id)?;
             (
-                vec![2, v.value.space_id.0, 7, id],
+                vec![2, v.value.unredacted.space_id.0, 7, id],
                 C::AssetDirectoryWrapper(v),
             )
         }
         USER => {
             let mut v = current::<User>(e, id)?;
-            v.value.password_hash = None;
-            v.value.authentication.credentials.clear();
-            v.value.authentication.web_authn_id.clear();
+            v.value.redacted.password_hash = None;
+            v.value.redacted.authentication.credentials.clear();
+            v.value.redacted.authentication.web_authn_id.clear();
             (vec![3, id], C::UserWrapper(v))
         }
         AGENT_SESSION => {
             let mut v = current::<AgentSession>(e, id)?;
-            if let Some(token) = &mut v.value.token {
+            if let Some(token) = &mut v.value.redacted.token {
                 token.hash = None;
             }
-            (vec![4, v.value.user_id, 2, id], C::AgentSessionWrapper(v))
+            (
+                vec![4, v.value.unredacted.user_id, 2, id],
+                C::AgentSessionWrapper(v),
+            )
         }
         USER_SESSION => {
             let mut v = current::<UserSession>(e, id)?;
-            v.value.token_hash = None;
-            (vec![4, v.value.user_id, 3, id], C::UserSessionWrapper(v))
+            v.value.redacted.token_hash = None;
+            (
+                vec![4, v.value.unredacted.user_id, 3, id],
+                C::UserSessionWrapper(v),
+            )
         }
         AGENT_INVITE => {
-            let mut v = current::<AgentSessionInvite>(e, id)?;
-            v.value.link_key.clear();
+            let v = current::<AgentSessionInvite>(e, id)?;
             (
-                vec![4, v.value.user_id, 4, id],
+                vec![4, v.value.unredacted.user_id, 4, id],
                 C::AgentSessionInviteWrapper(v),
             )
         }
@@ -106,6 +120,7 @@ pub(super) fn branch(e: &Engine, (s, id): Source) -> Result<Branch> {
                 .unwrap()
                 .value
                 .unwrap()
+                .unredacted
                 .space_id
                 .0;
             if s == INSTANCE_STATUS {
@@ -118,7 +133,7 @@ pub(super) fn branch(e: &Engine, (s, id): Source) -> Result<Branch> {
                 );
                 return Ok(b);
             }
-            (vec![2, space, 2, d, 4, id], C::InstanceWrapper(instance))
+            (vec![2, space, 2, d, 3, id], C::InstanceWrapper(instance))
         }
         NODE_OBSERVED_STATUS | NODE_REPORTED_STATUS => {
             let (tag, leaf) = if s == NODE_OBSERVED_STATUS {
@@ -128,7 +143,7 @@ pub(super) fn branch(e: &Engine, (s, id): Source) -> Result<Branch> {
                 )
             } else {
                 (
-                    8,
+                    3,
                     R::NodeReportedStatus(current::<NodeReportedStatus>(e, id)?.value),
                 )
             };
@@ -136,7 +151,23 @@ pub(super) fn branch(e: &Engine, (s, id): Source) -> Result<Branch> {
             return Ok(b);
         }
         // No viewer paths for private key material, instance credentials or chunks.
-        SECRET_KEYSLOT | ROOT_KEY | INSTANCE_SESSION | LOG_CHUNK | DEPLOYMENT_METRICS
+        CUSTODIAL_KEY
+        | CUSTODIAL_KEY_RECOVERY
+        | CUSTODY_ASSIGNMENT
+        | CUSTODIAN_PAIR
+        | CUSTODIAN_CONTRIBUTION
+        | CONTROL_RECORD
+        | SECRET_KEYSLOT
+        | ROOT_KEY
+        | USER_KEY
+        | USER_SIGNING_KEY
+        | AGENT_SIGNING_KEY
+        | USER_INVITE_KEY
+        | NODE_INVITE_KEY
+        | USER_RECOVERY_KEY
+        | INSTANCE_SESSION
+        | LOG_CHUNK
+        | DEPLOYMENT_METRICS
         | NODE_METRICS => return Ok(b),
         _ => unreachable!(),
     };
@@ -154,7 +185,6 @@ fn status(b: &mut Branch, mut path: Path, id: u64, version: u32, leaf: R) {
             count: version.into(),
         }),
     );
-    *path.last_mut().unwrap() = 3;
     path.push(version.into());
     b.report(path, leaf);
 }
@@ -179,13 +209,13 @@ fn deployment(e: &Engine, id: u64) -> Result<Branch> {
     for version in versions {
         let v = e.version::<Deployment>(id, version)?.unwrap();
         if let Some(d) = &v.value {
-            space = Some(d.space_id.0);
-            engine::deployment_pins(d, |s, id, v| {
+            space = Some(d.unredacted.space_id.0);
+            engine::deployment_pins(&d.unredacted.dependencies, |s, id, v| {
                 b.pins.insert((s, id, v));
             });
         }
         b.core(
-            vec![2, space.unwrap(), 2, id, 3, version.into()],
+            vec![2, space.unwrap(), 2, id, 2, version.into()],
             C::OptionalDeploymentWrapper(Wrapper {
                 metadata: v.metadata,
                 value: v.value,
@@ -201,7 +231,7 @@ fn deployment(e: &Engine, id: u64) -> Result<Branch> {
         }),
     );
     b.core(
-        vec![2, space, 2, id, 5],
+        vec![2, space, 2, id, 3],
         C::ListDescriptor(ListDescriptor {
             count: index.instances_of(id).count() as u64,
         }),
@@ -215,31 +245,35 @@ pub(super) fn values(e: &Engine, (s, id): Source, versions: BTreeSet<u32>) -> Re
         let (space, tag, value) = match s {
             SECRET => {
                 let mut secret = version::<Secret>(e, id, v)?;
-                secret.value.sealed = None;
-                secret.value.value = None;
-                let Some(space) = secret.value.space_id else {
-                    b.core(vec![1, 18, id, 1], C::U64(id));
-                    b.core(vec![1, 18, id, 2, v.into()], C::SecretWrapper(secret));
+                secret.value.redacted.sealed = None;
+                secret.value.redacted.value = None;
+                let Some(space) = secret.value.unredacted.space_id else {
+                    b.core(vec![1, 15, id, 1], C::U64(id));
+                    b.core(vec![1, 15, id, 2, v.into()], C::SecretWrapper(secret));
                     continue;
                 };
                 (space.0, 3, C::SecretWrapper(secret))
             }
             PLAIN_VALUE => {
                 let plain = version::<PlainValue>(e, id, v)?;
-                (plain.value.space_id.0, 4, C::PlainValueWrapper(plain))
+                (
+                    plain.value.unredacted.space_id.0,
+                    4,
+                    C::PlainValueWrapper(plain),
+                )
             }
             ASSET => {
                 let asset = version::<Asset>(e, id, v)?;
-                let info = current::<AssetContent>(e, asset.value.content_id)?.value;
+                let info = current::<AssetContent>(e, asset.value.unredacted.content_id)?.value;
                 (
-                    asset.value.space_id.0,
+                    asset.value.unredacted.space_id.0,
                     6,
                     C::AssetViewWrapper(Wrapper {
                         metadata: asset.metadata,
                         value: datamodel::projections::AssetView {
                             asset: asset.value,
-                            sha256: info.sha256,
-                            size_bytes: info.size_bytes,
+                            sha256: info.unredacted.sha256,
+                            size_bytes: info.unredacted.size_bytes,
                         },
                     }),
                 )

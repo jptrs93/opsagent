@@ -9,10 +9,10 @@
 /// - ssh is the OpenSSH server: whether it accepts passwords, and the keys
 /// the accounts of the machine accept. The profile creates no account.
 /// - sudo is the accounts that run any command with sudo without a password.
-type NodeProfile@R31 {
+type NodeProfile@R30 {
     id@1: u64 [key]
-    name@2: Label
-    ssh@3: ?type SshServer@C57 {
+    name@2: Label [redact]
+    ssh@3: ?type SshServer@C38 {
         password_authentication@1: bool
         /// Added: the keys of the profile are accepted beside the keys in
         /// the account's own ~/.ssh/authorized_keys. Exact: the keys of the
@@ -21,7 +21,7 @@ type NodeProfile@R31 {
         mode@2: enum SshKeysMode { Added@1 | Exact@2 }
         /// a group of keys and the accounts that accept them; an account
         /// that several groups list accepts the keys of each
-        access@3: []type SshAccess@C58 {
+        access@3: []type SshAccess@C39 {
             /// the names of accounts of the machine. Up to v0.0.647 this was
             /// one name, user: a list of one name is the same bytes.
             users@1: []NonEmptyString
@@ -52,13 +52,12 @@ type NodeProfile@R31 {
             }
         }
         laws value {
-            reserve @1
-            exact_needs_a_way_in@2 {
+            exact_needs_a_way_in@1 {
                 forbid mode == Exact && !password_authentication && access == []
             }
         }
-    }
-    sudo@4: ?type Sudo@C61 {
+    } [redact]
+    sudo@4: ?type Sudo@C41 {
         /// the accounts that run any command with sudo without a password
         passwordless_users@1: []NonEmptyString
         laws value {
@@ -69,7 +68,7 @@ type NodeProfile@R31 {
                 prose "No user is listed twice."
             }
         }
-    }
+    } [redact]
     laws entity {
         node_profile_name@1 {
             unique (name)

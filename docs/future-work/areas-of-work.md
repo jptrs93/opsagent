@@ -1,116 +1,155 @@
 # Areas of work
 
-15 December 2026.
+16 December 2026.
 
-An area of work is a body of work planned as one sprint. Work that belongs
-to an area waits for its sprint. It is listed under the area and is not done
-piece by piece beside other work. This rule is the user's.
-
-Each area lists the base case that holds until its sprint, and what is
-parked under it. The first two areas come from the user. The areas under
-[Proposed areas](#proposed-areas) are the assistant's reading of
-[rust-primary-remaining-work.md](rust-primary-remaining-work.md) and are not
-confirmed.
+Keep related changes together in their agreed sprint. Each section
+records what other work can rely on until then. [Proposed areas](#proposed-areas)
+are still open for discussion.
 
 ## Pruning and retention
 
-Stated by the user: pruning is one area, retention is part of it, and until
-the sprint nothing is ever pruned.
+**Launch decision.** Launch with `Forever` for all five retention classes
+(configuration, instances, statuses, logs and metrics). Rust genesis stores
+these in `SystemConfig.settings.retention`. Settings validation rejects
+finite periods. No prune operation runs. The engine keeps every version
+and workers keep every chunk. Plan storage capacity for continued growth.
 
-**Base case.** Every version of every entity is kept. Every chunk of logs
-and metrics is kept. No content is deleted. A design made before the sprint
-assumes this and adds no rule for a pruned record.
+**After launch.** Roll out [configurable retention](../../datamodel/entities/core/system_config.dm)
+and [System.Prune](../../datamodel/block/block.dm). Keep `Forever` as the
+default for existing clusters. Selecting a finite period changes eligibility.
+History stays in state until a prune applies the
+[eligibility and dependency rules](../../datamodel/materialised/retention.dm).
 
-Parked here:
-
-- **Pruning in the engine.** A block commits additions alone
-  (`rust/crates/engine/src/store.rs`). The index, the series hash and the
-  pruned counts of the projections already have a place for pruned records.
-- **Retention on the worker.** Go keeps logs for 30 days and metrics for 90
-  days. The Rust worker keeps every chunk (`rust/crates/worker-logs`).
+- **Pruning in the engine.** Implement policy changes, scheduling, replay,
+  counters and state roots. Test that restoring a snapshot gives the same
+  result as full replay when pinned versions survive their successors.
+- **Redacted replay.** Decide how to authenticate dependencies hidden from
+  a verifier, including reported chunks that pin core settings.
+- **Retention on the worker.** Coordinate file removal and inventory sync
+  so a reconnect cannot register a pruned chunk again.
 - **Asset content.** The sweep of interrupted uploads, the sweep of content
   that nothing refers to, the `Deleting` state, and the delete of the bucket
   object
   ([asset-content-deletion-and-bucket-usage.md](asset-content-deletion-and-bucket-usage.md)).
-- **What a prune has to keep.** An `AssetContent` and a chunk name the
-  version of the settings that locates their copy. That version has to
-  outlive them. A deployment version in use pins versions of secrets, plain
-  values and assets in the same way. No law states the first rule yet.
 - **Retention of the archive and of the backup bucket.**
+
+### Open pruning decisions
+
+A version is eligible only when the protocol permits removal and the
+configured retention period has elapsed. The protocol still needs to
+settle three questions.
+
+- **Historical references.** Which references must remain resolvable?
+  The model currently keeps the exact secrets, plain values and assets
+  pinned by every retained deployment version. Should keeping a deployment
+  for audit also keep everything needed to run it again?
+- **Finalized instances.** A running instance needs its exact deployment
+  version. After finalization, would the deployment ID and version number
+  alone suffice? The model currently keeps the deployment version too.
+- **Expired records.** When can the last version of a user, agent or
+  instance session, invite or recovery link be pruned? The general rule
+  keeps it indefinitely. Decide which of expiry, revocation or completion
+  starts the retention period for each type and what evidence must survive.
+
+The model currently prunes both streams in one block. If core and reported
+prune independently, define how each prune checks pins from the other
+stream, including when one stream still retains an eligible record.
+
+## Block log compaction and subscription bootstrap
+
+**Base case.** [Node subscriptions](../../rust/crates/runtime/README.md#node-subscriptions)
+resume from a durable cursor and catch up to live delivery. The projection
+snapshot covers the worker's view. Replaying history still requires the log.
+
+- Implement [sparse stream heads](event-log-storage.md#sparse-stream-heads)
+  at ten-block intervals and [sparse proofs](event-log-storage.md#sparse-proofs)
+  for historical redacted replay. Test rebuilding from the durable log
+  with no MatDB, including a tail between intervals and a leadership change.
+- Coordinate chunk replacement with the log reader so active replays can
+  continue. When the requested history is no longer available, bootstrap
+  the subscription from a [checkpoint](event-log-storage.md#checkpoint-transfer)
+  and replay subsequent blocks.
+
+## Primary replication and failover
+
+**Base case.** Rust supports signed control changes, Full replay and live
+replication, primary material transfer and [planned handover](primary-replication-and-acceptance-rule.md#rust-implementation).
+The default self-hosted installation runs one leader.
+
+- Connect the managed controller, routing, automatic reconnection and
+  cross-host receipt transport. Reconcile outstanding acknowledgements
+  on restart before serving a replicated tenant.
+- Resolve [worker elections, fencing and competing histories](primary-replication-and-acceptance-rule.md#deferred-implementation-decisions).
+  A rejected history currently stops at `Rebase`.
+
+## Rate limits, quotas and resource budgets
+
+The [runtime resource limits note](runtime-resource-limits.md) records the
+first implementation, the choices made while building it and what is left.
+
+**Base case.** The Rust runtime limits concurrent expensive jobs, provider
+calls, transfers and replay reads. Each member subscription has byte and frame
+limits on outstanding deliveries. Engine threads serve runnable tenants
+round-robin. Fixed [admission limits](../engineering/primary-networking.md#admission-limits)
+cover sockets, client tunnels, credential attempts by address, queued
+openings and the request rate of a tenant and of a principal. Per-tenant
+storage and bandwidth budgets remain open.
+
+- Set request rates for members and per session. Make the limits
+  configurable and decide the shares of the users of one tenant.
+- Define storage quotas and budgets for concurrent operations and expensive
+  computation.
+- Limit simultaneous subscriptions, replay work and bandwidth. Check that
+  a busy tenant leaves capacity for others.
 
 ## Settings, the host and the stores
 
-Agreed with the user on 15 December 2026 and stated in
-`datamodel/entities/core/system_config.dm`:
+**Base case.** The [settings reference](../../user-docs/src/routes/reference/system-settings/+page.svelte)
+covers the host, listeners, backup, assets and archive. Changing the
+configured destination affects new copies. Each existing copy pins the
+settings version that locates it.
 
-- `settings.host` is a managed host or a self-hosted cluster. A managed host
-  holds nothing in the settings. A self-hosted cluster holds its listeners,
-  its Web UI certificate, its backup and `keep_local_copy`. The alternative
-  never changes after genesis.
-- The backup of a self-hosted cluster is `BackupOff` or `BackupOn` with its
-  bucket. The archive is `ArchiveOff` or `ArchiveOn` with its store. The off
-  case holds nothing, and neither choice can come from a plain value.
-- `settings.assets` and the store of the archive are the store of the host
-  or a bucket of the cluster's own. A cluster can change them, so a small
-  cluster of a managed service starts on the store of the host and can move
-  to its own bucket.
-- A chunk states the version of the settings that locates its archived
-  copy, as an `AssetContent` does.
-
-**Base case.** The Rust crates, Go and both browser builds keep the earlier
-shape: sections for `http_web`, `https_web`, `cluster`, `backup`,
-`large_assets` and `archive`. A managed host is a flag of the runtime, which
-refuses a change of a host section
-([primary-networking.md](primary-networking.md#host-configuration-and-settings)).
-
-Parked here:
-
-- **The Rust types and the engine.** Types and codecs, the validation of a
-  settings write, genesis, the installer and the listeners that a
-  self-hosted primary derives from the settings. The admission in
-  `rust/crates/runtime/src/settings.rs` and `Engine::provision_settings` are
-  replaced by the union and its law.
 - **The store of a managed host.** Where a managed service keeps the assets
   and the chunks of a tenant, and its configuration.
 - **A move of content between stores.** A change of `assets` or of the
   store of the archive leaves existing copies where their record says. A
-  background move to the new store is not designed. The wire rule
-  `SettingsLargeAssetsNotLocal@42` refuses the change in Go while content is
-  in a bucket.
+  background move to the new store is not designed.
 - **The settings page with the backup off.** `BackupOff` holds no bucket,
   so switching the backup on again starts from empty fields. The page can
   refill them from the earlier version of the settings.
-- **The browser builds and Go.**
 
-Open with the user:
+## Secret custody and signed operations
 
-- Whether the Web UI certificate of a self-hosted cluster becomes a union: a
-  local CA, a certificate from a secret, or ACME.
-- Whether `AssetArchive.keep_local_copy` stays in the content record.
+**Base case.** [Self-hosted custody](../engineering/secrets.md) trusts the
+primary with key selection, authorisation and the first custodian's keys.
+Worker admission assigns all scopes. A control-only standby receives no custody assignment.
 
-Chosen by the assistant while writing the model, not confirmed:
+The [independent custody proposal](secret-keys-shares-and-keeper.md)
+covers separate provisioning, root proofs, signed releases and standby
+recovery. Coordinate signed input and redacted views with
+[verification](signed-writes-and-verification.md).
 
-- The prefixes of assets and of chunks in the backup bucket are
-  `assets_path` and `archive_path` of `BackupOn`.
-  They were `large_assets.s3_path` and `archive.s3_path`.
-- A bucket of the cluster's own does not depend on the backup. In Go a
-  separate asset bucket is used only while the backup is enabled.
-- Every other setting keeps the plain-value form.
-- The archive of a self-hosted cluster can name a bucket of its own.
-- The archived copy of a chunk is one record with the settings version.
-  The union with the one alternative `S3Archive` is gone.
+The [field partitions](entity-redaction-report.html) and opt-in
+[local worker projection](../../rust/crates/projection/README.md#local-worker-projection)
+are implemented. Next, exercise the [draft write acceptance rules](entity-partitions-and-write-acceptance.md)
+in the primary and clients and check releases against the public dependency
+list of the exact version assigned to the recipient.
 
 ## Proposed areas
 
-Not confirmed. Each links to its section of the survey.
+The following areas are candidates.
 
-- **Migration of a Go cluster.**
-  [Survey](rust-primary-remaining-work.md#migration-of-a-go-cluster).
+- **[User keys, sessions, invites and recovery](user-invite-links.md).**
+  Finish workload client signatures and the
+  transition away from unsigned bootstrap. Decide root rotation policy.
+- [Migration of existing clusters](../go-divergences.md#cutover-checklist).
 - **Access for agents and service-account workloads.**
   [Survey](rust-primary-remaining-work.md#access-for-agents-and-service-account-workloads).
 - **Web UI TLS.** [Survey](rust-primary-remaining-work.md#web-ui-tls).
 - **End-to-end verification against Rust.**
-  [Survey](rust-primary-remaining-work.md#end-to-end-verification).
+  The [native and Chromium suites](../../testing-vms-rust/README.md#native-and-browser-checks)
+  cover both custody modes. [Deployment checks](rust-primary-remaining-work.md#end-to-end-verification)
+  remain open.
 - **Releases and installer.**
   [Survey](rust-primary-remaining-work.md#releases-and-installer).
 - **Hardening.** [Survey](rust-primary-remaining-work.md#hardening).

@@ -1,13 +1,25 @@
-// @generated from datamodel/wire/core_stream.dm. Do not edit.
-
+// Wire shapes from datamodel/wire/core_stream.dm.
 use crate::generated::block;
-
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CoreStreamFrame {
     pub block_seq: u64,
     pub epoch: u64,
-    pub events: Option<block::StreamBlock>,
+    pub events: Vec<CoreEvent>,
     pub core_head: block::StreamHead,
     pub reported_head_hash: [u8; 32],
     pub signature: Vec<u8>,
+    pub time: i64,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CoreEvent {
+    pub header: block::EventHeader,
+    pub mutations: Vec<CoreMutation>,
+    pub signature: Option<Vec<u8>>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CoreMutation {
+    pub header: block::MutationHeader,
+    pub body_hash: [u8; 32],
+    pub payload: Option<Vec<u8>>,
+    pub parts: Vec<[u8; 32]>,
 }

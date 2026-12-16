@@ -1,8 +1,12 @@
 # User Documentation
 
-OpenDeploy user documentation (guides, concepts and design, and reference)
-built with SvelteKit, Svelte 5, and `adapter-static`. The output is a complete
-static site; no application server is needed in production.
+These articles are the authoritative description of OpenDeploy's design
+and operator workflows. Mark planned behaviour at the point of use and
+give the current Rust limit. Keep engineering details in the
+[implementation notes](../docs/README.md) and formal contracts in the
+[specification](../datamodel/README.md).
+
+SvelteKit, Svelte 5 and `adapter-static` build a static site.
 
 ## Commands
 

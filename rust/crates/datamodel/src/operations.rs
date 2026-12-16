@@ -45,32 +45,45 @@ pub enum EntityType {
     AssetDirectory = 11,
     AuthzGrantTemplate = 12,
     AuthzGrant = 13,
-    SystemConfig = 15,
-    InstanceStatus = 16,
-    NodeObservedStatus = 17,
-    AgentSession = 18,
-    UserSession = 19,
-    NixStoreReset = 20,
-    SecretKeyslot = 21,
-    SpaceDomainPolicy = 22,
-    NodeAccessPolicy = 23,
-    LogChunk = 24,
-    DeploymentMetricsChunk = 25,
-    NodeMetricsChunk = 26,
-    AcmeIssuanceAttempt = 27,
-    UserInvite = 28,
-    UserRecovery = 29,
-    NodeInvite = 30,
-    NodeProfile = 31,
-    NodeReportedStatus = 32,
-    ServiceAccount = 33,
-    InstanceSession = 34,
-    RootKey = 35,
-    AgentSessionInvite = 36,
-    AssetContent = 37,
+    SystemConfig = 14,
+    InstanceStatus = 15,
+    NodeObservedStatus = 16,
+    AgentSession = 17,
+    UserSession = 18,
+    NixStoreGeneration = 19,
+    SecretKeyslot = 20,
+    SpaceDomainPolicy = 21,
+    NodeAccessPolicy = 22,
+    LogChunk = 23,
+    DeploymentMetricsChunk = 24,
+    NodeMetricsChunk = 25,
+    AcmeIssuanceAttempt = 26,
+    UserInvite = 27,
+    UserRecovery = 28,
+    NodeInvite = 29,
+    NodeProfile = 30,
+    NodeReportedStatus = 31,
+    ServiceAccount = 32,
+    InstanceSession = 33,
+    RootKey = 34,
+    AgentSessionInvite = 35,
+    AssetContent = 36,
+    CustodialKey = 37,
+    CustodialKeyRecovery = 38,
+    CustodyAssignment = 39,
+    CustodianPair = 40,
+    CustodianContribution = 41,
+    ControlRecord = 42,
+    Ingress = 43,
+    UserKey = 44,
+    UserSigningKey = 45,
+    AgentSigningKey = 46,
+    UserInviteKey = 47,
+    UserRecoveryKey = 48,
+    NodeInviteKey = 49,
 }
 impl EntityType {
-    pub const ALL: [Self; 36] = [
+    pub const ALL: [Self; 49] = [
         Self::Deployment,
         Self::Instance,
         Self::Node,
@@ -89,7 +102,7 @@ impl EntityType {
         Self::NodeObservedStatus,
         Self::AgentSession,
         Self::UserSession,
-        Self::NixStoreReset,
+        Self::NixStoreGeneration,
         Self::SecretKeyslot,
         Self::SpaceDomainPolicy,
         Self::NodeAccessPolicy,
@@ -107,7 +120,23 @@ impl EntityType {
         Self::RootKey,
         Self::AgentSessionInvite,
         Self::AssetContent,
+        Self::CustodialKey,
+        Self::CustodialKeyRecovery,
+        Self::CustodyAssignment,
+        Self::CustodianPair,
+        Self::CustodianContribution,
+        Self::ControlRecord,
+        Self::Ingress,
+        Self::UserKey,
+        Self::UserSigningKey,
+        Self::AgentSigningKey,
+        Self::UserInviteKey,
+        Self::UserRecoveryKey,
+        Self::NodeInviteKey,
     ];
+    pub fn is_reported(tag: u32) -> bool {
+        matches!(tag, 15 | 16 | 17 | 18 | 23 | 24 | 25 | 31)
+    }
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Entity {
@@ -129,7 +158,7 @@ pub enum Entity {
     NodeObservedStatus(Box<NodeObservedStatus>),
     AgentSession(Box<AgentSession>),
     UserSession(Box<UserSession>),
-    NixStoreReset(Box<NixStoreReset>),
+    NixStoreGeneration(Box<NixStoreGeneration>),
     SecretKeyslot(Box<SecretKeyslot>),
     SpaceDomainPolicy(Box<SpaceDomainPolicy>),
     NodeAccessPolicy(Box<NodeAccessPolicy>),
@@ -147,8 +176,52 @@ pub enum Entity {
     RootKey(Box<RootKey>),
     AgentSessionInvite(Box<AgentSessionInvite>),
     AssetContent(Box<AssetContent>),
+    CustodialKey(Box<CustodialKey>),
+    CustodialKeyRecovery(Box<CustodialKeyRecovery>),
+    CustodyAssignment(Box<CustodyAssignment>),
+    CustodianPair(Box<CustodianPair>),
+    CustodianContribution(Box<CustodianContribution>),
+    ControlRecord(Box<ControlRecord>),
+    Ingress(Box<Ingress>),
+    UserKey(Box<UserKey>),
+    UserSigningKey(Box<UserSigningKey>),
+    AgentSigningKey(Box<AgentSigningKey>),
+    UserInviteKey(Box<UserInviteKey>),
+    UserRecoveryKey(Box<UserRecoveryKey>),
+    NodeInviteKey(Box<NodeInviteKey>),
 }
 impl Entity {
+    pub fn validate_partitions(&self) -> Result<(), Malformed> {
+        match self {
+            Self::Deployment(v) => v.validate_partitions(),
+            Self::Node(v) => v.validate_partitions(),
+            Self::Secret(v) => v.validate_partitions(),
+            Self::PlainValue(v) => v.validate_partitions(),
+            Self::Asset(v) => v.validate_partitions(),
+            Self::User(v) => v.validate_partitions(),
+            Self::VaultDirectory(v) => v.validate_partitions(),
+            Self::AssetDirectory(v) => v.validate_partitions(),
+            Self::SystemConfig(v) => v.validate_partitions(),
+            Self::InstanceStatus(v) => v.validate_partitions(),
+            Self::NodeObservedStatus(v) => v.validate_partitions(),
+            Self::AgentSession(v) => v.validate_partitions(),
+            Self::UserSession(v) => v.validate_partitions(),
+            Self::SecretKeyslot(v) => v.validate_partitions(),
+            Self::LogChunk(v) => v.validate_partitions(),
+            Self::DeploymentMetricsChunk(v) => v.validate_partitions(),
+            Self::NodeMetricsChunk(v) => v.validate_partitions(),
+            Self::UserInvite(v) => v.validate_partitions(),
+            Self::UserRecovery(v) => v.validate_partitions(),
+            Self::NodeInvite(v) => v.validate_partitions(),
+            Self::NodeProfile(v) => v.validate_partitions(),
+            Self::NodeReportedStatus(v) => v.validate_partitions(),
+            Self::InstanceSession(v) => v.validate_partitions(),
+            Self::AgentSessionInvite(v) => v.validate_partitions(),
+            Self::AssetContent(v) => v.validate_partitions(),
+            Self::CustodialKeyRecovery(v) => v.validate_partitions(),
+            _ => Ok(()),
+        }
+    }
     pub fn series(&self) -> u32 {
         self.entity_type() as u32
     }
@@ -172,7 +245,7 @@ impl Entity {
             Self::NodeObservedStatus(_) => EntityType::NodeObservedStatus,
             Self::AgentSession(_) => EntityType::AgentSession,
             Self::UserSession(_) => EntityType::UserSession,
-            Self::NixStoreReset(_) => EntityType::NixStoreReset,
+            Self::NixStoreGeneration(_) => EntityType::NixStoreGeneration,
             Self::SecretKeyslot(_) => EntityType::SecretKeyslot,
             Self::SpaceDomainPolicy(_) => EntityType::SpaceDomainPolicy,
             Self::NodeAccessPolicy(_) => EntityType::NodeAccessPolicy,
@@ -190,86 +263,125 @@ impl Entity {
             Self::RootKey(_) => EntityType::RootKey,
             Self::AgentSessionInvite(_) => EntityType::AgentSessionInvite,
             Self::AssetContent(_) => EntityType::AssetContent,
+            Self::CustodialKey(_) => EntityType::CustodialKey,
+            Self::CustodialKeyRecovery(_) => EntityType::CustodialKeyRecovery,
+            Self::CustodyAssignment(_) => EntityType::CustodyAssignment,
+            Self::CustodianPair(_) => EntityType::CustodianPair,
+            Self::CustodianContribution(_) => EntityType::CustodianContribution,
+            Self::ControlRecord(_) => EntityType::ControlRecord,
+            Self::Ingress(_) => EntityType::Ingress,
+            Self::UserKey(_) => EntityType::UserKey,
+            Self::UserSigningKey(_) => EntityType::UserSigningKey,
+            Self::AgentSigningKey(_) => EntityType::AgentSigningKey,
+            Self::UserInviteKey(_) => EntityType::UserInviteKey,
+            Self::UserRecoveryKey(_) => EntityType::UserRecoveryKey,
+            Self::NodeInviteKey(_) => EntityType::NodeInviteKey,
         }
     }
     pub fn id(&self) -> u64 {
         match self {
-            Self::Deployment(v) => v.id,
+            Self::Deployment(v) => v.unredacted.id,
             Self::Instance(v) => v.id,
-            Self::Node(v) => v.id,
-            Self::Secret(v) => v.id,
-            Self::PlainValue(v) => v.id,
-            Self::Asset(v) => v.id,
+            Self::Node(v) => v.unredacted.id,
+            Self::Secret(v) => v.unredacted.id,
+            Self::PlainValue(v) => v.unredacted.id,
+            Self::Asset(v) => v.unredacted.id,
             Self::NetworkPolicy(v) => v.id,
             Self::Space(v) => v.id.0,
-            Self::User(v) => v.id,
-            Self::VaultDirectory(v) => v.id,
-            Self::AssetDirectory(v) => v.id,
+            Self::User(v) => v.unredacted.id,
+            Self::VaultDirectory(v) => v.unredacted.id,
+            Self::AssetDirectory(v) => v.unredacted.id,
             Self::AuthzGrantTemplate(v) => v.id,
             Self::AuthzGrant(v) => v.id,
-            Self::SystemConfig(v) => u64::from(v.id.0),
-            Self::InstanceStatus(v) => v.instance_id,
-            Self::NodeObservedStatus(v) => v.node_id,
-            Self::AgentSession(v) => v.id,
-            Self::UserSession(v) => v.id,
-            Self::NixStoreReset(v) => v.id,
-            Self::SecretKeyslot(v) => v.id,
+            Self::SystemConfig(v) => u64::from(v.unredacted.id.0),
+            Self::InstanceStatus(v) => v.unredacted.instance_id,
+            Self::NodeObservedStatus(v) => v.unredacted.node_id,
+            Self::AgentSession(v) => v.unredacted.id,
+            Self::UserSession(v) => v.unredacted.id,
+            Self::NixStoreGeneration(v) => v.id,
+            Self::SecretKeyslot(v) => v.unredacted.id,
             Self::SpaceDomainPolicy(v) => v.id,
             Self::NodeAccessPolicy(v) => v.id,
-            Self::LogChunk(v) => v.id,
-            Self::DeploymentMetricsChunk(v) => v.id,
-            Self::NodeMetricsChunk(v) => v.id,
+            Self::LogChunk(v) => v.unredacted.id,
+            Self::DeploymentMetricsChunk(v) => v.unredacted.id,
+            Self::NodeMetricsChunk(v) => v.unredacted.id,
             Self::AcmeIssuanceAttempt(v) => v.id,
-            Self::UserInvite(v) => v.id,
-            Self::UserRecovery(v) => v.id,
-            Self::NodeInvite(v) => v.id,
-            Self::NodeProfile(v) => v.id,
-            Self::NodeReportedStatus(v) => v.node_id,
+            Self::UserInvite(v) => v.unredacted.id,
+            Self::UserRecovery(v) => v.unredacted.id,
+            Self::NodeInvite(v) => v.unredacted.id,
+            Self::NodeProfile(v) => v.unredacted.id,
+            Self::NodeReportedStatus(v) => v.unredacted.node_id,
             Self::ServiceAccount(v) => v.id,
-            Self::InstanceSession(v) => v.id,
+            Self::InstanceSession(v) => v.unredacted.id,
             Self::RootKey(v) => v.id,
-            Self::AgentSessionInvite(v) => v.id,
-            Self::AssetContent(v) => v.id,
+            Self::AgentSessionInvite(v) => v.unredacted.id,
+            Self::AssetContent(v) => v.unredacted.id,
+            Self::CustodialKey(v) => v.id,
+            Self::CustodialKeyRecovery(v) => v.unredacted.id,
+            Self::CustodyAssignment(v) => v.id,
+            Self::CustodianPair(v) => v.id,
+            Self::CustodianContribution(v) => v.id,
+            Self::ControlRecord(v) => v.id,
+            Self::Ingress(v) => v.id,
+            Self::UserKey(v) => v.id,
+            Self::UserSigningKey(v) => v.id,
+            Self::AgentSigningKey(v) => v.id,
+            Self::UserInviteKey(v) => v.id,
+            Self::UserRecoveryKey(v) => v.id,
+            Self::NodeInviteKey(v) => v.id,
         }
     }
     pub fn assign(&mut self, id: u64) -> Result<(), Malformed> {
         match self {
-            Self::Deployment(v) => v.id = id,
+            Self::Deployment(v) => v.unredacted.id = id,
             Self::Instance(v) => v.id = id,
-            Self::Node(v) => v.id = id,
-            Self::Secret(v) => v.id = id,
-            Self::PlainValue(v) => v.id = id,
-            Self::Asset(v) => v.id = id,
+            Self::Node(v) => v.unredacted.id = id,
+            Self::Secret(v) => v.unredacted.id = id,
+            Self::PlainValue(v) => v.unredacted.id = id,
+            Self::Asset(v) => v.unredacted.id = id,
             Self::NetworkPolicy(v) => v.id = id,
             Self::Space(v) => v.id.0 = id,
-            Self::User(v) => v.id = id,
-            Self::VaultDirectory(v) => v.id = id,
-            Self::AssetDirectory(v) => v.id = id,
+            Self::User(v) => v.unredacted.id = id,
+            Self::VaultDirectory(v) => v.unredacted.id = id,
+            Self::AssetDirectory(v) => v.unredacted.id = id,
             Self::AuthzGrantTemplate(v) => v.id = id,
             Self::AuthzGrant(v) => v.id = id,
-            Self::SystemConfig(v) => v.id.0 = u8::try_from(id).map_err(|_| Malformed)?,
-            Self::InstanceStatus(v) => v.instance_id = id,
-            Self::NodeObservedStatus(v) => v.node_id = id,
-            Self::AgentSession(v) => v.id = id,
-            Self::UserSession(v) => v.id = id,
-            Self::NixStoreReset(v) => v.id = id,
-            Self::SecretKeyslot(v) => v.id = id,
+            Self::SystemConfig(v) => v.unredacted.id.0 = u8::try_from(id).map_err(|_| Malformed)?,
+            Self::InstanceStatus(v) => v.unredacted.instance_id = id,
+            Self::NodeObservedStatus(v) => v.unredacted.node_id = id,
+            Self::AgentSession(v) => v.unredacted.id = id,
+            Self::UserSession(v) => v.unredacted.id = id,
+            Self::NixStoreGeneration(v) => v.id = id,
+            Self::SecretKeyslot(v) => v.unredacted.id = id,
             Self::SpaceDomainPolicy(v) => v.id = id,
             Self::NodeAccessPolicy(v) => v.id = id,
-            Self::LogChunk(v) => v.id = id,
-            Self::DeploymentMetricsChunk(v) => v.id = id,
-            Self::NodeMetricsChunk(v) => v.id = id,
+            Self::LogChunk(v) => v.unredacted.id = id,
+            Self::DeploymentMetricsChunk(v) => v.unredacted.id = id,
+            Self::NodeMetricsChunk(v) => v.unredacted.id = id,
             Self::AcmeIssuanceAttempt(v) => v.id = id,
-            Self::UserInvite(v) => v.id = id,
-            Self::UserRecovery(v) => v.id = id,
-            Self::NodeInvite(v) => v.id = id,
-            Self::NodeProfile(v) => v.id = id,
-            Self::NodeReportedStatus(v) => v.node_id = id,
+            Self::UserInvite(v) => v.unredacted.id = id,
+            Self::UserRecovery(v) => v.unredacted.id = id,
+            Self::NodeInvite(v) => v.unredacted.id = id,
+            Self::NodeProfile(v) => v.unredacted.id = id,
+            Self::NodeReportedStatus(v) => v.unredacted.node_id = id,
             Self::ServiceAccount(v) => v.id = id,
-            Self::InstanceSession(v) => v.id = id,
+            Self::InstanceSession(v) => v.unredacted.id = id,
             Self::RootKey(v) => v.id = id,
-            Self::AgentSessionInvite(v) => v.id = id,
-            Self::AssetContent(v) => v.id = id,
+            Self::AgentSessionInvite(v) => v.unredacted.id = id,
+            Self::AssetContent(v) => v.unredacted.id = id,
+            Self::CustodialKey(v) => v.id = id,
+            Self::CustodialKeyRecovery(v) => v.unredacted.id = id,
+            Self::CustodyAssignment(v) => v.id = id,
+            Self::CustodianPair(v) => v.id = id,
+            Self::CustodianContribution(v) => v.id = id,
+            Self::ControlRecord(v) => v.id = id,
+            Self::Ingress(v) => v.id = id,
+            Self::UserKey(v) => v.id = id,
+            Self::UserSigningKey(v) => v.id = id,
+            Self::AgentSigningKey(v) => v.id = id,
+            Self::UserInviteKey(v) => v.id = id,
+            Self::UserRecoveryKey(v) => v.id = id,
+            Self::NodeInviteKey(v) => v.id = id,
         }
         Ok(())
     }
@@ -293,7 +405,7 @@ impl Entity {
             Self::NodeObservedStatus(v) => v.encoded(),
             Self::AgentSession(v) => v.encoded(),
             Self::UserSession(v) => v.encoded(),
-            Self::NixStoreReset(v) => v.encoded(),
+            Self::NixStoreGeneration(v) => v.encoded(),
             Self::SecretKeyslot(v) => v.encoded(),
             Self::SpaceDomainPolicy(v) => v.encoded(),
             Self::NodeAccessPolicy(v) => v.encoded(),
@@ -311,6 +423,19 @@ impl Entity {
             Self::RootKey(v) => v.encoded(),
             Self::AgentSessionInvite(v) => v.encoded(),
             Self::AssetContent(v) => v.encoded(),
+            Self::CustodialKey(v) => v.encoded(),
+            Self::CustodialKeyRecovery(v) => v.encoded(),
+            Self::CustodyAssignment(v) => v.encoded(),
+            Self::CustodianPair(v) => v.encoded(),
+            Self::CustodianContribution(v) => v.encoded(),
+            Self::ControlRecord(v) => v.encoded(),
+            Self::Ingress(v) => v.encoded(),
+            Self::UserKey(v) => v.encoded(),
+            Self::UserSigningKey(v) => v.encoded(),
+            Self::AgentSigningKey(v) => v.encoded(),
+            Self::UserInviteKey(v) => v.encoded(),
+            Self::UserRecoveryKey(v) => v.encoded(),
+            Self::NodeInviteKey(v) => v.encoded(),
         }
     }
     pub fn decode(series: u32, bytes: &[u8]) -> Result<Self, Malformed> {
@@ -328,29 +453,42 @@ impl Entity {
             11 => Ok(AssetDirectory::decode(bytes)?.into()),
             12 => Ok(AuthzGrantTemplate::decode(bytes)?.into()),
             13 => Ok(AuthzGrant::decode(bytes)?.into()),
-            15 => Ok(SystemConfig::decode(bytes)?.into()),
-            16 => Ok(InstanceStatus::decode(bytes)?.into()),
-            17 => Ok(NodeObservedStatus::decode(bytes)?.into()),
-            18 => Ok(AgentSession::decode(bytes)?.into()),
-            19 => Ok(UserSession::decode(bytes)?.into()),
-            20 => Ok(NixStoreReset::decode(bytes)?.into()),
-            21 => Ok(SecretKeyslot::decode(bytes)?.into()),
-            22 => Ok(SpaceDomainPolicy::decode(bytes)?.into()),
-            23 => Ok(NodeAccessPolicy::decode(bytes)?.into()),
-            24 => Ok(LogChunk::decode(bytes)?.into()),
-            25 => Ok(DeploymentMetricsChunk::decode(bytes)?.into()),
-            26 => Ok(NodeMetricsChunk::decode(bytes)?.into()),
-            27 => Ok(AcmeIssuanceAttempt::decode(bytes)?.into()),
-            28 => Ok(UserInvite::decode(bytes)?.into()),
-            29 => Ok(UserRecovery::decode(bytes)?.into()),
-            30 => Ok(NodeInvite::decode(bytes)?.into()),
-            31 => Ok(NodeProfile::decode(bytes)?.into()),
-            32 => Ok(NodeReportedStatus::decode(bytes)?.into()),
-            33 => Ok(ServiceAccount::decode(bytes)?.into()),
-            34 => Ok(InstanceSession::decode(bytes)?.into()),
-            35 => Ok(RootKey::decode(bytes)?.into()),
-            36 => Ok(AgentSessionInvite::decode(bytes)?.into()),
-            37 => Ok(AssetContent::decode(bytes)?.into()),
+            14 => Ok(SystemConfig::decode(bytes)?.into()),
+            15 => Ok(InstanceStatus::decode(bytes)?.into()),
+            16 => Ok(NodeObservedStatus::decode(bytes)?.into()),
+            17 => Ok(AgentSession::decode(bytes)?.into()),
+            18 => Ok(UserSession::decode(bytes)?.into()),
+            19 => Ok(NixStoreGeneration::decode(bytes)?.into()),
+            20 => Ok(SecretKeyslot::decode(bytes)?.into()),
+            21 => Ok(SpaceDomainPolicy::decode(bytes)?.into()),
+            22 => Ok(NodeAccessPolicy::decode(bytes)?.into()),
+            23 => Ok(LogChunk::decode(bytes)?.into()),
+            24 => Ok(DeploymentMetricsChunk::decode(bytes)?.into()),
+            25 => Ok(NodeMetricsChunk::decode(bytes)?.into()),
+            26 => Ok(AcmeIssuanceAttempt::decode(bytes)?.into()),
+            27 => Ok(UserInvite::decode(bytes)?.into()),
+            28 => Ok(UserRecovery::decode(bytes)?.into()),
+            29 => Ok(NodeInvite::decode(bytes)?.into()),
+            30 => Ok(NodeProfile::decode(bytes)?.into()),
+            31 => Ok(NodeReportedStatus::decode(bytes)?.into()),
+            32 => Ok(ServiceAccount::decode(bytes)?.into()),
+            33 => Ok(InstanceSession::decode(bytes)?.into()),
+            34 => Ok(RootKey::decode(bytes)?.into()),
+            35 => Ok(AgentSessionInvite::decode(bytes)?.into()),
+            36 => Ok(AssetContent::decode(bytes)?.into()),
+            37 => Ok(CustodialKey::decode(bytes)?.into()),
+            38 => Ok(CustodialKeyRecovery::decode(bytes)?.into()),
+            39 => Ok(CustodyAssignment::decode(bytes)?.into()),
+            40 => Ok(CustodianPair::decode(bytes)?.into()),
+            41 => Ok(CustodianContribution::decode(bytes)?.into()),
+            42 => Ok(ControlRecord::decode(bytes)?.into()),
+            43 => Ok(Ingress::decode(bytes)?.into()),
+            44 => Ok(UserKey::decode(bytes)?.into()),
+            45 => Ok(UserSigningKey::decode(bytes)?.into()),
+            46 => Ok(AgentSigningKey::decode(bytes)?.into()),
+            47 => Ok(UserInviteKey::decode(bytes)?.into()),
+            48 => Ok(UserRecoveryKey::decode(bytes)?.into()),
+            49 => Ok(NodeInviteKey::decode(bytes)?.into()),
             _ => Err(Malformed),
         }
     }
@@ -626,15 +764,15 @@ impl EntityRecord for UserSession {
     }
 }
 
-impl From<NixStoreReset> for Entity {
-    fn from(v: NixStoreReset) -> Self {
-        Self::NixStoreReset(Box::new(v))
+impl From<NixStoreGeneration> for Entity {
+    fn from(v: NixStoreGeneration) -> Self {
+        Self::NixStoreGeneration(Box::new(v))
     }
 }
-impl EntityRecord for NixStoreReset {
-    const TYPE: EntityType = EntityType::NixStoreReset;
+impl EntityRecord for NixStoreGeneration {
+    const TYPE: EntityType = EntityType::NixStoreGeneration;
     fn borrow(entity: &Entity) -> &Self {
-        let Entity::NixStoreReset(v) = entity else {
+        let Entity::NixStoreGeneration(v) = entity else {
             unreachable!("series and entity type agree")
         };
         v
@@ -893,5 +1031,391 @@ impl EntityRecord for AssetContent {
             unreachable!("series and entity type agree")
         };
         v
+    }
+}
+
+impl From<CustodialKey> for Entity {
+    fn from(v: CustodialKey) -> Self {
+        Self::CustodialKey(Box::new(v))
+    }
+}
+impl EntityRecord for CustodialKey {
+    const TYPE: EntityType = EntityType::CustodialKey;
+    fn borrow(entity: &Entity) -> &Self {
+        let Entity::CustodialKey(v) = entity else {
+            unreachable!("series and entity type agree")
+        };
+        v
+    }
+}
+
+impl From<CustodialKeyRecovery> for Entity {
+    fn from(v: CustodialKeyRecovery) -> Self {
+        Self::CustodialKeyRecovery(Box::new(v))
+    }
+}
+impl EntityRecord for CustodialKeyRecovery {
+    const TYPE: EntityType = EntityType::CustodialKeyRecovery;
+    fn borrow(entity: &Entity) -> &Self {
+        let Entity::CustodialKeyRecovery(v) = entity else {
+            unreachable!("series and entity type agree")
+        };
+        v
+    }
+}
+
+impl From<CustodyAssignment> for Entity {
+    fn from(v: CustodyAssignment) -> Self {
+        Self::CustodyAssignment(Box::new(v))
+    }
+}
+impl EntityRecord for CustodyAssignment {
+    const TYPE: EntityType = EntityType::CustodyAssignment;
+    fn borrow(entity: &Entity) -> &Self {
+        let Entity::CustodyAssignment(v) = entity else {
+            unreachable!("series and entity type agree")
+        };
+        v
+    }
+}
+
+impl From<CustodianPair> for Entity {
+    fn from(v: CustodianPair) -> Self {
+        Self::CustodianPair(Box::new(v))
+    }
+}
+impl EntityRecord for CustodianPair {
+    const TYPE: EntityType = EntityType::CustodianPair;
+    fn borrow(entity: &Entity) -> &Self {
+        let Entity::CustodianPair(v) = entity else {
+            unreachable!("series and entity type agree")
+        };
+        v
+    }
+}
+
+impl From<CustodianContribution> for Entity {
+    fn from(v: CustodianContribution) -> Self {
+        Self::CustodianContribution(Box::new(v))
+    }
+}
+impl EntityRecord for CustodianContribution {
+    const TYPE: EntityType = EntityType::CustodianContribution;
+    fn borrow(entity: &Entity) -> &Self {
+        let Entity::CustodianContribution(v) = entity else {
+            unreachable!("series and entity type agree")
+        };
+        v
+    }
+}
+
+impl From<ControlRecord> for Entity {
+    fn from(v: ControlRecord) -> Self {
+        Self::ControlRecord(Box::new(v))
+    }
+}
+impl EntityRecord for ControlRecord {
+    const TYPE: EntityType = EntityType::ControlRecord;
+    fn borrow(entity: &Entity) -> &Self {
+        let Entity::ControlRecord(v) = entity else {
+            unreachable!("series and entity type agree")
+        };
+        v
+    }
+}
+
+impl From<Ingress> for Entity {
+    fn from(v: Ingress) -> Self {
+        Self::Ingress(Box::new(v))
+    }
+}
+impl EntityRecord for Ingress {
+    const TYPE: EntityType = EntityType::Ingress;
+    fn borrow(entity: &Entity) -> &Self {
+        let Entity::Ingress(v) = entity else {
+            unreachable!("series and entity type agree")
+        };
+        v
+    }
+}
+
+impl From<UserKey> for Entity {
+    fn from(v: UserKey) -> Self {
+        Self::UserKey(Box::new(v))
+    }
+}
+impl EntityRecord for UserKey {
+    const TYPE: EntityType = EntityType::UserKey;
+    fn borrow(entity: &Entity) -> &Self {
+        let Entity::UserKey(v) = entity else {
+            unreachable!("series and entity type agree")
+        };
+        v
+    }
+}
+
+impl From<UserSigningKey> for Entity {
+    fn from(v: UserSigningKey) -> Self {
+        Self::UserSigningKey(Box::new(v))
+    }
+}
+impl EntityRecord for UserSigningKey {
+    const TYPE: EntityType = EntityType::UserSigningKey;
+    fn borrow(entity: &Entity) -> &Self {
+        let Entity::UserSigningKey(v) = entity else {
+            unreachable!("series and entity type agree")
+        };
+        v
+    }
+}
+
+impl From<AgentSigningKey> for Entity {
+    fn from(v: AgentSigningKey) -> Self {
+        Self::AgentSigningKey(Box::new(v))
+    }
+}
+impl EntityRecord for AgentSigningKey {
+    const TYPE: EntityType = EntityType::AgentSigningKey;
+    fn borrow(entity: &Entity) -> &Self {
+        let Entity::AgentSigningKey(v) = entity else {
+            unreachable!("series and entity type agree")
+        };
+        v
+    }
+}
+
+impl From<UserInviteKey> for Entity {
+    fn from(v: UserInviteKey) -> Self {
+        Self::UserInviteKey(Box::new(v))
+    }
+}
+impl EntityRecord for UserInviteKey {
+    const TYPE: EntityType = EntityType::UserInviteKey;
+    fn borrow(entity: &Entity) -> &Self {
+        let Entity::UserInviteKey(v) = entity else {
+            unreachable!("series and entity type agree")
+        };
+        v
+    }
+}
+
+impl From<UserRecoveryKey> for Entity {
+    fn from(v: UserRecoveryKey) -> Self {
+        Self::UserRecoveryKey(Box::new(v))
+    }
+}
+impl EntityRecord for UserRecoveryKey {
+    const TYPE: EntityType = EntityType::UserRecoveryKey;
+    fn borrow(entity: &Entity) -> &Self {
+        let Entity::UserRecoveryKey(v) = entity else {
+            unreachable!("series and entity type agree")
+        };
+        v
+    }
+}
+
+impl From<NodeInviteKey> for Entity {
+    fn from(v: NodeInviteKey) -> Self {
+        Self::NodeInviteKey(Box::new(v))
+    }
+}
+impl EntityRecord for NodeInviteKey {
+    const TYPE: EntityType = EntityType::NodeInviteKey;
+    fn borrow(entity: &Entity) -> &Self {
+        let Entity::NodeInviteKey(v) = entity else {
+            unreachable!("series and entity type agree")
+        };
+        v
+    }
+}
+
+/// The disclosed value of a core mutation. Never synthesize withheld fields.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CoreValue {
+    Whole(Entity),
+
+    Deployment(Box<crate::partitions::unredacted::Deployment>),
+    Node(Box<crate::partitions::unredacted::Node>),
+    Secret(Box<crate::partitions::unredacted::Secret>),
+    PlainValue(Box<crate::partitions::unredacted::PlainValue>),
+    Asset(Box<crate::partitions::unredacted::Asset>),
+    User(Box<crate::partitions::unredacted::User>),
+    VaultDirectory(Box<crate::partitions::unredacted::VaultDirectory>),
+    AssetDirectory(Box<crate::partitions::unredacted::AssetDirectory>),
+    SystemConfig(Box<crate::partitions::unredacted::SystemConfig>),
+    SecretKeyslot(Box<crate::partitions::unredacted::SecretKeyslot>),
+    UserInvite(Box<crate::partitions::unredacted::UserInvite>),
+    UserRecovery(Box<crate::partitions::unredacted::UserRecovery>),
+    NodeInvite(Box<crate::partitions::unredacted::NodeInvite>),
+    NodeProfile(Box<crate::partitions::unredacted::NodeProfile>),
+    InstanceSession(Box<crate::partitions::unredacted::InstanceSession>),
+    AgentSessionInvite(Box<crate::partitions::unredacted::AgentSessionInvite>),
+    AssetContent(Box<crate::partitions::unredacted::AssetContent>),
+    CustodialKeyRecovery(Box<crate::partitions::unredacted::CustodialKeyRecovery>),
+}
+impl CoreValue {
+    pub fn id(&self) -> u64 {
+        match self {
+            Self::Whole(v) => v.id(),
+            Self::Deployment(v) => v.id,
+            Self::Node(v) => v.id,
+            Self::Secret(v) => v.id,
+            Self::PlainValue(v) => v.id,
+            Self::Asset(v) => v.id,
+            Self::User(v) => v.id,
+            Self::VaultDirectory(v) => v.id,
+            Self::AssetDirectory(v) => v.id,
+            Self::SystemConfig(v) => u64::from(v.id.0),
+            Self::SecretKeyslot(v) => v.id,
+            Self::UserInvite(v) => v.id,
+            Self::UserRecovery(v) => v.id,
+            Self::NodeInvite(v) => v.id,
+            Self::NodeProfile(v) => v.id,
+            Self::InstanceSession(v) => v.id,
+            Self::AgentSessionInvite(v) => v.id,
+            Self::AssetContent(v) => v.id,
+            Self::CustodialKeyRecovery(v) => v.id,
+        }
+    }
+    pub(crate) fn unassigned(&mut self) -> Result<Vec<u8>, Malformed> {
+        match self {
+            Self::Whole(e) => {
+                e.assign(0)?;
+                Ok(e.encoded())
+            }
+            Self::Deployment(v) => {
+                v.id = 0;
+                Ok(v.encoded())
+            }
+            Self::Node(v) => {
+                v.id = 0;
+                Ok(v.encoded())
+            }
+            Self::Secret(v) => {
+                v.id = 0;
+                Ok(v.encoded())
+            }
+            Self::PlainValue(v) => {
+                v.id = 0;
+                Ok(v.encoded())
+            }
+            Self::Asset(v) => {
+                v.id = 0;
+                Ok(v.encoded())
+            }
+            Self::User(v) => {
+                v.id = 0;
+                Ok(v.encoded())
+            }
+            Self::VaultDirectory(v) => {
+                v.id = 0;
+                Ok(v.encoded())
+            }
+            Self::AssetDirectory(v) => {
+                v.id = 0;
+                Ok(v.encoded())
+            }
+            Self::SystemConfig(v) => {
+                v.id.0 = 0;
+                Ok(v.encoded())
+            }
+            Self::SecretKeyslot(v) => {
+                v.id = 0;
+                Ok(v.encoded())
+            }
+            Self::UserInvite(v) => {
+                v.id = 0;
+                Ok(v.encoded())
+            }
+            Self::UserRecovery(v) => {
+                v.id = 0;
+                Ok(v.encoded())
+            }
+            Self::NodeInvite(v) => {
+                v.id = 0;
+                Ok(v.encoded())
+            }
+            Self::NodeProfile(v) => {
+                v.id = 0;
+                Ok(v.encoded())
+            }
+            Self::InstanceSession(v) => {
+                v.id = 0;
+                Ok(v.encoded())
+            }
+            Self::AgentSessionInvite(v) => {
+                v.id = 0;
+                Ok(v.encoded())
+            }
+            Self::AssetContent(v) => {
+                v.id = 0;
+                Ok(v.encoded())
+            }
+            Self::CustodialKeyRecovery(v) => {
+                v.id = 0;
+                Ok(v.encoded())
+            }
+        }
+    }
+    pub fn decode(series: u32, bytes: &[u8]) -> Result<Self, Malformed> {
+        match series {
+            1 => Ok(Self::Deployment(Box::new(
+                crate::partitions::unredacted::Deployment::decode(bytes)?,
+            ))),
+            3 => Ok(Self::Node(Box::new(
+                crate::partitions::unredacted::Node::decode(bytes)?,
+            ))),
+            4 => Ok(Self::Secret(Box::new(
+                crate::partitions::unredacted::Secret::decode(bytes)?,
+            ))),
+            5 => Ok(Self::PlainValue(Box::new(
+                crate::partitions::unredacted::PlainValue::decode(bytes)?,
+            ))),
+            6 => Ok(Self::Asset(Box::new(
+                crate::partitions::unredacted::Asset::decode(bytes)?,
+            ))),
+            9 => Ok(Self::User(Box::new(
+                crate::partitions::unredacted::User::decode(bytes)?,
+            ))),
+            10 => Ok(Self::VaultDirectory(Box::new(
+                crate::partitions::unredacted::VaultDirectory::decode(bytes)?,
+            ))),
+            11 => Ok(Self::AssetDirectory(Box::new(
+                crate::partitions::unredacted::AssetDirectory::decode(bytes)?,
+            ))),
+            14 => Ok(Self::SystemConfig(Box::new(
+                crate::partitions::unredacted::SystemConfig::decode(bytes)?,
+            ))),
+            20 => Ok(Self::SecretKeyslot(Box::new(
+                crate::partitions::unredacted::SecretKeyslot::decode(bytes)?,
+            ))),
+            27 => Ok(Self::UserInvite(Box::new(
+                crate::partitions::unredacted::UserInvite::decode(bytes)?,
+            ))),
+            28 => Ok(Self::UserRecovery(Box::new(
+                crate::partitions::unredacted::UserRecovery::decode(bytes)?,
+            ))),
+            29 => Ok(Self::NodeInvite(Box::new(
+                crate::partitions::unredacted::NodeInvite::decode(bytes)?,
+            ))),
+            30 => Ok(Self::NodeProfile(Box::new(
+                crate::partitions::unredacted::NodeProfile::decode(bytes)?,
+            ))),
+            33 => Ok(Self::InstanceSession(Box::new(
+                crate::partitions::unredacted::InstanceSession::decode(bytes)?,
+            ))),
+            35 => Ok(Self::AgentSessionInvite(Box::new(
+                crate::partitions::unredacted::AgentSessionInvite::decode(bytes)?,
+            ))),
+            36 => Ok(Self::AssetContent(Box::new(
+                crate::partitions::unredacted::AssetContent::decode(bytes)?,
+            ))),
+            38 => Ok(Self::CustodialKeyRecovery(Box::new(
+                crate::partitions::unredacted::CustodialKeyRecovery::decode(bytes)?,
+            ))),
+            2 | 7 | 8 | 12 | 13 | 19 | 21 | 22 | 26 | 32 | 34 | 37 | 39 | 40 | 41 | 42 | 43
+            | 44 | 45 | 46 | 47 | 48 | 49 => Ok(Self::Whole(Entity::decode(series, bytes)?)),
+            _ => Err(Malformed),
+        }
     }
 }

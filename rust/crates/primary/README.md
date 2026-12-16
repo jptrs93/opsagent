@@ -2,8 +2,7 @@
 
 The primary role of [opendeploy-node](../node) hosts one cluster. It serves the [browser fork](../../../frontend-rust)
 and the public API on one listener, and the [Rust worker](../worker) on a
-separate HTTP/2 listener with mutual TLS. Use a new data directory. A Go
-primary database and Go log need migration before they can be used.
+separate HTTP/2 listener with mutual TLS. Use a new data directory. See [migration constraints](../../../docs/go-divergences.md) for existing clusters.
 
 ## Run from source
 
@@ -29,7 +28,9 @@ needs a Linux worker.
 The installer commits a single genesis block containing
 the global workspace, a local node,
 cluster and space admin templates, default roster visibility, placement
-and ingress policies. The engine persists listener settings at genesis.
+and ingress policies. It reserves pending system and global custody epochs.
+On startup the local custodian observes those reservations and establishes
+them in subsequent blocks. The engine persists listener settings at genesis.
 Subsequent starts read those settings from the log. A listener change
 causes the process to exit so systemd can rebind it. Restart a foreground
 process manually. SIGTERM and Ctrl-C allow the appender to finish submitted
@@ -80,20 +81,23 @@ and architecture. Only complete pairs appear in the release picker.
 
 ## State and disaster recovery
 
-The default data directory is `/var/lib/opendeploy`. A single local
-`master.key` unlocks the cluster secrets at startup. It is a private file
-with mode 0600. Treat the entire data directory as sensitive. The current
-root key can recover the master from its wrapped record in a restored log.
-The local worker has a distinct client key. Its identity is reproducible
-from the master. Cluster server certificate renewal reuses the existing
+The default data directory is `/var/lib/opendeploy`. The private file
+`master.key` (mode 0600) unlocks the primary and keeper machine slots.
+Local custody material lives under `custody/`. Treat the entire data
+directory as sensitive. Offline recovery uses the active root code with
+the recovery slots and epoch records in a restored log.
+The local worker has a distinct client key. Its identity derives from the independent node seed
+wrapped alongside the primary master key. Standby transfers exclude the seed. Cluster server certificate renewal reuses the existing
 cluster CA and primary key. A supervisor restart occurs before expiry.
 
 The primary follows committed S3 settings unless `--backup-directory DIR`
 overrides the log destination. The Replication panel reports durable and
-uploaded outer blocks. The [backup scheme](../../../docs/future-work/primary-log-backup.md)
+uploaded outer blocks. The [backup scheme](../../../docs/engineering/primary-log-backup.md)
 stores objects under `physical-v1/<log-id>/`. After a disaster, copy one
 complete history prefix, including compacted objects, into a directory.
-Use a trusted source. The current block signature is a placeholder.
+Use a trusted source and check the expected tenant ID. Startup authenticates
+the control chain and block seals. A valid prefix alone cannot show that
+the backup contains the latest block.
 
 ```sh
 opendeploy-node restore /srv/history /srv/restored --single
@@ -121,8 +125,9 @@ worker over HTTPS and then uses the mTLS listener. Use
 The workspace tests cover the engine, transports, recovery, worker
 storage and protocol independently.
 
-The [integration differences](../../../docs/future-work/primary-go-divergences.md)
+The [integration differences](../../../docs/go-divergences.md)
 include operation ID changes and retired endpoints. Host-supplied web
 certificates are supported. Workload certificates, shared unlock schemes,
-operation signatures, authenticated block signatures, final hash design,
-historical pruning and checkpointing are outside this build.
+general user operation signatures, historical pruning and checkpointing
+are outside this build. Genesis records `Forever` for all five retention
+classes.

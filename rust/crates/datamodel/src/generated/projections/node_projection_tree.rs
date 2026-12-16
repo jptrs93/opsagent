@@ -77,6 +77,12 @@ pub struct NodeEntityLeaf {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct NodeIngress {
+    pub ingress: core::Ingress,
+    pub version: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Placement {
     pub instance_id: u64,
     pub hosting_node_id: u64,

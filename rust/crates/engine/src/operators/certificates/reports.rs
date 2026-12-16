@@ -35,7 +35,8 @@ impl WriteContext<'_> {
             if node != self.engine.scheduler.as_ref().unwrap().primary {
                 return Err(Error::Denied);
             }
-        } else if !expected.answering_nodes.contains(&node)
+        } else if self.current_publisher(&expected.hostname)? != Some((expected.method, node))
+            || !expected.answering_nodes.contains(&node)
             || (node != expected.initiator
                 && (expected.state, a.state) != (ChallengePosted, ChallengePosted))
         {
@@ -87,12 +88,7 @@ impl Engine {
         now: i64,
         caller: crate::Caller,
         op: Operation,
-        verify_and_seal: impl FnOnce(
-            u64,
-            &Hostname,
-            &AcmeIssuedCertificate,
-            &[u8],
-        ) -> Result<SealedSecret>,
+        verify_and_seal: impl FnOnce(u64, &Hostname, &AcmeIssuedCertificate) -> Result<SecretSealed>,
     ) -> Result<Vec<MutationHeader>> {
         self.write(now, |w| {
             if op.header.operation_id != ACME_ATTEMPT_CERTIFICATE || !certificate_write(&op.changes)
@@ -118,12 +114,7 @@ impl WriteContext<'_> {
     fn issue_certificate(
         &mut self,
         mut op: Operation,
-        verify_and_seal: impl FnOnce(
-            u64,
-            &Hostname,
-            &AcmeIssuedCertificate,
-            &[u8],
-        ) -> Result<SealedSecret>,
+        verify_and_seal: impl FnOnce(u64, &Hostname, &AcmeIssuedCertificate) -> Result<SecretSealed>,
     ) -> Result<Vec<MutationHeader>> {
         let [
             change,
@@ -136,7 +127,11 @@ impl WriteContext<'_> {
             unreachable!()
         };
         let mut expected = self.view().require::<AcmeIssuanceAttempt>(a.id)?;
-        if op.header.author_kind != AuthorKind::Node || op.header.author != expected.initiator {
+        if op.header.author_kind != AuthorKind::Node
+            || op.header.author != expected.initiator
+            || self.current_publisher(&expected.hostname)?
+                != Some((expected.method, expected.initiator))
+        {
             return Err(Error::Denied);
         }
         if !matches!(expected.state, Requested | ChallengeReady) {
@@ -150,8 +145,8 @@ impl WriteContext<'_> {
         let key = FileName(format!("internal.acme.cert.{}", a.hostname.0));
         let existing = self.view().vault_entry(&(None, None, key.clone()));
         let (secret, reference, version) = match (change, existing) {
-            (Mutation::Create(Entity::Secret(s)), None) if s.id == 0 => {
-                s.id = self.next_id(SECRET);
+            (Mutation::Create(Entity::Secret(s)), None) if s.unredacted.id == 0 => {
+                s.unredacted.id = self.next_id(SECRET);
                 // The first mutation's placeholder in the authored request.
                 (s, 1 << 52, 1)
             }
@@ -161,29 +156,23 @@ impl WriteContext<'_> {
                     version,
                 },
                 Some(VaultEntry::Secret(id)),
-            ) if s.id == id => (s, id, *version),
+            ) if s.unredacted.id == id => (s, id, *version),
             _ => return Err(Error::Invalid("expected the hostname's certificate secret")),
         };
         let cert = a.certificate.as_mut().unwrap();
-        if secret.space_id.is_some()
-            || secret.fs.key != key
-            || secret.fs.directory_id.is_some()
-            || secret.sealed.is_some()
+        if secret.unredacted.space_id.is_some()
+            || secret.unredacted.key != key
+            || secret.unredacted.directory_id.is_some()
+            || secret.redacted.sealed.is_some()
+            || secret.redacted.value.is_some()
+            || cert.certificate_chain.is_empty()
             || cert.secret.secret_id != reference
             || cert.secret.version.0 != version
         {
             return Err(Error::Invalid("invalid certificate secret or reference"));
         }
-        cert.secret.secret_id = secret.id;
-        let mut bytes = secret
-            .value
-            .take()
-            .filter(|v| !v.0.is_empty())
-            .ok_or(Error::Invalid("missing certificate and key"))?
-            .0;
-        let sealed = verify_and_seal(secret.id, &a.hostname, cert, &bytes);
-        bytes.fill(0);
-        secret.sealed = Some(sealed?);
+        cert.secret.secret_id = secret.unredacted.id;
+        secret.redacted.sealed = Some(verify_and_seal(secret.unredacted.id, &a.hostname, cert)?);
         let (name, id) = (a.hostname.clone(), a.id);
         let delta = self.prepare_changes(op.changes)?;
         let accepted = self.apply(op.header, op.signature, delta)?;

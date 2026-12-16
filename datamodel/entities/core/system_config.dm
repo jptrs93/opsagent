@@ -1,23 +1,21 @@
-type SystemConfig@R15 {
-    reserve @3
+type SystemConfig@R14 {
     id@1: SingletonId [key]
     settings@2: type ClusterSettings {
-        reserve @1, @2, @3, @5
-        repo@4: type RepoSettings {
+        repo@1: type RepoSettings {
             github_token@1: ?SecretRef
         }
         /// Where asset content is stored. An AssetContent states the version
         /// of the settings that locates its copy.
-        assets@6: oneof { HostStore@1 | S3Target@2 }
-        auth@7: type AuthSettings {
-            reserve @1
+        assets@2: oneof { HostStore@1 | S3Target@2 } [redact]
+        auth@3: type AuthSettings {
             /// on: a user signs in with a passkey alone, and an invite or a
             /// recovery sets one
-            require_passkey@2: BoolSetting
+            require_passkey@1: BoolSetting
         }
-        /// ArchiveOn: each node sends its sealed log and metrics files to
-        /// the store.
-        archive@8: oneof {
+        /// Logs and metrics stay on the producing node. With ArchiveOn a
+        /// node also sends sealed chunks to the selected store when it
+        /// provides an archive destination.
+        archive@4: oneof {
             type ArchiveOff {
             }@1
             type ArchiveOn {
@@ -25,35 +23,51 @@ type SystemConfig@R15 {
                 /// its copy.
                 store@1: oneof { HostStore@1 | S3Target@2 }
             }@2
-        }
+        } [redact]
         /// Who runs the listeners, the Web UI certificate and the backup of
         /// the cluster. ManagedHost: a service that hosts the cluster beside
         /// others, from a configuration of its own that the cluster does not
         /// hold. SelfHosted: the primary of the cluster, from the settings
         /// stated here. Genesis states the alternative.
-        host@9: oneof {
+        host@5: oneof {
             type ManagedHost {
             }@1
-            type SelfHosted@C76 {
-                http_web@1: type HttpWebSettings {
-                    enabled@1: BoolSetting
-                    listen@2: StringSetting
+            type SelfHosted@C55 {
+                /// The listener that everything outside the cluster
+                /// connects to: the browser and other clients, agents,
+                /// instance sessions, node enrolment and file transfers.
+                public@1: type PublicListener {
+                    listen@1: ListenAddress
+                    /// The names by which clients reach the cluster: the
+                    /// names of the certificate of LocalCa and of Acme, and
+                    /// the origins of passkeys.
+                    hostnames@2: StringSetting
+                    /// PlainHttp: no TLS, for a local or an evaluation install;
+                    /// passkeys use localhost. LocalCa: a certificate issued
+                    /// by a CA that the primary makes and serves for
+                    /// download.
+                    tls@3: oneof {
+                        type PlainHttp {
+                        }@1
+                        type LocalCa {
+                        }@2
+                        type CertificateSecret {
+                            /// a PEM bundle of the certificate and its key
+                            bundle@1: SecretRef
+                        }@3
+                        type Acme {
+                            email@1: StringSetting [redact]
+                        }@4
+                    }
                 }
-                https_web@2: type HttpsWebSettings {
-                    enabled@1: BoolSetting
-                    listen@2: StringSetting
-                    tls_self_managed@3: BoolSetting
-                    tls_cert_pem@4: ?SecretRef
-                    acme_hosts@5: StringSetting
-                    acme_email@6: StringSetting
-                }
-                cluster@3: type ClusterListenSettings {
-                    reserve @2
-                    listen@1: StringSetting
+                /// The listener of the members of the cluster, with mutual
+                /// TLS.
+                cluster@2: type ClusterListener {
+                    listen@1: ListenAddress
                 }
                 /// BackupOn: the primary sends the blocks of the write log
                 /// to a bucket, which is then the store of the host.
-                backup@4: oneof {
+                backup@3: oneof {
                     type BackupOff {
                     }@1
                     type BackupOn {
@@ -66,51 +80,106 @@ type SystemConfig@R15 {
                         /// prefix of the chunks that the host store holds
                         archive_path@3: StringSetting
                     }@2
-                }
+                } [redact]
                 /// on: asset content that a bucket holds is kept on the disk
                 /// of the primary too
-                keep_local_copy@5: BoolSetting
-                laws global {
-                    a_web_listener_enabled@1 {
-                        prose "At least one of http_web and https_web is enabled, with a setting that names a plain value read as the value it names."
-                    }
-                    listen_addresses_valid@2 {
-                        prose "The listen address of each enabled web listener and of the cluster listener is set and is a host and a port, with an IPv4 host in the plain form."
-                    }
-                    web_listeners_differ@3 {
-                        prose "Two enabled web listeners have different listen addresses."
-                    }
-                }
+                keep_local_copy@4: BoolSetting [redact]
             }@2
         }
+        /// The effective policy for both hosting modes. Changing it affects
+        /// eligibility at the next System.Prune. See materialised/retention.dm.
+        retention@6: RetentionPolicy
     }
-    network_ula_prefix@4: [6]u8
+    network_ula_prefix@3: [6]u8
+    /// Selected at genesis for every space and the system scope.
+    custody_suite@4: CustodySuite
     laws value {
-        locally_assigned_ula@1 {
+        listeners_disjoint@1 where settings.host is SelfHosted h {
+            prose "The public and cluster listeners may use the same port only if their address sets are disjoint. AnyAddress overlaps both families. A wildcard of one family overlaps every address of that family. Two specific addresses overlap exactly when equal."
+        }
+        locally_assigned_ula@2 {
             assert network_ula_prefix[0] == 253
         }
     }
     laws instance {
-        never_deleted@2 on delete {
+        never_deleted@3 on delete {
             forbid true
         }
-        fixed_after_creation@3 on update {
-            immutable (network_ula_prefix)
+        fixed_after_creation@4 on update {
+            immutable (network_ula_prefix, custody_suite)
         }
-        host_kind_fixed@4 on update {
+        host_kind_fixed@5 on update {
             prose "An update cannot change settings.host from one alternative to the other."
+        }
+    }
+    laws global {
+        primary_credentials@6 {
+            prose "SystemConfig may pin only administrator-managed system secrets. A primary must be able to open them without a release through a custodian."
         }
     }
     laws access {
         permissions@1 {
-            prose "Viewing the SystemConfig requires cluster.view. Updating it requires cluster.view and cluster.configure."
+            prose "Viewing SystemConfig requires cluster.view. A client update requires cluster.view and cluster.configure. This includes changing retention on a SelfHosted cluster."
+        }
+        managed_retention@2 {
+            prose "On ManagedHost the provider supplies retention at provisioning. Client writes must preserve it. Only the primary acting for the provider may change it, by a logged System.SetManagedRetention update that changes only settings.retention. Plans and service limits stay outside the cluster."
         }
     }
 }
 
-/// The store of the host of the cluster. Under a managed host it is the
-/// storage of the service. Under a self-hosted cluster it is the backup bucket
-/// while the backup is on, and the disk of the primary otherwise.
+/// Provisioning defaults each class to Forever. For a settings version
+/// written before this field existed, read all five as Forever.
+type RetentionPolicy {
+    configuration@1: Retention
+    instances@2: Retention
+    statuses@3: Retention
+    logs@4: Retention
+    metrics@5: Retention
+}
+
+/// A minimum age for pruning. Protocol dependencies can keep a record longer.
+type Retention {
+    keep@1: oneof {
+        type Forever {
+        }@1
+        type Days {
+            days@1: PositiveU32
+        }@2
+    }
+}
+
+/// Standard uses one private key. TDH2a uses independent
+/// two-party shares.
+enum CustodySuite { Standard@1 | Tdh2a@2 }
+
+/// The address and port a listener binds on the machine of the primary.
+/// AnyAddress: every address of either family that the machine has. An
+/// IPv4Address of 0.0.0.0 is every IPv4 address, and an IPv6Address of :: is
+/// every IPv6 address. Any other address is that address alone. A write that
+/// states an address the machine cannot bind is refused (SettingsListeners).
+type ListenAddress@C56 {
+    address@1: oneof {
+        type AnyAddress {
+        }@1
+        IPv4Address@2
+        IPv6Address@3
+    }
+    port@2: Port
+    laws value {
+        not_ipv4_mapped@1 {
+            prose "An IPv6Address is not an IPv4-mapped address (::ffff:0:0/96)."
+        }
+        not_link_local@2 {
+            prose "An IPv6Address is not a link-local address (fe80::/10)."
+        }
+    }
+}
+
+/// A managed host provides its own storage. A self-hosted cluster uses
+/// the backup bucket while backup is on. With backup off, HostStore keeps
+/// assets on the primary and logs and metrics on their producing nodes.
+/// No chunks are transferred to the primary for storage. An explicit S3Target
+/// for assets or an enabled archive works independently of backup.
 type HostStore {
 }
 
@@ -129,7 +198,7 @@ type StringSetting {
     value@1: oneof { string@1 | PlainValueRef@2 }
 }
 
-type BoolSetting@C55 {
+type BoolSetting@C36 {
     value@1: oneof { bool@1 | PlainValueRef@2 }
     laws global {
         referenced_value_is_bool@1 {

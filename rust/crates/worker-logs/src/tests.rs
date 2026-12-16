@@ -90,7 +90,7 @@ fn partial_tail_is_imported_once_across_restart_and_compaction() -> io::Result<(
     assert!(archive::inventory(&db, 7, through)?.1.is_empty());
     let chunks = history[0].logs.as_ref().unwrap();
     assert_eq!(chunks.len(), 1);
-    assert_eq!(chunks[0].row_count.0, 2);
+    assert_eq!(chunks[0].unredacted.row_count.0, 2);
     assert_eq!(logs::query(&db, 7, q.clone())?.records, before.records);
     q.filters.push(Filter {
         field: "http.status".into(),

@@ -1,6 +1,6 @@
 import "entities/core"
 
-type NodeMetricsChunk@R26 {
+type NodeMetricsChunk@R25 {
     id@1: u64 [key]
     node_id@2: core.Node.id
     day@3: u32
@@ -10,7 +10,7 @@ type NodeMetricsChunk@R26 {
     row_count@7: ChunkRows
     size_bytes@8: ChunkBytes
     sha256@9: [32]u8
-    location@10: ChunkLocation
+    location@10: ChunkLocation [redact]
     laws value {
         node_metrics_chunk_time_range@1 {
             assert min_time <= max_time

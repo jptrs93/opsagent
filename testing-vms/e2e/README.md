@@ -187,8 +187,7 @@ Two deployments then reserve 3 GiB each on the 6 GiB worker: the second
 reads *Waiting for memory* and runs once the first is stopped. No case
 covers a device: the VMs have no GPU and no CDI spec.
 
-`cases/archive.js` covers the log and metrics archive
-(`docs/engineering/chunk-archive.md`). A metrics file is sealed only after its
+`cases/archive.js` covers the log and metrics archive. A metrics file is sealed only after its
 UTC day ends, so nothing seals within a run on its own. The orchestrator
 therefore copies today's metrics WAL to the day two days back
 (`archivecheck.go`), and the next agent start compacts that day into sealed

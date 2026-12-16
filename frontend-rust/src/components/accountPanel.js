@@ -3,6 +3,7 @@ import {spinnerButton} from "./spinnerbutton.js";
 import {inlineEditableInput} from "./inlineEditableInput.js";
 import {grantsHeldBy} from "../lib/authz.js";
 import {formatDate} from "../lib/date.js";
+import {loginS} from "../state/login.js";
 import {browserSupportsPasskeys} from "../util/webauthn.js";
 import {closeIcon, eyeOffIcon, eyeOpenIcon, fingerprintIcon, keyRoundIcon, plusIcon} from "../lib/icons.js";
 
@@ -125,11 +126,11 @@ export function accountPanel({self, users, grants, actions, onManageSessions, ac
             fingerprintIcon({class: "h-4 w-4 flex-none text-gray-400"}),
             div({class: "min-w-0 flex-1"},
                 div({class: "truncate text-sm text-gray-200"}, passkey.label || "Passkey"),
-                div({class: "text-[11px] text-gray-500"},
+                !passkey.createdAt ? null : div({class: "text-[11px] text-gray-500"},
                     `Added ${formatDate(new Date(Number(passkey.createdAt || 0)), "—")}`,
                     passkey.lastUsedAt ? ` · last used ${formatDate(new Date(Number(passkey.lastUsedAt)), "—")}` : " · never used")),
             last
-                ? span({class: "inline-flex h-6 w-6 items-center justify-center rounded text-gray-600 cursor-not-allowed", title: "Your only way to sign in. Set a password or add another passkey first."}, closeIcon({class: "h-3.5 w-3.5"}))
+                ? span({class: "inline-flex h-6 w-6 items-center justify-center rounded text-gray-600 cursor-not-allowed", title: "Your only way to sign in. Add another passkey first."}, closeIcon({class: "h-3.5 w-3.5"}))
                 : button({
                     type: "button",
                     title: "Remove passkey",
@@ -142,7 +143,7 @@ export function accountPanel({self, users, grants, actions, onManageSessions, ac
     const signInSection = () => div({class: "flex flex-col gap-2"},
         heading("Sign in"),
         block(
-            row("Password",
+            () => loginS.val?.signedWrites ? null : row("Password",
                 div({class: "flex flex-wrap items-center gap-3"},
                     () => me().hasPassword
                         ? value("Set")

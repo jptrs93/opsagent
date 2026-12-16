@@ -4,15 +4,13 @@ use super::*;
 const ALICE: Caller = Caller::UserSession(7);
 
 fn asset(id: u64, name: &str, content_id: u64) -> Asset {
-    Asset {
+    Asset::from(LogicalAsset {
         id,
-        fs: AssetFs {
-            key: FileName(name.into()),
-            directory_id: None,
-        },
+        key: FileName(name.into()),
+        directory_id: None,
         space_id: SpaceNumber(1),
         content_id,
-    }
+    })
 }
 
 fn attach(name: &str, content_id: u64) -> Mutation {
@@ -34,9 +32,9 @@ fn claims_are_session_bound_atomic_and_single_use() -> Result<()> {
     let mut log = Log::default();
     e.submit(1, ALICE, op(vec![create("one")]))?;
     let mut another = e.latest::<UserSession>(7)?.unwrap().value.unwrap();
-    another.id = 9;
-    another.session_id = NonEmptyString("second".into());
-    another.token_hash = Some(NonEmptyBytes(vec![123]));
+    another.unredacted.id = 9;
+    another.unredacted.session_id = NonEmptyString("second".into());
+    another.redacted.token_hash = Some(NonEmptyBytes(vec![123]));
     e.write(1, |w| fixture(w, vec![Mutation::Create(another.into())]))?;
     e.commit(&mut log)?;
     assert!(e.prepare_upload(Caller::UserSession(8), 2).is_err());
@@ -47,8 +45,8 @@ fn claims_are_session_bound_atomic_and_single_use() -> Result<()> {
     e.commit(&mut log)?;
     e.sync()?;
     let mut forged = e.latest::<AssetContent>(first)?.unwrap().value.unwrap();
-    forged.id = 0;
-    forged.storage_key = NonEmptyString("c".repeat(64));
+    forged.unredacted.id = 0;
+    forged.redacted.storage_key = NonEmptyString("c".repeat(64));
     assert!(
         e.submit(3, ALICE, op(vec![Mutation::Create(forged.into())]))
             .is_err()
@@ -102,9 +100,12 @@ fn claims_are_session_bound_atomic_and_single_use() -> Result<()> {
             },
         )?;
         let (content, bucket) = e.asset_content(pinned)?;
-        assert_eq!(content.id, expected);
+        assert_eq!(content.unredacted.id, expected);
         assert!(bucket.is_none());
-        assert!(matches!(content.state, AssetContentState::Attached(_)));
+        assert!(matches!(
+            content.unredacted.state,
+            AssetContentState::Attached(_)
+        ));
     }
     e.submit(
         6,
@@ -125,7 +126,7 @@ fn upload_rechecks_session_and_deadline_without_pruning() -> Result<()> {
     let (_file, mut e) = File::create("asset-deadline");
     bootstrap(&mut e)?;
     let mut session = e.latest::<UserSession>(7)?.unwrap().value.unwrap();
-    session.expires_at = i64::MAX;
+    session.unredacted.expires_at = i64::MAX;
     e.write(1, |w| {
         fixture(
             w,
@@ -150,7 +151,7 @@ fn upload_rechecks_session_and_deadline_without_pruning() -> Result<()> {
     );
     assert_eq!(e.live(ASSET_CONTENT).count(), 1);
     let (upload, _) = e.prepare_upload(ALICE, stored.expires_at)?;
-    session.revoked_at = Some(stored.expires_at);
+    session.unredacted.revoked_at = Some(stored.expires_at);
     e.write(stored.expires_at, |w| fixture(w, vec![w.put(session)?]))?;
     assert!(matches!(
         e.register_asset_content(ALICE, stored.expires_at, upload, "b".repeat(64), [0; 32], 0),
@@ -164,43 +165,49 @@ fn bucket_uses_pinned_settings_and_secrets() -> Result<()> {
     let (_file, mut e) = File::create("asset-settings");
     bootstrap(&mut e)?;
     let mut cfg = config();
-    let backup = &mut cfg.settings.backup;
-    backup.enabled.value = BoolSettingValue::Bool(true);
-    backup.s3_bucket.value = StringSettingValue::PlainValueRef(PlainValueRef {
-        plain_value_id: 1,
-        version: PositiveU32(1),
-    });
-    backup.s3_secret_access_key = Some(SecretRef {
-        secret_id: 1,
-        version: PositiveU32(1),
-    });
-    backup.s3_path.value = StringSettingValue::String("recovery".into());
-    cfg.settings.large_assets.s3_path.value = StringSettingValue::String("assets".into());
-    cfg.settings.archive.enabled.value = BoolSettingValue::Bool(true);
-    cfg.settings.archive.s3_path.value = StringSettingValue::String("observations".into());
-    let secret = Secret {
-        id: 1,
-        space_id: Some(SpaceNumber(1)),
-        fs: SecretFs {
-            key: FileName("key".into()),
-            directory_id: None,
+    let original = S3Target {
+        access_key_id: setting(""),
+        secret_access_key: Some(SecretRef {
+            secret_id: 1,
+            version: PositiveU32(1),
+        }),
+        bucket: StringSetting {
+            value: StringSettingValue::PlainValueRef(PlainValueRef {
+                plain_value_id: 1,
+                version: PositiveU32(1),
+            }),
         },
+        region: setting(""),
+        endpoint: setting(""),
+        path: setting("recovery"),
+    };
+    private_host(&mut cfg).backup = SelfHostedBackup::BackupOn(BackupOn {
+        target: original.clone(),
+        assets_path: setting("assets"),
+        archive_path: setting("observations"),
+    });
+    cfg.redacted.settings.archive = ClusterSettingsArchive::ArchiveOn(ArchiveOn {
+        store: ArchiveOnStore::HostStore(HostStore {}),
+    });
+    let secret = Secret::from(LogicalSecret {
+        id: 1,
+        space_id: None,
+        key: FileName("key".into()),
+        directory_id: None,
         value: None,
-        sealed: Some(SealedSecret {
-            smk_version: PositiveU32(1),
+        sealed: Some(SecretSealed::PrimarySealed(PrimarySealed {
+            master_key_version: PositiveU32(1),
             ciphertext: NonEmptyBytes(vec![5]),
             nonce: NonEmptyBytes(vec![6]),
-        }),
-    };
-    let plain = PlainValue {
+        })),
+    });
+    let plain = PlainValue::from(LogicalPlainValue {
         id: 1,
         space_id: SpaceNumber(1),
-        fs: PlainValueFs {
-            key: FileName("bucket".into()),
-            directory_id: None,
-        },
+        key: FileName("bucket".into()),
+        directory_id: None,
         value: "original".into(),
-    };
+    });
     e.write(1, |w| {
         fixture(
             w,
@@ -231,12 +238,14 @@ fn bucket_uses_pinned_settings_and_secrets() -> Result<()> {
     let stored = e.register_asset_content(ALICE, 2, upload, "a".repeat(64), [1; 32], 42)?;
     e.commit(&mut log)?;
     let (stale, _) = e.prepare_upload(ALICE, 3)?;
-    let assets = &mut cfg.settings.large_assets;
-    assets.use_separate_s3.value = BoolSettingValue::Bool(true);
-    assets.keep_local_copy.value = BoolSettingValue::Bool(true);
-    assets.s3_secret_access_key = cfg.settings.backup.s3_secret_access_key.clone();
-    assets.s3_bucket.value = StringSettingValue::String("new".into());
-    cfg.settings.archive.enabled.value = BoolSettingValue::Bool(false);
+    let host = private_host(&mut cfg);
+    host.keep_local_copy.value = BoolSettingValue::Bool(true);
+    host.backup = SelfHostedBackup::BackupOff(BackupOff {});
+    cfg.redacted.settings.assets = ClusterSettingsAssets::S3Target(S3Target {
+        bucket: setting("new"),
+        ..original
+    });
+    cfg.redacted.settings.archive = ClusterSettingsArchive::ArchiveOff(ArchiveOff {});
     e.write(3, |w| fixture(w, vec![w.put(cfg)?]))?;
     assert!(
         e.register_asset_content(ALICE, 3, stale, "b".repeat(64), [1; 32], 42)
@@ -250,6 +259,9 @@ fn bucket_uses_pinned_settings_and_secrets() -> Result<()> {
     assert_eq!(bucket.unwrap().name, "new");
     let (content, bucket) = e.asset_content(e.latest::<Asset>(1)?.unwrap().value.unwrap())?;
     assert_eq!(bucket.unwrap().name, "original");
-    assert_eq!(content.archive.unwrap().settings_version, PositiveU32(1));
+    assert_eq!(
+        content.redacted.archive.unwrap().settings_version,
+        PositiveU32(1)
+    );
     Ok(())
 }

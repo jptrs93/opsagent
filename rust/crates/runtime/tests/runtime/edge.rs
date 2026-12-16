@@ -247,15 +247,13 @@ fn tls_websocket_and_separate_http_asset_requests() -> Result<()> {
                 panic!()
             };
             assert_eq!(saved.size_bytes, size);
-            let asset = Asset {
+            let asset = Asset::from(LogicalAsset {
                 id: 0,
                 space_id: SpaceNumber(1),
-                fs: AssetFs {
-                    key: FileName("big".into()),
-                    directory_id: None,
-                },
+                key: FileName("big".into()),
+                directory_id: None,
                 content_id: saved.content_id,
-            };
+            });
             client
                 .entity_writes(session.write(2, [Mutation::Create(asset.into())]))
                 .await

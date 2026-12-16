@@ -1,10 +1,10 @@
 # Write log state hash, snapshots, and protocol version
 
-The [Go write log](../engineering/api.md#the-write-log) has separate
-hash chains for core and reported events. The [block model](../../datamodel/block/block.dm)
-also defines a state root for each stream and a leader signature over
-the block seal. Production state roots, signatures and protocol version
-activation remain to be implemented.
+The [block model](../../datamodel/block/block.dm)
+defines a state root for each stream and a leader signature over
+the block seal. The [Rust engine](../../rust/crates/engine/README.md)
+already checks provisional state roots. The production digest, signature
+protocol and version activation remain open.
 
 ## State hash
 
@@ -19,7 +19,7 @@ activation remain to be implemented.
 
 ### Forms
 
-The [state hash design](refining-the-engine.md#the-hash-of-the-minimum-materialised-state)
+The [state hash design](../engineering/refining-the-engine.md#the-hash-of-the-minimum-materialised-state)
 uses an incremental set hash per entity type. It binds an entity version
 to the original bytes of its write metadata and value. Each stream hashes
 series digests in type order, including any series that retains only
@@ -47,10 +47,10 @@ remains open.
 The [node projection](node-projection-tree.md#the-projection-tree-as-a-local-concern)
 is derived locally from core. The seal has no projection root. A verifier
 follows the full stream it checks. A worker receives the changes relevant
-to its scope. The block consumer checks author signatures on events.
+to its scope. Author signatures on events are planned.
 Entity leaves carry write metadata.
 
-If [partial verification](user-signed-mutations-and-two-key-secrets.md#partial-projection-tree-verification)
+If [partial verification](entity-state-trees.md#proofs-for-a-scoped-reader)
 is needed, specify how a worker checks completeness, freshness and the
 transformation from base entities to its assigned scope. Evidence that
 a single version was accepted once cannot establish any of those alone.
@@ -71,33 +71,21 @@ alone describes what the producer supplied.
 
 ## State and versions
 
-The [Go state trees](entity-state-trees.md#what-a-frame-leaves-out)
-distinguish the retained state from the subset sent to a viewer.
-Deployment history comes from materialised tables. Marking a version
-as outside the view leaves it in history. The data model determines
-whether an update replaces the previous value or keeps earlier versions.
-The Rust replay uses an entity ID and version within an entity series.
+The [viewer projection](../../datamodel/wire/block_frame.dm) can omit
+history that a recovering primary must retain. A commitment covers the
+[minimum materialised state](../ubiquitous-language.md#minimum-materialised-state).
 
 ### Prune rules
 
-In the Go service, final instances, deployment versions and their status
-histories stay in the tables. Deleting a secret, plain value or asset
-removes its versions. A status for an instance absent at the end of the
-event leaves no row. The [Rust retention workload](refining-the-engine.md#tenant-data-and-retention)
-models soft deletes and later pruning by age.
+The [model](../../datamodel/materialised/retention.dm) makes the prune
+explicit and derives the removals. A dedicated block contains one signed
+`System.Prune` event in each stream. Replay uses the preceding state,
+the block time and the applicable protocol rules. An earlier block keeps
+its original semantics. Rollback can select only a retained version.
 
-A rule that removes state must be reproducible during replay and after a
-snapshot restore. Decide how to retain pinned versions, which histories
-to limit by age or count, and how rollback interacts with those limits.
-
-## Derived rules or explicit removals
-
-The preferred design derives removals from logged state under a named
-protocol version. Every verifier must implement the rule, including
-which other keys it reads. A single write may remove several keys.
-Explicit removal events would require a way to name individual versions
-and one logged change per removal. Earlier logs would still need their
-original rules. The production retention rules remain open.
+The [implementation work](areas-of-work.md#pruning-and-retention)
+includes authenticating the original replacement time of a pinned version
+when its immediate successor has already been pruned.
 
 ## Protocol version
 
@@ -142,4 +130,4 @@ before adopting this rule.
   Which clients need their own implementation of the transition rules?
 - Who authorises the first version change before user signatures exist?
   How does activation work for disconnected nodes and skipped releases?
-- Which retention rules must be fixed before the first protocol version?
+- How will a redacted verifier authenticate dependencies across streams?

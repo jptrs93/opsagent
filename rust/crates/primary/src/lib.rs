@@ -5,7 +5,10 @@ mod storage;
 
 use anyhow::{Context, Result, ensure};
 use blocklog::TenantId;
-use datamodel::{block::Block, entities::core::NonEmptyBytes};
+use datamodel::{
+    block::Block,
+    entities::core::{CustodySuite, NonEmptyBytes, PublicListenerTls},
+};
 use edge::{certificates, cluster, listeners::Watch, names::Names, web};
 use engine::{Engine, EntityChanges, Proposal};
 use runtime::{Host, Runtime, Services, assets, passkey, vault::Vault};
@@ -18,11 +21,23 @@ use std::{
 use tokio::{net::TcpListener, task::JoinSet};
 use tokio_rustls::{TlsAcceptor, rustls::ServerConfig};
 
+fn custody_suite(name: &str) -> Result<CustodySuite, String> {
+    match name {
+        "standard" => Ok(CustodySuite::Standard),
+        "tdh2a" => Ok(CustodySuite::Tdh2a),
+        _ => Err("expected standard or tdh2a".into()),
+    }
+}
+
 #[derive(clap::Args, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Options {
     #[arg(long, default_value = "/var/lib/opendeploy")]
     #[serde(skip)]
     pub data: PathBuf,
+    /// Immutable inner encryption suite at creation (standard or tdh2a).
+    #[arg(long,value_parser=custody_suite)]
+    #[serde(skip)]
+    pub custody: Option<CustodySuite>,
     #[arg(long)]
     pub web: Option<PathBuf>,
     #[arg(long)]
@@ -62,6 +77,7 @@ pub struct Options {
 
 #[derive(Default)]
 struct LocalHost {
+    signing_origin: Option<(String, String)>,
     vault: Vault,
     archive: Arc<archive::Archive>,
     directory: Arc<cluster::Directory>,
@@ -69,6 +85,12 @@ struct LocalHost {
 }
 
 impl Host for LocalHost {
+    fn signing_origin(&self, _: TenantId) -> Option<(&str, &str)> {
+        self.signing_origin
+            .as_ref()
+            .map(|(rp, origin)| (rp.as_str(), origin.as_str()))
+    }
+
     fn vault(&self, _: TenantId) -> Option<&Vault> {
         Some(&self.vault)
     }
@@ -84,24 +106,41 @@ impl Host for LocalHost {
         self.directory.refresh(id, engine, Some(changes), self)?;
         self.watch.as_ref().unwrap().published(engine, changes)
     }
-    // The block format currently requires a nonempty signature field.
-    fn sign(&self, _: TenantId, _: &Proposal) -> io::Result<NonEmptyBytes> {
-        Ok(NonEmptyBytes(vec![0]))
+    fn sign(&self, id: TenantId, proposal: &Proposal) -> io::Result<NonEmptyBytes> {
+        Ok(NonEmptyBytes(
+            self.vault
+                .current()
+                .unwrap()
+                .signer()
+                .sign(&proposal.seal_digest(&id))
+                .as_ref()
+                .to_vec(),
+        ))
     }
-    fn verify(&self, _: &TenantId, _: &Block) -> engine::Result<()> {
-        Ok(())
+    fn verify(&self, id: &TenantId, block: &Block) -> engine::Result<()> {
+        let master = self.vault.current().unwrap();
+        let reference = engine::control::reference(block.epoch, block.block_seq, &block.seal);
+        engine::control::verify(
+            &master.signing_public_key(),
+            &engine::control::seal_digest(id, &reference),
+            &block.seal.signature,
+        )
     }
 }
 
-fn tls(options: &Options) -> Result<TlsAcceptor> {
+fn configured_tls(options: &Options) -> Result<TlsAcceptor> {
     let mut pem = fs::read(options.cert.as_ref().context("HTTPS requires --cert")?)?;
     pem.push(b'\n');
     pem.extend(fs::read(
         options.key.as_ref().context("HTTPS requires --key")?,
     )?);
+    tls(&pem)
+}
+
+fn tls(pem: &[u8]) -> Result<TlsAcceptor> {
     let certs = Arc::new(certificates::Certificates::default());
     certs.set_fallback(Some(
-        certificates::certified(&pem).context("invalid HTTPS certificate or key")?,
+        certificates::certified(pem).context("invalid HTTPS certificate or key")?,
     ));
     #[expect(deprecated, reason = "ring is the provider linked in this workspace")]
     let provider = tokio_rustls::rustls::crypto::ring::default_provider();
@@ -127,7 +166,7 @@ async fn bind(address: &str) -> Result<TcpListener> {
 /// Prepare a new cluster or verify a restored log before starting the service.
 pub fn initialize(options: &Options) -> Result<()> {
     if options.https.is_some() {
-        tls(options)?;
+        configured_tls(options)?;
     }
     let (log, writer) = storage::open_log(options)?;
     let result = storage::attach(options, &log, &mut LocalHost::default(), true)
@@ -143,7 +182,7 @@ pub fn initialize(options: &Options) -> Result<()> {
 /// role finishing shuts down the node, including the shared appender.
 pub async fn run<F: Future<Output = Result<()>>>(
     options: Options,
-    companion: impl FnOnce(SocketAddr) -> F,
+    companion: impl FnOnce(SocketAddr, runtime::NodeSigner) -> F,
 ) -> Result<()> {
     let (log, writer) = storage::open_log(&options)?;
     let result = serve(options, log, companion).await;
@@ -156,7 +195,7 @@ pub async fn run<F: Future<Output = Result<()>>>(
 async fn serve<F: Future<Output = Result<()>>>(
     options: Options,
     log: blocklog::Appender,
-    companion: impl FnOnce(SocketAddr) -> F,
+    companion: impl FnOnce(SocketAddr, runtime::NodeSigner) -> F,
 ) -> Result<()> {
     let mut host = LocalHost::default();
     let (tenant, renew_in) = storage::attach(&options, &log, &mut host, false)?;
@@ -170,14 +209,18 @@ async fn serve<F: Future<Output = Result<()>>>(
     let names = Arc::new(Names::default());
     names.set_default(Some(id));
     let cluster = bind(&addresses.cluster).await?;
-    let mut public = vec![];
-    if let Some(address) = addresses.http {
-        public.push((bind(&address).await?, None));
-    }
-    if let Some(address) = addresses.https {
-        public.push((bind(&address).await?, Some(tls(&options)?)));
-    }
-    ensure!(!public.is_empty(), "enable at least one web listener");
+    let listener = bind(&addresses.public).await?;
+    let tls = match addresses.tls {
+        PublicListenerTls::PlainHttp(_) => None,
+        PublicListenerTls::CertificateSecret(cert) => {
+            let secret = tenant.engine.setting_secret(&cert.bundle)?;
+            let pem = host.unseal(id, cert.bundle.secret_id, &secret)?;
+            Some(tls(&pem)?)
+        }
+        PublicListenerTls::LocalCa(_) | PublicListenerTls::Acme(_) => {
+            Some(configured_tls(&options)?)
+        }
+    };
     let mut services = Services {
         releases: options.releases.clone(),
         assets: Arc::new(assets::Directory(options.data.join("assets"))),
@@ -194,7 +237,6 @@ async fn serve<F: Future<Output = Result<()>>>(
             runtime::backup::Directory(dir),
         )));
     }
-    let (listener, tls) = public.last().unwrap();
     let address = listener.local_addr()?;
     let scheme = if tls.is_some() { "https" } else { "http" };
     let inferred = format!("{scheme}://{address}");
@@ -216,8 +258,13 @@ async fn serve<F: Future<Output = Result<()>>>(
     });
     if url.domain().is_some() && (url.scheme() == "https" || rp == "localhost") {
         let party = passkey::WebauthnBuilder::new(rp, &url)?.build()?;
+        host.signing_origin = Some((rp.to_owned(), url.origin().ascii_serialization()));
         services.passkeys.insert(id, Arc::new(party));
     }
+    // The local worker has the leader's node identity. Keep the signing
+    // key in process and avoid writing a second secret to the member directory.
+    let signer =
+        runtime::NodeSigner::local(id, host.vault.current().context("locked primary")?.as_ref());
     let mut host = Some(host);
     let runtime = Runtime::start_with_services(
         log,
@@ -242,19 +289,10 @@ async fn serve<F: Future<Output = Result<()>>>(
         });
     }
     tasks.spawn(cluster::serve(cluster, names, directory, runtime.gateway()));
-    for (listener, tls) in public {
-        let scheme = if tls.is_some() { "https" } else { "http" };
-        println!("Listening on {scheme}://{}", listener.local_addr()?);
-        tasks.spawn(web::serve(
-            listener,
-            tls,
-            runtime.gateway(),
-            id,
-            site.clone(),
-        ));
-    }
+    println!("Listening on {scheme}://{address}");
+    tasks.spawn(web::serve(listener, tls, runtime.gateway(), id, site));
     let result = tokio::select! {
-        result = companion(endpoint) => result,
+        result = companion(endpoint,signer) => result,
         _ = changed.notified() => {
             println!("Listener addresses changed, restarting");
             Ok(())

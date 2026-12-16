@@ -135,6 +135,7 @@ impl Tunnel {
 
 fn projection(snapshot: bool, seq: u64) -> ProjectionFrame {
     ProjectionFrame {
+        control: vec![],
         block_seq: seq,
         snapshot,
         entries: vec![ProjectionEntry {
@@ -165,7 +166,7 @@ async fn member_follows_answers_and_downloads_on_one_connection() {
         let follow = peer.read().await;
         assert!(matches!(
             follow.message,
-            Message::FollowProjection(msg::FollowProjection::Request(_))
+            Message::Connect(msg::Connect::Hello(_))
         ));
         let query = payload::DeploymentVersion {
             deployment_id: 6,
@@ -174,7 +175,26 @@ async fn member_follows_answers_and_downloads_on_one_connection() {
         peer.send(&[
             (
                 follow.id,
-                msg::FollowProjection::Snapshot(projection(true, 3)).into(),
+                msg::Connect::Welcome(payload::NodeWelcome {
+                    cluster_protocol_version: datamodel::CLUSTER_PROTOCOL_VERSION,
+                    mode: payload::SubscriptionMode::Projection,
+                    head: 7,
+                    api: datamodel::wire::ApiEndpoint {
+                        scheme: String::new(),
+                        host: String::new(),
+                        port: 0,
+                        ca_pem: String::new(),
+                    },
+                    opening: datamodel::wire::WriteStreamOpening {
+                        status_watermarks: vec![],
+                        node_status_version: 0,
+                    },
+                })
+                .into(),
+            ),
+            (
+                follow.id,
+                msg::Connect::Snapshot(projection(true, 7)).into(),
             ),
             (
                 ExchangeId(2),
@@ -182,7 +202,11 @@ async fn member_follows_answers_and_downloads_on_one_connection() {
             ),
             (
                 follow.id,
-                msg::FollowProjection::Update(projection(false, 8)).into(),
+                msg::Connect::Update(Box::new(payload::NodeUpdate {
+                    projection: projection(false, 8),
+                    core: None,
+                }))
+                .into(),
             ),
         ]);
         let response = peer.read().await;
@@ -216,16 +240,6 @@ async fn member_follows_answers_and_downloads_on_one_connection() {
                 (asset.id, msg::Asset::Finished(payload::Empty {}).into()),
             ]);
         }
-        let stop = peer.read().await;
-        assert_eq!(stop.id, follow.id);
-        assert!(matches!(
-            stop.message,
-            Message::FollowProjection(msg::FollowProjection::Stop(_))
-        ));
-        peer.send(&[(
-            stop.id,
-            msg::FollowProjection::Stopped(payload::Empty {}).into(),
-        )]);
         peer.input.data().await;
     };
     let worker = async {
@@ -241,11 +255,31 @@ async fn member_follows_answers_and_downloads_on_one_connection() {
         .await
         .unwrap();
         let task = tokio::spawn(pump);
-        let mut view = member.client.follow_node_state().await.unwrap();
-        assert_eq!(view.projection.leaves[&vec![1, 2]], Vec::<u8>::new());
-        assert!(view.advance().await.unwrap());
-        assert_eq!(view.projection.block_seq, 8);
-        assert!(view.projection.leaves.is_empty());
+        let mut live = member
+            .client
+            .connect(payload::NodeHello {
+                software_version: "test".into(),
+                cluster_protocol_version: datamodel::CLUSTER_PROTOCOL_VERSION,
+                redacted_through: None,
+                full_through: None,
+                entities: false,
+            })
+            .unwrap();
+        assert!(
+            matches!(live.next().await.unwrap(),msg::Connect::Welcome(w) if w.mode==payload::SubscriptionMode::Projection && w.head == 7)
+        );
+        let mut view = client::cluster::NodeProjection::default();
+        let msg::Connect::Snapshot(frame) = live.next().await.unwrap() else {
+            panic!()
+        };
+        view.apply(frame, true).unwrap();
+        assert_eq!(view.leaves[&vec![1, 2]], Vec::<u8>::new());
+        let msg::Connect::Update(update) = live.next().await.unwrap() else {
+            panic!()
+        };
+        view.apply(update.projection, false).unwrap();
+        assert_eq!(view.block_seq, 8);
+        assert!(view.leaves.is_empty());
         member
             .client
             .network_status(payload::NetworkProgress {
@@ -265,7 +299,7 @@ async fn member_follows_answers_and_downloads_on_one_connection() {
         assert_eq!(data, b"asset");
         let error = member.download(pin, &mut Vec::new()).await.unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
-        view.stop().await.unwrap();
+        drop(live);
         member.client.close();
         task.await.unwrap().unwrap();
     };

@@ -6,11 +6,11 @@
 /// (AuthzExactServiceAccounts). A grant for every user does
 /// not select it.
 /// - An account holds no credential. A deployment names the account it runs
-/// as (DeploymentSpec.service_account), and the node that runs an instance
+/// as (ContainerSpec.service_account), and the node that runs an instance
 /// of it creates a session for the instance (InstanceSession).
 /// - An account that a deployment names, or that a grant selects, is not
 /// deleted.
-type ServiceAccount@R33 {
+type ServiceAccount@R32 {
     id@1: u64 [key]
     name@2: Label
     laws entity {

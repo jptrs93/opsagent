@@ -85,7 +85,17 @@ fn generate(path: &Path, namespace: &str, code: &mut String) {
                 if !s.generics.params.is_empty() {
                     continue;
                 }
-                if let Fields::Unnamed(_) = s.fields {
+                if s.fields
+                    .iter()
+                    .any(|f| f.ident.as_ref().is_some_and(|id| id == "unredacted"))
+                {
+                    let logical = quote::format_ident!("Logical{}", name);
+                    (
+                        name,
+                        quote! { Ok(#module::#logical::read(v)?.into()) },
+                        quote! { #module::#logical::try_from(self.clone()).expect("valid partitions").js() },
+                    )
+                } else if let Fields::Unnamed(_) = s.fields {
                     (name, quote! { Ok(Self(read(v)?)) }, quote! { self.0.js() })
                 } else {
                     let mut fields = Vec::new();

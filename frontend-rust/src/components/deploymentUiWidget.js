@@ -1,6 +1,5 @@
 import van from "vanjs-core";
 import {assetPreviewOverlay} from "./assetPreviewOverlay.js";
-import {acmeAttemptsS, ingressDiagnosticsS} from "../state/deployments.js";
 import {
     assetMountEditorOverlay,
     assetMountsPane,
@@ -79,7 +78,7 @@ export function deploymentUiWidget(args) {
         }),
         upgradeStrategyPane(form),
         resourcesPane(form, {nodes}),
-        networkingPane(form, {nodes, ingressDiagnostics: ingressDiagnosticsS, acmeAttempts: acmeAttemptsS}),
+        networkingPane(form),
         () => editAssetTarget.val
             ? assetMountEditorOverlay(form, editAssetTarget.val, {
                 assets,

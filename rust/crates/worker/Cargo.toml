@@ -5,11 +5,15 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+auth = { path = "../auth" }
+custody = { path = "../custody" }
 installer = { path = "../installer" }
 anyhow = "1"
 application = { path = "../application" }
 client = { path = "../client", features = ["websocket", "http2"] }
 datamodel = { path = "../datamodel" }
+engine = { path = "../engine" }
+projection = { path = "../projection" }
 worker_logs = { path = "../worker-logs" }
 tokio = { version = "1", features = ["process", "signal", "fs", "time", "rt-multi-thread", "macros", "io-util", "net"] }
 tokio-tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }

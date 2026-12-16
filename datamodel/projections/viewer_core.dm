@@ -9,7 +9,7 @@ import "materialised"
 /// A deployment exposes its current version and versions pinned by active
 /// instances. A deleted deployment disappears with its last active instance.
 /// Values expose the latest version and relevant pins. List descriptors
-/// at deployment tags 2 and 5 count versions and instances, respectively.
+/// at deployment tags 2 and 3 count versions and instances, respectively.
 /// Counts are administrative summaries, including information outside the view.
 decorator Wrapper<T> {
     metadata@1: materialised.WriteMetadata
@@ -17,9 +17,7 @@ decorator Wrapper<T> {
 }
 
 type ViewerCore@M {
-    reserve @5
     cluster@1: type ClusterState {
-        reserve @9, @10, @17
         system_config@1: leaf Wrapper<core.SystemConfig>
         nodes@2: []leaf Wrapper<core.Node>
         network_policies@3: []leaf Wrapper<core.NetworkPolicy>
@@ -27,32 +25,31 @@ type ViewerCore@M {
         node_access_policies@5: []leaf Wrapper<core.NodeAccessPolicy>
         grant_templates@6: []leaf Wrapper<core.AuthzGrantTemplate>
         grants@7: []leaf Wrapper<core.AuthzGrant>
-        nix_store_resets@8: []leaf Wrapper<core.NixStoreReset>
+        nix_store_generations@8: []leaf Wrapper<core.NixStoreGeneration>
         /// grouped by hostname, as in the node projection tree
-        acme@11: []type AcmeHostnameState {
+        acme@9: []type AcmeHostnameState {
             hostname@1: leaf string
             attempts@2: []leaf Wrapper<core.AcmeIssuanceAttempt>
         }
-        user_invites@12: []leaf Wrapper<core.UserInvite>
-        user_recoveries@13: []leaf Wrapper<core.UserRecovery>
-        node_invites@14: []leaf Wrapper<core.NodeInvite>
-        node_profiles@15: []leaf Wrapper<core.NodeProfile>
-        service_accounts@16: []leaf Wrapper<core.ServiceAccount>
+        user_invites@10: []leaf Wrapper<core.UserInvite>
+        user_recoveries@11: []leaf Wrapper<core.UserRecovery>
+        node_invites@12: []leaf Wrapper<core.NodeInvite>
+        node_profiles@13: []leaf Wrapper<core.NodeProfile>
+        service_accounts@14: []leaf Wrapper<core.ServiceAccount>
         /// the secrets with no space, held for the cluster
-        system_secrets@18: []SpaceState.SecretState
+        system_secrets@15: []SpaceState.SecretState
     }
     spaces@2: []type SpaceState {
         space@1: leaf Wrapper<core.Space>
         /// An active instance may outlive deletion.
         deployments@2: []type DeploymentState@C1 {
-            reserve @2, @5
             id@1: leaf core.Deployment.id
             /// current and pinned versions, with a deletion if present
             /// as the last one. A delete is the next version of a
             /// deployment: its metadata, and no deployment.
-            versions@3: []leaf Wrapper<?core.Deployment>
+            versions@2: []leaf Wrapper<?core.Deployment>
             /// non-final instances
-            instances@4: []leaf Wrapper<core.Instance>
+            instances@3: []leaf Wrapper<core.Instance>
         }
         secrets@3: []type SecretState@C2 {
             id@1: leaf core.Secret.id
@@ -68,12 +65,15 @@ type ViewerCore@M {
             versions@2: []leaf Wrapper<AssetView>
         }
         asset_directories@7: []leaf Wrapper<core.AssetDirectory>
+        /// Current publications in the space derived from their targets.
+        /// The viewer needs deployment.view on every target.
+        ingress@9: []leaf Wrapper<core.Ingress>
     }
     users@3: []leaf Wrapper<core.User>
     sessions@4: []type UserSessions@C5 {
         user_id@1: leaf core.User.id
-        agent_sessions@2: []leaf Wrapper<core.AgentSession>
-        user_sessions@3: []leaf Wrapper<core.UserSession>
+        agent_sessions@2: []leaf Wrapper<reported.AgentSession>
+        user_sessions@3: []leaf Wrapper<reported.UserSession>
         agent_session_invites@4: []leaf Wrapper<core.AgentSessionInvite>
     }
     /// The counts of an entity type (docs/engineering/api.md, State trees).
@@ -85,8 +85,8 @@ type ViewerCore@M {
     /// retains the underlying versions even for logically retired records.
     /// Reconciling counts records used for reconciliation. Each version
     /// contributes to at most one class. The remainder is history.
-    /// The tag of each count leaf matches the entity type.
-    counts@6: type CoreCounts {
+    /// Count fields are numbered within CoreCounts.
+    counts@5: type CoreCounts {
         /// Nothing is left of the total of the deployments. What is left of the
         /// total of the versions is history: a version of a deployment that is not
         /// deleted, which is not its current version and which no instance that is
@@ -140,14 +140,14 @@ type ViewerCore@M {
             versions_total@4: u64
             /// pinned: a deployment version counted in
             /// DeploymentCounts.versions_reconciling names it, or the cluster
-            /// settings do
+            /// settings or a current Ingress do
             versions_reconciling@5: u64
             versions_pruned@6: u64
         }
         plain_values@5: leaf ValueCounts
         assets@6: leaf ValueCounts
         /// An entity that is reconciled against. The system config, a policy, a
-        /// space and a store reset are reconciling whole while they are held, and
+        /// space and a store generation are reconciling whole while they are held, and
         /// nothing is left of their total. What is left of the grants is disabled:
         /// a grant that is switched off. What is left of the grant templates is
         /// unused: a template that no grant in force applies.
@@ -157,8 +157,8 @@ type ViewerCore@M {
             pruned@3: u64
         }
         spaces@8: leaf ReconcilingEntityCounts
-        /// An entity nothing is reconciled against, held until its delete prunes
-        /// it. What is left of the total is held.
+        /// An entity nothing is reconciled against. Count it as pruned
+        /// when System.Prune removes its last version.
         users@9: leaf type CoreEntityCounts {
             total@1: u64
             pruned@2: u64
@@ -167,22 +167,35 @@ type ViewerCore@M {
         asset_directories@11: leaf CoreEntityCounts
         grant_templates@12: leaf ReconcilingEntityCounts
         grants@13: leaf ReconcilingEntityCounts
-        system_config@15: leaf ReconcilingEntityCounts
-        agent_sessions@18: leaf CoreEntityCounts
-        user_sessions@19: leaf CoreEntityCounts
-        nix_store_resets@20: leaf ReconcilingEntityCounts
-        keyslots@21: leaf CoreEntityCounts
-        space_domain_policies@22: leaf ReconcilingEntityCounts
-        node_access_policies@23: leaf ReconcilingEntityCounts
-        acme_attempts@27: leaf CoreEntityCounts
-        user_invites@28: leaf CoreEntityCounts
-        user_recoveries@29: leaf CoreEntityCounts
-        node_invites@30: leaf CoreEntityCounts
-        node_profiles@31: leaf CoreEntityCounts
-        service_accounts@33: leaf CoreEntityCounts
-        instance_sessions@34: leaf CoreEntityCounts
-        root_keys@35: leaf CoreEntityCounts
-        agent_session_invites@36: leaf CoreEntityCounts
+        system_config@14: leaf ReconcilingEntityCounts
+        agent_sessions@15: leaf CoreEntityCounts
+        user_sessions@16: leaf CoreEntityCounts
+        nix_store_generations@17: leaf ReconcilingEntityCounts
+        keyslots@18: leaf CoreEntityCounts
+        space_domain_policies@19: leaf ReconcilingEntityCounts
+        node_access_policies@20: leaf ReconcilingEntityCounts
+        acme_attempts@21: leaf CoreEntityCounts
+        user_invites@22: leaf CoreEntityCounts
+        user_recoveries@23: leaf CoreEntityCounts
+        node_invites@24: leaf CoreEntityCounts
+        node_profiles@25: leaf CoreEntityCounts
+        service_accounts@26: leaf CoreEntityCounts
+        instance_sessions@27: leaf CoreEntityCounts
+        root_keys@28: leaf CoreEntityCounts
+        agent_session_invites@29: leaf CoreEntityCounts
+        custodial_keys@30: leaf CoreEntityCounts
+        custodial_key_recoveries@31: leaf CoreEntityCounts
+        custody_assignments@32: leaf CoreEntityCounts
+        custodian_pairs@33: leaf CoreEntityCounts
+        custodian_contributions@34: leaf CoreEntityCounts
+        control_records@35: leaf CoreEntityCounts
+        ingress@36: leaf ReconcilingEntityCounts
+        user_keys@37: leaf CoreEntityCounts
+        user_signing_keys@38: leaf CoreEntityCounts
+        agent_signing_keys@39: leaf CoreEntityCounts
+        user_invite_keys@40: leaf CoreEntityCounts
+        user_recovery_keys@41: leaf CoreEntityCounts
+        node_invite_keys@42: leaf CoreEntityCounts
     }
 }
 

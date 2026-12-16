@@ -17,6 +17,8 @@ use webauthn_rs::prelude::{
 
 #[derive(Debug)]
 pub struct Login {
+    challenge: [u8; 32],
+    rp_id: String,
     state: DiscoverableAuthentication,
     expires: Instant,
 }
@@ -28,9 +30,13 @@ pub struct Register {
 
 pub fn login(rp: &Webauthn) -> Option<(RequestChallengeResponse, Login)> {
     let (options, state) = rp.start_discoverable_authentication().ok()?;
+    let challenge = options.public_key.challenge.as_slice().try_into().ok()?;
+    let rp_id = options.public_key.rp_id.clone();
     Some((
         options,
         Login {
+            challenge,
+            rp_id,
             state,
             expires: Instant::now() + Duration::from_secs(300),
         },
@@ -60,6 +66,10 @@ pub fn register(
 }
 
 impl Login {
+    /// Consume the same expiring ceremony for independently admitted keys.
+    pub fn into_challenge(self) -> Option<([u8; 32], String)> {
+        (Instant::now() < self.expires).then_some((self.challenge, self.rp_id))
+    }
     pub fn verify(
         self,
         rp: &Webauthn,

@@ -4,15 +4,15 @@
 /// admin approves them. Recovery preserves grants and ends existing sessions.
 /// A rejected user releases its name and email. No user is deleted.
 /// See docs/engineering/auth.md.
-/// With keys, locked means the user has no approved key. The key of a user is
-/// not a field yet.
+/// Authenticated writes use separate UserKey records. Pending keys have no
+/// authority until approval binds the exact live set. Legacy accounts
+/// continue to use the credentials on this record for login.
 type User@R9 {
-    reserve @6
     id@1: u64 [key]
-    name@2: ?NonEmptyString
-    authentication@3: type UserAuthentication@C37 {
+    name@2: ?NonEmptyString [redact]
+    authentication@3: type UserAuthentication@C22 {
         web_authn_id@1: bytes
-        credentials@2: []type WebAuthnCredential@C38 {
+        credentials@2: []type WebAuthnCredential@C23 {
             id@1: NonEmptyBytes
             data@2: NonEmptyBytes
             label@3: string
@@ -29,17 +29,17 @@ type User@R9 {
                 immutable (web_authn_id)
             }
         }
-    }
-    email@4: ?NonEmptyString
-    password_hash@5: ?NonEmptyString
-    status@7: enum UserStatus {
+    } [redact]
+    email@4: ?NonEmptyString [redact]
+    password_hash@5: ?NonEmptyString [redact]
+    status@6: enum UserStatus {
         Active@1
         UnapprovedLocked@2
         RecoveringLocked@3
         Rejected@4
     }
     /// the invite the user followed
-    invite@8: ?UserInvite.id
+    invite@7: ?UserInvite.id
     laws value {
         unapproved_followed_an_invite@1 {
             forbid status == UnapprovedLocked && invite is absent
@@ -55,24 +55,24 @@ type User@R9 {
         fixed_after_creation@4 on update {
             immutable (invite)
         }
-        rejected_from_unapproved@8 on update {
+        rejected_from_unapproved@5 on update {
             forbid after.status == Rejected && before.status != UnapprovedLocked
         }
-        rejected_is_final@9 on update {
+        rejected_is_final@6 on update {
             forbid before.status == Rejected
         }
-        never_deleted@10 on delete {
+        never_deleted@7 on delete {
             forbid true
         }
     }
     laws entity {
-        user_name@5 where name is present && status != Rejected {
+        user_name@8 where name is present && status != Rejected {
             unique (name)
         }
-        user_email@6 where email is present && status != Rejected {
+        user_email@9 where email is present && status != Rejected {
             unique (email)
         }
-        credential_ids_unique@7 [scan = true] {
+        credential_ids_unique@10 [scan = true] {
             forbid any x in authentication.credentials : any b in User where b.id != id : any y in b.authentication.credentials : x.id == y.id
         }
     }

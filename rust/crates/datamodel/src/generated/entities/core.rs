@@ -1,22 +1,30 @@
 // @generated from the module entities/core of datamodel/model.root. Do not edit.
 
 mod acme_issuance_attempt;
-mod agent_session;
 mod agent_session_invite;
+mod agent_signing_key;
 mod asset;
 mod asset_content;
 mod asset_directory;
 mod authz;
 mod authz_grant;
 mod authz_grant_template;
+mod control_record;
+mod custodial_key;
+mod custodial_key_recovery;
+mod custodian_contribution;
+mod custodian_pair;
+mod custody_assignment;
 mod deployment;
+mod ingress;
 mod instance;
 mod instance_session;
 mod network_policy;
-mod nix_store_reset;
+mod nix_store_generation;
 mod node;
 mod node_access_policy;
 mod node_invite;
+mod node_invite_key;
 mod node_profile;
 mod plain_value;
 mod root_key;
@@ -30,19 +38,25 @@ mod supporting;
 mod system_config;
 mod user;
 mod user_invite;
+mod user_invite_key;
+mod user_key;
 mod user_recovery;
-mod user_session;
+mod user_recovery_key;
+mod user_signing_key;
 mod vault_directory;
 
 pub use acme_issuance_attempt::{
     AcmeChallengeAnswer, AcmeChallengeReadyReport, AcmeIssuanceAttempt, AcmeIssuanceFailure,
     AcmeIssuanceState, AcmeIssuedCertificate,
 };
-pub use agent_session::{AgentSession, AgentSessionStatus, AgentToken};
-pub use agent_session_invite::AgentSessionInvite;
-pub use asset::{Asset, AssetFs};
-pub use asset_content::*;
-pub use asset_directory::AssetDirectory;
+pub use agent_session_invite::{AgentSessionInvite, LogicalAgentSessionInvite};
+pub use agent_signing_key::AgentSigningKey;
+pub use asset::{Asset, LogicalAsset};
+pub use asset_content::{
+    AssetArchive, AssetContent, AssetContentState, Attached, Deleting, LogicalAssetContent,
+    Unclaimed, UploadSessionKind,
+};
+pub use asset_directory::{AssetDirectory, LogicalAssetDirectory};
 pub use authz::{
     AuthzAccessPermission, AuthzAccessRule, AuthzAllServiceAccounts, AuthzAllSpaces, AuthzAllow,
     AuthzArgument, AuthzAssetPermission, AuthzAssetRule, AuthzAssetRuleSpaces,
@@ -69,46 +83,71 @@ pub use authz_grant::{
 pub use authz_grant_template::{
     AuthzArgumentKind, AuthzGrantTemplate, AuthzGrantTemplateSpec, AuthzTemplateArgument,
 };
+pub use control_record::{
+    BlockReference, ControlAuthority, ControlAuthoritySigner, ControlGenesis, ControlMember,
+    ControlPolicy, ControlRecord, ControlRootSigner, ControlSignature, ControlSignatureSigner,
+    ControlStatement, ControlStatementParent, ControlSuccessor, PromotionQuorum, WeightedVoter,
+};
+pub use custodial_key::{CustodialKey, CustodialKeyState, Established, Pending};
+pub use custodial_key_recovery::{
+    CustodialKeyRecovery, CustodialKeyRecoveryMaterial, LogicalCustodialKeyRecovery, Standard,
+    Threshold,
+};
+pub use custodian_contribution::{CustodianContribution, MintOffer, MintTerms};
+pub use custodian_pair::{CustodianPair, ShareProof};
+pub use custody_assignment::{
+    AllSpaces, CustodyAssignment, CustodyAssignmentHolder, CustodyAssignmentSpaces, ExactSpaces,
+};
 pub use deployment::{
-    AcmeCertSource, AcmeChallenge, AddressEnv, AnyNode, AssetEnv, AssetMount,
-    ContainerReadinessSignal, ContainerResources, ContainerRuntime, ContainerRuntimeEnvVars,
-    ContainerSpec, ContainerSpecSource, ContainerSpecUpgradeStrategy, CrossDeploymentMount,
-    DedicatedNodesScheduling, DefaultVolumeMount, Deployment, DeploymentSpec,
-    DeploymentSpecWorkload, DeviceRequest, HostMount, HttpBackendProtocol, HttpsConfig,
-    HttpsConfigCertSource, Ingress, IngressConfig, IngressListen, IngressListenAddresses,
-    IngressListenNode, IpFilter, IpFilterMode, IpFilterPrefix, LiteralEnv, NetworkingConfig,
-    NetworkingMode, NixImageBuild, PlainValueEnv, PortForward, PortForwardProtocol, Recreate,
-    RemoteImage, Rollover, Scheduling, SchedulingPlacement, SecretCertSource, SecretEnv,
-    SpecificNode, TlsPassthroughConfig,
+    AddressEnv, AssetEnv, AssetMount, AtPath, Container, ContainerReadinessSignal,
+    ContainerResources, ContainerRuntime, ContainerRuntimeDefaultVolume, ContainerRuntimeEnvVars,
+    ContainerSource, ContainerSpec, ContainerSpecUpgradeStrategy, CrossDeploymentMount,
+    DedicatedNodesScheduling, DefaultPath, Deployment, DeploymentAddress, DeploymentDependencies,
+    DeploymentSpec, DeploymentVolume, DeviceRequest, HostMount, IpFilter, IpFilterMode,
+    IpFilterPrefix, LiteralEnv, LogicalDeployment, NetworkingConfig, NetworkingMode, NixImageBuild,
+    NoVolume, OwnAddressEnv, PlainValueEnv, PortForward, PortForwardProtocol, Recreate,
+    RemoteImage, Rollover, Scheduling, SchedulingPlacement, SecretEnv,
+};
+pub use ingress::{
+    AcmeCertSource, AcmeChallenge, AnyNode, HttpBackendProtocol, HttpsConfig,
+    HttpsConfigCertSource, HttpsRoute, Ingress, IngressConfig, IngressListen,
+    IngressListenAddresses, IngressListenNode, IngressTarget, SecretCertSource, SpecificNode,
+    TlsPassthroughConfig,
 };
 pub use instance::{DeploymentRef, Instance, InstanceEnding, InstanceTarget, PendingResource};
-pub use instance_session::InstanceSession;
+pub use instance_session::{InstanceSession, LogicalInstanceSession};
 pub use network_policy::{
     DeploymentPeer, NetPortMatch, NetProtocol, NetworkPolicy, NetworkPolicyAction,
     NetworkPolicyPeer, NetworkPolicyPeerTarget, PortRange, SpacePeer,
 };
-pub use nix_store_reset::NixStoreReset;
+pub use nix_store_generation::NixStoreGeneration;
 pub use node::{
-    CpuArchitecture, Node, NodeCapacity, NodeDevice, NodeLifecycleStatus, NodeOperator,
-    NodeReported, NodeReportedHostAddresses, NodeReportedUnderlayAddress, NodeRole, NodeSoftware,
-    RunningRelease, SoftwareRelease,
+    CpuArchitecture, KeyMaterialStatus, LogicalNode, Node, NodeCapacity, NodeDevice,
+    NodeLifecycleStatus, NodeOperator, NodeReported, NodeReportedHostAddresses,
+    NodeReportedUnderlayAddress, NodeSoftware, RunningRelease, SoftwareRelease,
 };
 pub use node_access_policy::{
     AllNodePermissions, AllNodes, ExactNodePermissions, ExactNodes, NodeAccessBuiltin,
     NodeAccessEffect, NodeAccessPolicy, NodeAccessPolicyNodes, NodeAccessRule, NodeAccessSelector,
     NodeAccessSelectorPermissions, NodeAccessSelectorSpaces, NodePermission,
 };
-pub use node_invite::NodeInvite;
-pub use node_profile::{AuthorizedKey, NodeProfile, SshAccess, SshKeysMode, SshServer, Sudo};
-pub use plain_value::{PlainValue, PlainValueFs};
-pub use root_key::RootKey;
-pub use scalars::{
-    ContainerPath, DomainPattern, EnvKey, FileName, HostPath, Hostname, Identifier, Label, Name,
-    NixCommit, NixTarget, NonEmptyBytes, NonEmptyString, Port, PositiveU32, PositiveU64,
-    SingletonId, SpaceNumber,
+pub use node_invite::{LogicalNodeInvite, NodeInvite};
+pub use node_invite_key::NodeInviteKey;
+pub use node_profile::{
+    AuthorizedKey, LogicalNodeProfile, NodeProfile, SshAccess, SshKeysMode, SshServer, Sudo,
 };
-pub use secret::{SealedSecret, Secret, SecretFs};
-pub use secret_keyslot::{FormerRootKey, MachineKey, SecretKeyslot, SecretKeyslotWrapping};
+pub use plain_value::{LogicalPlainValue, PlainValue};
+pub use root_key::{AsymmetricWrap, RecoveryScheme, RootKey, SmkRecovery, SymmetricWrap, WrapKey};
+pub use scalars::{
+    ContainerPath, DeploymentName, DomainPattern, EnvKey, FileName, HostPath, Hostname, Identifier,
+    Label, Name, NixCommit, NixTarget, NonEmptyBytes, NonEmptyString, Port, PositiveU32,
+    PositiveU64, SingletonId, SpaceNumber,
+};
+pub use secret::{CustodialSealed, KeeperSeal, LogicalSecret, PrimarySealed, Secret, SecretSealed};
+pub use secret_keyslot::{
+    KeyPurpose, LogicalSecretKeyslot, Machine, Recovery, RecoveryWrap, SecretKeyslot,
+    SecretKeyslotRecipient,
+};
 pub use service_account::ServiceAccount;
 pub use space::Space;
 pub use space_domain_policy::{
@@ -120,12 +159,19 @@ pub use supporting::{
     PlainValueRef, SecretRef,
 };
 pub use system_config::{
-    ArchiveSettings, AuthSettings, BackupSettings, BoolSetting, BoolSettingValue,
-    ClusterListenSettings, ClusterSettings, HttpWebSettings, HttpsWebSettings, LargeAssetsSettings,
-    RepoSettings, StringSetting, StringSettingValue, SystemConfig,
+    Acme, AnyAddress, ArchiveOff, ArchiveOn, ArchiveOnStore, AuthSettings, BackupOff, BackupOn,
+    BoolSetting, BoolSettingValue, CertificateSecret, ClusterListener, ClusterSettings,
+    ClusterSettingsArchive, ClusterSettingsAssets, ClusterSettingsHost, CustodySuite, Days,
+    Forever, HostStore, ListenAddress, ListenAddressAddress, LocalCa, LogicalSystemConfig,
+    ManagedHost, PlainHttp, PublicListener, PublicListenerTls, RepoSettings, Retention,
+    RetentionKeep, RetentionPolicy, S3Target, SelfHosted, SelfHostedBackup, StringSetting,
+    StringSettingValue, SystemConfig,
 };
-pub use user::{User, UserAuthentication, UserStatus, WebAuthnCredential};
-pub use user_invite::{UserInvite, UserInviteGrants};
-pub use user_recovery::UserRecovery;
-pub use user_session::UserSession;
-pub use vault_directory::VaultDirectory;
+pub use user::{LogicalUser, User, UserAuthentication, UserStatus, WebAuthnCredential};
+pub use user_invite::{LogicalUserInvite, UserInvite, UserInviteGrants};
+pub use user_invite_key::UserInviteKey;
+pub use user_key::{ExternalSigningKey, UserKey, UserKeyMaterial, WebAuthnKey};
+pub use user_recovery::{LogicalUserRecovery, UserRecovery};
+pub use user_recovery_key::UserRecoveryKey;
+pub use user_signing_key::UserSigningKey;
+pub use vault_directory::{LogicalVaultDirectory, VaultDirectory};

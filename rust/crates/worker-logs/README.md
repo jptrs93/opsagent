@@ -22,7 +22,7 @@ same authenticated tunnel that follows the node projection.
   immutable gzip chunks by day, kind and deployment. A chunk contains
   little-endian timestamp and length fields followed by the record body.
   A transaction replaces the input rows with the chunk. Reads span both
-  representations. This format differs from Go's local files.
+  representations.
 - A fresh member connection reports the complete inventory. Subsequent
   syncs replace only days with new chunks and include all earlier chunks
   on each affected day. The primary can authorize direct S3 uploads and

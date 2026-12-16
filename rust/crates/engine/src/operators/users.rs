@@ -31,12 +31,15 @@ impl Engine {
         self.write(now, |w| {
             let mut link = w.view().require::<UserRecovery>(id)?;
             verify(&link)?;
-            if link.revoked_at.is_some() || link.redeemed_at.is_some() || link.expires_at <= now {
+            if link.unredacted.revoked_at.is_some()
+                || link.unredacted.redeemed_at.is_some()
+                || link.unredacted.expires_at <= now
+            {
                 return Err(Error::Invalid("recovery closed"));
             }
-            let mut user = w.require_approved_user(link.user_id)?;
-            let user_id = user.id;
-            link.redeemed_at = Some(w.time());
+            let mut user = w.require_approved_user(link.unredacted.user_id)?;
+            let user_id = user.unredacted.id;
+            link.unredacted.redeemed_at = Some(w.time());
             let header = EventHeader {
                 author_kind: AuthorKind::UserRecovery,
                 author: id,
@@ -46,7 +49,7 @@ impl Engine {
             };
             w.check_new_credentials(password_hash.is_some(), credential.is_some())?;
             replace_credentials(&mut user, password_hash, UserStatus::RecoveringLocked);
-            user.authentication.credentials.extend(credential);
+            user.redacted.authentication.credentials.extend(credential);
             let delta = w.prepare_changes([w.put(user)?, w.put(link)?])?;
             w.apply(header, None, delta)?;
             w.end_sessions(user_id)?;
@@ -70,7 +73,7 @@ impl Engine {
             }
             let mut user = w.require_approved_user(user)?;
             verify(&root)?;
-            if !w.administrator(user.id)? {
+            if !w.administrator(user.unredacted.id)? {
                 return Err(Error::Denied);
             }
             let header = EventHeader {
@@ -80,7 +83,7 @@ impl Engine {
                 author_time: now,
                 operation_id: datamodel::operation_id::client::RECOVER_ROOT_ADMIN,
             };
-            let id = user.id;
+            let id = user.unredacted.id;
             replace_credentials(&mut user, password_hash, UserStatus::Active);
             let delta = w.prepare_changes([w.put(user)?])?;
             w.apply(header, None, delta)?;
@@ -91,7 +94,7 @@ impl Engine {
 
 impl WriteContext<'_> {
     pub(crate) fn user_invite_used(&mut self, mut invite: UserInvite) -> Result<()> {
-        invite.uses += 1;
+        invite.unredacted.uses += 1;
         let delta = self.prepare_changes([self.put(invite)?])?;
         self.apply(
             self.primary_header(system::CONSUME_USER_INVITE),
@@ -102,9 +105,18 @@ impl WriteContext<'_> {
     }
 
     pub(crate) fn require_approved_user(&self, id: u64) -> Result<User> {
+        // A password or legacy link cannot replace an independently
+        // admitted credential. Signed recovery replaces the whole key set.
+        if self
+            .view()
+            .referring_to(crate::series::USER, id)
+            .any(|(ty, _)| ty == crate::series::USER_KEY)
+        {
+            return Err(Error::Denied);
+        }
         let user = self.view().require::<User>(id)?;
         if !matches!(
-            user.status,
+            user.unredacted.status,
             UserStatus::Active | UserStatus::RecoveringLocked
         ) {
             return Err(Error::Invalid("recovery requires an approved user"));
@@ -114,7 +126,7 @@ impl WriteContext<'_> {
 }
 
 fn replace_credentials(user: &mut User, password_hash: Option<NonEmptyString>, status: UserStatus) {
-    user.authentication.credentials.clear();
-    user.password_hash = password_hash;
-    user.status = status;
+    user.redacted.authentication.credentials.clear();
+    user.redacted.password_hash = password_hash;
+    user.unredacted.status = status;
 }

@@ -278,6 +278,7 @@ pub enum AuthzDeploymentPermission {
     UseHostMounts = 5,
     UseHostNetwork = 6,
     UsePrivilegedPorts = 7,
+    ManageIngress = 8,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -285,8 +286,8 @@ pub enum AuthzDeploymentPermission {
 pub enum AuthzSecretPermission {
     View = 1,
     Reveal = 2,
-    Write = 4,
-    Delete = 6,
+    Write = 3,
+    Delete = 4,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

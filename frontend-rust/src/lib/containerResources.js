@@ -93,9 +93,9 @@ export function resourceProblems(resources, {rollover = false, capacity, nodeNam
 }
 
 const WITHIN_CAPACITY = 'Deployment.resources_within_node_capacity';
-const RESOURCES = 'Deployment.DeploymentSpec.ContainerSpec.ContainerRuntime.ContainerResources.';
+const RESOURCES = 'Deployment.ContainerSpec.Container.ContainerRuntime.ContainerResources.';
 const LAW_TEXT = {
-    'Deployment.DeploymentSpec.ContainerSpec.devices_need_recreate': 'A deployment with a GPU needs the Re-create upgrade strategy: a rollover would hold the GPU twice.',
+    'Deployment.ContainerSpec.devices_need_recreate': 'A deployment with a GPU needs the Re-create upgrade strategy: a rollover would hold the GPU twice.',
     [`${RESOURCES}states_a_resource`]: 'The resources state nothing. Leave them out, or state memory, CPU or a GPU.',
     [`${RESOURCES}memory_at_least_4_mib`]: 'Memory must be at least 4 MiB.',
     [`${RESOURCES}cpu_limit_at_least_reservation`]: 'The CPU limit must be at least the CPU reservation.',
@@ -110,7 +110,7 @@ export function resourcesRefusalText(error, nodeName = '') {
     for (const violation of violations) {
         const [name] = lawName(violation.law);
         if (name === WITHIN_CAPACITY) {
-            const fields = (violation.paths || []).map(path => /\|1\.2\.12\.(\d+)/.exec(pathText(path))?.[1]).map(n => CAPACITY_FIELD[n]).filter(Boolean);
+            const fields = (violation.paths || []).map(path => /\|1\.1\.2\.11\.(\d+)/.exec(pathText(path))?.[1]).map(n => CAPACITY_FIELD[n]).filter(Boolean);
             if (fields.length) texts.push(...fields.map(field => `${field} more than ${node} has in total.`));
             else texts.push(`The resources are more than ${node} has in total, or it has not stated its capacity.`);
         } else if (LAW_TEXT[name]) texts.push(LAW_TEXT[name]);

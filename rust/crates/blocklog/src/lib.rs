@@ -34,6 +34,7 @@ struct Location {
 
 #[derive(Clone, Debug)]
 pub struct Reader {
+    directory: Arc<PathBuf>,
     pub physical: Arc<Physical>,
     // Entries are appended only after sync. Clone a location under the lock,
     // then perform the read independently of the writer's file cursor.
@@ -41,6 +42,20 @@ pub struct Reader {
 }
 
 impl Reader {
+    fn fence_file(&self, tenant: &TenantId, epoch: u64) -> PathBuf {
+        let name: String = tenant.iter().map(|b| format!("{b:02x}")).collect();
+        self.directory.join(format!("{name}.{epoch}.retired"))
+    }
+    pub fn fenced(&self, tenant: &TenantId, epoch: u64) -> io::Result<bool> {
+        self.fence_file(tenant, epoch).try_exists()
+    }
+    /// Host-local planned retirement survives a process restart. A later
+    /// epoch can reuse the machine after catching up as a standby.
+    pub fn fence(&self, tenant: &TenantId, epoch: u64) -> io::Result<()> {
+        File::create(self.fence_file(tenant, epoch))?.sync_all()?;
+        File::open(&*self.directory)?.sync_all()
+    }
+
     pub fn head(&self, tenant: &TenantId) -> u64 {
         self.index
             .read()
@@ -129,6 +144,7 @@ impl Log {
             .open(directory.join("writer.lock"))?;
         lock.try_lock()?;
         let reader = Reader {
+            directory: Arc::new(directory.clone()),
             physical: Arc::new(Physical::open(&directory)?),
             index: Default::default(),
         };

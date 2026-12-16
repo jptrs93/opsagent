@@ -49,7 +49,7 @@ impl DeploymentChange {
     fn order(&self) -> impl Ord + use<> {
         let (m, instance) = match self {
             Self::Version(v) => (&v.metadata, None),
-            Self::Status(s) => (&s.metadata, Some(s.value.instance_id)),
+            Self::Status(s) => (&s.metadata, Some(s.value.unredacted.instance_id)),
         };
         (
             Reverse(m.acceptance.block_seq),
@@ -83,7 +83,7 @@ impl Engine {
         id: u64,
     ) -> Result<DeploymentChanges> {
         let permissions = self.permissions(caller, now)?;
-        let space = self.last_deployment(id)?.value.space_id;
+        let space = self.last_deployment(id)?.value.unredacted.space_id;
         if !permissions.deployment(AuthzDeploymentPermission::View, space.0, Some(id)) {
             return Err(Error::Denied);
         }

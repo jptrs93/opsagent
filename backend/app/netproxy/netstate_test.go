@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
+	"github.com/jptrs93/opsagent/backend/lib/netmapstate"
 	"github.com/jptrs93/opsagent/backend/lib/network"
 	"github.com/jptrs93/opsagent/backend/storage"
 )
@@ -572,4 +573,53 @@ func httpsIngress(hostname string, containerPort uint32) apigen.Ingress {
 
 func runnerStatus(status apigen.RunningStatus) apigen.Maybe[apigen.InstanceStatus] {
 	return apigen.Some(apigen.InstanceStatus{Runner: apigen.Some(apigen.RunnerStatus{Status: status})})
+}
+
+func TestPublicationUpdatesIgnorePinnedAssignments(t *testing.T) {
+	previous := network.Default
+	network.SetDefault(network.New(network.GeneratePrefix(), 99))
+	t.Cleanup(func() { network.SetDefault(previous) })
+	old := acmeRouteInstance(httpsIngress("stale.test", 8000))
+	store := &netStateWriterStore{initial: []apigen.InstanceState{old}, current: []apigen.InstanceState{old}}
+	nets := netmapstate.NewHolder()
+	publish := func(port uint32, serving bool) {
+		net := &apigen.NodeNet{}
+		if serving {
+			net.Services = []apigen.ProjectionDnsService{{
+				DeploymentID: 42, SpaceID: 1, Name: "api", Ordinals: []apigen.ProjectionDnsOrdinal{{Ordinal: 0}},
+			}}
+		}
+		nets.Set(&netmapstate.Snapshot{NodeNet: net, Ingress: []netmapstate.Ingress{{
+			DeploymentID: 42, Routes: []apigen.Ingress{tlsIngress("api.test", 443, port)},
+		}}})
+	}
+	path := filepath.Join(t.TempDir(), "netstate.pb")
+	publish(8080, true)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		NetStateWriter{Store: store, NodeIdentifier: "node-a", Path: path, Nets: nets}.Run(ctx)
+	}()
+	defer func() { cancel(); <-done }()
+	wait := func(port uint32) {
+		t.Helper()
+		waitForNetState(t, path, func(s *apigen.WorkerLocalNetState) bool {
+			if len(s.Ingress) != 1 || s.Ingress[0].Hostname != "api.test" {
+				return false
+			}
+			backends := s.Ingress[0].TlsPassthrough.Value.Backends
+			if port == 0 {
+				return len(backends) == 0
+			}
+			return len(backends) == 1 && backends[0].Port == port
+		})
+	}
+	wait(8080)
+	publish(9000, true)
+	wait(9000)
+	publish(9000, false)
+	wait(0)
+	nets.Set(&netmapstate.Snapshot{NodeNet: &apigen.NodeNet{}, Ingress: []netmapstate.Ingress{}})
+	waitForNetState(t, path, func(s *apigen.WorkerLocalNetState) bool { return len(s.Ingress) == 0 })
 }

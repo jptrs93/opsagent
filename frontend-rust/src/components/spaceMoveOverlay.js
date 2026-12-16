@@ -1,6 +1,6 @@
 import van from "vanjs-core";
 
-import {authzGrantsS, authzTemplatesS, deploymentsS, networkPoliciesS, spacesS, usersMapS} from "../state/deployments.js";
+import {authzGrantsS, authzTemplatesS, deploymentsS, ingressesS, networkPoliciesS, spacesS, usersMapS} from "../state/deployments.js";
 import {loginS} from "../state/login.js";
 import {DEPLOYMENT, NETWORK_POLICY} from "../state/tree.js";
 import * as writes from "../state/write.js";
@@ -15,7 +15,7 @@ const {button, div, h2, li, option, p, select, span, ul} = van.tags;
 const spaceName = (spaceId) =>
     (spacesS.val || []).find((space) => Number(space.id) === Number(spaceId))?.name || `space ${spaceId}`;
 
-const stores = () => ({deployments: deploymentsS.val, spaces: spacesS.val, networkPolicies: networkPoliciesS.val});
+const stores = () => ({deployments: deploymentsS.val, ingresses: ingressesS.val, spaces: spacesS.val, networkPolicies: networkPoliciesS.val});
 
 const whatHappens = (kind, noun, from, to, folder) => {
     const where = folder ? `${to}, in ${folder}` : to;
@@ -138,7 +138,8 @@ export function spaceMoveOverlay({kind, id, name, spaceId, expectedBlockSeq = 0,
     const referrersSection = (shown) => {
         const deployments = shown.referencingDeployments || [];
         const policies = shown.referencingNetworkPolicies || [];
-        if (deployments.length + policies.length === 0) {
+        const ingress = shown.referencingIngresses || [];
+        if (deployments.length + policies.length + ingress.length === 0) {
             return section("Rewritten", "space-move-referrers",
                 p({class: "text-xs text-gray-400", "data-testid": "space-move-no-referrers"}, `Nothing references this ${spec.noun}.`));
         }
@@ -150,6 +151,7 @@ export function spaceMoveOverlay({kind, id, name, spaceId, expectedBlockSeq = 0,
             bullets([
                 ...deployments.map((item) => li({"data-testid": `space-move-referrer-deployment-${item.deploymentId}`},
                     entityLabel({entityType: DEPLOYMENT, entityId: item.deploymentId}, known))),
+                ...ingress.map(item => li("Ingress · " + item.hostname)),
                 ...policies.map((item) => li({"data-testid": `space-move-referrer-policy-${item.networkPolicyId}`},
                     entityLabel({entityType: NETWORK_POLICY, entityId: item.networkPolicyId}, known))),
             ]));

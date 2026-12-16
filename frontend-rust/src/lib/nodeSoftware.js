@@ -17,7 +17,7 @@ export function softwareProgress(machine, version) {
 }
 
 export const upgradeOrder = (machines) => (machines || [])
-    .filter(machine => !machine.evicted && !machine.isPrimary)
+    .filter(machine => !machine.evicted && !machine.isPrimary && !machine.isStandby)
     .sort((a, b) => (a.name || '').localeCompare(b.name || '') || a.id - b.id);
 
 // nvidiaLine is the NVIDIA software a machine reported, or '' when it reported

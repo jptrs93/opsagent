@@ -5,11 +5,7 @@ use crate::{
     NodeReply, NodeRequest, Reply,
 };
 use ::protocol::{Exchanges, Frame, Message as M, Peer, msg as m, payload as p};
-use datamodel::{
-    block::EventHeader,
-    operation_id::{client as c, cluster as n},
-    wire,
-};
+use datamodel::{block::EventHeader, operation_id::client as c, wire};
 use engine::{Caller, Error, Operation};
 use std::io;
 
@@ -76,9 +72,7 @@ impl Tunnel {
         if self.exchanges.operation(id).is_none()
             && matches!(
                 frame.message,
-                M::Subscribe(m::Subscribe::Stop(_))
-                    | M::SubscribeState(m::SubscribeState::Stop(_))
-                    | M::FollowProjection(m::FollowProjection::Stop(_))
+                M::Subscribe(m::Subscribe::Stop(_)) | M::SubscribeState(m::SubscribeState::Stop(_))
             )
         {
             return Ok(Action::Ignore);
@@ -87,6 +81,24 @@ impl Tunnel {
             .advance(Peer::Client, &frame)
             .map_err(invalid)?;
         let step = match frame.message {
+            M::AcquirePrimaryMaterial(m::AcquirePrimaryMaterial::InstallSlot(w)) => {
+                Continuation::InstallSlot(Box::new(w))
+            }
+            M::AcquireCustody(
+                proof @ (m::AcquireCustody::ConfirmMint(_) | m::AcquireCustody::ConfirmJoin(_)),
+            ) => Continuation::Acquire(Box::new(proof)),
+            M::TransferCustody(m::TransferCustody::Result(v)) => {
+                return Ok(Action::Respond(NodeReply::Transfer(v)));
+            }
+            M::TransferCustody(m::TransferCustody::Refused(_)) => {
+                return Ok(Action::Respond(NodeReply::Failed));
+            }
+            M::Contribute(m::Contribute::Result(v)) => {
+                return Ok(Action::Respond(NodeReply::Contribution(v)));
+            }
+            M::Contribute(m::Contribute::Refused(_)) => {
+                return Ok(Action::Respond(NodeReply::Failed));
+            }
             M::QueryLogs(m::QueryLogs::Result(rows)) => {
                 return Ok(Action::Respond(NodeReply::Logs(rows)));
             }
@@ -104,9 +116,9 @@ impl Tunnel {
             | M::ClusterPrepareOutput(m::ClusterPrepareOutput::Failed(_)) => {
                 return Ok(Action::Respond(NodeReply::Failed));
             }
-            M::Subscribe(m::Subscribe::Stop(_))
-            | M::SubscribeState(m::SubscribeState::Stop(_))
-            | M::FollowProjection(m::FollowProjection::Stop(_)) => Continuation::Stop,
+            M::Subscribe(m::Subscribe::Stop(_)) | M::SubscribeState(m::SubscribeState::Stop(_)) => {
+                Continuation::Stop
+            }
             M::PasskeyLogin(m::PasskeyLogin::Proof(v)) => authentication::assertion(v),
             M::PasskeyRegister(m::PasskeyRegister::Proof(v))
             | M::AcceptInvite(m::AcceptInvite::Proof(v))
@@ -139,9 +151,6 @@ impl Tunnel {
             Message::Sidecars { id, state } => (id, m::SubscribeState::Sidecars(state).into()),
             Message::Update { id, state } => (id, m::SubscribeState::Update(state).into()),
             Message::Committed { id, seq } => (id, m::Subscribe::Committed(seq).into()),
-            Message::End { id } if op(id)? == n::FOLLOW_PROJECTION => {
-                (id, m::FollowProjection::Stopped(p::Empty {}).into())
-            }
             Message::End { id } if op(id)? == c::SUBSCRIBE => {
                 (id, m::Subscribe::Stopped(p::Empty {}).into())
             }
@@ -158,13 +167,18 @@ fn refusal(op: u32, e: Error) -> io::Result<M> {
         Error::Missing { .. } => p::Reason::Missing,
         Error::Version { .. } | Error::Referenced { .. } => p::Reason::Conflict,
         Error::Malformed | Error::Invalid(_) => p::Reason::Invalid,
+        Error::Busy => p::Reason::Busy,
         _ => p::Reason::Unavailable,
+    };
+    let detail = match reason {
+        p::Reason::Busy => "The server is busy. Try again in a moment.",
+        _ => "",
     };
     if let Some(v) = M::refused(
         op,
         p::Failure {
             reason,
-            detail: String::new(),
+            detail: detail.into(),
         },
     ) {
         return Ok(v);
@@ -173,6 +187,7 @@ fn refusal(op: u32, e: Error) -> io::Result<M> {
     let rejection = match e {
         Error::Denied => R::AccessRejection(wire::AccessRejection { items: vec![] }),
         Error::Version { .. } => R::Stale(wire::Stale { mutations: vec![] }),
+        Error::Busy => R::Busy(wire::Busy {}),
         Error::Malformed => R::Malformed(wire::Malformed {
             reason: wire::MalformedReason::Body,
             at: vec![],
@@ -186,4 +201,27 @@ fn refusal(op: u32, e: Error) -> io::Result<M> {
         _ => return Err(io::ErrorKind::ConnectionAborted.into()),
     };
     M::rejected(op, wire::OperationError { rejection }).ok_or(io::ErrorKind::InvalidData.into())
+}
+
+#[test]
+fn busy_has_a_refusal_of_its_own_for_a_request_and_for_a_write() {
+    let frame = |operation| {
+        let id = ExchangeId(1);
+        let message = refusal(operation, Error::Busy).unwrap();
+        Frame::decode(&Frame { id, message }.encode())
+            .unwrap()
+            .message
+    };
+    let M::Head(m::Head::Refused(failure)) = frame(c::HEAD) else {
+        panic!()
+    };
+    assert_eq!(failure.reason, p::Reason::Busy);
+    assert!(!failure.detail.is_empty());
+    let M::RegisterUserKey(m::RegisterUserKey::Refused(error)) = frame(c::REGISTER_USER_KEY) else {
+        panic!()
+    };
+    assert_eq!(
+        error.rejection,
+        wire::OperationErrorRejection::Busy(wire::Busy {})
+    );
 }

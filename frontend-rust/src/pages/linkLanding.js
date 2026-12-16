@@ -9,7 +9,7 @@ import {authMethodsS, loadAuthMethods} from "../state/authMethods.js";
 
 const {a, form, input, label, p, span} = van.tags;
 
-// A link sets credentials in one request. Sign-in follows approval.
+// Signed links register the copy key after the passkey prompt. Sign-in follows approval.
 export function linkLandingPage(kind, token) {
     const recovery = kind === "recovery";
     const status = van.state("");
@@ -19,7 +19,7 @@ export function linkLandingPage(kind, token) {
 
     queueMicrotask(async () => {
         try {
-            const info = await api.linkInfo({token});
+            const info = await api.linkInfo({token, recovery});
             userName.val = info.userName || "";
             phase.val = "form";
         } catch (err) {
@@ -30,7 +30,7 @@ export function linkLandingPage(kind, token) {
 
     const credentialsForm = () => {
         const nameInput = recovery ? null : fieldInput({type: "text", "data-testid": "landing-name-input", required: true, placeholder: "Choose a username", autocomplete: "username"});
-        const passwordInput = passwordRequired() ? newPasswordInput("landing-password-input") : null;
+        const passwordInput = !token.startsWith("signed.") && passwordRequired() ? newPasswordInput("landing-password-input") : null;
         if (!passwordInput && !offersPasskey()) {
             return notice("error", "landing-error", "This cluster requires a passkey. Open this link in a browser that supports passkeys.");
         }

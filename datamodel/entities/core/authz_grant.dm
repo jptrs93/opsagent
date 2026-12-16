@@ -4,7 +4,7 @@ type AuthzGrant@R13 {
     id@1: u64 [key]
     name@2: ?Identifier
     disabled@3: bool
-    builtin@4: enum AuthzGrantBuiltin { None@0 | UserVisibility@1 }
+    builtin@4: enum AuthzGrantBuiltin { None@1 | UserVisibility@2 }
     /// A grant applies to approved users alone: a user that is active or in
     /// recovery. A user who followed an invite and was not approved, a
     /// rejected one among them, holds no grant. AuthzExactUsers names
@@ -13,7 +13,7 @@ type AuthzGrant@R13 {
     /// applies to the accounts it names, and a grant for every user selects
     /// no service account.
     users@5: oneof {
-        type AuthzExactUsers@C67 {
+        type AuthzExactUsers@C46 {
             users@1: []User.id
             laws value {
                 not_empty@1 {
@@ -29,7 +29,7 @@ type AuthzGrant@R13 {
                 }
             }
         }@1
-        type AuthzAllUsers@C68 {
+        type AuthzAllUsers@C47 {
             excluding@1: []User.id
             laws value {
                 distinct@1 {
@@ -37,7 +37,7 @@ type AuthzGrant@R13 {
                 }
             }
         }@2
-        type AuthzExactServiceAccounts@C69 {
+        type AuthzExactServiceAccounts@C48 {
             service_accounts@1: []ServiceAccount.id
             laws value {
                 not_empty@1 {
@@ -51,7 +51,7 @@ type AuthzGrant@R13 {
     }
     grant@6: oneof {
         AuthzRules@1
-        type AuthzTemplateGrant@C14 {
+        type AuthzTemplateGrant@C5 {
             template_id@1: AuthzGrantTemplate.id
             args@2: []type AuthzArgumentBinding {
                 argument_id@1: PositiveU32
@@ -80,10 +80,13 @@ type AuthzGrant@R13 {
         }
     }
     laws instance {
-        builtin_grant_read_only@2 on update {
+        builtin_reserved@2 on create {
+            prose "Outside genesis, a new AuthzGrant has builtin set to None."
+        }
+        builtin_grant_read_only@3 on update {
             forbid before.builtin != None && (before.name != after.name || before.users != after.users || before.grant != after.grant)
         }
-        builtin_undeletable@3 on delete {
+        builtin_undeletable@4 on delete {
             forbid before.builtin != None
         }
         fixed_after_creation@5 on update {
@@ -91,7 +94,7 @@ type AuthzGrant@R13 {
         }
     }
     laws entity {
-        authz_grant_name@4 where name is present {
+        authz_grant_name@6 where name is present {
             unique (name)
         }
     }

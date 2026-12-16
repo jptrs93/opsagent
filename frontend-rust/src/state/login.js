@@ -30,9 +30,9 @@ export function clearLoginState() {
     loginS.val = null;
 }
 
-export function setLoginFromResponse({userId, name, expiry, status, sessionId, clusterAdmin}) {
+export function setLoginFromResponse({userId, name, expiry, status, sessionId, clusterAdmin, signing}) {
     clearTimeout(expiryTimer);
-    loginS.val = {userId, name, expiry, status, sessionId, clusterAdmin};
+    loginS.val = {userId, name, expiry, status, sessionId, clusterAdmin, signedWrites: Boolean(signing)};
     const check = () => {
         const remaining = expiry.getTime() - Date.now();
         if (remaining <= 0) {

@@ -22,8 +22,8 @@ export function describeCertificateProblem({hostname}, {result, notAfter}) {
     }
 }
 
-// certificateProblems asks the primary to read each certificate secret of a
-// spec, and returns a sentence for each one that its route cannot serve. No
+// The client checks each certificate it can reveal. The private key of a
+// space secret stays with the client throughout the check. No
 // write makes this check. A check that fails, as it does for a user who may
 // not reveal the secret, finds no problem: the node that prepares the
 // deployment reads the certificate again.

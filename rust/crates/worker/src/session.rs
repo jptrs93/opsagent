@@ -5,6 +5,7 @@ use crate::{
     pipe::{Child, Frame},
     status,
     store::Store,
+    subscription::Subscription,
 };
 use client::{http2::Member, msg, payload as p};
 use datamodel::{block::AuthorKind, operations::Mutation};
@@ -29,12 +30,42 @@ pub(crate) async fn connect(
     child: &mut Option<Child>,
     logs: &worker_logs::Store,
 ) -> Result<()> {
+    let custody = crate::custodian::Custodian::default();
+    let holder = custody.clone();
     let queries = logs.clone();
     let connection = client::http2::connect(
         &cfg.cluster,
         "primary",
         enrollment::tls(cfg)?,
         move |request| {
+            if let client::cluster::ReverseRequest::Transfer(call, response) = request {
+                let holder = holder.clone();
+                tokio::spawn(async move {
+                    let result = match holder.transfer(&call) {
+                        Some(v) => msg::TransferCustody::Result(v),
+                        None => msg::TransferCustody::Refused(p::Failure {
+                            reason: p::Reason::Unavailable,
+                            detail: "custody transfer unavailable".into(),
+                        }),
+                    };
+                    let _ = response.send(result);
+                });
+                return;
+            }
+            if let client::cluster::ReverseRequest::Contribute(call, response) = request {
+                let holder = holder.clone();
+                tokio::spawn(async move {
+                    let result = match holder.contribute(&call) {
+                        Some(c) => msg::Contribute::Result(c),
+                        None => msg::Contribute::Refused(p::Failure {
+                            reason: p::Reason::Unavailable,
+                            detail: "contribution unavailable".into(),
+                        }),
+                    };
+                    let _ = response.send(result);
+                });
+                return;
+            }
             let logs = queries.clone();
             tokio::spawn(async move {
                 if let Err(e) = logs.respond(request).await {
@@ -49,7 +80,7 @@ pub(crate) async fn connect(
         Err(err) if client::http2::is_evicted(&err) => return evict(cfg, store, child).await,
         Err(err) => return Err(err.into()),
     };
-    let run = session(cfg, identity, member.clone(), store, child, logs);
+    let run = session(cfg, identity, member.clone(), store, child, logs, custody);
     let archive = logs.archive(&member.client);
     let renew = async {
         loop {
@@ -74,7 +105,7 @@ pub(crate) async fn connect(
             if result.is_ok(){return run.await}
             Err(format!("member transport ended: {result:?}").into())
         },
-        result=renew,if !cfg.primary => result,
+        result=renew,if cfg.primary.is_none() => result,
         ()=archive=>unreachable!(),
     }
 }
@@ -87,7 +118,16 @@ async fn evict(cfg: &Config, store: &mut Store, child: &mut Option<Child>) -> Re
         None => Ok(()),
     };
     store.evict()?;
-    for name in ["ca.pem", "cert.pem", "key.pem", "node.id", "inputs.key"] {
+    for name in [
+        "ca.pem",
+        "cert.pem",
+        "key.pem",
+        "signing.key",
+        "authority",
+        "node.id",
+        "inputs.key",
+        "custody.key",
+    ] {
         let path = dir.join(name);
         if path.try_exists()? {
             std::fs::remove_file(path)?;
@@ -110,13 +150,18 @@ async fn session(
     store: &mut Store,
     child: &mut Option<Child>,
     logs: &worker_logs::Store,
+    custody: crate::custodian::Custodian,
 ) -> Result<()> {
     let client = &member.client;
     let mut control = client.connect(p::NodeHello {
         software_version: VERSION.into(),
         cluster_protocol_version: PROTOCOL,
+        redacted_through: store.redacted_cursor()?,
+        full_through: None,
+        entities: store.entities,
     })?;
     let welcome = match control.next().await? {
+        msg::Connect::Rebase(_) => return Err("worker history needs a verified rebuild".into()),
         msg::Connect::Welcome(w) => w,
         msg::Connect::Refused(e) => return Err(client::Error::from(e).into()),
         _ => return Err("expected Welcome".into()),
@@ -124,64 +169,93 @@ async fn session(
     if welcome.cluster_protocol_version != PROTOCOL {
         return Err("unsupported cluster protocol version".into());
     }
+    let mut subscription = Subscription::open(store, welcome.mode, welcome.head)?;
     store.resume(welcome.opening)?;
-    let mut live = client.follow_node_state().await?;
-    println!(
-        "Following node {} at block {}",
-        identity.id, live.projection.block_seq
-    );
-    let mut changed = true;
-    let mut first = true;
+    use crate::custodian::State;
+    store.inventory = None;
+    store.sent_version = 0;
+    let mut state = State::Unassigned;
+    let mut changed = false;
+    let mut reconcile = false;
     let release = enrollment::release()?;
     loop {
         if changed {
             changed = false;
-            let projection = &live.projection;
+            let projection = &subscription.projection;
             if let Some(c) = child.as_mut() {
                 let state = desired::build(projection, &welcome.api, store, logs)?;
                 store.snapshot(&state)?;
                 store.activated = true;
                 c.send("desired", state).await?;
                 c.upgrade.want(
-                    desired::self_node(projection, identity.id)?.node.software,
+                    desired::self_node(projection, identity.id)?
+                        .node
+                        .unredacted
+                        .software,
                     release.sha256,
                     c.reconciler_hash,
                 );
                 for path in projection.leaves.keys() {
-                    if let [3, _, 4, id] = path.as_slice() {
+                    if let [2, _, 2, id] = path.as_slice() {
                         status::flush(client, store, *id).await?;
                     }
                 }
                 status::flush(client, store, 0).await?;
-                if first {
-                    status::send_facts(client, store, projection, &release).await?;
-                    first = false;
-                }
             }
+            status::send_facts(client, store, projection, &release).await?;
         }
         tokio::select! {
             biased;
-            v=control.next()=>match v?{
-                msg::Connect::Resets(items)=>{
-                    if let Some(c)=child.as_ref(){
-                        let resets=items.into_iter().map(|r|json!({"Repo":r.repo,"Time":r.requested_at})).collect();
-                        c.send("resets",Value::Array(resets)).await?;
+            v = control.next() => match v? {
+                msg::Connect::Resets(items) => {
+                    if let Some(c) = child.as_ref() {
+                        let resets = items.into_iter().map(|r| json!({
+                            "Repo": r.repo, "Time": r.requested_at, "Version": r.version,
+                        })).collect();
+                        c.send("resets", Value::Array(resets)).await?;
                     }
                 }
-                msg::Connect::Evicted(_)=>return evict(cfg,store,child).await,
-                msg::Connect::Closed(_)=>return Err("primary closed the session".into()),
-                _=>return Err("unexpected member control message".into()),
+                msg::Connect::Evicted(_) => return evict(cfg, store, child).await,
+                msg::Connect::Closed(_) => return Err("primary closed the session".into()),
+                message => {
+                    let was_live = subscription.live;
+                    let changes = subscription.receive(store, message)?;
+                    if !was_live && subscription.live {
+                        if let Some(signer) = &store.signer {
+                            subscription.check_member(identity, signer)?;
+                        }
+                        println!("Following node {} at block {}", identity.id, subscription.projection.block_seq);
+                    }
+                    changed = changes.desired;
+                    reconcile |= changes.custody && cfg.primary.is_none();
+                }
             },
-            update=live.advance_entries()=>{
-                changed=update?.ok_or("projection ended")? != 0;
-            },
-            frame=next(child)=>{
-                let Some(frame)=frame? else {return Ok(())};
-                if frame.id!=0 {
-                    child.as_ref().unwrap().request(frame,Some(member.clone()),store.node);
-                }else{
-                    let action=status::ingest(store,frame,logs).await?;
-                    status::send(client,store,action,&live.projection,&release).await?;
+            // Drain queued commits before joining. Confirmation publishes a
+            // new pair on this exchange before the join receipt arrives.
+            _ = async {
+                if !reconcile {
+                    match state {
+                        State::Missing { retry_at, .. } => tokio::time::sleep_until(retry_at).await,
+                        _ => pending().await,
+                    }
+                }
+            } => {
+                reconcile = false;
+                let next = custody.reconcile(client, store, &state).await?;
+                status::send_facts(client, store, &subscription.projection, &release).await?;
+                if next == State::Ready && state != State::Ready {
+                    println!("Custody ready on node {}", store.node);
+                }
+                state = next;
+            }
+            frame = next(child), if subscription.live => {
+                let Some(frame) = frame? else { return Ok(()) };
+                if frame.id != 0 {
+                    let remote = (member.clone(), custody.clone());
+                    child.as_ref().unwrap().request(frame, Some(remote), store.node,store.signer.clone());
+                } else {
+                    let action = status::ingest(store, frame, logs).await?;
+                    status::send(client, store, action, &subscription.projection, &release).await?;
                 }
             }
         }

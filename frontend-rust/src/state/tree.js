@@ -1,21 +1,32 @@
+import {editor} from '../browser/model.js';
 
 export const DEPLOYMENT = 1, INSTANCE = 2, NODE = 3, SECRET = 4, PLAIN_VALUE = 5, ASSET = 6, NETWORK_POLICY = 7, SPACE = 8, USER = 9,
-    VAULT_DIRECTORY = 10, ASSET_DIRECTORY = 11, AUTHZ_GRANT_TEMPLATE = 12, AUTHZ_GRANT = 13, SYSTEM_CONFIG = 15,
-    INSTANCE_STATUS = 16, NODE_OBSERVED_STATUS = 17, NODE_REPORTED_STATUS = 32, AGENT_SESSION = 18, USER_SESSION = 19, SPACE_DOMAIN_POLICY = 22,
-    NODE_ACCESS_POLICY = 23, ACME_ISSUANCE_ATTEMPT = 27, USER_INVITE = 28, USER_RECOVERY = 29, NODE_INVITE = 30, NODE_PROFILE = 31, SERVICE_ACCOUNT = 33, INSTANCE_SESSION = 34, AGENT_SESSION_INVITE = 36,
-    NIX_STORE_RESET = 20, SECRET_KEYSLOT = 21, ROOT_KEY = 35, LOG_CHUNK = 24, DEPLOYMENT_METRICS_CHUNK = 25, NODE_METRICS_CHUNK = 26;
+    VAULT_DIRECTORY = 10, ASSET_DIRECTORY = 11, AUTHZ_GRANT_TEMPLATE = 12, AUTHZ_GRANT = 13, SYSTEM_CONFIG = 14,
+    INSTANCE_STATUS = 15, NODE_OBSERVED_STATUS = 16, NODE_REPORTED_STATUS = 31, AGENT_SESSION = 17, USER_SESSION = 18, SPACE_DOMAIN_POLICY = 21,
+    NODE_ACCESS_POLICY = 22, ACME_ISSUANCE_ATTEMPT = 26, USER_INVITE = 27, USER_RECOVERY = 28, NODE_INVITE = 29, NODE_PROFILE = 30, SERVICE_ACCOUNT = 32, INSTANCE_SESSION = 33, AGENT_SESSION_INVITE = 35,
+    CUSTODIAL_KEY = 37, CUSTODIAL_KEY_RECOVERY = 38, CUSTODY_ASSIGNMENT = 39, CUSTODIAN_PAIR = 40, CUSTODIAN_CONTRIBUTION = 41, CONTROL_RECORD = 42, INGRESS = 43,
+    USER_KEY = 44, USER_SIGNING_KEY = 45, AGENT_SIGNING_KEY = 46,
+    NIX_STORE_GENERATION = 19, SECRET_KEYSLOT = 20, ROOT_KEY = 34, LOG_CHUNK = 23, DEPLOYMENT_METRICS_CHUNK = 24, NODE_METRICS_CHUNK = 25;
 
 // The kind a leaf states, as the entity type it holds and the field of the
 // entity beside its metadata. A status is the leaf itself. A leaf
 // of a kind that is not listed is not folded: the id of an element, a
 // hostname, a nix store reset. The descriptor of a list is kept as its
 // count, and the count leaf of an entity type as its counts.
+export const coreCounts = [null, DEPLOYMENT, INSTANCE, NODE, SECRET, PLAIN_VALUE, ASSET, NETWORK_POLICY, SPACE, USER,
+    VAULT_DIRECTORY, ASSET_DIRECTORY, AUTHZ_GRANT_TEMPLATE, AUTHZ_GRANT, SYSTEM_CONFIG, AGENT_SESSION, USER_SESSION,
+    NIX_STORE_GENERATION, SECRET_KEYSLOT, SPACE_DOMAIN_POLICY, NODE_ACCESS_POLICY, ACME_ISSUANCE_ATTEMPT, USER_INVITE,
+    USER_RECOVERY, NODE_INVITE, NODE_PROFILE, SERVICE_ACCOUNT, INSTANCE_SESSION, ROOT_KEY, AGENT_SESSION_INVITE,
+    CUSTODIAL_KEY, CUSTODIAL_KEY_RECOVERY, CUSTODY_ASSIGNMENT, CUSTODIAN_PAIR, CUSTODIAN_CONTRIBUTION, CONTROL_RECORD, INGRESS,
+    USER_KEY, USER_SIGNING_KEY, AGENT_SIGNING_KEY];
+export const reportedCounts = [null, INSTANCE_STATUS, NODE_OBSERVED_STATUS, NODE_REPORTED_STATUS, LOG_CHUNK,
+    DEPLOYMENT_METRICS_CHUNK, NODE_METRICS_CHUNK];
 const kinds = {
     systemConfig: [SYSTEM_CONFIG, 'systemConfig'], node: [NODE, 'node'], networkPolicy: [NETWORK_POLICY, 'networkPolicy'],
     spaceDomainPolicy: [SPACE_DOMAIN_POLICY, 'spaceDomainPolicy'], nodeAccessPolicy: [NODE_ACCESS_POLICY, 'nodeAccessPolicy'],
     grantTemplate: [AUTHZ_GRANT_TEMPLATE, 'grantTemplate'], grant: [AUTHZ_GRANT, 'grant'],
     acmeAttempt: [ACME_ISSUANCE_ATTEMPT, 'attempt'], space: [SPACE, 'space'], deployment: [DEPLOYMENT, 'deployment'],
-    instance: [INSTANCE, 'instance'], secret: [SECRET, 'secret'], plainValue: [PLAIN_VALUE, 'plainValue'],
+    ingress: [INGRESS, 'ingress'], instance: [INSTANCE, 'instance'], secret: [SECRET, 'secret'], plainValue: [PLAIN_VALUE, 'plainValue'],
     vaultDirectory: [VAULT_DIRECTORY, 'vaultDirectory'], asset: [ASSET, 'asset'], assetDirectory: [ASSET_DIRECTORY, 'assetDirectory'],
     user: [USER, 'user'], agentSession: [AGENT_SESSION, 'session'], userSession: [USER_SESSION, 'session'],
     userInvite: [USER_INVITE, 'invite'], userRecovery: [USER_RECOVERY, 'recovery'], nodeInvite: [NODE_INVITE, 'invite'],
@@ -35,7 +46,7 @@ const documents = {
 };
 const histories = {[SECRET]: ['secrets', 'secretId'], [PLAIN_VALUE]: ['plainValues', 'plainValueId'], [ASSET]: ['assets', 'assetId']};
 export const sidecars = ['secretsStatus', 'backupStatus', 'ingressDiagnostics', 'nodeAccess'];
-export const maps = ['deployments', 'instances', 'instanceStatuses', 'nodes', 'nodeObservedStatuses', 'nodeReportedStatuses', 'secrets', 'plainValues', 'assets',
+export const maps = ['ingresses', 'deployments', 'instances', 'instanceStatuses', 'nodes', 'nodeObservedStatuses', 'nodeReportedStatuses', 'secrets', 'plainValues', 'assets',
     'networkPolicies', 'spaceDomainPolicies', 'nodeAccessPolicies', 'authzGrants', 'acmeAttempts', 'descriptors', 'counts', ...Object.values(documents)];
 
 // The fields of a leaf that are the count leaf of an entity type: one of
@@ -112,7 +123,7 @@ export function presentationLeaf(leaf) {
     const entity = wrapper.value;
     const document = kind === 'asset' ? {...entity.asset, sha256: entity.sha256, sizeBytes: entity.sizeBytes} : entity;
     const metadata = wrapper.metadata;
-    return {[kind]: {[kinds[kind]?.[1]]: document, metadata: {...metadata, createdTime: metadata.acceptance.time}}};
+    return {[kind]: {[kinds[kind]?.[1]]: editor(kind, document), metadata: {...metadata, createdTime: metadata.acceptance.time}}};
 }
 
 export function readLeaf(change, value = presentationLeaf(change.leaf)) {
@@ -128,8 +139,8 @@ export function readLeaf(change, value = presentationLeaf(change.leaf)) {
     if (type === SYSTEM_CONFIG) leaf.id = 1;
     if (type === SPACE) leaf.id = Number(path[1]);
     if (versioned.has(type)) {
-        leaf.id = Number(path[3]);
-        leaf.version = Number(path[5]);
+        leaf.id = Number(path.at(-3));
+        leaf.version = Number(path.at(-1));
         leaf.meta[type === DEPLOYMENT ? 'version' : 'valueVersion'] = leaf.version;
     }
     if (observed.has(type)) {
@@ -190,6 +201,7 @@ export const reducers = {
             return 'deployments';
         },
     },
+    [INGRESS]: entries('ingresses', leaf => ({...leaf.entity, blockSeq: leaf.meta.blockSeq, version: leaf.written})),
     [INSTANCE]: entries('instances', leaf => ({instanceId: leaf.id, blockSeq: leaf.meta.blockSeq, value: leaf.entity})),
     [NODE]: entries('nodes', leaf => ({nodeId: leaf.id, blockSeq: leaf.meta.blockSeq, version: leaf.written, eventTime: leaf.meta.updatedTime, createdTime: leaf.meta.createdTime, value: leaf.entity})),
     [NETWORK_POLICY]: entries('networkPolicies', leaf => ({networkPolicyId: leaf.id, blockSeq: leaf.meta.blockSeq, eventTime: leaf.meta.updatedTime, author: leaf.meta.author, value: leaf.entity})),
@@ -275,7 +287,7 @@ export function presentation(snapshot) {
                 const value = presentationLeaf(change.leaf);
                 const counts = countFields.map(field => value[field]).find(c => c != null);
                 if (counts) {
-                    tree.counts.set(change.path.at(-1), {tree: root, ...counts});
+                    tree.counts.set((root === CORE ? coreCounts : reportedCounts)[change.path.at(-1)], {tree: root, ...counts});
                     continue;
                 }
                 const leaf = readLeaf(change, value);

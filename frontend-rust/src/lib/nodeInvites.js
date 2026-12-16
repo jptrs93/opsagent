@@ -8,11 +8,16 @@ export const NODE_ENROLLMENT_REQUESTED = 1;
 
 export const MAX_NODE_INVITE_DAYS = 365;
 
-// The link of a node invite, as the installer of a worker takes it:
-// <web origin>/node-invite/<token>?ca=sha256:<hex>. The fingerprint is of the
-// cluster CA, and the worker checks the certificate it is given against it.
-export const nodeInviteLink = (origin, token, caFingerprint) =>
-    `${String(origin || "").replace(/\/+$/, "")}/node-invite/${token}?ca=${caFingerprint}`;
+// The signed create and private seed stay in the fragment. The CA pin
+// is also covered by the signed create.
+export function nodeInviteLink(origin, token, caFingerprint) {
+    const base = String(origin || "").replace(/\/+$/, "") + "/node-invite/";
+    if (token.startsWith("signed.")) {
+        const [, fragment, genesis] = token.split(".");
+        return `${base}signed?ca=${caFingerprint}&genesis=${genesis}#${fragment}`;
+    }
+    return `${base}${token}?ca=${caFingerprint}`;
+}
 
 const listenPort = (listen) => listen.slice(listen.lastIndexOf(":") + 1);
 const hostPort = (host, port) => host.includes(":") && !host.startsWith("[") ? `[${host}]:${port}` : `${host}:${port}`;

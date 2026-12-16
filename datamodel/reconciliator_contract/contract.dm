@@ -13,7 +13,7 @@ import "projections"
 /// The encoding is the protobuf of api-contract/model_node_contract.proto,
 /// which a pipe between two processes carries.
 /// - The reconciler reads no projection tree. The core hands it values:
-/// instances, deployments, ACME attempts and the network it derived.
+/// instances, deployments, ingress, ACME attempts and the network it derived.
 type DesiredState@M1 {
     block_seq@1: i64
     /// every instance of the node when set, otherwise the instances that
@@ -43,6 +43,8 @@ type DesiredState@M1 {
     nix_store_resets@11: []type NixStoreReset {
         repo@1: string
         requested_at@2: i64
+        /// Generations remain distinct when requests share a timestamp.
+        version@3: core.PositiveU32
     }
     evicted@12: bool
     /// on a snapshot when the state holds it, otherwise when the frame
@@ -58,6 +60,9 @@ type DesiredState@M1 {
     /// derives from a projection carries it, and the status of the node
     /// names it
     node_version@15: u32
+    /// Every desired state carries the complete current list. An empty
+    /// list withdraws all publications without changing the instances.
+    ingress@16: []projections.NodeProjectionTree.NodeExclusive.NodeIngress
 }
 
 /// The network of a node as its core derives it from the projection. Each
@@ -115,13 +120,12 @@ type NetApplied {
 /// What the node reads of itself. A fact the reconciler fails to read keeps
 /// the value it last read, and is absent until it has read one.
 type NodeFacts {
-    reserve @5, @9
     /// absent while the route to the primary has never resolved
     underlay_address@1: ?oneof { core.IPv4Address@1 | core.IPv6Address@2 }
     wg_public_key@2: string
     host_addresses@3: []oneof { core.IPv4Address@1 | core.IPv6Address@2 }
     host_addresses_unknown@4: bool
-    architecture@6: ?core.Node.NodeReported.CpuArchitecture
-    capacity@7: ?core.Node.NodeReported.NodeCapacity
-    agent@8: ?core.Node.NodeReported.RunningRelease
+    architecture@5: ?core.Node.NodeReported.CpuArchitecture
+    capacity@6: ?core.Node.NodeReported.NodeCapacity
+    agent@7: ?core.Node.NodeReported.RunningRelease
 }

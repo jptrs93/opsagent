@@ -15,6 +15,7 @@ pub mod cluster;
 #[cfg(all(feature = "http2", not(target_arch = "wasm32")))]
 pub mod http2;
 mod operations;
+mod secrets;
 pub mod stream;
 pub mod viewer;
 #[cfg(feature = "websocket")]
@@ -22,6 +23,7 @@ pub mod websocket;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Error {
+    Custody,
     Protocol(protocol::Error),
     Refused(payload::Failure),
     Rejected(datamodel::wire::OperationError),
@@ -41,6 +43,7 @@ pub enum Error {
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Custody => f.write_str("invalid secret value or custody exchange"),
             Self::Disconnected => f.write_str("connection closed before a reply"),
             Self::Busy => f.write_str("client at capacity"),
             Self::MessageTooLarge { size, limit } => {

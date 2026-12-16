@@ -1,10 +1,13 @@
 //! The worker role owns membership, the projection and the Go child.
+mod custodian;
 mod desired;
 mod enrollment;
+pub use enrollment::initialize_identity;
 mod pipe;
 mod session;
 mod status;
 mod store;
+mod subscription;
 mod upgrade;
 
 use std::{
@@ -14,7 +17,7 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
-const PROTOCOL: u32 = 21;
+const PROTOCOL: u32 = datamodel::CLUSTER_PROTOCOL_VERSION;
 const VERSION: &str = match option_env!("OPENDEPLOY_VERSION") {
     Some(v) => v,
     None => env!("CARGO_PKG_VERSION"),
@@ -31,7 +34,7 @@ fn now() -> i64 {
 pub struct Config {
     pub data: PathBuf,
     pub cluster: String,
-    pub primary: bool,
+    pub primary: Option<std::sync::Arc<auth::authority::NodeSigner>>,
     pub invite: Option<String>,
     pub reconciler: PathBuf,
     pub enroll_only: bool,
@@ -42,8 +45,9 @@ pub struct Config {
 }
 
 pub async fn run(mut cfg: Config) -> Result<()> {
-    fs::create_dir_all(cfg.data.join("member"))?;
-    if cfg.data.join("member/evicted").exists() {
+    if cfg.primary.is_none() {
+        initialize_identity(&cfg.data)?;
+    } else if cfg.data.join("member/evicted").exists() {
         return Err("this node was evicted, reinstall to create a new identity".into());
     }
     let member = enrollment::acquire(&cfg).await?;
@@ -87,7 +91,7 @@ pub async fn run(mut cfg: Config) -> Result<()> {
                 }
                 frame=session::next(&mut child)=>{
                     let Some(f)=frame? else { return Ok(()) };
-                    if f.id!=0{child.as_ref().unwrap().request(f,None,store.node)}
+                    if f.id!=0{child.as_ref().unwrap().request(f,None,store.node,None)}
                     else {status::ingest(&mut store,f,&logs).await?;}
                 }
             }

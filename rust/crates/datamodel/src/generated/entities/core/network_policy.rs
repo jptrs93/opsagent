@@ -18,17 +18,6 @@ pub enum NetworkPolicyAction {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct NetworkPolicyPeer {
-    pub target: NetworkPolicyPeerTarget,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum NetworkPolicyPeerTarget {
-    SpacePeer(SpacePeer),
-    DeploymentPeer(DeploymentPeer),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SpacePeer {
     pub space_id: SpaceNumber,
 }
@@ -39,9 +28,14 @@ pub struct DeploymentPeer {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct NetPortMatch {
-    pub protocol: NetProtocol,
-    pub range: PortRange,
+pub struct NetworkPolicyPeer {
+    pub target: NetworkPolicyPeerTarget,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum NetworkPolicyPeerTarget {
+    SpacePeer(SpacePeer),
+    DeploymentPeer(DeploymentPeer),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -55,4 +49,10 @@ pub enum NetProtocol {
 pub struct PortRange {
     pub start: Port,
     pub end: Port,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct NetPortMatch {
+    pub protocol: NetProtocol,
+    pub range: PortRange,
 }

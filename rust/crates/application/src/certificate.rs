@@ -23,6 +23,10 @@ fn inspect(pem: &[u8], hostname: &str, now: i64) -> Option<Check> {
     if !leaf.public_key().ok()?.public_eq(&key) {
         return None;
     }
+    inspect_leaf(&leaf, hostname, now)
+}
+
+fn inspect_leaf(leaf: &X509, hostname: &str, now: i64) -> Option<Check> {
     let diff = Asn1Time::from_unix(0).ok()?.diff(leaf.not_after()).ok()?;
     let end = (diff.days as i64 * 86400 + diff.secs as i64) * 1000;
     let der = CertificateDer::from(leaf.to_der().ok()?);
@@ -49,25 +53,56 @@ pub fn check(pem: &[u8], hostname: &str, now: i64) -> Check {
     })
 }
 
-/// Validate the exact interval stated in a node's ACME report. The engine
-/// checks the attempt identity before it seals the verified PEM bundle.
-pub fn matches_report(pem: &[u8], hostname: &str, start: i64, end: i64, now: i64) -> bool {
-    if !(start <= now && now < end) {
-        return false;
+fn canonical_chain(pem: &[u8]) -> Option<Vec<u8>> {
+    let mut chain = Vec::new();
+    for cert in X509::stack_from_pem(pem).ok()? {
+        chain.extend(cert.to_pem().ok()?)
     }
-    let Some(Check {
-        result: Status::Ok,
-        not_after: Some(expiry),
-    }) = inspect(pem, hostname, now)
-    else {
-        return false;
-    };
-    if expiry != end {
+    Some(chain)
+}
+
+/// Split the reconciler's PEM at the initiator. Only certificates may be
+/// carried in the public part, even if the input contained other PEM blocks.
+pub fn split(pem: &[u8]) -> Option<(Vec<u8>, crate::Credential)> {
+    let chain = canonical_chain(pem)?;
+    let key = PKey::private_key_from_pem_passphrase(pem, b"").ok()?;
+    if !X509::from_pem(&chain)
+        .ok()?
+        .public_key()
+        .ok()?
+        .public_eq(&key)
+    {
+        return None;
+    }
+    Some((
+        chain,
+        crate::Credential(key.private_key_to_pem_pkcs8().ok()?),
+    ))
+}
+
+/// The publisher checks the recovered private key against the pinned chain.
+pub fn bundle(mut chain: Vec<u8>, key: &[u8]) -> Option<Vec<u8>> {
+    let public = X509::from_pem(&chain).ok()?.public_key().ok()?;
+    let private = PKey::private_key_from_pem_passphrase(key, b"").ok()?;
+    if !public.public_eq(&private) {
+        return None;
+    }
+    chain.extend_from_slice(key);
+    Some(chain)
+}
+
+/// The primary only sees the public, canonical PEM certificate chain.
+pub fn matches_report(pem: &[u8], hostname: &str, start: i64, end: i64, now: i64) -> bool {
+    if !(start <= now && now < end) || canonical_chain(pem).as_deref() != Some(pem) {
         return false;
     }
     let Ok(leaf) = X509::from_pem(pem) else {
         return false;
     };
+    if !matches!(inspect_leaf(&leaf,hostname,now),Some(Check{result:Status::Ok,not_after:Some(expiry)}) if expiry==end)
+    {
+        return false;
+    }
     let Ok(epoch) = Asn1Time::from_unix(0) else {
         return false;
     };
@@ -116,7 +151,25 @@ mod tests {
             Status::InvalidCertificateOrKey
         );
         pem.extend(key.private_key_to_pem_pkcs8()?);
-        let matches = |start, end| matches_report(&pem, "sample.example.org", start, end, now);
+        let (chain, private) = split(&pem).unwrap();
+        assert!(!matches_report(
+            &pem,
+            "sample.example.org",
+            1_700_000_000_000,
+            1_800_000_000_000,
+            now
+        ));
+        assert!(bundle(chain.clone(), b"unrelated key").is_none());
+        assert_eq!(
+            check(
+                &bundle(chain.clone(), &private.0).unwrap(),
+                "sample.example.org",
+                now
+            )
+            .result,
+            Status::Ok
+        );
+        let matches = |start, end| matches_report(&chain, "sample.example.org", start, end, now);
         assert!(matches(1_700_000_000_000, 1_800_000_000_000));
         assert!(!matches(1_700_000_000_001, 1_800_000_000_000));
         assert!(!matches(1_700_000_000_000, 1_800_000_000_001));

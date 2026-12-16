@@ -7,48 +7,56 @@
     status: enum NodeLifecycleStatus {
         EnrollmentRequested
         EnrollmentCancelled
-        EnrollmentRequestExpired
-        MemberNormal
-        MemberUnhealthy
+        MemberActive
         MemberDraining
-        MemberMissing
         MemberEvicted
     }
     operator: type NodeOperator {
-        name: string
-        roles: []enum NodeRole {
-            Primary
-            Secondary
-        }
+        name: Label
+        worker: bool
         enrolled_time: ?i64
     }
     reported: type NodeReported {
         identifier: string
-        underlay_address: IPv4Address | IPv6Address
+        underlay_address: oneof { IPv4Address | IPv6Address }
         wg_public_key: string
-        host_addresses: [](IPv4Address | IPv6Address)
-        host_addresses_unknown: bool
+        host_addresses: []oneof { IPv4Address | IPv6Address }
+        architecture: ?enum CpuArchitecture {
+            Amd64
+            Arm64
+        }
+        capacity: ?type NodeCapacity {
+            cpu_count: PositiveU32
+            memory_bytes: PositiveU64
+            disk_bytes: PositiveU64
+            devices: []type NodeDevice {
+                kind: DeviceKind
+                id: NonEmptyString
+                model: NonEmptyString
+                memory_bytes: ?PositiveU64
+            }
+        }
+        agent: ?type RunningRelease {
+            version: NonEmptyString
+            sha256: [32]u8
+        }
+        key_material: ?type KeyMaterialStatus {
+            machine_slots: []SecretKeyslot.id
+            private_keys: []CustodialKey.id
+            primary_shares: []CustodianPair.id
+            custodian_shares: []CustodianPair.id
+        }
     }
     invite: ?NodeInvite.id
-}
-
-type NodeInvite root {
-    id: u64
-    label: string
-    max_uses: ?u32
-    uses: u32
-    expires_at: ?i64
-    revoked_at: ?i64
-}
-
-type NodeStatus root {
-    node_id: Node.id
-    updated_at: i64
-    is_connected: bool
-    last_connected_at: ?i64
-    remote_address: string
-    opendeploy_version: string
-    runtime_versions: string
+    software: ?type NodeSoftware {
+        agent: type SoftwareRelease {
+            version: NonEmptyString
+            sha256: ?[32]u8
+        }
+        reconciler: SoftwareRelease
+    }
+    profile: ?NodeProfile.id
+    signing_public_key: NonEmptyBytes
 }
 `;
 </script>
@@ -60,11 +68,14 @@ type NodeStatus root {
 <h1 class="page-title">Node</h1>
 
 <section id="content" class="page">
-<p>Nodes are the machines that run deployments, and have the following type definition:</p>
+<p>A node can host the primary, run workloads as a worker or do both.</p>
 
-<CodeBlock code={typeDefinition} language="typedef" title="Node" />
+<CodeBlock code={typeDefinition} language="typedef" title="Target model · Node" />
 
-<p>A node record is split between what the operator sets and what the machine reports. The operator gives it a name, which can be changed at any time. Which spaces a node runs deployments for is not part of the record: the <a href="{base}/reference/node-access-policy/">node access policies</a> decide it. The roles record whether the node is the primary, which holds the cluster state and the Web UI, or a secondary. The reported half comes from the machine itself: a stable identifier it generates, the address it is reached on for the encrypted tunnel between nodes and its WireGuard key, and the public addresses it has found on its interfaces, which ingress routes can bind. A separate status record tracks whether the node is currently connected, from where, and which agent and runtime versions it runs.</p>
+<p>The operator sets the name, software and profile. <a href="{base}/reference/node-access-policy/">Node access policies</a> decide which spaces may run workloads on a worker. The node reports its identity, network addresses, WireGuard public key, capacity and running agent. Connectivity and reconciliation progress have separate status records.</p>
+<p><strong>Planned.</strong> In the target model <code>operator.worker</code> records workload participation. The <a href="{base}/design/cluster-state/#control">control record</a> names primary members and binds their signing keys. A control-only member receives no workloads or custody assignment. Remove a primary member from control before draining it. The Rust build still configures one primary.</p>
+<p><code>reported.key_material</code> lists IDs of usable machine slots, Standard keys and TDH2a shares. An absent report makes no claim. Four empty lists mean the node checked and found nothing. Viewing the inventory also requires <code>cluster.view</code>. Use the report to check <a href="{base}/design/values-and-assets/#custody">custody</a> coverage. It cannot prove that a node is online or that a key was erased.</p>
 
-<p>A node enters the cluster through an enrolment request, which a machine makes with the link of a node invite and an operator accepts or rejects; see <a href="{base}/guides/enrol-a-node/">enrol a node</a>. The record keeps the invite the request followed. A node invite is a link for many machines: it counts the nodes that asked with it, can carry a limit and an expiry, and works until it is revoked. As a member it is normal, unhealthy, or missing according to its connection, and an operator can mark it draining and back. Eviction is permanent: the node is removed from the cluster, its containers and data are wiped, and its identifier stays listed so the same machine cannot rejoin by accident. Deployments placed on a node name it in their scheduling, so move or stop them before evicting it.</p>
+<p><a href="{base}/guides/enrol-a-node/">Enrolment</a> links a worker to its invite. A worker can be active or draining. A disconnect leaves membership and assignments intact. The primary chooses the <a href="{base}/design/cluster-state/#members">subscription mode</a> on each connection.</p>
+<p>Move or stop deployments pinned to the node before eviction. Eviction ends membership permanently. An offline worker learns of it on reconnect and then starts local cleanup. Rotate credentials that may have been exposed.</p>
 </section>

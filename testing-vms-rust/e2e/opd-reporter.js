@@ -55,6 +55,12 @@ export default class OpenDeployReporter {
     if (step.error) line(stepIndent(step) + 1, `error=${step.error.message || step.error}`);
   }
 
+  onStdOut(chunk) {
+    for (const text of String(chunk).split('\n')) {
+      if (text.startsWith('[opd-case] ')) line(2, text.slice('[opd-case] '.length));
+    }
+  }
+
   onTestEnd(test, result) {
     const start = this.tests.get(test.id) || Date.now();
     const status = result.status === 'passed' ? 'finished' : 'failed';

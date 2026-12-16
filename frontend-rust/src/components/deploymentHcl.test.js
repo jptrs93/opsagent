@@ -42,44 +42,16 @@ function roundTrip(networking) {
     return {text, networking: parsed.spec.networking};
 }
 
-test("renders and parses every ingress block kind with listen selectors", () => {
+test("renders and parses TCP and UDP port forwards with address filters", () => {
     const networking = {
         mode: 1,
         portForwarding: [
             {protocol: 1, hostPort: 5432, containerPort: 5432, ipFilter: [{mode: 1, prefix: prefix("198.51.100.0/24")}, {mode: 2, prefix: prefix("198.51.100.7")}]},
             {protocol: 2, hostPort: 6000, containerPort: 5000},
         ],
-        ingress: [
-            {
-                hostname: "api.example.test",
-                config: {value: {https: {containerPort: 5001, backendProtocol: 2, flushIntervalMs: 1, certSource: {value: {acme: {challenge: 1}}}}}},
-                listen: [{node: {value: {specific: {nodeId: 2}}}, addresses: [prefix("203.0.113.10")]}],
-            },
-            {
-                hostname: "app.example.test",
-                config: {value: {https: {
-                    containerPort: 5000, pathPrefix: "/api", stripPrefix: true, backendProtocol: 1,
-                    maxRequestBodyBytes: 20000000, certSource: {value: {secret: {secret: {secretId: 2, version: 3}}}},
-                }}},
-                listen: [{addresses: [prefix("0.0.0.0/0")]}, {node: {value: {any: {}}}, addresses: [prefix("2001:db8::10"), prefix("203.0.113.0/24")]}],
-            },
-            {
-                hostname: "db.example.test",
-                config: {value: {tlsPassthrough: {hostPort: 5433, containerPort: 5432}}},
-                listen: [{addresses: [prefix("::/0")]}],
-            },
-            {hostname: "raw.example.test", config: {value: {tlsPassthrough: {containerPort: 8443}}}},
-        ],
     };
     const {text, networking: parsed} = roundTrip(networking);
     assert.match(text, /ingress \{\n {6}port_forward \{\n {8}protocol = "tcp"\n {8}container_port = 5432\n {8}allow = \["198\.51\.100\.0\/24"\]\n {8}deny = \["198\.51\.100\.7"\]\n {6}\}/);
-    assert.match(text, /https \{\n {8}hostname = "api\.example\.test"\n {8}container_port = 5001\n {8}flush_interval_ms = 1\n {8}cert = acme\(\)\n {8}listen \{\n {10}node = node\("worker-2"\)\n {10}address = "203\.0\.113\.10"\n {8}\}/);
-    assert.match(text, /address = ipv4\(\)/);
-    assert.match(text, /node = any_node\(\)\n {10}address = \["2001:db8::10", "203\.0\.113\.0\/24"\]/);
-    assert.match(text, /tls_passthrough \{\n {8}hostname = "db\.example\.test"\n {8}container_port = 5432\n {8}host_port = 5433\n {8}listen \{\n {10}address = ipv6\(\)/);
-    assert.doesNotMatch(text, /host_port = 8443/, "the default passthrough host port is omitted");
-    assert.doesNotMatch(text, /container_port = 5001\n {8}backend = /, "the http1 default is omitted");
-    assert.match(text, /backend = "h2c"/);
     assert.doesNotMatch(text, /https\(|tls_passthrough\(|port_forward\(/, "the call form is gone");
     assert.deepEqual(parsed, networking);
 });
@@ -95,93 +67,19 @@ test("omits the network block for virtual mode with no routes and defaults host 
     assert.deepEqual(forwarded, {mode: 1, portForwarding: [{protocol: 1, hostPort: 8080, containerPort: 8080}]});
 });
 
-test("listen block defaults to the scheduled node and any address", () => {
-    const source = withNetwork(deploymentDocumentToHcl(document({mode: 1}), catalogs), `ingress {
-      https {
-        hostname = "api.example.test"
-        container_port = 8080
-        listen {}
-        listen { node = scheduled_node() }
-        listen { node = any_node() }
-        listen { address = any_address() }
-      }
-    }`);
-    const {document: parsed, diagnostics} = parseDeploymentHcl(source, catalogs);
-    assert.deepEqual(diagnostics, []);
-    assert.deepEqual(parsed.spec.networking.ingress[0].listen, [{}, {}, {node: {value: {any: {}}}}, {}]);
-    assert.deepEqual(parsed.spec.networking.ingress[0].config, {value: {https: {containerPort: 8080, backendProtocol: 2}}});
-});
-
-test("rejects host_port on https, the call form, and bad selectors", () => {
+test("rejects inline hostnames and invalid port forwards", () => {
     const base = deploymentDocumentToHcl(document({mode: 1}), catalogs);
     const cases = [
-        [`ingress {\n      https {\n        hostname = "a.example"\n        container_port = 80\n        host_port = 8443\n      }\n    }`,
-            /https is always published on 443; host_port is not configurable/],
-        ['ingress = [https("a.example", 80)]', /Ingress routes are declared as blocks/],
-        [`ingress {\n      https {\n        hostname = "a.example"\n        container_port = 80\n        listen { node = "primary" }\n      }\n    }`,
-            /listen node must be scheduled_node\(\), node\("name"\), or any_node\(\)/],
-        [`ingress {\n      https {\n        hostname = "a.example"\n        container_port = 80\n        listen { node = node("nope") }\n      }\n    }`,
-            /No node named "nope" exists/],
-        [`ingress {\n      https {\n        hostname = "a.example"\n        container_port = 80\n        listen { node = node("primary") }\n      }\n    }`,
-            /Ingress is served by the deployment's own node/],
-        [`ingress {\n      https {\n        hostname = "a.example"\n        container_port = 80\n        listen { address = "example.com" }\n      }\n    }`,
-            /listen address entries must be quoted IP addresses or CIDR prefixes/],
-        [`ingress {\n      https {\n        hostname = "a.example"\n        container_port = 80\n        flush_interval_ms = -1\n      }\n    }`,
-            /flush_interval_ms must be an integer from 1 to 60000/],
-        [`ingress {\n      tls_passthrough {\n        container_port = 80\n      }\n    }`, /Required attribute hostname is missing/],
+        ['ingress = [https("a.example", 80)]', /separately in deployment Details/],
+        ['ingress {\n      https {\n        hostname = "a.example"\n        container_port = 80\n      }\n    }', /separately in deployment Details/],
+        ['ingress {\n      tls_passthrough {\n        hostname = "a.example"\n        container_port = 443\n      }\n    }', /separately in deployment Details/],
         [`ingress {\n      port_forward {\n        protocol = "sctp"\n        container_port = 80\n      }\n    }`, /Port-forward protocol must be "tcp" or "udp"/],
         [`ingress {\n      port_forward {\n        protocol = "tcp"\n        container_port = 80\n        allow = ["300.0.0.1"]\n      }\n    }`, /Port-forward allow entries must be quoted IP addresses or CIDR prefixes/],
-        [`ingress {\n      https {\n        hostname = "a.example"\n        container_port = 80\n      }\n      https {\n        hostname = "b.example"\n        container_port = 80\n      }\n    }`, null],
     ];
     for (const [snippet, expected] of cases) {
         const source = withNetwork(base, snippet);
         const {diagnostics} = parseDeploymentHcl(source, catalogs);
-        if (expected === null) {
-            assert.deepEqual(diagnostics, [], snippet);
-            continue;
-        }
         assert.ok(diagnostics.some(item => expected.test(item.message)), `${snippet}\n${JSON.stringify(diagnostics)}`);
-    }
-});
-
-test("the acme cert carries its challenge method as an optional argument", () => {
-    const acmeNetworking = acme => ({mode: 1, ingress: [{hostname: "api.example.test", config: {value: {https: {containerPort: 8080, backendProtocol: 2, certSource: {value: {acme}}}}}}]});
-    const acmeOf = networking => networking.ingress[0].config.value.https.certSource.value.acme;
-
-    const http = roundTrip(acmeNetworking({challenge: 1}));
-    assert.match(http.text, /\n {8}cert = acme\(\)\n/);
-    assert.deepEqual(http.networking, acmeNetworking({challenge: 1}));
-
-    const alpn = roundTrip(acmeNetworking({challenge: 2}));
-    assert.match(alpn.text, /\n {8}cert = acme\("tls-alpn-01"\)\n/);
-    assert.deepEqual(alpn.networking, acmeNetworking({challenge: 2}));
-
-    for (const unspecified of [{}, {challenge: 0}]) {
-        const {text, networking} = roundTrip(acmeNetworking(unspecified));
-        assert.match(text, /\n {8}cert = acme\(\)\n/);
-        assert.deepEqual(acmeOf(networking), {challenge: 1});
-    }
-
-    const base = deploymentDocumentToHcl(document({mode: 1}), catalogs);
-    const route = cert => withNetwork(base, `ingress {\n      https {\n        hostname = "api.example.test"\n        container_port = 8080\n        cert = ${cert}\n      }\n    }`);
-    for (const [cert, challenge, rendered] of [
-        ["acme()", 1, "acme()"],
-        ['acme("http-01")', 1, "acme()"],
-        ['acme("tls-alpn-01")', 2, 'acme("tls-alpn-01")'],
-    ]) {
-        const {document: parsed, diagnostics} = parseDeploymentHcl(route(cert), catalogs);
-        assert.deepEqual(diagnostics, [], cert);
-        assert.deepEqual(acmeOf(parsed.spec.networking), {challenge}, cert);
-        assert.ok(deploymentDocumentToHcl(parsed, catalogs).includes(`\n        cert = ${rendered}\n`), cert);
-    }
-
-    for (const cert of ['acme("dns-01")', 'acme("TLS-ALPN-01")', 'acme("")', "acme(2)", 'acme(["tls-alpn-01"])', 'acme("tls-alpn-01", "http-01")', 'acme("http-01", 1)']) {
-        const {diagnostics} = parseDeploymentHcl(route(cert), catalogs);
-        assert.deepEqual(diagnostics.map(item => item.message), ['HTTPS cert acme() takes one optional method: "http-01" or "tls-alpn-01".'], cert);
-    }
-    for (const cert of ['"acme"', 'letsencrypt("tls-alpn-01")']) {
-        const {diagnostics} = parseDeploymentHcl(route(cert), catalogs);
-        assert.deepEqual(diagnostics.map(item => item.message), ['HTTPS cert must be acme([method]) or secret("space", "folder/name"[, version]).'], cert);
     }
 });
 
@@ -309,8 +207,8 @@ const folderCatalogs = {
     assets: [{id: 50, key: "db", spaceId: 1, directoryId: 20, contentVersions: [{id: 51, version: 1}, {id: 52, version: 2}]}],
 };
 
-function prodDocument(runtime, ingress = []) {
-    const doc = document({mode: 1, ingress});
+function prodDocument(runtime) {
+    const doc = document({mode: 1});
     doc.identity.spaceId = 4;
     containerOf(doc).runtime = {defaultVolume: {disabled: true}, ...runtime};
     return doc;
@@ -326,7 +224,7 @@ test("references carry the space, the folder path, and a positional version", ()
             PLAIN: {value: {literal: {value: "text"}}},
         },
         assetMounts: [{asset: {assetId: 50, version: 2}, containerPath: "/geo", permission: 2}],
-    }, [{hostname: "web.example.test", config: {value: {https: {containerPort: 80, backendProtocol: 2, certSource: {value: {secret: {secret: {secretId: 103, version: 1}}}}}}}}]);
+    });
     const text = deploymentDocumentToHcl(doc, folderCatalogs, {pinVersions: true});
     assert.match(text, /"KEY" = plain_value\("global", "ovh\/access_key_id", 3\)/);
     assert.match(text, /"SECRET" = secret\("global", "ovh\/cloud\/user1\.secret", 2\)/);
@@ -334,7 +232,6 @@ test("references carry the space, the folder path, and a positional version", ()
     assert.match(text, /"DB" = asset\("global", "geo\/db", 1\)/);
     assert.match(text, /"PLAIN" = "text"/);
     assert.match(text, /mount\(asset\("global", "geo\/db", 2\), "\/geo"\)/);
-    assert.match(text, /cert = secret\("prod", "certs\/web-cert", 1\)/);
     assert.doesNotMatch(text, /\{ (version|space) = /);
     const {document: parsed, diagnostics} = parseDeploymentHcl(text, folderCatalogs);
     assert.deepEqual(diagnostics, []);
@@ -437,7 +334,7 @@ test("deployment record ids survive address and volume reference round trips", (
     };
     const refs = {...catalogs, deployments: [{config: database}]};
     const source = document({mode: 1});
-    containerOf(source).runtime.envVars = {DATABASE: {value: {address: {deploymentId: 42, spaceId: 1}}}};
+    containerOf(source).runtime.envVars = {SELF: {value: {ownAddressEnv: {}}}, DATABASE: {value: {address: {deploymentId: 42, spaceId: 1}}}};
     containerOf(source).runtime.crossDeploymentMounts = [{deploymentId: 42, containerPath: "/database", permission: 2}];
     const text = deploymentDocumentToHcl(source, refs);
     assert.match(text, /address\("global", "database"\)/);

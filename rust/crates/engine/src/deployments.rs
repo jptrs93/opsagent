@@ -1,5 +1,5 @@
 use crate::{
-    Error, Result,
+    Result,
     series::*,
     staging::{Staged, Staging},
 };
@@ -7,58 +7,33 @@ use datamodel::entities::core::*;
 use std::collections::{BTreeSet, HashMap};
 
 pub fn node(d: &Deployment) -> u64 {
+    host(&d.unredacted)
+}
+
+pub(crate) fn host(d: &datamodel::partitions::unredacted::Deployment) -> u64 {
     let SchedulingPlacement::DedicatedNodesScheduling(p) = &d.scheduling.placement;
     p.nodes[0]
 }
 
-pub(crate) fn runtime(d: &Deployment) -> &ContainerRuntime {
-    let DeploymentSpecWorkload::ContainerSpec(c) = &d.spec.workload;
-    &c.runtime
+pub(crate) fn runtime(d: &Deployment) -> &datamodel::partitions::unredacted::ContainerRuntime {
+    &d.unredacted.spec.as_container().container.runtime
 }
 
-pub(crate) fn certificate(https: &HttpsConfig) -> HttpsConfigCertSource {
-    https
-        .cert_source
-        .clone()
-        .unwrap_or(HttpsConfigCertSource::AcmeCertSource(AcmeCertSource {
-            challenge: AcmeChallenge::Http01,
-        }))
-}
-
-pub fn pins(d: &Deployment, mut add: impl FnMut(u32, u64, PositiveU32)) {
-    let c = runtime(d);
-    for env in c.env_vars.values() {
-        use ContainerRuntimeEnvVars::*;
-        match env {
-            SecretEnv(s) => add(SECRET, s.secret.secret_id, s.secret.version),
-            PlainValueEnv(v) => add(
-                PLAIN_VALUE,
-                v.plain_value.plain_value_id,
-                v.plain_value.version,
-            ),
-            AssetEnv(a) => add(ASSET, a.asset.asset_id, a.asset.version),
-            _ => {}
-        }
+pub fn pins(deps: &DeploymentDependencies, mut add: impl FnMut(u32, u64, PositiveU32)) {
+    for s in &deps.secrets {
+        add(SECRET, s.secret_id, s.version);
     }
-    for m in &c.asset_mounts {
-        add(ASSET, m.asset.asset_id, m.asset.version);
+    for p in &deps.plain_values {
+        add(PLAIN_VALUE, p.plain_value_id, p.version);
     }
-    for route in &d.spec.networking.ingress {
-        if let IngressConfig::HttpsConfig(h) = &route.config
-            && let Some(HttpsConfigCertSource::SecretCertSource(c)) = &h.cert_source
-        {
-            add(SECRET, c.secret.secret_id, c.secret.version);
-        }
+    for a in &deps.assets {
+        add(ASSET, a.asset_id, a.version);
     }
 }
 
-type NameKey = (SpaceNumber, NonEmptyString);
+type NameKey = (SpaceNumber, String);
 type Forward = (u64, PortForwardProtocol, Port);
-type HttpsPath = (u64, Hostname, String);
-type Passthrough = (u64, Hostname, Port);
-type Host = (u64, Hostname);
 type Placement = (u64, SpaceNumber, u64);
-type IngressOwner = (u64, Port, u64);
 type Pin = (u64, PositiveU32, u64);
 type Reservation = (u64, u64, PositiveU32, u64); // node, deployment, version, instance
 type Pending = (u64, u64, u64); // node, deployment, instance
@@ -71,13 +46,14 @@ pub struct DeploymentNames {
 
 impl DeploymentNames {
     fn stage_mutation(&mut self, d: &Deployment, add: bool) {
-        self.staged
-            .entries
-            .push(((d.space_id, d.name.clone()), add.then_some(d.id)));
+        self.staged.entries.push((
+            (d.unredacted.space_id, d.unredacted.name.dns_label()),
+            add.then_some(d.unredacted.id),
+        ));
     }
 
-    pub fn owner(&self, space: SpaceNumber, name: &NonEmptyString) -> Option<u64> {
-        let key = (space, name.clone());
+    pub fn owner(&self, space: SpaceNumber, name: &DeploymentName) -> Option<u64> {
+        let key = (space, name.dns_label());
         self.staged.get(&key, || self.committed.get(&key).copied())
     }
 
@@ -96,11 +72,6 @@ pub struct Deployments {
     pub volumes: HashMap<u64, u64>,
     pub placements: BTreeSet<Placement>,
     pub forwards: HashMap<Forward, u64>,
-    pub ingress: BTreeSet<IngressOwner>,
-    pub https: HashMap<HttpsPath, u64>,
-    pub passthrough: HashMap<Passthrough, u64>,
-    pub certificates: HashMap<Host, HashMap<u64, HttpsConfigCertSource>>,
-    pub acme: HashMap<Hostname, HashMap<u64, AcmeChallenge>>,
     pub serving: HashMap<(u64, u32), u64>,
     pub pins: BTreeSet<Pin>,
     pub placed: BTreeSet<Reservation>,
@@ -112,27 +83,17 @@ pub struct Deployments {
     volume_changes: Staged<(u64, Option<u64>)>,
     placement_changes: Staged<(Placement, bool)>,
     forward_changes: Staged<(Forward, Option<u64>)>,
-    ingress_changes: Staged<(IngressOwner, bool)>,
-    https_changes: Staged<(HttpsPath, Option<u64>)>,
-    passthrough_changes: Staged<(Passthrough, Option<u64>)>,
-    certificate_changes: Staged<(Host, u64, Option<HttpsConfigCertSource>)>,
-    acme_changes: Staged<(Hostname, u64, Option<AcmeChallenge>)>,
     serving_changes: Staged<((u64, u32), Option<u64>)>,
     pin_changes: Staged<(Pin, bool)>,
 }
 
 impl Deployments {
-    pub(crate) fn stages(&mut self) -> [&mut dyn Staging; 14] {
+    pub(crate) fn stages(&mut self) -> [&mut dyn Staging; 9] {
         [
             &mut self.names.staged,
             &mut self.volume_changes,
             &mut self.placement_changes,
             &mut self.forward_changes,
-            &mut self.ingress_changes,
-            &mut self.https_changes,
-            &mut self.passthrough_changes,
-            &mut self.certificate_changes,
-            &mut self.acme_changes,
             &mut self.serving_changes,
             &mut self.pin_changes,
             &mut self.placed_changes,
@@ -143,15 +104,10 @@ impl Deployments {
 
     pub fn name_taken(&self, d: &Deployment) -> bool {
         self.names
-            .owner(d.space_id, &d.name)
-            .is_some_and(|owner| owner != d.id)
+            .owner(d.unredacted.space_id, &d.unredacted.name)
+            .is_some_and(|owner| owner != d.unredacted.id)
     }
 
-    pub fn ingress_owners(&self, node: u64, port: Port) -> impl Iterator<Item = u64> + '_ {
-        self.ingress_changes
-            .range(&self.ingress, (node, port, 0)..=(node, port, u64::MAX))
-            .map(|(_, _, id)| id)
-    }
     pub fn placements(&self) -> impl Iterator<Item = Placement> + '_ {
         self.placement_changes.range(&self.placements, ..)
     }
@@ -202,17 +158,6 @@ impl Deployments {
         self.forward_changes
             .get(key, || self.forwards.get(key).copied())
     }
-    pub fn passthrough_owner(&self, key: &Passthrough) -> Option<u64> {
-        self.passthrough_changes
-            .get(key, || self.passthrough.get(key).copied())
-    }
-    pub fn has_certificate(&self, key: &Host) -> bool {
-        self.certificate_changes
-            .sources(&self.certificates, key)
-            .next()
-            .is_some()
-    }
-
     pub(crate) fn stage_mutation(&mut self, v: &crate::Entity, add: bool) {
         match v {
             crate::Entity::Deployment(d) => self.stage_deployment(d, add),
@@ -223,52 +168,19 @@ impl Deployments {
 
     fn stage_deployment(&mut self, d: &Deployment, add: bool) {
         let n = node(d);
-        let id = d.id;
+        let id = d.unredacted.id;
         let owner = add.then_some(id);
         self.names.stage_mutation(d, add);
         self.volume_changes
             .entries
-            .push((d.volume_id.unwrap_or(id), owner));
+            .push((d.unredacted.volume_id.unwrap_or(id), owner));
         self.placement_changes
             .entries
-            .push(((n, d.space_id, id), add));
-        for f in &d.spec.networking.port_forwarding {
+            .push(((n, d.unredacted.space_id, id), add));
+        for f in &d.unredacted.spec.as_container().networking.port_forwarding {
             self.forward_changes
                 .entries
                 .push(((n, f.protocol, f.host_port), owner));
-        }
-        for route in &d.spec.networking.ingress {
-            let host = &route.hostname;
-            match &route.config {
-                IngressConfig::TlsPassthroughConfig(t) => {
-                    let port = t.host_port.unwrap_or(Port(443));
-                    self.passthrough_changes
-                        .entries
-                        .push(((n, host.clone(), port), owner));
-                    self.ingress_changes.entries.push(((n, port, id), add));
-                }
-                IngressConfig::HttpsConfig(h) => {
-                    self.https_changes
-                        .entries
-                        .push(((n, host.clone(), h.path_prefix.clone()), owner));
-                    for p in [Port(443), Port(80)] {
-                        self.ingress_changes.entries.push(((n, p, id), add));
-                    }
-                    let cert = certificate(h);
-                    if let HttpsConfigCertSource::AcmeCertSource(a) = &cert {
-                        self.acme_changes.entries.push((
-                            host.clone(),
-                            id,
-                            add.then_some(a.challenge),
-                        ));
-                    }
-                    self.certificate_changes.entries.push((
-                        (n, host.clone()),
-                        id,
-                        add.then_some(cert),
-                    ));
-                }
-            }
         }
     }
     fn stage_instance(&mut self, i: &Instance, add: bool) {
@@ -307,96 +219,55 @@ impl Deployments {
         self.forward_changes
             .check_unique(|k| self.forwards.contains_key(k))
     }
-    pub(crate) fn check_routes(&self) -> Result<()> {
-        self.https_changes
-            .check_unique(|k| self.https.contains_key(k))?;
-        self.passthrough_changes
-            .check_unique(|k| self.passthrough.contains_key(k))
-    }
     pub(crate) fn check_serving_ordinals(&self) -> Result<()> {
         self.serving_changes
             .check_unique(|k| self.serving.contains_key(k))
-    }
-    pub(crate) fn check_certificates(&self) -> Result<()> {
-        self.certificate_changes.check_sources(&self.certificates)?;
-        self.acme_changes.check_sources(&self.acme)
     }
     pub(crate) fn apply(&mut self) {
         self.names.apply();
         self.volume_changes.apply_map(&mut self.volumes);
         self.forward_changes.apply_map(&mut self.forwards);
-        self.https_changes.apply_map(&mut self.https);
-        self.passthrough_changes.apply_map(&mut self.passthrough);
         self.serving_changes.apply_map(&mut self.serving);
         self.placement_changes.apply_set(&mut self.placements);
-        self.ingress_changes.apply_set(&mut self.ingress);
         self.pin_changes.apply_set(&mut self.pins);
         self.placed_changes.apply_set(&mut self.placed);
         self.pending_changes.apply_set(&mut self.pending);
         self.draining_changes.apply_set(&mut self.draining);
-        self.certificate_changes
-            .apply_sources(&mut self.certificates);
-        self.acme_changes.apply_sources(&mut self.acme);
     }
 }
 
-// Routes with the same hostname share the certificate configuration.
-// All paths of each owner must agree, including paths in the same mutation.
-impl<K: Eq + std::hash::Hash, V: Eq> Staged<(K, u64, Option<V>)> {
-    fn sources<'a>(
-        &'a self,
-        committed: &'a HashMap<K, HashMap<u64, V>>,
-        key: &'a K,
-    ) -> impl Iterator<Item = &'a V> {
-        // Walk backwards until each owner's most recent release.
-        let mut released = std::collections::HashSet::new();
-        let staged = self
-            .entries
-            .iter()
-            .rev()
-            .filter(move |(k, _, _)| k == key)
-            .map(|(_, id, value)| (*id, value.as_ref()));
-        let stored = committed
-            .get(key)
-            .into_iter()
-            .flatten()
-            .map(|(&id, value)| (id, Some(value)));
-        staged
-            .chain(stored)
-            .filter_map(move |(id, value)| match value {
-                None => {
-                    released.insert(id);
-                    None
-                }
-                Some(_) if released.contains(&id) => None,
-                Some(v) => Some(v),
-            })
-    }
-
-    fn check_sources(&self, committed: &HashMap<K, HashMap<u64, V>>) -> Result<()> {
-        let mut checked = std::collections::HashSet::new();
-        for (key, _, value) in self.operation() {
-            if let Some(new) = value
-                && checked.insert(key)
-                && self.sources(committed, key).any(|v| v != new)
-            {
-                return Err(Error::Invalid(
-                    "inconsistent certificate source or ACME method",
-                ));
-            }
-        }
-        Ok(())
-    }
-    fn apply_sources(&mut self, committed: &mut HashMap<K, HashMap<u64, V>>) {
-        for (key, id, value) in self.entries.drain(..) {
-            if let Some(v) = value {
-                committed.entry(key).or_default().insert(id, v);
-            } else if let Some(owners) = committed.get_mut(&key) {
-                owners.remove(&id);
-                if owners.is_empty() {
-                    committed.remove(&key);
-                }
-            }
-        }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn deployment_names_use_the_dns_label_for_staging_and_release() {
+        let mut d = crate::tests::deployment(42, 2, 1);
+        d.unredacted.name = DeploymentName("Reports__API".into());
+        assert_eq!(d.unredacted.name.dns_label(), "reports-api");
+        assert!(d.unredacted.name.is_valid());
+        let name = DeploymentName("reports-api".into());
+        let mut index = DeploymentNames::default();
+        index.stage_mutation(&d, true);
+        assert_eq!(index.owner(d.unredacted.space_id, &name), Some(42));
+        index.apply();
+        assert_eq!(index.owner(d.unredacted.space_id, &name), Some(42));
+        let mut other = d.clone();
+        other.unredacted.id = 43;
+        other.unredacted.name = DeploymentName("reports-_API".into());
+        let mut collision = DeploymentNames {
+            committed: index.committed.clone(),
+            ..DeploymentNames::default()
+        };
+        collision.stage_mutation(&other, true);
+        assert!(collision.check_unique().is_err());
+        other.unredacted.space_id = SpaceNumber(d.unredacted.space_id.0 + 1);
+        index.stage_mutation(&other, true);
+        index.check_unique().unwrap();
+        index.apply();
+        index.stage_mutation(&other, false);
+        index.stage_mutation(&d, false);
+        assert_eq!(index.owner(d.unredacted.space_id, &name), None);
+        index.apply();
+        assert!(index.committed.is_empty());
     }
 }

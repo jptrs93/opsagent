@@ -1,5 +1,5 @@
-//! Root proofs never bind a normal session directly. A worker opens the
-//! wrapped key and the writer rechecks its identity before acting.
+//! The blocking pool checks the code against the public root. The writer
+//! rechecks revocation. Only offline restore opens recovery material.
 use crate::{
     Credential, Host, Identity, Reply, Request,
     services::{Step, Task},
@@ -8,8 +8,9 @@ use crate::{
 use auth::vault::Master;
 use blocklog::TenantId;
 use datamodel::{
-    entities::core::RootKey,
+    entities::core::*,
     operation_id::{INTERNAL, client},
+    protocols::{CustodyKeyContext, PreparedRoot},
 };
 use engine::{Engine, Error, Result, root::Target};
 use std::sync::Arc;
@@ -55,7 +56,7 @@ pub enum Call {
     Records,
     PrepareRotation,
     List(u64),
-    Unlock(u64, Master),
+    Unlock(u64),
     Login {
         key: u64,
         target: Target,
@@ -65,7 +66,7 @@ pub enum Call {
     },
     Rotate {
         expected: Vec<u64>,
-        replacement: RootKey,
+        replacement: PreparedRoot,
     },
 }
 
@@ -112,12 +113,38 @@ impl Call {
                     .vault(tenant)
                     .and_then(|v| v.current())
                     .ok_or(Error::Unavailable)?;
-                Ok(Reply::Rotation(ids, master))
+                let keys = engine.records::<CustodialKey>()?;
+                let mut epochs = vec![];
+                let local = engine.assignment(engine.leader())?;
+                for k in keys.into_iter().filter(|k| k.public_key().is_some()) {
+                    let pair = match &local {
+                        Some(a) => engine.custody_pair(k.id, a.id)?,
+                        None => None,
+                    };
+                    epochs.push((
+                        CustodyKeyContext {
+                            cluster: tenant,
+                            suite: master.suite,
+                            key: k,
+                        },
+                        pair,
+                    ));
+                }
+                Ok(Reply::Rotation(Rotation {
+                    ids,
+                    master,
+                    tenant,
+                    epochs,
+                }))
             }
             Self::List(id) => engine.root_admins(id).map(Reply::RootAdmins),
-            Self::Unlock(id, master) => {
+            Self::Unlock(id) => {
                 let rotation_due = engine.verify_root(id)?;
-                host.vault(tenant).ok_or(Error::Unavailable)?.unlock(master);
+                // Self-hosted startup has already opened both machine slots.
+                // A missing machine key needs an offline restore.
+                host.vault(tenant)
+                    .and_then(|v| v.current())
+                    .ok_or(Error::Unavailable)?;
                 Ok(Reply::Unlocked { rotation_due })
             }
             Self::Login {
@@ -147,9 +174,17 @@ impl Call {
     }
 }
 
-fn open(keys: &[RootKey], code: Credential) -> Result<(u64, Master)> {
+#[derive(Debug)]
+pub struct Rotation {
+    ids: Vec<u64>,
+    master: Arc<Master>,
+    tenant: TenantId,
+    epochs: Vec<(CustodyKeyContext, Option<CustodianPair>)>,
+}
+fn verify(keys: &[RootKey], code: Credential) -> Result<u64> {
     keys.iter()
-        .find_map(|r| Master::recover(r, &code).map(|m| (r.id, m)))
+        .find(|r| Master::verifies(r, &code))
+        .map(|r| r.id)
         .ok_or(Error::Denied)
 }
 
@@ -179,17 +214,14 @@ fn login(key: u64, target: Target, password: Option<Credential>) -> Result<Step>
 
 pub(super) fn prove(action: Action, keys: Vec<RootKey>) -> Result<Step> {
     let request = match action {
-        Action::List(code) => Call::List(open(&keys, code)?.0),
-        Action::Unlock(code) => {
-            let (id, key) = open(&keys, code)?;
-            Call::Unlock(id, key)
-        }
+        Action::List(code) => Call::List(verify(&keys, code)?),
+        Action::Unlock(code) => Call::Unlock(verify(&keys, code)?),
         Action::Create {
             proof,
             name,
             password,
         } => {
-            let key = open(&keys, proof)?.0;
+            let key = verify(&keys, proof)?;
             let handle = Credential::generate().map_err(|_| Error::Unavailable)?.0[..16].to_vec();
             return login(key, Target::Create { name, handle }, password);
         }
@@ -197,14 +229,29 @@ pub(super) fn prove(action: Action, keys: Vec<RootKey>) -> Result<Step> {
             proof,
             user,
             password,
-        } => return login(open(&keys, proof)?.0, Target::Recover(user), password),
+        } => return login(verify(&keys, proof)?, Target::Recover(user), password),
         Action::Rotate => unreachable!(),
     };
     Ok(Step::Call(Request::Root(request), None))
 }
 
-pub(super) fn rotate(expected: Vec<u64>, master: Arc<Master>) -> Result<Step> {
-    let (replacement, code) = master.wrap().ok_or(Error::Unavailable)?;
+pub(super) fn rotate(rotation: Rotation) -> Result<Step> {
+    let Rotation {
+        ids: expected,
+        master,
+        tenant,
+        epochs,
+    } = rotation;
+    let (mut replacement, code) = master
+        .wrap(tenant, expected.last().copied().unwrap_or(0) + 1)
+        .ok_or(Error::Unavailable)?;
+    for (key, pair) in epochs {
+        replacement.custody.push(
+            master
+                .recovery(&replacement.root, &key, pair.as_ref())
+                .ok_or(Error::Unavailable)?,
+        );
+    }
     Ok(Step::Call(
         Request::Root(Call::Rotate {
             expected,

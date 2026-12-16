@@ -1,4 +1,4 @@
-//! The worker archive uses the backup credentials with its own prefix.
+//! The worker archive uses the host store or its own bucket.
 //! Replace the client when a new settings version is published. Never
 //! hold the lock while waiting for S3.
 use blocklog::TenantId;

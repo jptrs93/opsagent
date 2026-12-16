@@ -14,6 +14,9 @@ pub use access::Access;
 pub use files::{AssetEntry, Files, VaultEntry};
 pub use reports::Reports;
 
+// Sort epochs within a scope, with the record ID as the lookup result.
+type KeyEpoch = (Option<SpaceNumber>, u64, u64);
+
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct LawIndexes {
     pub deployments: Deployments,
@@ -26,6 +29,8 @@ pub struct LawIndexes {
     // Underlay family and node ID for current members.
     members: BTreeSet<(bool, u64)>,
     membership: Staged<((bool, u64), bool)>,
+    pub(crate) custody_keys: BTreeSet<KeyEpoch>,
+    key_changes: Staged<(KeyEpoch, bool)>,
 }
 
 impl LawIndexes {
@@ -38,18 +43,22 @@ impl LawIndexes {
     pub(crate) fn stage_mutation(&mut self, v: &Entity, add: bool) {
         if let Entity::Node(node) = v
             && matches!(
-                node.status,
-                NodeLifecycleStatus::MemberNormal
-                    | NodeLifecycleStatus::MemberUnhealthy
-                    | NodeLifecycleStatus::MemberMissing
-                    | NodeLifecycleStatus::MemberDraining
+                node.unredacted.status,
+                NodeLifecycleStatus::MemberActive | NodeLifecycleStatus::MemberDraining
             )
         {
             let v6 = matches!(
-                node.reported.underlay_address,
+                node.unredacted.reported.underlay_address,
                 NodeReportedUnderlayAddress::IPv6Address(_)
             );
-            self.membership.entries.push(((v6, node.id), add));
+            self.membership
+                .entries
+                .push(((v6, node.unredacted.id), add));
+        }
+        if let Entity::CustodialKey(k) = v {
+            self.key_changes
+                .entries
+                .push(((k.space_id, k.epoch.0, k.id), add));
         }
         self.permissions.stage(v, add);
         self.names.stage_mutation(v, add);
@@ -85,6 +94,7 @@ impl LawIndexes {
     fn stages(&mut self) -> impl Iterator<Item = &mut dyn Staging> {
         std::iter::once(&mut self.names.staged as &mut dyn Staging)
             .chain(std::iter::once(&mut self.membership as &mut dyn Staging))
+            .chain(std::iter::once(&mut self.key_changes as &mut dyn Staging))
             .chain(std::iter::once(
                 &mut self.permissions.staged as &mut dyn Staging,
             ))
@@ -114,6 +124,7 @@ impl LawIndexes {
     /// Install only entries freshly derived from MatDB during open or apply.
     pub(crate) fn apply_committed(&mut self) {
         self.membership.apply_set(&mut self.members);
+        self.key_changes.apply_set(&mut self.custody_keys);
         self.permissions.apply();
         self.names.apply();
         self.files.apply();
@@ -131,6 +142,7 @@ pub struct Names {
     pub node_identifiers: HashMap<String, u64>,
     pub profiles: HashMap<Label, u64>,
     pub resets: HashMap<String, u64>,
+    pub ingresses: HashMap<Hostname, u64>,
     pub issuances: HashMap<Hostname, u64>,
     staged: Staged<(NameKey, Option<u64>)>,
 }
@@ -142,6 +154,7 @@ enum NameKey {
     Identifier(String),
     Profile(Label),
     Reset(String),
+    Ingress(Hostname),
     Issuance(Hostname),
 }
 
@@ -152,11 +165,14 @@ impl Names {
         match v {
             Entity::Space(s) => stage(NameKey::Space(s.name.clone())),
             Entity::Node(n) => {
-                stage(NameKey::Node(n.operator.name.clone()));
-                stage(NameKey::Identifier(n.reported.identifier.clone()));
+                stage(NameKey::Node(n.unredacted.operator.name.clone()));
+                stage(NameKey::Identifier(
+                    n.unredacted.reported.identifier.clone(),
+                ));
             }
-            Entity::NodeProfile(p) => stage(NameKey::Profile(p.name.clone())),
-            Entity::NixStoreReset(r) => stage(NameKey::Reset(r.repo.0.clone())),
+            Entity::NodeProfile(p) => stage(NameKey::Profile(p.redacted.name.clone())),
+            Entity::NixStoreGeneration(r) => stage(NameKey::Reset(r.repo.0.clone())),
+            Entity::Ingress(i) => stage(NameKey::Ingress(i.hostname.clone())),
             Entity::AcmeIssuanceAttempt(a)
                 if matches!(
                     a.state,
@@ -169,6 +185,26 @@ impl Names {
             }
             _ => {}
         }
+    }
+
+    pub(crate) fn ingress(&self, name: &Hostname) -> Option<u64> {
+        self.staged.get(&NameKey::Ingress(name.clone()), || {
+            self.ingresses.get(name).copied()
+        })
+    }
+
+    pub(crate) fn ingress_ids(&self) -> impl Iterator<Item = u64> + '_ {
+        let mut changed = HashMap::new();
+        for (key, id) in &self.staged.entries {
+            if let NameKey::Ingress(name) = key {
+                changed.insert(name, *id);
+            }
+        }
+        let additions = changed.values().copied().flatten().collect::<Vec<_>>();
+        self.ingresses
+            .iter()
+            .filter_map(move |(name, id)| (!changed.contains_key(name)).then_some(*id))
+            .chain(additions)
     }
 
     pub(crate) fn reset(&self, repo: &str) -> Option<u64> {
@@ -190,6 +226,7 @@ impl Names {
             NameKey::Identifier(k) => self.node_identifiers.contains_key(k),
             NameKey::Profile(k) => self.profiles.contains_key(k),
             NameKey::Reset(k) => self.resets.contains_key(k),
+            NameKey::Ingress(k) => self.ingresses.contains_key(k),
             NameKey::Issuance(k) => self.issuances.contains_key(k),
         })
     }
@@ -202,6 +239,7 @@ impl Names {
                 NameKey::Identifier(k) => update(&mut self.node_identifiers, k, v),
                 NameKey::Profile(k) => update(&mut self.profiles, k, v),
                 NameKey::Reset(k) => update(&mut self.resets, k, v),
+                NameKey::Ingress(k) => update(&mut self.ingresses, k, v),
                 NameKey::Issuance(k) => update(&mut self.issuances, k, v),
             }
         }

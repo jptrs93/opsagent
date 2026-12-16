@@ -28,6 +28,16 @@ impl Scheduler {
         self.ready.push_back(id);
     }
 
+    pub(super) fn cancel(&mut self, id: TenantId) {
+        match self.scheduled.remove(&id) {
+            Some(Scheduled::Ready) => self.ready.retain(|t| *t != id),
+            Some(Scheduled::At(at)) => {
+                self.deadlines.remove(&(at, id));
+            }
+            None => {}
+        }
+    }
+
     pub(super) fn arm(&mut self, id: TenantId, at: Option<i64>) {
         match self.scheduled.get(&id) {
             Some(Scheduled::Ready) => return,

@@ -129,20 +129,22 @@ test("a move of an entity the page does not hold is not sent", () => {
 
 test("a secret move states a clone with no value and pins version 1 of it in the env vars and the routes", () => {
     const refs = {referencingDeployments: [{deploymentId: 10, expectedBlockSeq: 41}]};
+    refs.referencingIngresses = [{ingressId: 6, expectedBlockSeq: 42}];
     const cert = (secretId, version) => ({config: {value: {https: {certSource: {value: {secret: {secret: {secretId, version}}}}}}}});
     const w = writesOver({
         [`${SECRET}/2`]: {entity: {id: 2, fs: {key: "token", directoryId: 4}, spaceId: 2}},
         [`${DEPLOYMENT}/10`]: {entity: {id: 10, spaceId: 2, spec: {
             ...runtimeOf({envVars: {TOKEN: {value: {secret: {secret: {secretId: 2, version: 5}}}}, OTHER: {value: {secret: {secret: {secretId: 3, version: 1}}}}}}),
-            networking: {ingress: [cert(2, 5), cert(3, 1), {config: {value: {http: {}}}}]},
         }}},
+        "43/6": {entity: cert(2, 5)},
     });
-    const [clone, referrer, remove] = moveMutations({kind: "secret", id: 2, expectedBlockSeq: 9}, {spaceId: 1, directoryId: 7}, refs, w);
+    const [clone, referrer, ingress, remove] = moveMutations({kind: "secret", id: 2, expectedBlockSeq: 9}, {spaceId: 1, directoryId: 7}, refs, w);
     assert.deepEqual(clone, {kind: "clone", type: SECRET, sourceId: 2, entity: {id: 0, fs: {key: "token", directoryId: 7}, spaceId: 1}});
     const env = referrer.entity.spec.workload.value.container.runtime.envVars;
     assert.deepEqual(env.TOKEN.value.secret.secret, {secretId: PLACEHOLDER, version: 1});
     assert.deepEqual(env.OTHER.value.secret.secret, {secretId: 3, version: 1});
-    assert.deepEqual(referrer.entity.spec.networking.ingress, [cert(PLACEHOLDER, 1), cert(3, 1), {config: {value: {http: {}}}}]);
+    assert.deepEqual(ingress.entity, cert(PLACEHOLDER, 1));
+    assert.equal(ingress.type, 43);
     assert.deepEqual(remove, {kind: "delete", type: SECRET, id: 2, blockSeq: 9});
 });
 
@@ -161,8 +163,8 @@ test("the clone is found by the create in the receipt", () => {
 
 test("referrer changes are recognised from the answer and from a second preview", () => {
     assert.equal(referrersChangedError({status: 409, message: "A deployment must be stopped before it is moved"}), false);
-    assert.equal(referrersChangedError({refusal: {class: "group", rule: 23}}), true);
-    assert.equal(referrersChangedError({refusal: {class: "group", rule: 22}}), true);
+    assert.equal(referrersChangedError({refusal: {class: "group", rule: 16}}), true);
+    assert.equal(referrersChangedError({refusal: {class: "group", rule: 15}}), true);
     assert.equal(referrersChangedError({refusal: {class: "stale"}}), true);
     assert.equal(referrersChangedError({refusal: {class: "group", rule: 26}}), false);
     assert.equal(referrersDiffer(preview, structuredClone(preview)), false);

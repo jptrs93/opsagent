@@ -3,8 +3,9 @@
 // dialogs.
 import van from "vanjs-core";
 import {api} from "../browser/index.js";
+import {loginS} from "../state/login.js";
 import {NODE_INVITE} from "../state/tree.js";
-import {create, created as createdId, held, write} from "../state/write.js";
+import {create, created as createdId, write} from "../state/write.js";
 import {
     MAX_NODE_INVITE_DAYS, nodeInviteEntity, nodeInviteLink, nodeInviteRequest, nodeInviteToken, secondaryInstallCommand,
 } from "../lib/nodeInvites.js";
@@ -24,9 +25,11 @@ const copyBlock = (label, value, testid, hint) => div({class: "flex flex-col gap
 const createdPanel = ({created, clusterAddr, version, onClose}) => {
     const link = nodeInviteLink(window.location.origin, created.token, created.clusterCaFingerprint);
     const command = secondaryInstallCommand({clusterAddr, link, version});
-    const until = created.expiresAt ? `It can be followed until ${formatDate(created.expiresAt)}, or until it is revoked.` : "It can be followed until it is revoked.";
+    const until = created.token.startsWith("signed.")
+        ? "This copy stops working when your signing key expires or is revoked, or if you lose enrolment permission."
+        : created.expiresAt ? `It expires on ${formatDate(created.expiresAt)} unless revoked sooner.` : "It stays valid until revoked or used up.";
     return div({class: "flex flex-col gap-4"},
-        notice("ok", "A machine that follows this link asks to join. It joins when a request under Pending requests is accepted, and not before."),
+        notice("ok", "The link lets a machine request membership. Check its fingerprint before approving the request."),
         command
             ? copyBlock("Install command", command, "node-invite-command", "Run as root on each machine. Check the detected underlay address on machines with multiple interfaces. For a private CA, supply its file to curl with --cacert and to the installer with --web-ca.")
             : notice("error", "The install command needs the cluster listen address. The link below is what the installer takes as --invite."),
@@ -36,7 +39,7 @@ const createdPanel = ({created, clusterAddr, version, onClose}) => {
 
 // A node invite is a link that many machines may follow. Each of them makes
 // a node that waits for a user to accept it.
-export function nodeInviteOverlay({clusterAddr, version, onClose}) {
+export function nodeInviteOverlay({clusterAddr, version, onClose, existing}) {
     const error = van.state("");
     const created = van.state(null);
     const label = van.state("");
@@ -44,17 +47,18 @@ export function nodeInviteOverlay({clusterAddr, version, onClose}) {
     const days = van.state("");
     const run = runner(error);
 
-    // The browser makes the key of the link and states it. The primary
-    // gives the invite its id.
+    const copy = async (id, invite) => {
+        const {fingerprint, ca} = await api.clusterCaFingerprint();
+        const token = invite.linkKey ? nodeInviteToken({...invite, id}) : await api.copyNodeLink({id, ca});
+        created.val = {token, clusterCaFingerprint: fingerprint, expiresAt: invite.expiresAt};
+    };
+    if (existing) run(() => copy(existing.id, existing));
+
     const createInvite = () => run(async () => {
         const request = nodeInviteRequest({label: label.val, maxUses: maxUses.val, days: days.val});
-        const invite = nodeInviteEntity(request, newLinkKey());
-        const [{fingerprint}, receipt] = await Promise.all([
-            api.clusterCaFingerprint(),
-            write(create(NODE_INVITE, invite)),
-        ]);
-        const id = createdId(receipt, NODE_INVITE);
-        created.val = {token: nodeInviteToken({...invite, id}), clusterCaFingerprint: fingerprint, expiresAt: held(NODE_INVITE, id)?.entity?.expiresAt};
+        const invite = nodeInviteEntity(request, loginS.val?.signedWrites ? "" : newLinkKey());
+        const receipt = await write(create(NODE_INVITE, invite));
+        await copy(createdId(receipt, NODE_INVITE), invite);
     });
 
     const formPanel = div({class: "flex flex-col gap-5"},
@@ -73,7 +77,7 @@ export function nodeInviteOverlay({clusterAddr, version, onClose}) {
 
     return frame({title: "Invite nodes", testid: "node-invite-overlay", onClose},
         () => error.val ? notice("error", error.val) : "",
-        () => created.val ? createdPanel({created: created.val, clusterAddr, version, onClose}) : formPanel);
+        () => created.val ? createdPanel({created: created.val, clusterAddr, version, onClose}) : existing ? "" : formPanel);
 }
 
 // A confirmation that runs onConfirm and closes. A refusal stays in the

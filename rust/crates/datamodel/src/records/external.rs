@@ -9,34 +9,61 @@ enumeration!(block::MutationKind, Create, Update, Delete, Clone);
 record!(block::MutationHeader, entity_type: 1, kind: 2, entity_id: 3, version: 4, source_id: 5);
 record!(block::MutationBody, payload: 1);
 record!(block::Mutation, header: 1, body: 2);
-record!(wire::ViewerMessage, heartbeat: 4, backup_status: 5, ingress_diagnostics: 6, secrets_status: 7, block_seq: 8, node_access: 9, block: 11);
-record!(wire::BlockFrame, core: 3, reported: 4, log_size_bytes: 5, block: 6);
-record!(wire::CoreFrame, changes: 2);
-record!(wire::ReportedFrame, changes: 2);
-record!(wire::CoreStateChange, path: 2, removed: 3, leaf: 4);
-record!(wire::ReportedStateChange, path: 2, removed: 3, leaf: 4);
-union!(wire::CoreStateLeafValue, SystemConfigWrapper: 1, NodeWrapper: 2, NetworkPolicyWrapper: 3, SpaceDomainPolicyWrapper: 4, NodeAccessPolicyWrapper: 5, AuthzGrantTemplateWrapper: 6, AuthzGrantWrapper: 7, NixStoreResetWrapper: 8, AcmeIssuanceAttemptWrapper: 11, SpaceWrapper: 12, OptionalDeploymentWrapper: 13, InstanceWrapper: 14, SecretWrapper: 15, PlainValueWrapper: 16, VaultDirectoryWrapper: 17, AssetDirectoryWrapper: 19, UserWrapper: 20, AgentSessionWrapper: 21, UserSessionWrapper: 22, U64: 28, String: 30, UserInviteWrapper: 31, UserRecoveryWrapper: 32, ListDescriptor: 33, CoreEntityCounts: 34, DeploymentCounts: 35, InstanceCounts: 36, NodeCounts: 37, ValueCounts: 38, ReconcilingEntityCounts: 41, NodeInviteWrapper: 42, NodeProfileWrapper: 43, ServiceAccountWrapper: 45, AgentSessionInviteWrapper: 47, AssetViewWrapper: 48);
+record!(wire::ViewerMessage, heartbeat: 1, block_seq: 2, block: 3, backup_status: 4, ingress_diagnostics: 5, secrets_status: 6, node_access: 7);
+record!(wire::BlockFrame, block: 1, core: 2, reported: 3, log_size_bytes: 4);
+record!(wire::CoreFrame, changes: 1);
+record!(wire::ReportedFrame, changes: 1);
+record!(wire::CoreStateChange, path: 1, removed: 2, leaf: 3);
+record!(wire::ReportedStateChange, path: 1, removed: 2, leaf: 3);
+union!(wire::CoreStateLeafValue, SystemConfigWrapper: 1, NodeWrapper: 2, NetworkPolicyWrapper: 3, SpaceDomainPolicyWrapper: 4, NodeAccessPolicyWrapper: 5, AuthzGrantTemplateWrapper: 6, AuthzGrantWrapper: 7, NixStoreGenerationWrapper: 8, AcmeIssuanceAttemptWrapper: 9, SpaceWrapper: 10, OptionalDeploymentWrapper: 11, InstanceWrapper: 12, SecretWrapper: 13, PlainValueWrapper: 14, VaultDirectoryWrapper: 15, AssetDirectoryWrapper: 16, UserWrapper: 17, AgentSessionWrapper: 18, UserSessionWrapper: 19, U64: 20, String: 21, UserInviteWrapper: 22, UserRecoveryWrapper: 23, ListDescriptor: 24, CoreEntityCounts: 25, DeploymentCounts: 26, InstanceCounts: 27, NodeCounts: 28, ValueCounts: 29, ReconcilingEntityCounts: 30, NodeInviteWrapper: 31, NodeProfileWrapper: 32, ServiceAccountWrapper: 33, AgentSessionInviteWrapper: 34, AssetViewWrapper: 35, IngressWrapper: 36);
 record!(wire::CoreStateLeaf, value: 1);
-union!(wire::ReportedStateLeafValue, InstanceStatus: 23, NodeObservedStatus: 24, U64: 28, ListDescriptor: 33, ReportedEntityCounts: 34, InstanceStatusCounts: 39, NodeStatusCounts: 40, NodeReportedStatus: 44);
+union!(wire::ReportedStateLeafValue, InstanceStatus: 1, NodeObservedStatus: 2, U64: 3, ListDescriptor: 4, ReportedEntityCounts: 5, InstanceStatusCounts: 6, NodeStatusCounts: 7, NodeReportedStatus: 8);
 record!(wire::ReportedStateLeaf, value: 1);
 record!(wire::ListDescriptor, count: 1);
-record!(wire::BackupStatus, configured: 1, running: 2, in_sync: 3, last_sync_at: 6, error: 7, asset_pending: 8, asset_target_s3: 9, asset_error: 10, asset_keep_local: 11, db_size_bytes: 12, local_block_seq: 14, remote_block_seq: 15, format: 16, other_formats: 17, files: 18, last_compaction_at: 19);
+record!(wire::BackupStatus, configured: 1, running: 2, in_sync: 3, last_sync_at: 4, error: 5, asset_pending: 6, asset_target_s3: 7, asset_error: 8, asset_keep_local: 9, db_size_bytes: 10, local_block_seq: 11, remote_block_seq: 12, format: 13, other_formats: 14, files: 15, last_compaction_at: 16);
 record!(wire::IngressDiagnostic, deployment_id: 1, message: 2);
 record!(wire::IngressDiagnosticList, items: 1);
 record!(wire::SecretsStatus, unlocked: 1, root_key_configured: 2, root_key_rotation_due: 3);
-record!(wire::NodeAccess, node_id: 1, run_deployment_spaces: 2);
+record!(wire::NodeAccess, node_id: 1, run_deployment_spaces: 2, leader: 3, standby: 4);
 record!(wire::NodeAccessList, items: 1);
+record!(wire::CoreStreamFrame, block_seq: 1, epoch: 2, events: 3, core_head: 4, reported_head_hash: 5, signature: 6, time: 7);
+record!(wire::CoreEvent, header: 1, mutations: 2, signature: 3);
+record!(wire::CoreMutation, header: 1, body_hash: 2, payload: 3, parts: 4);
 record!(wire::ApiEndpoint, scheme: 1, host: 2, port: 3, ca_pem: 4);
-record!(wire::ProjectionFrame, block_seq: 1, snapshot: 3, entries: 5);
+record!(wire::ProjectionFrame, block_seq: 1, snapshot: 2, entries: 3, control: 4);
 record!(wire::ProjectionPath, elements: 1);
 record!(wire::ProjectionEntry, path: 1, removed: 2, node: 3);
 enumeration!(wire::ProjectionNodeKind, Leaf, Branch);
 record!(wire::WriteStreamOpening, status_watermarks: 1, node_status_version: 2);
 record!(wire::StatusBatch, statuses: 1);
-record!(wire::StatusWatermark, instance_id: 1, version: 3);
+record!(wire::StatusWatermark, instance_id: 1, version: 2);
 record!(wire::StatusVersion, version: 1, status: 2);
-union!(wire::OperationErrorRejection, Malformed: 1, RuleRejection: 2, AccessRejection: 3, Stale: 4, LawViolations: 5);
+enumeration!(
+    wire::SystemOperation,
+    BootstrapAccess,
+    ScheduleInstances,
+    ObserveNode,
+    ReconcileCertificates,
+    ConsumeNodeInvite,
+    ConsumeUserInvite,
+    ConsumeAgentInvite,
+    EndSessions,
+    BootstrapCluster,
+    RenewPrimaryCertificate,
+    ReconcileChunks,
+    ArchiveChunks,
+    RegisterAssetContent,
+    AttachAssetContent,
+    ProvisionSettings,
+    PrepareCustody,
+    AcquireCustody,
+    Prune,
+    SetManagedRetention,
+    ApplyControl
+);
+union!(wire::OperationErrorRejection, Malformed: 1, RuleRejection: 2, AccessRejection: 3, Stale: 4, LawViolations: 5, Busy: 6);
 record!(wire::OperationError, rejection: 1);
+record!(wire::Busy,);
 enumeration!(wire::LawLevel, Value, Instance, Entity, Global);
 enumeration!(wire::LawOwnerKind, Root, Child, Mat, Scalar, Enum, Group);
 enumeration!(wire::LawKind, Written, Key, Exists, Transitions);
@@ -124,24 +151,31 @@ enumeration!(
 );
 record!(wire::EntityRef, entity_type: 1, entity_id: 2);
 union!(wire::AccessRejectionItemPermission, AuthzDeploymentPermission: 1, AuthzSecretPermission: 2, AuthzPlainValuePermission: 3, AuthzAssetPermission: 4, AuthzNetworkPolicyPermission: 5, AuthzServiceAccountPermission: 6, AuthzNodePermission: 7, AuthzSpacePermission: 8, AuthzNodeAccessPolicyPermission: 9, AuthzSpaceDomainPolicyPermission: 10, AuthzClusterPermission: 11, AuthzUserPermission: 12, AuthzAccessPermission: 13);
-record!(wire::AccessRejectionItem, mutation: 1, paths: 2, permission: 5);
+record!(wire::AccessRejectionItem, mutation: 1, paths: 2, permission: 3);
 record!(wire::MutationViolations, violations: 1);
+record!(p::AgentAccessRequest, link: 1, signing_key: 2);
+record!(p::AgentCollection, pickup_secret: 1, activation: 2);
 record!(p::AgentRequest, pickup_secret: 1, approval_code: 2, status: 3, expires_at: 4);
 record!(p::AgentCredential, session_id: 1, credential: 2, expires_at: 3);
-record!(p::AgentPickup, status: 1, issued: 2);
+record!(p::AgentPickup, status: 1, issued: 2, pending_key: 3, issued_at: 4);
 record!(p::TransferTicket, token: 1, size_bytes: 2);
-record!(p::StoredContent, sha256: 2, size_bytes: 3, content_id: 4, expires_at: 5);
+record!(p::StoredContent, sha256: 1, size_bytes: 2, content_id: 3, expires_at: 4);
 record!(p::PasskeyOptions, challenge: 1, relying_party_id: 2, require_user_verification: 3);
 record!(p::RegistrationOptions, options: 1, relying_party_name: 2, user_handle: 3, user_name: 4, display_name: 5, algorithms: 6, excluded_credential_ids: 7, require_resident_key: 8);
 record!(p::PasskeyAssertion, credential_id: 1, client_data_json: 2, authenticator_data: 3, signature: 4, user_handle: 5);
 record!(p::PasskeyRegistration, credential_id: 1, client_data_json: 2, attestation_object: 3, transports: 4);
 record!(p::SignedIn, session: 1, credential: 2);
-record!(p::LoginMethods, passkey_enabled: 1, passkey_required: 2, local_ca_available: 3);
+record!(p::AdminContext, tenant: 1, salt: 2, public_key: 3, relying_party_id: 4, issued_at: 5);
+record!(p::LoginMethods, passkey_enabled: 1, passkey_required: 2, local_ca_available: 3, admin: 4);
 record!(p::PasswordCredentials, username: 1, password: 2);
-record!(p::AccountView, user_id: 1, name: 2, email: 3, has_password: 4, passkeys: 5, status: 6, cluster_admin: 7);
+record!(p::SigningContext, tenant: 1, nonce: 2, relying_party_id: 3, credentials: 4, signing_keys: 5, issued_at: 6, agent_keys: 7, pending_keys: 8, user_version: 9, invite: 10, user_handle: 11);
+record!(p::AccountView, user_id: 1, name: 2, email: 3, has_password: 4, passkeys: 5, status: 6, cluster_admin: 7, signing: 8);
 record!(p::PasswordChange, current: 1, next: 2);
 record!(p::AccountPasskey, id: 1, label: 2, created_at: 3, last_used_at: 4);
 record!(p::RootProof, root_key: 1);
+record!(p::RootReplacement, kdf_salt: 1, recovery_public_key: 2, smk_recovery: 3);
+record!(p::RootSlotRequest, current: 1, replacement: 2, slots: 3);
+record!(p::PreparedRoot, root: 1, slots: 2, custody: 3);
 record!(p::RootAdmin, user_id: 1, name: 2, status: 3);
 record!(p::NewAdmin, proof: 1, name: 2, password: 3);
 record!(p::AdminRecovery, proof: 1, user_id: 2, password: 3);
@@ -155,7 +189,7 @@ record!(p::SourceVersions, source: 1);
 record!(p::DeletedDeployment, last: 1, deleted: 2);
 record!(p::RepositoryVersions, branches: 1, selected_branch: 2, commits: 3);
 record!(p::ImageVersions, tags: 1);
-record!(p::Enrollment, invite: 1, write: 2, certificate_request: 3, cluster_protocol_version: 4);
+record!(p::Enrollment, invite: 1, write: 2, certificate_request: 3, cluster_protocol_version: 4, worker_signature: 5);
 record!(p::CertificateRequest, certificate_request: 1, cluster_protocol_version: 2, software_version: 3);
 record!(p::NodeCertificate, node_id: 1, node_name: 2, ca_certificate: 3, node_certificate: 4);
 record!(p::UserLink, token: 1);
@@ -166,6 +200,8 @@ record!(p::RecoveryRedemption, link: 1, credentials: 2);
 union!(p::InvitationGrants, AuthzRules: 1, AuthzTemplateGrant: 2);
 record!(p::Invitation, label: 1, max_uses: 2, expires_in_days: 3, grants: 4);
 record!(p::CreatedLink, token: 1, id: 2, expires_at: 3);
+record!(p::RedemptionContext, tenant: 1, issuer_key: 2, issued_at: 3, relying_party_id: 4, recovery: 5);
+record!(p::RecoveryPlan, record: 1, user_version: 2, invite: 3, credentials: 4);
 record!(p::ArchiveCounts, chunks: 1, size_bytes: 2);
 record!(p::ArchiveKind, local: 1, archived: 2, pending: 3, last_archived_at: 4);
 record!(p::ArchiveSummary, enabled: 1, nodes: 2);
@@ -180,7 +216,7 @@ union!(p::MetricsQueryMode, Latest: 1, Range: 2);
 record!(p::MetricsQuery, scope: 1, mode: 2, fields: 3);
 record!(p::MetricSource, node_id: 1, instance: 2);
 union!(p::MetricResultsData, Latest: 1, Range: 2);
-record!(p::MetricResults, data: 1, warnings: 3);
+record!(p::MetricResults, data: 1, warnings: 2);
 record!(p::NodeArchive, node_id: 1, logs: 2, deployment_metrics: 3, node_metrics: 4);
 enumeration!(p::NodeComponent, Agent, Net);
 record!(p::Filter, field: 1, operator: 2, values: 3, text: 4);
@@ -197,11 +233,38 @@ record!(p::Volume, deployment_id: 1, node_id: 2, time: 3, size_bytes: 4, inodes:
 record!(p::MetricResultsLatest, samples: 1, volumes: 2);
 record!(p::Series, source: 1, field: 2, kind: 3, values: 4);
 record!(p::MetricResultsRange, start: 1, step_ms: 2, buckets: 3, series: 4, scanned_rows: 5, took_ms: 6);
+record!(p::CustodyKeyContext, cluster: 1, suite: 2, key: 3);
+record!(p::DataKeyWrap, point: 1, ciphertext: 2, challenge: 3, response: 4, second: 5, origin: 6);
+record!(p::CustodialWriteParts, custody: 1, encrypted_value: 2, wrap: 3);
+record!(p::SecretWrite, write: 1, parts: 2);
+record!(p::ReleaseContext, cluster: 1, requester: 2, requester_id: 3, reference: 4, content_hash: 5, expires_at: 6, observed_core_head: 7, purpose: 8, custodial: 9, issued_at: 10);
+record!(p::ReleaseRecipient, public_key: 1, request_id: 2);
+record!(p::ReleaseRequest, context: 1, recipient: 2, signature: 3);
+union!(p::CustodySource, CustodyAssignmentId: 1, CustodianPairId: 2);
+record!(p::EncryptedContribution, request_hash: 1, source: 2, role: 3, ephemeral: 4, ciphertext: 5, signature: 6, verification: 7);
+union!(p::ReleasedValueContent, PrimaryValue: 1, CustodialRelease: 2);
+record!(p::ReleasedValue, content: 1);
 union!(p::GeneratePasswordSpace, SystemSpace: 1, NamedSpace: 2);
 record!(p::GeneratePassword, key: 1, space: 2, directory_id: 3, length: 4, include_symbols: 5);
 record!(p::CertificateQuery, secret: 1, hostname: 2);
 record!(p::CertificateCheck, result: 1, not_after: 2);
 record!(p::SecretsStatus, unlocked: 1, root_key_configured: 2, root_key_rotation_due: 3);
+enumeration!(
+    p::Requester,
+    UserSession,
+    AgentSession,
+    InstanceSession,
+    Node
+);
+enumeration!(
+    p::ReleasePurpose,
+    SessionReveal,
+    RuntimeInput,
+    IngressCertificate
+);
+enumeration!(p::ShareRole, Primary, Custodian);
+record!(p::PrimaryValue, data: 1);
+record!(p::CustodialRelease, parts: 1, primary: 2, custodian: 3);
 record!(p::SystemSpace,);
 record!(p::NamedSpace, id: 1);
 enumeration!(
@@ -232,17 +295,44 @@ record!(p::UploadWork, uploads: 1, archived: 2);
 enumeration!(p::ChunkRefKind, Log, DeploymentMetrics, NodeMetrics);
 union!(p::UploadChunk, LogChunk: 1, DeploymentMetricsChunk: 2, NodeMetricsChunk: 3);
 record!(p::Upload, chunk: 1, url: 2, headers: 3);
-record!(p::NodeHello, software_version: 1, cluster_protocol_version: 2);
-record!(p::NodeWelcome, cluster_protocol_version: 1, api: 2, opening: 3);
+record!(p::NodeHello, software_version: 1, cluster_protocol_version: 2, redacted_through: 3, full_through: 4, entities: 5);
+record!(p::NodeWelcome, cluster_protocol_version: 1, api: 2, opening: 3, mode: 4, head: 5);
 record!(p::StoreReset, repo: 1, requested_at: 2, version: 3);
 record!(p::NetworkProgress, persisted_seq: 1, applied_seq: 2, reconciliation_error: 3);
+record!(p::ReplayBatch, first: 1, through: 2, format: 3, data: 4);
+record!(p::NodeUpdate, projection: 1, core: 2);
+record!(p::EntityEntry, entity_type: 1, entity_id: 2, version: 3, payload: 4);
+record!(p::EntityFrame, block_seq: 1, entries: 2);
+record!(p::EntityUpdate, entities: 1, core: 2);
+record!(p::AcquireRequest, assignment_id: 1, key_id: 2, recipient: 3, offset_seed: 4);
+record!(p::ShareProof, point: 1, proof: 2);
+record!(p::JoinOffer, custody: 1, node: 2, join_id: 3, primary: 4, ephemeral: 5, ciphertext: 6);
+record!(p::JoinConfirmation, join_id: 1, custodian: 2);
+record!(p::MintConfirmation, write: 1, recovery: 2);
+record!(p::TransferRequest, custody: 1, source: 2, node: 3, assignment_id: 4, recipient: 5, join_id: 6);
+record!(p::CustodyTransfer, ephemeral: 1, ciphertext: 2, mask: 3);
+record!(p::ContributionRequest, request: 1, source: 2, parts: 3);
+record!(p::RedactedCursor, block_seq: 1, control_hash: 2);
+enumeration!(p::SubscriptionMode, Projection, Redacted, Full, Entities);
+enumeration!(p::BatchFormat, Plain);
+record!(p::ControlProposal, statement: 1, resume_signature: 2);
+union!(p::PrimaryMaterialRequestMaterial, MasterVersion: 1, CustodianPairId: 2);
+record!(p::PrimaryMaterialRequest, control_hash: 1, material: 2, recipient: 3, signature: 4);
+record!(p::PrimaryMaterialTransfer, request_hash: 1, ephemeral: 2, ciphertext: 3, signature: 4);
+record!(p::MasterVersion, purpose: 1, key_version: 2);
 record!(p::RepositoryCredential, token: 1, changed_at: 2);
-record!(p::SecretValue, reference: 1, value: 2);
+record!(p::InputRequest, refs: 1, recipient: 2);
+union!(p::InputReleaseReleased, LocalInput: 1, CustodialRelease: 2);
+record!(p::InputRelease, context: 1, released: 2, certificate_chain: 3);
+record!(p::InputReleases, secrets: 1, plain_values: 2);
+record!(p::SecretValue, reference: 1, value: 2, certificate_chain: 3);
 record!(p::PlainValue, reference: 1, value: 2);
 record!(p::RuntimeInputRefs, secrets: 1, plain_values: 2);
 record!(p::RuntimeInputValues, secrets: 1, plain_values: 2);
 record!(p::RenewedCertificate, certificate_pem: 1, ca_pem: 2, not_after: 3);
+record!(p::LocalInput, parts: 1, primary: 2, source: 3);
 record!(p::NodeReceipt, entity_ids: 1);
+record!(p::CertificateWrite, write: 1, parts: 2);
 record!(p::AuthoredWrite, author_kind: 1, author: 2, session: 3, author_time: 4, mutations: 5, signature: 6);
 record!(p::Empty,);
 record!(p::Failure, reason: 1, detail: 2);
@@ -255,7 +345,8 @@ enumeration!(
     Missing,
     Conflict,
     Expired,
-    Unavailable
+    Unavailable,
+    Busy
 );
 record!(projections::AssetView, asset: 1, sha256: 2, size_bytes: 3);
 record!(projections::DeploymentCounts, total: 1, reconciling: 2, deleted: 3, pruned: 4, versions_total: 5, versions_reconciling: 6, versions_deleted: 7, versions_pruned: 8);
@@ -308,8 +399,7 @@ union!(messages::RunReport, Request: 1, Result: 2, Refused: 3);
 union!(messages::PrepareOutput, Request: 1, Chunk: 2, Finished: 3, Failed: 4);
 union!(messages::Metrics, Request: 1, Result: 2, Refused: 3);
 union!(messages::DownloadAsset, Request: 1, Ready: 2, Finished: 3, Failed: 4);
-union!(messages::UploadAsset, Begin: 1, Ready: 2, Stored: 5, Refused: 6);
-union!(messages::GenerateSecret, Request: 1, Result: 2, Refused: 3);
+union!(messages::UploadAsset, Begin: 1, Ready: 2, Stored: 3, Refused: 4);
 union!(messages::RevealSecret, Request: 1, Result: 2, Refused: 3);
 union!(messages::CheckCertificate, Request: 1, Result: 2, Refused: 3);
 union!(messages::UnlockSecrets, Request: 1, Result: 2, Refused: 3);
@@ -324,6 +414,17 @@ union!(messages::SecretPlacement, Request: 1, Written: 2, Refused: 3);
 union!(messages::SecretMove, Request: 1, Written: 2, Refused: 3);
 union!(messages::ViewedUpdates, Request: 1, Written: 2, Refused: 3);
 union!(messages::UserApproval, Request: 1, Written: 2, Refused: 3);
+union!(messages::CustodialKey, Request: 1, Result: 2, Refused: 3);
+union!(messages::PrepareReveal, Request: 1, Result: 2, Refused: 3);
+union!(messages::EnableWrites, Request: 1, Written: 2, Refused: 3);
+union!(messages::RevokeSigningSession, Request: 1, Result: 2, Refused: 3);
+union!(messages::RevokeUserKey, Request: 1, Written: 2, Refused: 3);
+union!(messages::RegisterUserKey, Request: 1, Written: 2, Refused: 3);
+union!(messages::AdmitAdmin, Request: 1, Result: 2, Refused: 3);
+union!(messages::CheckSignedLink, Request: 1, Result: 2, Refused: 3);
+union!(messages::CreateSignedLink, Request: 1, Result: 2, Refused: 3);
+union!(messages::SubmitSignedLink, Request: 1, Result: 2, Refused: 3);
+union!(messages::RegisterLinkKey, Request: 1, Result: 2, Refused: 3);
 union!(messages::GithubCredentials, Request: 1, Result: 2, Refused: 3);
 union!(messages::Asset, Request: 1, Ready: 2, Finished: 3, Failed: 4);
 union!(messages::RuntimeInputs, Request: 1, Result: 2, Refused: 3);
@@ -331,8 +432,7 @@ union!(messages::RenewCertificate, Request: 1, Result: 2, Refused: 3);
 union!(messages::ChunksSync, Request: 1, Result: 2, Refused: 3);
 union!(messages::ChunksUploadWork, Request: 1, Result: 2, Refused: 3);
 union!(messages::ChunksUploaded, Request: 1, Result: 2, Refused: 3);
-union!(messages::Connect, Hello: 1, Welcome: 2, Resets: 3, Evicted: 4, Closed: 5, Refused: 6);
-union!(messages::FollowProjection, Request: 1, Snapshot: 2, Update: 3, Stopped: 4, Refused: 5, Stop: 6);
+union!(messages::Connect, Hello: 1, Welcome: 2, Resets: 3, Evicted: 4, Closed: 5, Refused: 6, Replay: 7, Snapshot: 8, Update: 9, CaughtUp: 10, Full: 11, Rebase: 12, EntitySnapshot: 13, EntityUpdate: 14);
 union!(messages::InstanceStatuses, Request: 1, Written: 2, Refused: 3);
 union!(messages::NetworkStatus, Request: 1, Result: 2, Refused: 3);
 union!(messages::QueryLogs, Request: 1, Result: 2, Refused: 3);
@@ -344,3 +444,8 @@ union!(messages::AcmeAttemptCertificate, Request: 1, Written: 2, Refused: 3);
 union!(messages::NodeReport, Request: 1, Written: 2, Refused: 3);
 union!(messages::NodeStatus, Request: 1, Written: 2, Refused: 3);
 union!(messages::InstanceSession, Request: 1, Written: 2, Refused: 3);
+union!(messages::AcquireCustody, Request: 1, Mint: 2, Join: 3, RetryAfter: 4, ConfirmMint: 5, Acquired: 6, Refused: 7, ConfirmJoin: 8);
+union!(messages::TransferCustody, Request: 1, Result: 2, Refused: 3);
+union!(messages::Contribute, Request: 1, Result: 2, Refused: 3);
+union!(messages::IngressKey, Request: 1, Result: 2, Refused: 3);
+union!(messages::AcquirePrimaryMaterial, Request: 1, MasterKey: 2, PrimaryShare: 3, InstallSlot: 4, Installed: 5, RetryAfter: 6, Refused: 7);

@@ -27,6 +27,7 @@ fn core(leaf: &Core) -> Collection {
         AuthzGrantTemplateWrapper(_) => "authzGrantTemplates",
         AuthzGrantWrapper(_) => "authzGrants",
         AcmeIssuanceAttemptWrapper(_) => "acmeAttempts",
+        IngressWrapper(_) => "ingresses",
         SpaceWrapper(_) => "spaces",
         OptionalDeploymentWrapper(_) | InstanceWrapper(_) => "deployments",
         SecretWrapper(_) => "secrets",
@@ -49,7 +50,7 @@ fn core(leaf: &Core) -> Collection {
         | NodeCounts(_)
         | ValueCounts(_)
         | ReconcilingEntityCounts(_) => "counts",
-        ListDescriptor(_) | U64(_) | String(_) | NixStoreResetWrapper(_) => "",
+        ListDescriptor(_) | U64(_) | String(_) | NixStoreGenerationWrapper(_) => "",
     }
 }
 
@@ -100,6 +101,9 @@ impl Refresh {
     fn block(&mut self, view: &Viewer, block: &BlockFrame) {
         self.changed.insert("counts");
         for c in block.core.iter().flat_map(|frame| &frame.changes) {
+            if c.leaf.is_none() && c.path.starts_with(&[5]) {
+                self.changed.extend(["secretsStatus", "backupStatus"]);
+            }
             match &c.leaf {
                 Some(v) => {
                     self.changed.insert(core(&v.value));

@@ -9,15 +9,15 @@ it, and provides consistent criteria for assessing and reporting findings.
 
 ## Terms
 
-A report uses these words with one meaning each.
+Use the shared definitions of [space and tenant](../ubiquitous-language.md#cluster-and-roles).
+A report uses these additional terms.
 
 | Term | Meaning |
 | --- | --- |
-| Space | The unit of access inside a cluster. A grant scopes a user to spaces. |
 | Team | The people who work in a space. The spaces of a cluster belong to the teams and the environments of one organisation. |
 | Cross-space | From authority in one space to a resource of another space. This is the name of the boundary in a finding. A space can be another environment of the same team, so the boundary is not named "cross-team". |
 | Other deployments on the node | The deployments that share a node with the attacker's workload, in any space. |
-| Tenant | An organisation with a cluster of its own. In the managed service one process serves the clusters of many tenants, and cross-tenant means from one cluster to another. The managed service is not built, so no released version has this boundary. |
+| Cross-tenant | From one tenant's cluster to another. In the managed service design one process serves several tenants. The released single-cluster service has no such boundary. |
 
 The words do not change a rating. A cross-space finding is rated on the matrix
 like any other: a caller who reaches a resource of another space crosses a

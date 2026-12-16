@@ -26,7 +26,7 @@ type RecoveryRedemption {
 }
 
 type Invitation {
-    label@1: string
+    label@1: ?core.Label
     max_uses@2: u32
     expires_in_days@3: ?u32
     grants@4: []oneof { core.AuthzRules@1 | core.AuthzGrant.AuthzTemplateGrant@2 }
@@ -38,9 +38,83 @@ type CreatedLink {
     expires_at@3: i64
 }
 
+type RedemptionContext {
+    tenant@1: [32]u8
+    issuer_key@2: [32]u8
+    issued_at@3: i64
+    relying_party_id@4: string
+    recovery@5: ?type RecoveryPlan {
+        record@1: core.UserRecovery
+        user_version@2: u32
+        invite@3: ?u64
+        credentials@4: []core.UserKey
+    }
+}
+
 protocol Client@1 {
+    /// Check the signed key create and return only public inputs for redemption.
+    operation CheckSignedLink@65 {
+        messages {
+            Request@1: AuthoredWrite
+            Result@2: RedemptionContext
+            Refused@3: Failure
+        }
+        transitions {
+            start on client.Request -> Processing
+            Processing on server.Result -> end
+            Processing on server.Refused -> end
+        }
+    }
+
+    /// Submit a signed CreateInvite or CreateRecovery and return its allocated parent ID.
+    operation CreateSignedLink@66 {
+        messages {
+            Request@1: AuthoredWrite
+            Result@2: u64
+            Refused@3: Failure
+        }
+        transitions {
+            start on client.Request -> Processing
+            Processing on server.Result -> end
+            Processing on server.Refused -> end
+        }
+    }
+
+    /// Submit a UserInviteKey, UserRecoveryKey or NodeInviteKey in the
+    /// issuer's signed EntityWrites create with ID zero. Return
+    /// its committed ID, reusing the same record for the same copy. This
+    /// neither consumes a use nor changes credentials.
+    operation RegisterLinkKey@68 {
+        messages {
+            Request@1: AuthoredWrite
+            Result@2: u64
+            Refused@3: Failure
+        }
+        transitions {
+            start on client.Request -> Processing
+            Processing on server.Result -> end
+            Processing on server.Refused -> end
+        }
+    }
+
+    /// Submit AcceptInvite or RedeemRecovery signed by the stored copy key.
+    /// Return the locked user ID.
+    operation SubmitSignedLink@67 {
+        messages {
+            Request@1: AuthoredWrite
+            Result@2: u64
+            Refused@3: Failure
+        }
+        transitions {
+            start on client.Request -> Processing
+            Processing on server.Result -> end
+            Processing on server.Refused -> end
+        }
+    }
+
+
     /// Return public details of a live invite or recovery link.
-    operation LinkInfo@21 {
+    operation LinkInfo@19 {
         messages {
             Request@1: UserLink
             Result@2: LinkDetails
@@ -63,7 +137,7 @@ protocol Client@1 {
     /// Consume one invite use with user creation. If a passkey is requested,
     /// require its proof before acceptance. Return the locked user ID. Approval
     /// and sign-in are separate operations.
-    operation AcceptInvite@22 {
+    operation AcceptInvite@20 {
         messages {
             Begin@1: InviteAcceptance
             Challenge@2: RegistrationOptions
@@ -93,7 +167,7 @@ protocol Client@1 {
     /// sessions. If a passkey is requested, require its proof before
     /// acceptance. Return the locked user ID. Approval and sign-in are separate
     /// operations.
-    operation RedeemRecovery@23 {
+    operation RedeemRecovery@21 {
         messages {
             Begin@1: RecoveryRedemption
             Challenge@2: RegistrationOptions
@@ -120,7 +194,7 @@ protocol Client@1 {
     }
 
     /// The proposed grants take effect only through approval.
-    operation CreateInvite@24 {
+    operation CreateInvite@22 {
         messages {
             Request@1: Invitation
             Result@2: CreatedLink
@@ -141,7 +215,7 @@ protocol Client@1 {
     }
 
     /// Create a recovery link for the requested user ID.
-    operation CreateRecovery@25 {
+    operation CreateRecovery@23 {
         messages {
             Request@1: u64
             Result@2: CreatedLink

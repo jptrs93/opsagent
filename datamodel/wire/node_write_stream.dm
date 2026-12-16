@@ -14,9 +14,8 @@ type WriteStreamOpening@M {
     /// the version of the latest status the primary holds for each instance
     /// of the node that has one
     status_watermarks@1: []type StatusWatermark@C4 {
-        reserve @2
         instance_id@1: core.Instance.id
-        version@3: u32
+        version@2: u32
     }
     /// the version of the latest status the primary holds of the
     /// reconciliation of the node, 0 when it holds none

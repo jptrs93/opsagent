@@ -15,11 +15,12 @@ use engine::{
 };
 use std::sync::Arc;
 
-pub const PROTOCOL_VERSION: u32 = 21;
+pub const PROTOCOL_VERSION: u32 = datamodel::CLUSTER_PROTOCOL_VERSION;
 
 #[derive(Debug)]
 pub struct Enrollment {
     pub invite: Credential,
+    pub worker_signature: Option<Vec<u8>>,
     pub write: Operation,
     pub certificate_request: Vec<u8>,
     pub cluster_protocol_version: u32,
@@ -53,11 +54,11 @@ pub fn bootstrap(
     primary: Node,
 ) -> Result<()> {
     let now = host.now();
-    let material =
-        pki::Material::generate(&primary.reported.identifier, now).ok_or(Error::Unavailable)?;
+    let material = pki::Material::generate(&primary.unredacted.reported.identifier, now)
+        .ok_or(Error::Unavailable)?;
     let workload =
         pki::Authority::generate("opendeploy-workload-ca", now).ok_or(Error::Unavailable)?;
-    engine.bootstrap_cluster(now, primary, |slot, id| {
+    engine.bootstrap_cluster(now, primary, !host.managed(tenant), |slot, id| {
         let value = match slot {
             Slot::CaCert => &material.ca.certificate,
             Slot::CaKey => &material.ca.key.0,
@@ -118,10 +119,16 @@ pub(super) enum Purpose {
 #[derive(Debug)]
 pub(super) enum Action {
     Fingerprint,
-    Submit(Box<Operation>, Vec<u8>),
+    Submit(Box<Operation>, Vec<u8>, Option<Vec<u8>>),
     Status(Vec<u8>),
     Peer(Arc<[u8]>),
     Issue(Purpose, pki::NodeKey),
+}
+
+#[derive(Debug)]
+pub(super) enum Invite {
+    Bearer(Credential),
+    Signed(u64),
 }
 
 #[derive(Debug)]
@@ -129,7 +136,7 @@ pub(super) enum Command {
     Fingerprint,
     Prepare {
         version: u32,
-        invite: Option<Credential>,
+        invite: Option<Invite>,
     },
     Submit(u64, Box<Operation>, Option<std::net::IpAddr>),
     PeerCa,
@@ -195,6 +202,14 @@ impl Call {
                 let Some(token) = invite else {
                     return Ok(Reply::Done);
                 };
+                // Signed invitations are verified against staged state at Submit.
+                let token = match token {
+                    Invite::Signed(id) => {
+                        engine.cluster_secret(Slot::CaCert)?;
+                        return Ok(Reply::NodeInvite(id));
+                    }
+                    Invite::Bearer(token) => token,
+                };
                 let ("n", id, key) = access::parse(&token)? else {
                     return Err(Error::Denied);
                 };
@@ -202,7 +217,7 @@ impl Call {
                     .latest::<NodeInvite>(id)?
                     .and_then(|v| v.value)
                     .ok_or(Error::Denied)?;
-                access::verify(key, &invite.link_key)?;
+                access::verify(key, &invite.redacted.link_key)?;
                 engine.cluster_secret(Slot::CaCert)?;
                 Ok(Reply::NodeInvite(id))
             }
@@ -267,18 +282,32 @@ fn verify_request(csr: &[u8]) -> Result<pki::NodeKey> {
 }
 
 impl Action {
-    pub(super) fn start(self, reply: Reply, source: Option<std::net::IpAddr>) -> Result<Step> {
+    pub(super) fn start(
+        self,
+        reply: Reply,
+        source: Option<std::net::IpAddr>,
+        tenant: TenantId,
+    ) -> Result<Step> {
         match (self, reply) {
             (Self::Fingerprint, Reply::ClusterCa(cert, _)) => {
                 let pin = pki::fingerprint(&cert).ok_or(Error::Unavailable)?;
                 Ok(Step::Reply(Reply::ClusterCaFingerprint(pin)))
             }
-            (Self::Submit(write, csr), Reply::NodeInvite(invite)) => {
+            (Self::Submit(write, csr, worker_signature), Reply::NodeInvite(invite)) => {
                 let [Mutation::Create(Entity::Node(node))] = write.changes.as_slice() else {
                     return Err(Error::Invalid("expected one enrollment request"));
                 };
+                let key = if let Some(signature) = worker_signature {
+                    let public = &node.unredacted.signing_public_key.0;
+                    let event = write.proposal();
+                    auth::authority::verify_enrollment(&tenant, &event, public, &signature)
+                        .ok_or(Error::Denied)?;
+                    pki::NodeKey::from_enrollment_request(&csr, public).ok_or(Error::Denied)?
+                } else {
+                    verify_request(&csr)?
+                };
                 if write.header.operation_id != client::ENROLLMENT_REQUEST
-                    || node.reported.identifier != verify_request(&csr)?.identifier()
+                    || node.unredacted.reported.identifier != key.identifier()
                 {
                     return Err(Error::Invalid("enrollment identity mismatch"));
                 }

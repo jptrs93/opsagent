@@ -4,14 +4,13 @@
 /// its instances are Finalized.
 type Deployment@R1 {
     id@1: u64 [key]
-    name@2: NonEmptyString
+    name@2: DeploymentName
     space_id@3: Space.id
-    spec@4: type DeploymentSpec@C59 {
-        workload@1: oneof {
-            type ContainerSpec@C16 {
-                reserve @3, @5
+    spec@4: oneof {
+        type ContainerSpec@C7 {
+            container@1: type Container {
                 source@1: oneof {
-                    type NixImageBuild@C39 {
+                    type NixImageBuild@C24 {
                         repo@1: NonEmptyString
                         flake@2: string
                         /// absent: the flake is built with no target stated
@@ -19,8 +18,7 @@ type Deployment@R1 {
                         /// the commit to build. absent: none is chosen yet
                         version@4: ?NixCommit
                         laws value {
-                            reserve @1, @3
-                            flake_path@2 {
+                            flake_path@1 {
                                 prose "flake is a clean path relative to the repository, with no NUL and no line break, whose last component is flake.nix."
                             }
                         }
@@ -32,41 +30,48 @@ type Deployment@R1 {
                         version@2: ?NonEmptyString
                     }@2
                 }
-                runtime@2: type ContainerRuntime@C41 {
+                runtime@2: type ContainerRuntime@C25 {
                     /// absent: the user of the image
                     user@1: ?NonEmptyString
+                    /// AddressEnv is the primary way to identify a peer. The
+                    /// worker derives its stable inbound IPv6 address for
+                    /// ordinal zero, even before that peer serves. OwnAddressEnv
+                    /// uses this instance's deployment, space and ordinal.
                     env_vars@2: map<EnvKey, oneof {
                         type LiteralEnv {
                             value@1: string
                         }@1
                         type SecretEnv {
-                            secret@1: SecretRef
+                            secret_index@1: u32
                         }@2
                         type PlainValueEnv {
-                            plain_value@1: PlainValueRef
+                            plain_value_index@1: u32
                         }@3
                         type AssetEnv {
-                            asset@2: AssetRef
+                            asset_index@1: u32
                         }@4
-                        type AddressEnv@C17 {
-                            deployment_id@1: Deployment.id
-                            space_id@2: Space.id
+                        type AddressEnv@C8 {
+                            address_index@1: u32
                         }@5
+                        type OwnAddressEnv {
+                        }@6
                     }>
                     override_command@3: []string
                     /// absent: the working directory of the image
                     override_working_dir@4: ?NonEmptyString
-                    default_volume@5: type DefaultVolumeMount@C42 {
-                        container_path@1: string
-                        disabled@2: bool
-                        laws value {
-                            container_path_clean@1 {
-                                prose "container_path is empty, which is the default path, or a path as ContainerPath states it."
-                            }
-                        }
-                    }
-                    cross_deployment_mounts@6: []type CrossDeploymentMount@C18 {
-                        deployment_id@1: Deployment.id
+                    /// Where the container mounts the volume of the
+                    /// deployment. DefaultPath: /data.
+                    default_volume@5: oneof {
+                        type NoVolume {
+                        }@1
+                        type DefaultPath {
+                        }@2
+                        type AtPath {
+                            container_path@1: ContainerPath [redact]
+                        }@3
+                    } [unredact]
+                    cross_deployment_mounts@6: []type CrossDeploymentMount@C9 {
+                        volume_index@1: u32
                         container_path@2: ContainerPath
                         permission@3: FilePermission
                         laws value {
@@ -75,7 +80,7 @@ type Deployment@R1 {
                             }
                         }
                     }
-                    host_mounts@7: []type HostMount@C43 {
+                    host_mounts@7: []type HostMount@C26 {
                         host_path@1: HostPath
                         container_path@2: ContainerPath
                         permission@3: FilePermission
@@ -85,8 +90,8 @@ type Deployment@R1 {
                             }
                         }
                     }
-                    asset_mounts@8: []type AssetMount@C44 {
-                        asset@1: AssetRef
+                    asset_mounts@8: []type AssetMount@C27 {
+                        asset_index@1: u32
                         container_path@2: ContainerPath
                         permission@3: FilePermission
                         laws value {
@@ -95,11 +100,11 @@ type Deployment@R1 {
                             }
                         }
                     }
-                    dev_shm_size_kb@9: ?PositiveU32
+                    dev_shm_size_bytes@9: ?PositiveU64
                     file_descriptor_limit@10: ?PositiveU32
                     /// What an instance reserves and is limited to. A runtime
                     /// that states none of it states no resources.
-                    resources@12: ?type ContainerResources@C60 {
+                    resources@11: ?type ContainerResources@C40 {
                         /// the reservation, which is also the limit
                         memory_bytes@1: ?PositiveU64
                         /// the reservation, in thousandths of a CPU
@@ -124,139 +129,78 @@ type Deployment@R1 {
                                 prose "devices are in ascending order of kind, and no kind is there twice."
                             }
                         }
-                    }
+                    } [unredact]
                     laws value {
                         command_args_normal@1 {
                             prose "The first element of override_command, the executable, is not empty and has no surrounding white space. Every later element is an argument and is taken as it is."
                         }
                     }
                 }
-                upgrade_strategy@4: oneof {
-                    type Recreate {
-                    }@1
-                    type Rollover {
-                        readiness_signal@1: ?type ContainerReadinessSignal {
-                            timeout_seconds@1: ?PositiveU32
+            } [redact]
+            upgrade_strategy@2: oneof {
+                type Recreate {
+                }@1
+                type Rollover {
+                    readiness_signal@1: ?type ContainerReadinessSignal {
+                        timeout_seconds@1: ?PositiveU32
+                    }
+                }@2
+            }
+            networking@3: type NetworkingConfig@C10 {
+                mode@1: enum NetworkingMode { Virtual@1 | Host@2 }
+                port_forwarding@2: []type PortForward@C28 {
+                    protocol@1: enum PortForwardProtocol { Tcp@1 | Udp@2 }
+                    host_port@2: Port
+                    container_port@3: Port
+                    ip_filter@4: []type IpFilter@C29 {
+                        mode@1: enum IpFilterMode { Allow@1 | Deny@2 }
+                        prefix@2: oneof { IPv4Prefix@1 | IPv6Prefix@2 }
+                        laws value {
+                            deny_not_supported@1 {
+                                forbid mode == Deny
+                            }
                         }
-                    }@2
-                }
-                laws value {
-                    reserve @2, @4
-                    readiness_env_key_reserved@3 {
-                        forbid upgrade_strategy is Rollover && runtime.env_vars.contains_key("OPENDEPLOY_READINESS_SOCK_PATH")
                     }
-                    /// A rollover runs two instances at once, and a device is held
-                    /// by one.
-                    devices_need_recreate@5 {
-                        prose "A spec whose runtime states a device states the upgrade strategy Recreate."
-                    }
-                }
-            }@1
-        }
-        networking@2: type NetworkingConfig@C19 {
-            mode@1: enum NetworkingMode { Virtual@1 | Host@2 }
-            port_forwarding@2: []type PortForward@C46 {
-                protocol@1: enum PortForwardProtocol { Tcp@1 | Udp@2 }
-                host_port@2: Port
-                container_port@3: Port
-                ip_filter@4: []type IpFilter@C47 {
-                    mode@1: enum IpFilterMode { Allow@1 | Deny@2 }
-                    prefix@2: oneof { IPv4Prefix@1 | IPv6Prefix@2 }
                     laws value {
-                        deny_not_supported@1 {
-                            forbid mode == Deny
+                        ip_filter_distinct@1 {
+                            prose "No entry of ip_filter is there twice."
                         }
                     }
                 }
                 laws value {
-                    ip_filter_distinct@1 {
-                        prose "No entry of ip_filter is there twice."
+                    port_forwarding_needs_virtual@1 {
+                        forbid mode == Host && !port_forwarding.is_empty()
+                    }
+                    port_forwards_distinct@3 {
+                        prose "No two entries of port_forwarding have the same protocol and host_port."
                     }
                 }
             }
-            ingress@3: []type Ingress {
-                hostname@1: Hostname
-                listen@2: []type IngressListen@C48 {
-                    node@1: ?oneof {
-                        type AnyNode {
-                        }@1
-                        type SpecificNode@C20 {
-                            node_id@1: Node.id
-                        }@2
-                    }
-                    addresses@2: []oneof { IPv4Prefix@1 | IPv6Prefix@2 }
-                    laws value {
-                        addresses_distinct@1 {
-                            prose "No entry of addresses is there twice."
-                        }
-                    }
-                }
-                config@3: oneof {
-                    type TlsPassthroughConfig@C49 {
-                        host_port@1: ?Port
-                        container_port@2: Port
-                        laws value {
-                            host_port_not_reserved@1 {
-                                forbid host_port == 53 || host_port == 80
-                            }
-                        }
-                    }@1
-                    type HttpsConfig@C50 {
-                        container_port@1: Port
-                        path_prefix@2: string
-                        strip_prefix@3: bool
-                        backend_protocol@4: enum HttpBackendProtocol { H2c@1 | Http1@2 }
-                        max_request_body_bytes@5: ?PositiveU64
-                        flush_interval_ms@6: ?PositiveU32
-                        cert_source@7: ?oneof {
-                            type AcmeCertSource {
-                                challenge@1: enum AcmeChallenge { Http01@1 | TlsAlpn01@2 }
-                            }@1
-                            type SecretCertSource {
-                                secret@1: SecretRef
-                            }@2
-                        }
-                        laws value {
-                            path_prefix_normal@1 {
-                                prose "path_prefix is /, or a clean absolute path with no trailing slash, query, fragment, backslash, white space or control character."
-                            }
-                        }
-                    }@2
-                }
-            }
+            /// The service account the workload acts on the cluster as. With
+            /// none, the workload is given no session. A write of a deployment
+            /// whose saved or stated spec names an account needs run_as on it.
+            service_account@4: ?ServiceAccount.id
+            /// Allows the privilege check without disclosing host paths.
+            uses_host_mounts@5: bool
             laws value {
-                port_forwarding_needs_virtual@1 {
-                    forbid mode == Host && !port_forwarding.is_empty()
+                host_mounts_disclosed@3 {
+                    assert uses_host_mounts == (container.runtime.host_mounts.len() > 0)
                 }
-                ingress_needs_virtual@2 {
-                    forbid mode == Host && !ingress.is_empty()
+                readiness_env_key_reserved@1 {
+                    forbid upgrade_strategy is Rollover && container.runtime.env_vars.contains_key("OPENDEPLOY_READINESS_SOCK_PATH")
                 }
-                port_forwards_distinct@3 {
-                    prose "No two entries of port_forwarding have the same protocol and host_port."
-                }
-                passthrough_routes_distinct@4 {
-                    prose "No two passthrough routes have the same hostname and host port."
-                }
-                https_routes_distinct@5 {
-                    prose "No two HTTPS routes have the same hostname and path prefix."
-                }
-                one_kind_per_hostname@6 {
-                    prose "No hostname is both an HTTPS route and a passthrough route on port 443."
-                }
-                acme_method_per_hostname@7 {
-                    prose "The HTTPS routes of a hostname that obtain a certificate by ACME state the same challenge."
+                /// A rollover runs two instances at once, and a device is held
+                /// by one.
+                devices_need_recreate@2 {
+                    prose "A ContainerSpec whose container states a device states the upgrade strategy Recreate."
                 }
             }
-        }
-        /// The service account the workload acts on the cluster as. With
-        /// none, the workload is given no session. A write of a deployment
-        /// whose saved or stated spec names an account needs run_as on it.
-        service_account@3: ?ServiceAccount.id
+        }@1
     }
-    scheduling@5: type Scheduling@C51 {
+    scheduling@5: type Scheduling@C33 {
         running@1: bool
         placement@2: oneof {
-            type DedicatedNodesScheduling@C21 {
+            type DedicatedNodesScheduling@C12 {
                 nodes@1: []Node.id
                 laws value {
                     exactly_one_node@1 {
@@ -282,71 +226,79 @@ type Deployment@R1 {
     }
     /// absent: the volume is named by this deployment's id
     volume_id@6: ?u64
+    /// The signed, exact requests for this version. Each private use is
+    /// a zero-based index in the corresponding list. Visit env_vars in
+    /// canonical EnvKey order, then cross_deployment_mounts and asset_mounts
+    /// in list order. Assign each distinct target the next index at first
+    /// use. ID substitution during a move never renumbers these slots.
+    dependencies@7: type DeploymentDependencies@C63 {
+        secrets@1: []SecretRef
+        plain_values@2: []PlainValueRef
+        assets@3: []AssetRef
+        /// A pinned configuration can still need the stable peer address
+        /// after the peer was removed from the current projection.
+        addresses@4: []type DeploymentAddress@C64 {
+            deployment_id@1: Deployment.id
+            space_id@2: Space.id
+        }
+        volumes@5: []type DeploymentVolume@C65 {
+            deployment_id@1: Deployment.id
+        }
+    }
     laws value {
-        reserve @25
-        running_needs_version@5 {
-            forbid scheduling.running && spec.workload is ContainerSpec c && (c.source is NixImageBuild n && n.version is absent || c.source is RemoteImage r && r.version is absent)
+        exact_dependencies@40 {
+            prose "Each dependency list is distinct. Each index is within its typed list. First uses are consecutive from zero in canonical traversal order and consume the entire list. A literal or own address has no dependency."
         }
-        listen_node_is_own_node@7 {
-            prose "Every ingress listen selector that names a node names the node of the placement."
+        own_address_needs_virtual@1 where spec is ContainerSpec c {
+            forbid c.networking.mode == Host && (any e in c.container.runtime.env_vars : e is OwnAddressEnv)
         }
-        protected_host_paths_reserved@24 {
+        running_needs_version@2 {
+            forbid scheduling.running && spec is ContainerSpec c && (c.container.source is NixImageBuild n && n.version is absent || c.container.source is RemoteImage r && r.version is absent)
+        }
+        protected_host_paths_reserved@4 {
             prose "No host mount is of a protected path of a node, of a path under one or of a parent of one."
         }
     }
     laws instance {
-        reserve @10
-        fixed_after_creation@1 on update {
+        fixed_after_creation@5 on update {
             immutable (name, space_id, volume_id)
         }
         /// The instances of the deployment need not have ended.
-        delete_needs_stopped@27 on delete {
+        delete_needs_stopped@6 on delete {
             forbid before.scheduling.running
         }
     }
     laws entity {
-        address_refs_resolve@2 where spec.workload is ContainerSpec c {
-            assert none e in c.runtime.env_vars : e is AddressEnv a && (a.deployment_id == id || a.deployment_id->spec.networking.mode != Virtual || a.space_id != a.deployment_id->space_id)
+        deployment_identity@7 {
+            prose "Within a space each deployment has a unique DNS label derived from its name as specified by DeploymentName."
         }
-        cross_deployment_mounts_resolve@3 where spec.workload is ContainerSpec c && scheduling.placement is DedicatedNodesScheduling p {
-            assert all m in c.runtime.cross_deployment_mounts : m.deployment_id != id && m.deployment_id->scheduling.placement is DedicatedNodesScheduling q && q.nodes.first() == p.nodes.first() && m.deployment_id->spec.workload is ContainerSpec s && !s.runtime.default_volume.disabled
+        address_refs_resolve@8 {
+            assert none a in dependencies.addresses : a.deployment_id == id || !(a.deployment_id->spec is ContainerSpec t && t.networking.mode == Virtual) || a.space_id != a.deployment_id->space_id
         }
-        address_refs_in_reach@11 {
-            prose "Every address reference names a deployment in the space of this deployment or in the default space."
+        cross_deployment_mounts_resolve@9 where scheduling.placement is DedicatedNodesScheduling p {
+            assert all m in dependencies.volumes : m.deployment_id != id && m.deployment_id->scheduling.placement is DedicatedNodesScheduling q && q.nodes.first() == p.nodes.first() && m.deployment_id->spec is ContainerSpec s && !(s.container.runtime.default_volume is NoVolume)
         }
-        mount_sources_in_reach@12 {
+        address_refs_in_reach@10 {
+            prose "Each AddressEnv names a peer in the same space or the default space. OwnAddressEnv uses the receiving instance and creates no dependency."
+        }
+        mount_sources_in_reach@11 {
             prose "Every cross-deployment mount names a deployment in the space of this deployment or in the default space."
         }
-        volume_held_once@13 {
+        volume_held_once@12 {
             prose "No two deployments have the same volume: volume_id when it is present, the id otherwise."
         }
-        host_port_forwarded_once@14 {
+        host_port_forwarded_once@13 {
             prose "No two deployments on a node forward the same host port of a protocol."
-        }
-        forward_and_ingress_ports_disjoint@15 {
-            prose "No port on a node is claimed by both a TCP port forward and an ingress route."
-        }
-        route_claimed_once@16 {
-            prose "No two deployments on a node state an HTTPS route with the same hostname and path prefix, or a passthrough route with the same hostname and host port."
-        }
-        one_kind_per_hostname_on_node@17 {
-            prose "No hostname is an HTTPS route of one deployment and a passthrough route of another on the same port of a node."
-        }
-        cert_source_per_hostname@18 {
-            prose "The HTTPS routes of a hostname on a node state the same certificate source."
-        }
-        acme_method_per_hostname_in_cluster@19 {
-            prose "Every route of a hostname that obtains a certificate by ACME states the same challenge, in every deployment."
         }
     }
     laws global {
-        placement_nodes_are_members@4 where scheduling.placement is DedicatedNodesScheduling p {
-            assert all n in p.nodes : n->status in [MemberNormal, MemberUnhealthy, MemberDraining, MemberMissing]
+        placement_nodes_are_members@19 where scheduling.placement is DedicatedNodesScheduling p {
+            assert all n in p.nodes : n->operator.worker && n->status in [MemberActive, MemberDraining]
         }
-        stopped_after_write_on_draining_node@21 on change {
+        stopped_after_write_on_draining_node@20 on change {
             prose "Creating or updating a Deployment whose node is draining requires the written deployment to be stopped."
         }
-        pinned_values_in_reach@22 {
+        pinned_values_in_reach@21 {
             prose "Every secret, plain value and asset the spec pins is in the space of this deployment or in the default space."
         }
         /// The total capacity the node states at the time of the write. What
@@ -354,11 +306,11 @@ type Deployment@R1 {
         /// when it is scheduled is Pending. An update that leaves the
         /// resources as they were is not checked, so a deployment on a node
         /// whose capacity fell can be stopped.
-        resources_within_node_capacity@26 on change {
+        resources_within_node_capacity@22 on change {
             prose "Creating a Deployment that states resources, or updating one so that they change, requires each to be no greater than the capacity its node states: memory_bytes its memory, cpu_millis 1000 times its CPUs, and the count of a kind its devices of the kind. A node that states no capacity takes no deployment that states resources."
         }
-        delete_needs_unnamed@28 on delete {
-            prose "A Deployment cannot be deleted while another Deployment names it in an address reference or in a cross-deployment mount, or while a NetworkPolicy, an AuthzGrant or an AuthzGrantTemplate names it. An Instance of it that has not ended does not stop the delete."
+        delete_needs_unnamed@23 on delete {
+            prose "A Deployment cannot be deleted while another Deployment names it in an address reference or in a cross-deployment mount, or while an Ingress, a NetworkPolicy, an AuthzGrant or an AuthzGrantTemplate names it. An Instance of it that has not ended does not stop the delete."
         }
     }
     laws access {
@@ -366,28 +318,25 @@ type Deployment@R1 {
             prose "Viewing a Deployment requires deployment.view. Creating one requires deployment.write. Updating one requires deployment.view and deployment.write. Deleting one requires deployment.view and deployment.delete."
         }
         host_features@2 {
-            prose "Creating or updating a Deployment requires the permission of each host feature it uses: deployment.use_host_mounts for a host mount, deployment.use_host_network for the Host networking mode, and outside that mode deployment.use_privileged_ports for a host port below 1024 in a port forward or in a TLS passthrough route other than 443. An update requires them for the features of the stored deployment as well."
+            prose "Creating or updating a Deployment requires the permission of each host feature it uses: deployment.use_host_mounts for a host mount, deployment.use_host_network for the Host networking mode, and outside that mode deployment.use_privileged_ports for a host port below 1024 in a port forward. An update requires them for the features of the stored deployment as well."
         }
         runs_as@3 {
             prose "Creating or updating a Deployment that names a ServiceAccount requires service_account.run_as on that account. An update requires it for the account of the stored deployment as well."
         }
-        new_pins@4 {
-            prose "Pinning a file in a Deployment requires the view permission of its kind: secret.view for a Secret, plain_value.view for a PlainValue and asset.view for an Asset. A file that the stored deployment pins, at any version, requires nothing."
+        pins@4 on change {
+            prose "Creating or updating a Deployment requires the view permission for every file pinned by the proposed spec, including unchanged pins. Each Secret requires secret.view, each PlainValue requires plain_value.view and each Asset requires asset.view. Pinning requires no secret.reveal. Removing a pin requires no permission on the removed file."
         }
     }
 }
 
 laws global deployment_and_scheduling@G2 {
-    deployment_identity@1 (a: Deployment, b: Deployment, space: Space) where a.space_id == space.id && b.space_id == space.id && a.id != b.id {
-        forbid a.name == b.name
+    placements_allowed@1 {
+        prose "Each placement node is a worker. At least one enabled node access policy allows it to run deployments in this space and no enabled policy denies it."
     }
-    placements_allowed@2 {
-        prose "The node access policies allow the node of each deployment to run the space of the deployment."
+    published_hostnames_allowed@2 {
+        prose "For every Ingress, at least one enabled space domain policy allows its target space to publish the hostname and no enabled policy denies it."
     }
-    published_hostnames_allowed@3 {
-        prose "The space domain policies allow the space of each deployment every hostname its ingress states, in each version in use."
-    }
-    listeners_not_reserved@4 {
-        prose "No port forward and no ingress route of a deployment claims a listener that the cluster settings hold on its node."
+    listeners_not_reserved@3 {
+        prose "No port forward or Ingress claims a listener that the cluster settings hold on its node. No TCP port forward and Ingress claim the same port on a node."
     }
 }

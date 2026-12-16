@@ -2,9 +2,9 @@
 // each entity and a typed leaf. The tests and the fixtures use it to
 // stand in for the server. The app never builds a frame.
 import {
-    emptyRows, maps, sidecars, wrote, countFields as countKeys, descriptorKey, entityKey, readLeaf, presentationLeaf, reducers, fillDeleted,
-    ACME_ISSUANCE_ATTEMPT, AGENT_SESSION, AGENT_SESSION_INVITE, ASSET, ASSET_DIRECTORY, AUTHZ_GRANT, AUTHZ_GRANT_TEMPLATE, DEPLOYMENT, INSTANCE,
-    INSTANCE_STATUS, NETWORK_POLICY, NIX_STORE_RESET, NODE, NODE_ACCESS_POLICY, NODE_INVITE, NODE_OBSERVED_STATUS, NODE_PROFILE, NODE_REPORTED_STATUS, PLAIN_VALUE, SECRET, SERVICE_ACCOUNT, SPACE,
+    coreCounts, reportedCounts, emptyRows, maps, sidecars, wrote, countFields as countKeys, descriptorKey, entityKey, readLeaf, presentationLeaf, reducers, fillDeleted,
+    ACME_ISSUANCE_ATTEMPT, AGENT_SESSION, AGENT_SESSION_INVITE, ASSET, ASSET_DIRECTORY, AUTHZ_GRANT, AUTHZ_GRANT_TEMPLATE, DEPLOYMENT, INGRESS, INSTANCE,
+    INSTANCE_STATUS, NETWORK_POLICY, NIX_STORE_GENERATION, NODE, NODE_ACCESS_POLICY, NODE_INVITE, NODE_OBSERVED_STATUS, NODE_PROFILE, NODE_REPORTED_STATUS, PLAIN_VALUE, SECRET, SERVICE_ACCOUNT, SPACE,
     SPACE_DOMAIN_POLICY, SYSTEM_CONFIG, USER, USER_INVITE, USER_RECOVERY, USER_SESSION, VAULT_DIRECTORY,
 } from './tree.js';
 
@@ -17,7 +17,7 @@ const kinds = {
     [SPACE_DOMAIN_POLICY]: ['spaceDomainPolicy', 'spaceDomainPolicy'], [NODE_ACCESS_POLICY]: ['nodeAccessPolicy', 'nodeAccessPolicy'],
     [AUTHZ_GRANT_TEMPLATE]: ['grantTemplate', 'grantTemplate'], [AUTHZ_GRANT]: ['grant', 'grant'],
     [ACME_ISSUANCE_ATTEMPT]: ['acmeAttempt', 'attempt'], [SPACE]: ['space', 'space'], [DEPLOYMENT]: ['deployment', 'deployment'],
-    [INSTANCE]: ['instance', 'instance'], [SECRET]: ['secret', 'secret'], [PLAIN_VALUE]: ['plainValue', 'plainValue'],
+    [INGRESS]: ['ingress', 'ingress'], [INSTANCE]: ['instance', 'instance'], [SECRET]: ['secret', 'secret'], [PLAIN_VALUE]: ['plainValue', 'plainValue'],
     [VAULT_DIRECTORY]: ['vaultDirectory', 'vaultDirectory'], [ASSET]: ['asset', 'asset'], [ASSET_DIRECTORY]: ['assetDirectory', 'assetDirectory'],
     [USER]: ['user', 'user'], [AGENT_SESSION]: ['agentSession', 'session'], [USER_SESSION]: ['userSession', 'session'],
     [USER_INVITE]: ['userInvite', 'invite'], [USER_RECOVERY]: ['userRecovery', 'recovery'], [NODE_INVITE]: ['nodeInvite', 'invite'],
@@ -27,7 +27,7 @@ const kinds = {
 };
 
 const clusterLists = {[NODE]: 2, [NETWORK_POLICY]: 3, [SPACE_DOMAIN_POLICY]: 4, [NODE_ACCESS_POLICY]: 5, [AUTHZ_GRANT_TEMPLATE]: 6, [AUTHZ_GRANT]: 7,
-    [USER_INVITE]: 12, [USER_RECOVERY]: 13, [NODE_INVITE]: 14, [NODE_PROFILE]: 15, [SERVICE_ACCOUNT]: 16};
+    [USER_INVITE]: 10, [USER_RECOVERY]: 11, [NODE_INVITE]: 12, [NODE_PROFILE]: 13, [SERVICE_ACCOUNT]: 14};
 const valueLists = {[SECRET]: 3, [PLAIN_VALUE]: 4, [ASSET]: 6};
 const directoryLists = {[VAULT_DIRECTORY]: 5, [ASSET_DIRECTORY]: 7};
 
@@ -43,16 +43,17 @@ export function pathOf(type, id, where = {}) {
     const {space = 1, version = 1, deployment = 0, user = 0, group = 1} = where;
     if (type === SYSTEM_CONFIG) return {tree: CORE, path: [1, 1]};
     if (clusterLists[type]) return {tree: CORE, path: [1, clusterLists[type], id]};
-    if (type === ACME_ISSUANCE_ATTEMPT) return {tree: CORE, path: [1, 11, group, 2, id]};
+    if (type === ACME_ISSUANCE_ATTEMPT) return {tree: CORE, path: [1, 9, group, 2, id]};
+    if (type === INGRESS) return {tree: CORE, path: [2, space, 9, id]};
     if (type === SPACE) return {tree: CORE, path: [2, id, 1]};
-    if (type === DEPLOYMENT) return {tree: CORE, path: [2, space, 2, id, 3, version]};
-    if (type === INSTANCE) return {tree: CORE, path: [2, space, 2, deployment, 4, id]};
+    if (type === DEPLOYMENT) return {tree: CORE, path: [2, space, 2, id, 2, version]};
+    if (type === INSTANCE) return {tree: CORE, path: [2, space, 2, deployment, 3, id]};
     if (valueLists[type]) return {tree: CORE, path: [2, space, valueLists[type], id, 2, version]};
     if (directoryLists[type]) return {tree: CORE, path: [2, space, directoryLists[type], id]};
     if (type === USER) return {tree: CORE, path: [3, id]};
-    if (type === INSTANCE_STATUS) return {tree: REPORTED, path: [1, space, 2, deployment, 2, id, 3, version]};
-    if (type === NODE_OBSERVED_STATUS) return {tree: REPORTED, path: [2, id, 3, version]};
-    if (type === NODE_REPORTED_STATUS) return {tree: REPORTED, path: [8, id, 3, version]};
+    if (type === INSTANCE_STATUS) return {tree: REPORTED, path: [1, space, 2, deployment, 2, id, 2, version]};
+    if (type === NODE_OBSERVED_STATUS) return {tree: REPORTED, path: [2, id, 2, version]};
+    if (type === NODE_REPORTED_STATUS) return {tree: REPORTED, path: [3, id, 2, version]};
     if (type === AGENT_SESSION) return {tree: CORE, path: [4, user, 2, id]};
     if (type === USER_SESSION) return {tree: CORE, path: [4, user, 3, id]};
     if (type === AGENT_SESSION_INVITE) return {tree: CORE, path: [4, user, 4, id]};
@@ -87,7 +88,7 @@ export const descriptor = (tree, path, count) => ({tree, path, removed: false, l
 
 // The field of a leaf that is the count leaf of an entity type. A type that
 // is not listed states `counts`: a total and what was pruned.
-const reconcilingCounts = [SYSTEM_CONFIG, NETWORK_POLICY, SPACE_DOMAIN_POLICY, NODE_ACCESS_POLICY, SPACE, NIX_STORE_RESET, AUTHZ_GRANT, AUTHZ_GRANT_TEMPLATE];
+const reconcilingCounts = [SYSTEM_CONFIG, NETWORK_POLICY, SPACE_DOMAIN_POLICY, NODE_ACCESS_POLICY, SPACE, NIX_STORE_GENERATION, AUTHZ_GRANT, AUTHZ_GRANT_TEMPLATE];
 const countFields = {
     [DEPLOYMENT]: 'deploymentCounts', [INSTANCE]: 'instanceCounts', [NODE]: 'nodeCounts',
     [SECRET]: 'valueCounts', [PLAIN_VALUE]: 'valueCounts', [ASSET]: 'valueCounts',
@@ -98,7 +99,7 @@ const countFields = {
 // counts states the count leaf of an entity type, which is at the root of
 // the tree of its stream, with the fields its type counts.
 export const counts = (tree, type, fields = {}) =>
-    ({tree, path: [tree === CORE ? 6 : 7, type], removed: false, leaf: ({value: {[countFields[type] || 'counts']: {pruned: 0, ...(type === DEPLOYMENT ? {versionsPruned: 0} : {}), ...fields}}})});
+    ({tree, path: [tree === CORE ? 5 : 4, (tree === CORE ? coreCounts : reportedCounts).indexOf(type)], removed: false, leaf: ({value: {[countFields[type] || 'counts']: {pruned: 0, ...(type === DEPLOYMENT ? {versionsPruned: 0} : {}), ...fields}}})});
 
 // status states the statuses of an instance or a node as a frame of the
 // whole part does: the id of the element, the descriptor of its versions,
@@ -207,7 +208,7 @@ const applyChange = (tree, root, change, changed, deployments, blockSeq) => {
     }
     const counted = countKeys.map(field => value[field]).find(counts => counts != null);
     if (counted) {
-        const type = Number(change.path.at(-1));
+        const type = (root === CORE ? coreCounts : reportedCounts)[change.path.at(-1)];
         nodeAt(tree, root, change, true).counts = type;
         tree.counts.set(type, {tree: root, ...Object.fromEntries(Object.entries(counted).map(([field, n]) => [field, Number(n || 0)]))});
         wrote(tree, type, blockSeq);

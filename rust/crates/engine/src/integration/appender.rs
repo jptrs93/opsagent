@@ -62,7 +62,16 @@ fn holds_replies_and_applies_one_batch_per_tenant_after_durability() -> Result<(
         let done = writer.wait()?.unwrap();
         assert_eq!(done.tenant, id);
         assert_eq!(done.replies, [1, 2]);
-        assert_eq!(done.block.core.as_ref().unwrap().events.len(), 2);
+        let events = &done.block.core.as_ref().unwrap().events;
+        assert_eq!(events.len(), 4);
+        for pair in events.as_chunks::<2>().0 {
+            assert_eq!(pair[0].header.operation_id, submission::ENTITY_WRITES);
+            assert_eq!(
+                pair[1].header.operation_id,
+                crate::operations::system::PREPARE_CUSTODY
+            );
+            assert_eq!(pair[1].header.author_kind, AuthorKind::Node);
+        }
         assert_eq!(reader.head(&id), 1);
         let engine = writer.ready(&id).unwrap();
         assert_eq!(engine.head().unwrap().block_seq.0, 1);
@@ -283,15 +292,20 @@ fn catch_up_checks_the_outer_sequence_and_protocol_before_replay() -> Result<()>
     let mut block = other.commit(&mut Log::default())?.unwrap();
     block.block_seq = PositiveU64(2);
     log.append(&[
-        blocklog::Record::encode(A, 1, 0, |out| encode_block(&block, out))?,
-        blocklog::Record::encode(B, 1, 1, |out| out.extend_from_slice(b"unknown version"))?,
+        blocklog::Record::encode(A, 1, crate::commit::BLOCK_VERSION, |out| {
+            encode_block(&block, out)
+        })?,
+        blocklog::Record::encode(B, 1, 2, |out| encode_block(&block, out))?,
     ])?;
     let (appender, worker) = log.start(4096)?;
     let mut writer = Committer::<()>::new(appender);
-    for tenant in [A, B] {
+    for (tenant, expected) in [
+        (A, "outer header and block sequence disagree"),
+        (B, "unsupported tenant block version"),
+    ] {
         assert!(matches!(
             writer.attach(tenant, dir.engine(tenant[0])?, |_, _| unreachable!()),
-            Err(Error::Chain(_))
+            Err(Error::Chain(message)) if message == expected
         ));
     }
     drop(writer);

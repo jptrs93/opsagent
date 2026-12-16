@@ -63,6 +63,11 @@ impl Engine {
         if self.has_pending_writes() {
             return Err(Error::Invalid("cannot change primary during a block"));
         }
+        if let Some(c) = self.control()?
+            && (c.statement.leader.node_id != node_id || c.statement.sequence.0 != epoch)
+        {
+            return Err(Error::Denied);
+        }
         if self.head().is_some_and(|h| epoch < h.epoch) {
             return Err(Error::Chain("epoch went backwards"));
         }
@@ -176,7 +181,7 @@ impl Pass<'_, '_> {
             let v = self.block.latest::<Instance>(id)?.unwrap();
             let runner = view
                 .latest::<InstanceStatus>(id)?
-                .and_then(|s| s.runner)
+                .and_then(|s| s.unredacted.runner)
                 .map(|r| r.status);
             entries.push(Placement {
                 instance: v.value.unwrap(),
@@ -227,11 +232,11 @@ impl Pass<'_, '_> {
         // still identify the node whose reservations they hold.
         let host_id = match &current.value {
             Some(d) => node(d),
-            None if entries.is_empty() => return self.block.clear_routes(id),
+            None if entries.is_empty() => return Ok(()),
             None => entries[0].instance.node_id,
         };
         let host = self.block.view().require::<Node>(host_id)?;
-        if host.status == NodeLifecycleStatus::MemberEvicted {
+        if host.unredacted.status == NodeLifecycleStatus::MemberEvicted {
             for entry in &mut entries {
                 let ending = if entry.instance.state == Pending {
                     InstanceEnding::NeverPlaced
@@ -240,11 +245,15 @@ impl Pass<'_, '_> {
                 };
                 self.finalize(entry, ending)?;
             }
-            return self.block.clear_routes(id);
+            return Ok(());
         }
-        let desired = current.value.as_ref().filter(|d| d.scheduling.running);
+        let desired = current
+            .value
+            .as_ref()
+            .filter(|d| d.unredacted.scheduling.running);
         let recreate = desired.as_ref().is_some_and(|d| {
-            let DeploymentSpecWorkload::ContainerSpec(c) = &d.spec.workload;
+            let datamodel::partitions::unredacted::DeploymentSpec::ContainerSpec(c) =
+                &d.unredacted.spec;
             matches!(
                 c.upgrade_strategy,
                 ContainerSpecUpgradeStrategy::Recreate(_)
@@ -284,13 +293,7 @@ impl Pass<'_, '_> {
             }
             entries = self.placements(id)?;
         }
-        let pins = entries
-            .iter()
-            .filter(|p| !matches!(p.instance.state, Pending | Finalized))
-            .map(|p| p.instance.deployment.version)
-            .collect();
-        self.block
-            .refresh_routes(id, current.value.as_ref(), version, &host, pins)
+        Ok(())
     }
 
     fn place(
@@ -340,10 +343,10 @@ impl Pass<'_, '_> {
         } else {
             let instance = Instance {
                 id: self.block.next_id(INSTANCE),
-                node_id: host.id,
+                node_id: host.unredacted.id,
                 instance_ordinal: 0,
                 deployment: DeploymentRef {
-                    deployment_id: d.id,
+                    deployment_id: d.unredacted.id,
                     version,
                 },
                 state: target,

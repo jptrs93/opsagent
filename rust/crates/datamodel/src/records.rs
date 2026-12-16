@@ -319,9 +319,13 @@ macro_rules! union {
     }
 }
 
+mod authority;
+mod entities;
 mod external;
 mod fields;
 mod frames;
+#[path = "partitions.rs"]
+pub mod partitions;
 
 #[cfg(test)]
 mod tests {
@@ -346,13 +350,15 @@ mod tests {
         ] {
             assert_eq!(core::Space::decode(invalid), Err(Malformed));
         }
-        let status = reported::NodeObservedStatus {
-            node_id: 1,
-            updated_at: -1,
-            is_connected: false,
-            last_connected_at: Some(0),
-            remote_address: String::new(),
-        };
+        let status = reported::NodeObservedStatus::from(
+            crate::entities::reported::LogicalNodeObservedStatus {
+                node_id: 1,
+                updated_at: -1,
+                is_connected: false,
+                last_connected_at: Some(0),
+                remote_address: String::new(),
+            },
+        );
         assert_eq!(
             reported::NodeObservedStatus::decode(&status.encoded()),
             Ok(status)

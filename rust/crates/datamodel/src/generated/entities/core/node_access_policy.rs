@@ -12,17 +12,17 @@ pub struct NodeAccessPolicy {
     pub rule: NodeAccessRule,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[repr(u32)]
-pub enum NodeAccessBuiltin {
-    None = 0,
-    Default = 2,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum NodeAccessPolicyNodes {
     ExactNodes(ExactNodes),
     AllNodes(AllNodes),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u32)]
+pub enum NodeAccessBuiltin {
+    Default = 1,
+    None = 2,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -35,17 +35,27 @@ pub struct AllNodes {
     pub excluding: Vec<u64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct NodeAccessRule {
-    pub effect: NodeAccessEffect,
-    pub selector: NodeAccessSelector,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u32)]
 pub enum NodeAccessEffect {
     Allow = 1,
     Deny = 2,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u32)]
+pub enum NodePermission {
+    RunDeployments = 1,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ExactNodePermissions {
+    pub permissions: Vec<NodePermission>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct AllNodePermissions {
+    pub excluding: Vec<NodePermission>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -61,23 +71,13 @@ pub enum NodeAccessSelectorPermissions {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct ExactNodePermissions {
-    pub permissions: Vec<NodePermission>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct AllNodePermissions {
-    pub excluding: Vec<NodePermission>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum NodeAccessSelectorSpaces {
     AuthzSpaceValues(AuthzSpaceValues),
     AuthzAllSpaces(AuthzAllSpaces),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[repr(u32)]
-pub enum NodePermission {
-    RunDeployments = 1,
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct NodeAccessRule {
+    pub effect: NodeAccessEffect,
+    pub selector: NodeAccessSelector,
 }

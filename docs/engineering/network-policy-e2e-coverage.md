@@ -2,20 +2,21 @@
 
 ## Status
 
-Implemented and wired into the default flow. This document records what the
-suite asserts about the policy boundary, and why each case is shaped the way it
-is; the boundary itself is documented in [networking.md](networking.md).
+The [Rust VM suite](../../testing-vms-rust/README.md) contains the cases
+below. These notes describe the assertions. A complete pass of the matrix
+remains to be verified. See [network policy](../../user-docs/src/routes/design/networking/+page.svelte)
+for the boundary under test.
 
 Pieces:
 
 | piece | what it is |
 |---|---|
 | `testexamples/netprobe` | one binary, both roles: staged HTTP/UDP/SSE probe, and a server on several TCP ports plus UDP with `/bulk` and `/sse`. Signals readiness so the server role can be rolled over. |
-| `testing-vms/e2e/helpers/netprobe.js` | the assertion vocabulary: `expectProbeAllowed`, `expectProbeDenied`, `expectProbeNotDenied`, stream-tick counting. |
+| `testing-vms-rust/e2e/helpers/netprobe.js` | the assertion vocabulary: `expectProbeAllowed`, `expectProbeDenied`, `expectProbeNotDenied`, stream-tick counting. |
 | `cases/network-policy.js` | group A — same-node semantics. |
 | `cases/network-policy-cross-node.js` | group B — cross-node and the primary. |
 | `cases/network-policy-interactions.js` | group D — ingress, port forwarding, rollover, space move, established connections. |
-| `cases/access-enforcement.js` | policy visibility and destination consent for a space admin. |
+| `cases/access-enforcement.js` | [outdated policy permissions scenario](#authorization). |
 | `test-orchestrator/netpolicycheck.go` | group C — kernel-level checks, run on the second worker after the flows. |
 
 ## Why the oracle is staged
@@ -50,16 +51,14 @@ and revoke cases assert.
 
 ## Addressing across nodes
 
-A node resolves `.internal` names only for the spaces its workloads may
-reach: it takes the `dns` branch of each of them (`lib/projection/fold.go`).
-Whether a cross-node, cross-space name resolves therefore depends on what else
-the probing node hosts, so a cross-node probe targets a literal stable inbound
-address. The `address()`
-env ref cannot supply one here: reference locality
-(`validateAddressEnvRefs`) rejects a reference to a deployment in another
-non-global space, which is exactly the shape every cross-space case needs.
+See [projection scope and DNS](networking.md#projection-scope-and-dns).
+A caller can resolve a name because another workload shares its node.
+A remote caller may have no catalogue entry before the policy exists.
+Cross-space probes therefore use a literal address to isolate policy
+enforcement from DNS. An [address reference](../../user-docs/src/routes/reference/deployment/+page.svelte)
+cannot target a different non-global space.
 
-So the workload reports its own addresses instead, classified by the address
+The workload reports its own addresses, classified by the address
 ABI — the stable inbound address `I` is the one whose placement and run slots
 (the last 28 bits) are zero:
 
@@ -104,7 +103,7 @@ is evaluated once, on the destination node, after decapsulation.
 | `network-policy-cross-node-denied` | the cross-space deny is identical across nodes |
 | `network-policy-cross-node-allowed` | rules ride the `rules` leaves of the receiving node's projection and are applied by that node |
 | `network-policy-cross-node-pmtu` | a 2MB response completes through the tunnel: the ICMPv6 packet-too-big path survives as related traffic. Asserted on the exact byte count, because a lost one stalls rather than errors |
-| `network-policy-primary-node-enforced` | the primary enforces through its own in-process network applier, which nothing else in the suite exercises |
+| `network-policy-primary-node-enforced` | the worker colocated with the primary enforces the same destination policy |
 | `network-policy-cross-node-revoked` | revoking re-denies on both the remote worker and the primary |
 
 ## Group C — kernel checks (orchestrator)
@@ -147,18 +146,20 @@ names the clone, not that nothing drops.
 
 ## Authorization
 
-`access-restricted-network-policy-consent` runs inside the access-enforcement
-window, while the restricted space-admin session is live: policies with no
-visible peer are hidden from it, a rule pointed at its space becomes visible,
-and it may delete that rule — update access on the destination space is the
-consent the model is built on.
+The [VM case](../../testing-vms-rust/e2e/cases/access-enforcement.js)
+`access-restricted-network-policy-consent` still expects visibility through
+either peer and deletion by the destination space administrator. Those
+expectations conflict with the [policy access law](../../datamodel/entities/core/network_policy.dm).
+Exclude this case from claims about coverage until it exercises cluster
+permissions.
 
-The *denial* half is not expressible through the UI: the policy form offers
-only peers the session can see, so a space admin cannot name a destination it
-lacks access to. That rejection, the rejection of an unspecified action, and peer-existence
-validation stay unit-level in `webuihandler/network_policies_test.go` —
-request bodies are binary protobuf, so driving them from Playwright would mean
-hand-encoding requests.
+The [Rust permission test](../../rust/crates/engine/src/integration/permissions.rs)
+`network_policies_are_held_for_the_cluster_with_view_and_manage` checks
+creation and editing with separate grants. A replacement VM case should
+compare the [viewer](../../rust/crates/projection/src/viewer.rs) and
+[write checks](../../rust/crates/engine/src/permissions/writes.rs) for
+a space administrator and for users with view alone, manage alone and
+both. Include deletion and a grant revoked while the page is open.
 
 ## Not covered
 
@@ -172,4 +173,4 @@ hand-encoding requests.
   tree must keep enforcing while a new rule does not take effect until reconnect. It needs a
   primary-down window mid-flow, which the harness currently structures around
   backup/restore only.
-- **User-device grants and workload egress policy** — unimplemented.
+- [Device grants](../future-work/networking.md) and workload egress restrictions remain open.

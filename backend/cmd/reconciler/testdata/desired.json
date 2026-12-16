@@ -16,6 +16,10 @@
         "ingress_publish": [
           {
             "address": null,
+            "port": 80
+          },
+          {
+            "address": null,
             "port": 443
           }
         ],
@@ -80,6 +84,54 @@
       "live": true
     },
     "block_seq": 19,
+    "ingress": [
+      {
+        "ingress": {
+          "config": {
+            "https": {
+              "cert_source": {
+                "value": {
+                  "secret": {
+                    "secret": {
+                      "secret_id": 27,
+                      "version": 2
+                    }
+                  }
+                }
+              },
+              "routes": [
+                {
+                  "backend_protocol": 2,
+                  "flush_interval_ms": 15,
+                  "max_request_body_bytes": 2048,
+                  "path_prefix": "/",
+                  "strip_prefix": false,
+                  "target": {
+                    "container_port": 8080,
+                    "deployment_id": 13
+                  }
+                },
+                {
+                  "backend_protocol": 2,
+                  "flush_interval_ms": 15,
+                  "max_request_body_bytes": 2048,
+                  "path_prefix": "/api",
+                  "strip_prefix": true,
+                  "target": {
+                    "container_port": 9090,
+                    "deployment_id": 13
+                  }
+                }
+              ]
+            }
+          },
+          "hostname": "cache.example.org",
+          "id": 11,
+          "listen": []
+        },
+        "version": 6
+      }
+    ],
     "instances": [
       {
         "config": {
@@ -102,7 +154,6 @@
             "space_id": 1,
             "spec": {
               "networking": {
-                "ingress": [],
                 "mode": 1,
                 "port_forwarding": []
               },

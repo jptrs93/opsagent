@@ -1,7 +1,7 @@
 import "entities/core"
 
 /// One physical representation of a tenant's retained information. See
-/// docs/future-work/refining-the-engine.md for implementation status.
+/// docs/engineering/refining-the-engine.md for implementation status.
 /// The minimum materialised state contract permits other layouts.
 /// The separate log is what makes a write durable. The state file
 /// is behind the log, and a start replays the blocks after the block of its

@@ -2,7 +2,7 @@ use datamodel::{
     Record,
     block::{AuthorKind, EventHeaderSession, MutationKind},
     entities::core::{
-        AssetContent, AssetContentState, AssetFs, Attached, FileName, NonEmptyString, SpaceNumber,
+        AssetContent, AssetContentState, Attached, FileName, NonEmptyString, SpaceNumber,
         Unclaimed, UploadSessionKind,
     },
 };
@@ -623,8 +623,8 @@ impl Sim<'_> {
             None => unreachable!(),
         };
         let rng = &mut self.rngs.bodies;
-        let id = asset.content_id;
-        let mut content = AssetContent {
+        let id = asset.unredacted.content_id;
+        let mut content = AssetContent::from(datamodel::entities::core::LogicalAssetContent {
             id,
             storage_key: NonEmptyString(names::hex(rng, 64)),
             sha256: rng.bytes(32).try_into().unwrap(),
@@ -635,34 +635,37 @@ impl Sim<'_> {
                 session_id,
                 expires_at: self.now + DAY,
             }),
-        };
+        });
         let primary = |op, kind, bytes| {
             Self::internal()
                 .operation(datamodel::operation_id::SYSTEM | op)
                 .change(EntityType::AssetContent, kind, id, bytes)
         };
         self.submit(primary(13, MutationKind::Create, content.encoded()));
-        self.submit(write.change(EntityType::Asset, kind, asset.id, asset.encoded()));
-        content.state = AssetContentState::Attached(Attached {});
+        self.submit(write.change(
+            EntityType::Asset,
+            kind,
+            asset.unredacted.id,
+            asset.encoded(),
+        ));
+        content.unredacted.state = AssetContentState::Attached(Attached {});
         self.submit(primary(14, MutationKind::Update, content.encoded()));
     }
 
     pub(crate) fn create_asset(&mut self, space: u64, write: Write) {
         let id = self.world.id(EntityType::Asset);
         let rng = &mut self.rngs.bodies;
-        let asset = Asset {
+        let asset = Asset::from(datamodel::entities::core::LogicalAsset {
             id,
-            fs: AssetFs {
-                key: FileName(format!(
-                    "{}.{}",
-                    names::word(rng),
-                    rng.pick(&["json", "yaml", "csv", "bin", "pem"])
-                )),
-                directory_id: None,
-            },
+            key: FileName(format!(
+                "{}.{}",
+                names::word(rng),
+                rng.pick(&["json", "yaml", "csv", "bin", "pem"])
+            )),
+            directory_id: None,
             space_id: SpaceNumber(space),
             content_id: self.world.id(EntityType::AssetContent),
-        };
+        });
         self.store_asset(write, MutationKind::Create, &asset);
         self.world.assets.insert(id, asset);
         self.world
@@ -687,7 +690,7 @@ impl Sim<'_> {
         }
         let id = *rng.pick(assets);
         let mut asset = self.world.assets[&id].clone();
-        asset.content_id = self.world.id(EntityType::AssetContent);
+        asset.unredacted.content_id = self.world.id(EntityType::AssetContent);
         self.store_asset(write, MutationKind::Update, &asset);
         self.world.assets.insert(id, asset);
     }
@@ -698,7 +701,7 @@ impl Sim<'_> {
             return;
         }
         let id = *self.rngs.bodies.pick(&assets);
-        let space = self.world.assets[&id].space_id.0;
+        let space = self.world.assets[&id].unredacted.space_id.0;
         if self.world.references(space).contains(&Reference::Asset(id)) {
             return;
         }

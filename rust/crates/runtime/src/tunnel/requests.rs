@@ -42,7 +42,6 @@ pub(super) fn open(op: u32, message: M) -> engine::Result<Exchange> {
     use Exchange as E;
     Ok(match message {
         M::Connect(m::Connect::Hello(hello)) => E::MemberHello(hello),
-        M::FollowProjection(m::FollowProjection::Request(_)) => E::FollowProjection,
         M::NetworkStatus(m::NetworkStatus::Request(progress)) => E::NetworkStatus(progress),
         M::Head(_) => E::Head,
         M::Logout(_) => E::Logout,
@@ -50,6 +49,18 @@ pub(super) fn open(op: u32, message: M) -> engine::Result<Exchange> {
         M::Subscribe(m::Subscribe::Request(v)) => E::Subscribe { series: v.series },
         M::StateSnapshot(_) => E::StateSnapshot,
         M::SubscribeState(_) => E::SubscribeState,
+        M::CheckSignedLink(m::CheckSignedLink::Request(v)) => E::CheckSignedLink(v),
+        M::CreateSignedLink(m::CreateSignedLink::Request(v)) => {
+            let op = match v.mutations.first().map(|m| m.header.entity_type) {
+                Some(engine::series::USER_INVITE) => c::CREATE_INVITE,
+                Some(engine::series::USER_RECOVERY) => c::CREATE_RECOVERY,
+                _ => return Err(engine::Error::Denied),
+            };
+            E::CreateSignedLink(operation(op, v)?)
+        }
+        M::RegisterLinkKey(m::RegisterLinkKey::Request(v)) => E::RegisterLinkKey(v),
+        M::SubmitSignedLink(m::SubmitSignedLink::Request(v)) => E::SubmitSignedLink(v),
+        M::AdmitAdmin(m::AdmitAdmin::Request(v)) => E::Write(operation(op, v)?),
         M::AuthMethods(_) => E::AuthMethods,
         M::PasskeyLogin(_) => E::PasskeyLogin,
         M::PasskeyRegister(_) => E::PasskeyRegister,
@@ -105,20 +116,23 @@ pub(super) fn open(op: u32, message: M) -> engine::Result<Exchange> {
                 .collect(),
         }),
         M::RequestAgentSession(m::RequestAgentSession::Request(v)) => {
-            E::RequestAgentSession(secret(v))
+            E::RequestAgentSession(secret(v.link), v.signing_key)
         }
-        M::CollectAgentSession(m::CollectAgentSession::Request(v)) => {
-            E::CollectAgentSession(Credential(v))
-        }
+        M::CollectAgentSession(m::CollectAgentSession::Request(v)) => E::CollectAgentSession(
+            Credential(v.pickup_secret),
+            v.activation.map(|w| operation(op, w)).transpose()?,
+        ),
         M::CreateAgentSession(_) => E::CreateAgentSession,
         M::RevokeAgentSession(m::RevokeAgentSession::Request(id)) => E::RevokeAgentSession(id),
-        M::EntityWrites(m::EntityWrites::Request(v))
+        M::EnableWrites(m::EnableWrites::Request(v))
+        | M::RevokeSigningSession(m::RevokeSigningSession::Request(v))
+        | M::RevokeUserKey(m::RevokeUserKey::Request(v))
+        | M::RegisterUserKey(m::RegisterUserKey::Request(v))
+        | M::EntityWrites(m::EntityWrites::Request(v))
         | M::DeploymentMove(m::DeploymentMove::Request(v))
         | M::PlainValueMove(m::PlainValueMove::Request(v))
         | M::AssetMove(m::AssetMove::Request(v))
-        | M::SecretValue(m::SecretValue::Request(v))
         | M::SecretPlacement(m::SecretPlacement::Request(v))
-        | M::SecretMove(m::SecretMove::Request(v))
         | M::ViewedUpdates(m::ViewedUpdates::Request(v))
         | M::UserApproval(m::UserApproval::Request(v)) => E::Write(operation(op, v)?),
         M::DeploymentHistory(m::DeploymentHistory::Request(id)) => E::DeploymentHistory(id),
@@ -151,27 +165,25 @@ pub(super) fn open(op: u32, message: M) -> engine::Result<Exchange> {
         },
         M::UploadAsset(m::UploadAsset::Begin(size)) => E::UploadAsset(size),
         M::DownloadAsset(m::DownloadAsset::Request(v)) => E::DownloadAsset(v),
+        M::SecretValue(m::SecretValue::Request(v)) | M::SecretMove(m::SecretMove::Request(v)) => {
+            let write = operation(op, v.write)?;
+            match v.parts {
+                Some(parts) => E::Protected(write, Box::new(parts)),
+                None => E::Write(write),
+            }
+        }
+        M::CustodialKey(m::CustodialKey::Request(space)) => E::CustodialKey(space),
+        M::PrepareReveal(m::PrepareReveal::Request(r)) => E::PrepareReveal(r),
         M::RevealSecret(m::RevealSecret::Request(v)) => E::RevealSecret(v),
         M::CheckCertificate(m::CheckCertificate::Request(v)) => E::CheckCertificate {
             secret: v.secret,
             hostname: v.hostname,
         },
-        M::GenerateSecret(m::GenerateSecret::Request(v)) => {
-            E::GenerateSecret(crate::GenerateSecret {
-                key: v.key,
-                space: match v.space {
-                    p::GeneratePasswordSpace::NamedSpace(s) => Some(s.id),
-                    p::GeneratePasswordSpace::SystemSpace(_) => None,
-                },
-                directory_id: v.directory_id,
-                length: v.length as usize,
-                include_symbols: v.include_symbols,
-            })
-        }
         M::ClusterCaFingerprint(_) => E::ClusterCaFingerprint,
         M::EnrollmentRequest(m::EnrollmentRequest::Request(v)) => {
             E::EnrollmentRequest(Box::new(enrollment::Enrollment {
                 invite: secret(v.invite),
+                worker_signature: v.worker_signature,
                 write: operation(op, v.write)?,
                 certificate_request: v.certificate_request,
                 cluster_protocol_version: v.cluster_protocol_version,
@@ -216,19 +228,21 @@ pub(super) fn open(op: u32, message: M) -> engine::Result<Exchange> {
             }))
         }
         M::Asset(m::Asset::Request(v)) => E::Node(NodeRequest::Asset(v)),
-        M::RuntimeInputs(m::RuntimeInputs::Request(v)) => {
-            E::Node(NodeRequest::RuntimeInputs(crate::InputRefs {
-                secrets: v.secrets,
-                plain_values: v.plain_values,
-            }))
+        M::RuntimeInputs(m::RuntimeInputs::Request(v)) => E::Node(NodeRequest::RuntimeInputs(v)),
+        M::AcquirePrimaryMaterial(m::AcquirePrimaryMaterial::Request(v)) => {
+            E::Node(NodeRequest::PrimaryMaterial(Box::new(v)))
         }
+        M::AcquireCustody(m::AcquireCustody::Request(v)) => E::Node(NodeRequest::Acquire(v)),
         M::GithubCredentials(_) => E::Node(NodeRequest::GithubCredentials),
+        M::IngressKey(_) => E::Node(NodeRequest::IngressKey),
+        M::AcmeAttemptCertificate(m::AcmeAttemptCertificate::Request(v)) => E::Node(
+            NodeRequest::Certificate(operation(op, v.write)?, Box::new(v.parts)),
+        ),
         M::InstanceStatuses(m::InstanceStatuses::Request(v))
         | M::NodeReport(m::NodeReport::Request(v))
         | M::NodeStatus(m::NodeStatus::Request(v))
         | M::InstanceSession(m::InstanceSession::Request(v))
         | M::AcmeAttemptReport(m::AcmeAttemptReport::Request(v))
-        | M::AcmeAttemptCertificate(m::AcmeAttemptCertificate::Request(v))
         | M::AcmeAttemptFailure(m::AcmeAttemptFailure::Request(v)) => {
             E::Node(NodeRequest::Write(operation(op, v)?))
         }

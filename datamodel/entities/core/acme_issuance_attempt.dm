@@ -20,18 +20,16 @@
 /// while that node still publishes the hostname, so the renewal is made
 /// under the account that holds the certificate. A renewal takes the same
 /// states as a first certificate.
-/// - The method is the one the routes of the hostname state. Every route of a
-/// hostname states the same method, in every deployment, and a write that
-/// would break this is refused. A route that states none takes the default.
+/// - The current Ingress for the hostname selects the method once for
+/// all HTTPS routes. An omitted certificate source selects HTTP-01.
 /// A retry uses the same method. No attempt tries another.
 /// - The answer of both methods is derived from the key authorisation: the
 /// body of the HTTP-01 response, or the self-signed certificate of the
 /// TLS-ALPN-01 handshake.
-/// - The certificate and its key are one system secret, with a version for
-/// each certificate. Its name has the prefix internal., which is reserved
-/// among the system secrets for what the primary writes. No deployment can bind it and no
-/// user can reveal it.
-/// The primary gives it to a node that publishes the hostname and to
+/// - The issued attempt carries the public certificate chain. Each
+/// issuance pins an internal system secret with the private key. No deployment can bind it and
+/// no user can reveal it.
+/// The primary releases it to a node that publishes the hostname and to
 /// nothing else. It is found by the reference in the issued attempt and
 /// never by a name.
 /// - Requested: written by the primary.
@@ -48,8 +46,8 @@
 /// same block.
 /// - Issued: the initiator has registered the certificate.
 /// - Failed: written by the initiator, or by the primary when the initiator
-/// is lost, the attempt has run past its deadline, or the routes of the
-/// hostname no longer state this method. The primary creates no attempt
+/// is lost, the attempt has run past its deadline, or the hostname has
+/// no current Ingress using this method. The primary creates no attempt
 /// for the hostname before retry_after. The initiator states retry_after,
 /// and it is not later than the deadline of the attempt and the delay of
 /// its number.
@@ -58,8 +56,8 @@
 /// the version after the one the node read, in an operation of their
 /// own (wire, OperationRule 80 to 82). The certificate is an operation
 /// of its own (wire, OperationRule 90 to 92): the secret of the hostname, which
-/// states its value, and the attempt as Issued. The primary seals the
-/// value of the secret (core, Secret.value).
+/// supplies encrypted private-key parts, and the attempt as Issued.
+/// The keeper seals the inner wrap.
 /// - Requested goes straight to Issued when the CA still holds a valid
 /// authorisation for the account and sets no challenge.
 /// - attempt is 1 for a hostname with no failure since its last certificate
@@ -85,25 +83,20 @@
 /// A node that finds itself the initiator of an open attempt it holds no
 /// order for reports the attempt failed.
 ///
-/// Open:
-/// - One entity, or the fields the initiator reports as a record of their own
-/// in the way of Instance and InstanceStatus. It matters once a write is
-/// signed by its author: an answering node could then check that the
-/// challenge came from the initiator and not from the primary.
-/// - Once a secret is encrypted to space keys: which spaces can open the
-/// certificate of a hostname, and who wraps the key for a space that is
-/// added later. The candidates are a key for each hostname wrapped to the
-/// spaces the domain policies allow, and a wrap to the spaces that publish
-/// the hostname. Whoever wraps has to hold the key already.
-/// - Which users see an attempt. It is under no space.
-/// - A Domain entity with an id. hostname would become a reference to it, and
-/// attempt and retry_after would move there. It would also be the place for
-/// the spaces of a hostname and for a key of its own.
-type AcmeIssuanceAttempt@R27 {
+/// The initiator encrypts the private key with a fresh DEK and wraps
+/// the DEK using the system custodial public key.
+/// A publisher obtains the pinned version and checks the key against
+/// the public chain before installing it. Signatures remain future work.
+/// A change in spaces or domain policies requires no new wrap.
+///
+/// Open questions concern who sees attempts, whether initiator reports
+/// need their own record, and whether a Domain entity should hold the
+/// attempt references and retry_after.
+type AcmeIssuanceAttempt@R26 {
     id@1: u64 [key]
     hostname@2: Hostname
     attempt@3: PositiveU32
-    method@4: Deployment.DeploymentSpec.NetworkingConfig.Ingress.HttpsConfig.AcmeCertSource.AcmeChallenge
+    method@4: Ingress.HttpsConfig.AcmeCertSource.AcmeChallenge
     initiator@5: Node.id
     answering_nodes@6: []Node.id
     state@7: enum AcmeIssuanceState@E1 {
@@ -127,6 +120,7 @@ type AcmeIssuanceAttempt@R27 {
         secret@1: SecretRef
         not_after@2: i64
         not_before@3: i64
+        certificate_chain@4: bytes
     }
     failure@10: ?type AcmeIssuanceFailure {
         reason@1: string
@@ -165,9 +159,14 @@ type AcmeIssuanceAttempt@R27 {
             unique (hostname)
         }
     }
+    laws global {
+        internal_certificate@8 where certificate is present {
+            prose "The certificate pins a system secret whose key begins with internal."
+        }
+    }
     laws access {
         permissions@1 {
-            prose "Viewing an AcmeIssuanceAttempt requires deployment.view on a live Deployment that claims its hostname for ACME."
+            prose "Viewing an AcmeIssuanceAttempt requires deployment.view on every target of the current Ingress claiming its hostname for ACME."
         }
     }
 }

@@ -20,7 +20,7 @@
 }
 `;
 
-  const dnsForms = `api.space-2.internal      # every running instance of api in space 2
+  const dnsForms = `api.space-2.internal      # serving ordinals of api in space 2
 0.api.space-2.internal    # instance 0 only
 `;
 </script>
@@ -36,13 +36,13 @@
 <section id="reference" class="page">
 <h2>Reference the address</h2>
 
-<p>Every container in virtual mode, which is the default, has a private IPv6 address that is fixed for the life of the deployment: it is computed from the space, the deployment, and the instance number, and survives restarts, upgrades, and moves between nodes. Nothing needs to be published; a deployment is reachable on whatever ports its process listens on.</p>
+<p>Use the stable inbound IPv6 address for a virtual-mode deployment. It survives restarts and upgrades. You do not need a public ingress route for this connection.</p>
 
 <p>The encouraged way to hand one deployment the address of another is a reference in its configuration. An <code class="inl">api</code> deployment in the space <code class="inl">prod</code> listens on port 8080, and a <code class="inl">web</code> deployment in the same space is told where to find it.</p>
 
 <CodeBlock code={consumer} language="hcl" />
 
-<p>The web container starts with the api's address in the variable, and the application dials it. The value is a bare IPv6 address, so put it in square brackets when building a URL from it. The reference is recorded as a dependency: the api cannot be deleted, moved to another space, or switched to host networking while the web deployment holds it. The target must be in the same space as the deployment or in the global space.</p>
+<p>The web container starts with the api's address in the variable, and the application dials it. The value is a bare IPv6 address, so put it in square brackets when building a URL from it. The reference is recorded as a dependency: the api cannot be deleted or switched to host networking while the web deployment holds it. A <a href="{base}/reference/deployment/#space-move">move</a> must preserve a valid reference. The target must be in the same space as the deployment or in the global space.</p>
 
 <p>The two can run on different nodes. Traffic between nodes crosses an encrypted tunnel and the address means the same thing on both sides. If the web container logs a connection refused, the api instance is not up yet or listens on another port. The address layout is described under <a href="{base}/design/networking/#addressing">Addressing</a> in the networking design.</p>
 </section>
@@ -55,26 +55,18 @@
 
 <CodeBlock code={dnsForms} language="text" />
 
-<p>The number is the space's id: the global space is 1, and spaces you create are numbered from 2 in the order they were created. Underscores in a deployment name become dashes. The first form answers with the addresses of every running instance; the second names one. A name resolves on any node, as long as the caller is allowed to reach the target, and a target with nothing running resolves to an empty answer rather than an error, so a client that retries finds it once it is up. See <a href="{base}/design/networking/#dns">DNS</a> for how resolution follows the deployment's state.</p>
+<p>Replace 2 with the space ID. The global space has ID 1. Use the deployment’s <a href="{base}/reference/deployment/#identity">DNS label</a>. Check <a href="{base}/design/networking/#dns">the node’s DNS catalogue</a> if the name is missing. A successful lookup does not tell you whether the workload is ready or the connection is allowed.</p>
 </section>
 
 <!-- ============================================================ -->
 <section id="spaces" class="page">
 <h2>Across spaces</h2>
 
-<p>A space is the unit of trust, and the defaults need no configuration.</p>
+<p>Suppose <code class="inl">web</code> in the global space needs to call <code class="inl">api</code> in production. The <a href="{base}/design/networking/#policy">default rules</a> allow production to call global. For this direction, create a <a href="{base}/reference/network-policy/">network policy</a> on the <strong>Policies</strong> page.</p>
 
-<table>
-  <thead><tr><th>Traffic</th><th>Default</th></tr></thead>
-  <tbody>
-    <tr><td>Between deployments in the same space</td><td>allowed</td></tr>
-    <tr><td>To or from a deployment in the global space</td><td>allowed</td></tr>
-    <tr><td>Between deployments in different spaces</td><td>dropped</td></tr>
-    <tr><td>Any deployment to the internet</td><td>allowed</td></tr>
-  </tbody>
-</table>
-
-<p>To let a deployment in one space call a deployment in another, create a policy on the <strong>Policies</strong> page. A policy allows a source to connect to a destination, each either a whole space or a single deployment, optionally narrowed to ports such as <code class="inl">tcp/8080</code>. Creating it needs update access on the destination's space: the receiving side consents to being reachable. Replies ride the connection, so one policy covers the round trip.</p>
-
-<p>Until the policy exists, packets from the source to the destination are dropped, so a cross-space call times out. An address reference cannot cross a space boundary either, so a cross-space caller uses the destination's internal name or a literal address. A policy naming a deleted space or deployment allows nothing until it is removed. How the boundary is enforced is described under <a href="{base}/design/networking/#policy">Network policy</a>.</p>
+<ol>
+  <li>Select <code class="inl">web</code> as the source and <code class="inl">api</code> as the destination.</li>
+  <li>Allow TCP on port 8080 and save. One rule covers the request and its replies.</li>
+  <li>Use the production service’s internal DNS name in the caller. An <code class="inl">address()</code> reference can only name a peer in the caller’s own space or global.</li>
+</ol>
 </section>

@@ -1,10 +1,17 @@
 // @generated from datamodel/entities/reported/deployment_metrics_chunk.dm. Do not edit.
 
 use super::{ChunkBytes, ChunkLocation, ChunkRows};
+
 use crate::generated::entities::core;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct DeploymentMetricsChunk {
+    pub redacted: crate::partitions::redacted::DeploymentMetricsChunk,
+    pub unredacted: crate::partitions::unredacted::DeploymentMetricsChunk,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct LogicalDeploymentMetricsChunk {
     pub id: u64,
     pub deployment_id: u64,
     pub node_id: u64,

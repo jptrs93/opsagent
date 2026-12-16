@@ -4,22 +4,33 @@
 
   const typeDefinition = `type Secret root {
     id: u64
-    fs: type SecretFs {
-        key: string
-        directory_id: ?VaultDirectory.id
+    key: FileName
+    space_id: ?Space.id
+    sealed: ?oneof {
+        type PrimarySealed {
+            master_key_version: PositiveU32
+            ciphertext: NonEmptyBytes
+            nonce: NonEmptyBytes
+        }
+        type CustodialSealed {
+            key_id: CustodialKey.id
+            encrypted_value: NonEmptyBytes
+            wrap_hash: [32]u8
+            sealed_dek_wrap: type KeeperSeal {
+                keeper_key_version: PositiveU32
+                ciphertext: NonEmptyBytes
+                nonce: NonEmptyBytes
+            }
+        }
     }
-    space_id: Space.id
-    sealed: ?type SealedSecret {
-        smk_version: u32
-        ciphertext: bytes
-        nonce: bytes
-    }
+    value: ?NonEmptyBytes
+    directory_id: ?VaultDirectory.id
 }
 
 type VaultDirectory root {
     id: u64
     space_id: Space.id
-    key: string
+    key: FileName
     parent_id: ?VaultDirectory.id
 }
 `;
@@ -32,28 +43,28 @@ type VaultDirectory root {
 <h1 class="page-title">Secret</h1>
 
 <section id="content" class="page">
-<p>Secrets are encrypted values that deployments receive as environment variables, and have the following type definition:</p>
+<p>A workload secret belongs to one space. A deployment can pin a specific version for an environment variable or an HTTPS certificate. Viewing metadata requires <code>secret.view</code>. Revealing the value requires <code>secret.reveal</code>.</p>
 
-<CodeBlock code={typeDefinition} language="typedef" title="Secret" />
+<CodeBlock code={typeDefinition} language="typedef" title="Target model · Secret" />
 
-<p>A secret lives at a path in its space's folder tree: the key is a file name of up to 255 characters without slashes, unique among the secrets, plain values, and folders beside it, and an absent directory means the root of the space. The content is sealed under the cluster's secrets master key before it is stored, is never sent to a browser unless a user with the reveal permission asks for it, and reaches only the nodes running a deployment that references it. The editor can generate a random value server-side. Every change appends a new version rather than editing in place, and a deployment reference pins one version, so a later change reaches a container only when the deployment is saved again.</p>
+<p>The <code>key</code> is a file name of up to 255 UTF-8 bytes without slashes. It must be unique among sibling secrets, plain values and folders. Omit <code>directory_id</code> for the root of the space.</p>
 
-<p>Renaming a secret or moving it to another folder of its space keeps its id, so references keep working. Deleting a referenced secret is refused. While the secrets store is locked, for example after a restore onto a new machine, deployments that reference secrets fail to start rather than start without them, until the store is unlocked with the root key. See <a href="{base}/guides/manage-secrets-and-config/">manage secrets and plain values</a> for the workflow.</p>
-
-<h3 id="system-space">Secrets of the system space</h3>
-
-<p>The system space holds two kinds of secret, and the vault lists both to a user who holds secret permissions at the cluster level.</p>
-
+<p>Every stored version has a seal. Viewer records omit both <code>sealed</code> and <code>value</code>. Only a write of a primary credential can supply plaintext in <code>value</code>.</p>
 <ul>
-  <li>A secret whose name starts with <code class="inl">internal.</code> is the cluster's own: its CA keys, its mTLS material, and the certificate of each hostname with an automatic certificate. The primary alone writes these. They are listed with their versions, and no user reveals, sets, renames, moves, or deletes one.</li>
-  <li>Any other secret of the system space belongs to the cluster admins. A <a href="{base}/reference/system-settings/">system setting</a> can name one, which keeps a credential such as a backup key out of every user space. It is created in the vault with the system space as its destination.</li>
+  <li><code>CustodialSealed</code> holds the encrypted value, the ID of its scope key, a digest of the wrapped data key and the keeper's encrypted copy of that wrap. Space secrets and issued ingress private keys use <a href="{base}/design/values-and-assets/#custody">custody</a> with separate keys for each space and for system ingress.</li>
+  <li><code>PrimarySealed</code> holds a system credential that the primary encrypts directly with its own master key.</li>
 </ul>
+<p>Renaming a secret or changing its folder within a space preserves its ID and seal. Saving new content creates a version with a fresh data key. Existing deployments keep their pins until updated. See <a href="{base}/guides/manage-secrets-and-config/">Manage secrets and plain values</a>.</p>
 
-<p>No deployment can reference a secret of the system space, and no secret moves into or out of it. The system space holds no plain values, assets, or folders.</p>
+<h3 id="system-space">System secrets</h3>
+
+<p>A system secret has no space or folder. Its metadata is visible with <code>cluster.view</code>. An administrator with <code>cluster.configure</code> can supply credentials for <a href="{base}/reference/system-settings/">cluster settings</a>. Deployments cannot use system secrets.</p>
+
+<p>The platform manages system secrets whose keys start with <code>internal.</code>. The prefix has no special meaning within a space. A user cannot set, reveal, rename or delete them. An issued ACME attempt pins the certificate version that the nodes publishing its hostname receive.</p>
 
 <h3 id="space-move">Move to another space</h3>
 
-<p>A secret keeps one space for life, and so does a folder. A move to another space is one write that does three things.</p>
+<p>Before submitting a move, the client requests the current version, decrypts it locally and encrypts it for the destination space. The caller needs permission to reveal the source. The primary then applies three changes in one write.</p>
 
 <ol>
   <li>It creates a new secret in the destination space under a new id. The new secret holds the current value, sealed again, as version 1. It lands in the folder that was picked, or in the root of the space.</li>
@@ -61,7 +72,7 @@ type VaultDirectory root {
   <li>It deletes the old secret.</li>
 </ol>
 
-<p>The id, the older versions, and the history are not carried. A grant that names the old secret by id does not apply to the new one.</p>
+<p>Earlier versions stay in the source history. The destination starts its own history.</p>
 
 <p>The move is refused as a whole, and changes nothing, in each of these cases.</p>
 
@@ -70,8 +81,8 @@ type VaultDirectory root {
   <li>A deployment that references the secret is not in the destination space, unless the destination is the global space.</li>
   <li>A <a href="{base}/reference/system-settings/">system setting</a> names the secret.</li>
   <li>The destination folder already holds a secret, plain value, or folder with the same key.</li>
-  <li>The secret is in the system space, or the secrets store is locked.</li>
-  <li>The user may not delete the secret, create a secret in the destination, or update one of the deployments that is rewritten.</li>
+  <li>The secret is a system secret, or the secrets store is locked.</li>
+  <li>The caller is not a cluster administrator.</li>
 </ul>
 
 <p>The <a href="{base}/guides/manage-secrets-and-config/#move">guide</a> shows the move in the Web UI.</p>

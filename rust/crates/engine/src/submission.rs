@@ -7,8 +7,11 @@ use datamodel::{
 use std::collections::{BTreeMap, BTreeSet};
 
 mod invites;
-mod moves;
+pub(crate) mod moves;
 mod users;
+
+pub(crate) use invites::valid_new_invite;
+pub(crate) use users::{approval_grant, approval_transition};
 
 pub use datamodel::operation_id::{
     client::{
@@ -69,7 +72,7 @@ impl WriteContext<'_> {
             SECRET_PLACEMENT => {
                 for m in &op.changes {
                     if !matches!(m, Mutation::Update { entity: Entity::Secret(v), .. }
-                            if v.value.is_none() && v.sealed.is_none())
+                            if v.redacted.value.is_none() && v.redacted.sealed.is_none())
                     {
                         return Err(Error::Invalid("expected secret placement without a value"));
                     }
@@ -94,23 +97,29 @@ impl WriteContext<'_> {
         let [Mutation::Create(Entity::InstanceSession(s))] = op.changes.as_slice() else {
             return Err(Error::Invalid("expected one instance session create"));
         };
-        if s.id != 0 || s.instance_id == 0 || s.node_id == 0 || s.service_account_id == 0 {
+        if s.unredacted.id != 0
+            || s.unredacted.instance_id == 0
+            || s.unredacted.node_id == 0
+            || s.unredacted.service_account_id == 0
+        {
             return Err(Error::Invalid("invalid instance session"));
         }
         authorize(self, &op)?;
         let view = self.view();
-        let instance = view.require::<Instance>(s.instance_id)?;
+        let instance = view.require::<Instance>(s.unredacted.instance_id)?;
         if op.header.author_kind != AuthorKind::Node
-            || op.header.author != s.node_id
-            || instance.node_id != s.node_id
+            || op.header.author != s.unredacted.node_id
+            || instance.node_id != s.unredacted.node_id
             || !crate::resources::wants_running(instance.state)
-            || !view.exists(SERVICE_ACCOUNT, s.service_account_id)
+            || !view.exists(SERVICE_ACCOUNT, s.unredacted.service_account_id)
         {
             return Err(Error::Denied);
         }
         let pin = instance.deployment;
         let deployment = view.pinned::<Deployment>(pin.deployment_id, pin.version.0)?;
-        if deployment.spec.service_account != Some(s.service_account_id) {
+        if deployment.unredacted.spec.as_container().service_account
+            != Some(s.unredacted.service_account_id)
+        {
             return Err(Error::Denied);
         }
         self.assign_ids(&mut op.changes)?;
@@ -126,11 +135,11 @@ impl WriteContext<'_> {
         let mut versions = BTreeMap::new();
         for m in &op.changes {
             let (id, version) = match m {
-                Mutation::Create(Entity::InstanceStatus(v)) => (v.instance_id, 1),
+                Mutation::Create(Entity::InstanceStatus(v)) => (v.unredacted.instance_id, 1),
                 Mutation::Update {
                     entity: Entity::InstanceStatus(v),
                     version,
-                } if *version > 1 => (v.instance_id, *version),
+                } if *version > 1 => (v.unredacted.instance_id, *version),
                 _ => return Err(Error::Invalid("expected an instance status")),
             };
             if let Some(prev) = versions.insert(id, version)
@@ -178,7 +187,7 @@ impl WriteContext<'_> {
                         ..
                     },
                 ],
-            ) => v.id,
+            ) => v.unredacted.id,
             (
                 NODE_STATUS,
                 [
@@ -189,15 +198,20 @@ impl WriteContext<'_> {
                     },
                 ],
             ) => {
-                if v.node_version.0 == 0
-                    || !v.failures.windows(2).all(|p| p[0].part < p[1].part)
-                    || v.profile
+                if v.unredacted.node_version.0 == 0
+                    || !v
+                        .redacted
+                        .failures
+                        .windows(2)
+                        .all(|p| p[0].part < p[1].part)
+                    || v.redacted
+                        .profile
                         .as_ref()
                         .is_some_and(|v| !v.missing_accounts.windows(2).all(|p| p[0] < p[1]))
                 {
                     return Err(Error::Invalid("invalid node status or ordering"));
                 }
-                v.node_id
+                v.unredacted.node_id
             }
             _ => return Err(Error::Invalid("expected one node report or status")),
         };
@@ -207,33 +221,34 @@ impl WriteContext<'_> {
         }
         let delta = self.prepare_changes(op.changes)?;
         let item = &delta.items[0];
-        let (held, capacity_changed, addresses_changed) =
-            if let Some(Entity::Node(old)) = &item.before {
-                let Some(Entity::Node(new)) = &item.value else {
-                    unreachable!()
-                };
-                if old.reported.identifier != new.reported.identifier
-                    || old.operator != new.operator
-                    || old.status != new.status
-                    || old.invite != new.invite
-                    || old.software != new.software
-                    || old.profile != new.profile
-                {
-                    return Err(Error::Denied);
-                }
-                (
-                    old.status,
-                    old.reported.capacity != new.reported.capacity,
-                    old.reported.host_addresses != new.reported.host_addresses,
-                )
-            } else {
-                (self.view().require::<Node>(node)?.status, false, false)
+        let (held, capacity_changed, addresses_changed) = if let Some(Entity::Node(old)) =
+            &item.before
+        {
+            let Some(Entity::Node(new)) = &item.value else {
+                unreachable!()
             };
+            // The colocated worker reports machine facts. Only the
+            // primary vault and its local custodian own this inventory.
+            if !validation::report_update(&old.unredacted, &new.unredacted)
+                || (self.engine.scheduler.as_ref().unwrap().primary == node
+                    && old.redacted.reported.key_material != new.redacted.reported.key_material)
+            {
+                return Err(Error::Denied);
+            }
+            (
+                old.unredacted.status,
+                old.unredacted.reported.capacity != new.unredacted.reported.capacity,
+                old.unredacted.reported.host_addresses != new.unredacted.reported.host_addresses,
+            )
+        } else {
+            (
+                self.view().require::<Node>(node)?.unredacted.status,
+                false,
+                false,
+            )
+        };
         use NodeLifecycleStatus::*;
-        if !matches!(
-            held,
-            MemberNormal | MemberMissing | MemberUnhealthy | MemberDraining
-        ) {
+        if !matches!(held, MemberActive | MemberDraining) {
             return Err(Error::Denied);
         }
         let accepted = self.apply(op.header, op.signature, delta)?;
@@ -251,44 +266,63 @@ impl WriteContext<'_> {
     /// The sealer receives the assigned ID. Plaintext never enters a delta.
     pub(crate) fn submit_secret(
         &mut self,
+        op: Operation,
+        authorize: impl FnOnce(&Self, &Operation) -> Result<()>,
+        seal: impl FnOnce(u64, &[u8]) -> Result<SecretSealed>,
+    ) -> Result<Vec<MutationHeader>> {
+        self.submit_value(op, authorize, |id, v| {
+            let mut bytes = v
+                .redacted
+                .value
+                .take()
+                .filter(|b| !b.0.is_empty())
+                .ok_or(Error::Invalid("missing secret value"))?
+                .0;
+            let sealed = seal(id, &bytes);
+            bytes.fill(0);
+            sealed
+        })
+    }
+
+    pub(crate) fn submit_value(
+        &mut self,
         mut op: Operation,
         authorize: impl FnOnce(&Self, &Operation) -> Result<()>,
-        seal: impl FnOnce(u64, &[u8]) -> Result<SealedSecret>,
+        seal: impl FnOnce(u64, &mut Secret) -> Result<SecretSealed>,
     ) -> Result<Vec<MutationHeader>> {
         if link_author(op.header.author_kind) {
             return Err(Error::Denied);
         }
-        if !matches!(
-            op.header.operation_id,
-            SECRET_VALUE | datamodel::operation_id::client::GENERATE_SECRET
-        ) {
+        if !matches!(op.header.operation_id, SECRET_VALUE) {
             return Err(Error::Invalid("expected a secret value write"));
         }
         let (secret, id) = match op.changes.as_slice() {
-            [Mutation::Create(Entity::Secret(v))] if v.id == 0 => (v, self.next_id(SECRET)),
+            [Mutation::Create(Entity::Secret(v))] if v.unredacted.id == 0 => {
+                (v, self.next_id(SECRET))
+            }
             [
                 Mutation::Update {
                     entity: Entity::Secret(v),
                     ..
                 },
                 rest @ ..,
-            ] if v.id != 0
+            ] if v.unredacted.id != 0
                 && rest.iter().all(|c| {
                     matches!(
                         c,
                         Mutation::Update {
-                            entity: Entity::Deployment(_),
+                            entity: Entity::Deployment(_) | Entity::Ingress(_),
                             ..
                         }
                     )
                 }) =>
             {
-                (v, v.id)
+                (v, v.unredacted.id)
             }
             _ => return Err(Error::Invalid("invalid secret value write")),
         };
-        if secret.sealed.is_some() || secret.value.as_ref().is_none_or(|v| v.0.is_empty()) {
-            return Err(Error::Invalid("expected plaintext secret"));
+        if secret.redacted.sealed.is_some() {
+            return Err(Error::Invalid("unexpected sealed secret"));
         }
         distinct(&op.changes)?;
         authorize(self, &op)?;
@@ -300,16 +334,14 @@ impl WriteContext<'_> {
         else {
             unreachable!()
         };
-        let mut bytes = v.value.take().unwrap().0;
-        let sealed = seal(id, &bytes);
-        bytes.fill(0);
-        v.sealed = Some(sealed?);
-        v.id = id;
+        v.redacted.sealed = Some(seal(id, v)?);
+        v.unredacted.id = id;
         let delta = self.prepare_changes(op.changes)?;
         check_user_secret(&delta.items[0])?;
-        // A value update may also repin deployments to the new secret version.
+        // Only repinned workloads need scheduling. Ingress changes publish independently.
         let deployments: BTreeSet<_> = delta.items[1..]
             .iter()
+            .filter(|item| item.header.entity_type == DEPLOYMENT)
             .map(|item| item.header.entity_id)
             .collect();
         let accepted = self.apply(op.header, op.signature, delta)?;
@@ -328,7 +360,7 @@ impl WriteContext<'_> {
             else {
                 unreachable!()
             };
-            new.sealed = old.sealed.clone();
+            new.redacted.sealed = old.redacted.sealed.clone();
         }
         self.apply(op.header, op.signature, delta)
     }
@@ -351,36 +383,70 @@ impl WriteContext<'_> {
 
     fn entity_writes(&mut self, mut op: Operation) -> Result<Vec<MutationHeader>> {
         self.assign_ids(&mut op.changes)?;
+        // A node operator can lack cluster.view. The viewer then omits the
+        // inventory. Only a node report can withdraw it.
+        for change in &mut op.changes {
+            if let Mutation::Update {
+                entity: Entity::Node(node),
+                ..
+            } = change
+            {
+                let inventory = self
+                    .view()
+                    .require::<Node>(node.unredacted.id)?
+                    .redacted
+                    .reported
+                    .key_material;
+                if node.redacted.reported.key_material.is_some()
+                    && node.redacted.reported.key_material != inventory
+                {
+                    return Err(Error::Denied);
+                }
+                node.redacted.reported.key_material = inventory;
+            }
+        }
         let delta = self.prepare_changes(op.changes)?;
         if delta.items.len() != delta.last.len() {
             return Err(Error::Invalid("entity named twice"));
         }
+        validation::validate_entity_write_references(&delta)?;
 
         // Validate all claims before accepting the user write. Apply the
         // primary's consequences only if the complete proposal succeeds.
         let mut deployments = BTreeSet::new();
-        let mut evictions = BTreeSet::new();
+        let mut custody = crate::custody::Changes::default();
         let mut claims = BTreeMap::new();
         for item in &delta.items {
             match (&item.before, &item.value) {
                 (Some(Entity::Asset(old)), Some(Entity::Asset(v)))
-                    if old.content_id == v.content_id => {}
+                    if old.unredacted.content_id == v.unredacted.content_id => {}
                 (_, Some(Entity::Asset(v))) => {
-                    let claim = self.claim_asset(v.content_id, op.header.session.as_ref())?;
-                    if claims.insert(v.content_id, claim).is_some() {
+                    let claim =
+                        self.claim_asset(v.unredacted.content_id, op.header.session.as_ref())?;
+                    if claims.insert(v.unredacted.content_id, claim).is_some() {
                         return Err(Error::Denied);
                     }
                 }
                 (_, Some(Entity::Deployment(d))) | (Some(Entity::Deployment(d)), None) => {
-                    deployments.insert(d.id);
+                    deployments.insert(d.unredacted.id);
                 }
                 (Some(Entity::Node(old)), Some(Entity::Node(new))) => {
                     validation::validate_operator_update(old, new)?;
-                    if new.status == NodeLifecycleStatus::MemberEvicted && old.status != new.status
+                    if new.unredacted.status == NodeLifecycleStatus::MemberEvicted
+                        && old.unredacted.status != new.unredacted.status
                     {
-                        evictions.insert(new.id);
+                        custody.evicted.insert(new.unredacted.id);
+                    } else if old.unredacted.status == NodeLifecycleStatus::EnrollmentRequested
+                        && new.unredacted.status == NodeLifecycleStatus::MemberActive
+                    {
+                        custody.admitted.push(new.unredacted.id);
                     }
                 }
+                (None, Some(value @ Entity::Space(space))) => {
+                    self.validate_create(&op.header, value)?;
+                    custody.created.push(space.id);
+                }
+                (Some(Entity::Space(space)), None) => custody.deleted.push(space.id),
                 (None, Some(value)) => self.validate_create(&op.header, value)?,
                 (Some(Entity::Secret(_)), None) => check_user_secret(item)?,
                 _ => {}
@@ -395,8 +461,11 @@ impl WriteContext<'_> {
                 delta,
             )?;
         }
-        for node in evictions {
+        for &node in &custody.evicted {
             self.evict_node(node, &mut deployments)?;
+        }
+        if custody != crate::custody::Changes::default() {
+            self.prepare_custody(custody)?;
         }
         if !deployments.is_empty() {
             self.reconcile(deployments, BTreeSet::new())?;
@@ -445,26 +514,47 @@ fn distinct(changes: &[Mutation]) -> Result<()> {
 
 fn entities(op: &Operation) -> Result<()> {
     for m in &op.changes {
-        let s = match m {
-            Mutation::Create(v) if v.id() == 0 => v.series(),
-            Mutation::Update { entity, .. } => entity.series(),
-            Mutation::Delete { entity_type, .. } => *entity_type as u32,
+        if let Mutation::Create(entity) = m {
+            check_builtin(entity)?;
+        }
+        use datamodel::block::MutationKind::*;
+        let (s, kind) = match m {
+            Mutation::Create(v) if v.id() == 0 => (v.series(), Create),
+            Mutation::Update { entity, .. } => (entity.series(), Update),
+            Mutation::Delete { entity_type, .. } => (*entity_type as u32, Delete),
             _ => return Err(Error::Invalid("unsupported entity mutation")),
         };
-        match s {
-            DEPLOYMENT | SPACE | VAULT_DIRECTORY | ASSET_DIRECTORY | NETWORK_POLICY
-            | SPACE_DOMAIN_POLICY | NODE_ACCESS_POLICY | GRANT | GRANT_TEMPLATE | PLAIN_VALUE
-            | ASSET | NODE_PROFILE | SERVICE_ACCOUNT => {}
-            USER_INVITE | NODE_INVITE | AGENT_INVITE | USER_RECOVERY
-                if matches!(m, Mutation::Create(_)) => {}
-            NODE | SYSTEM_CONFIG if matches!(m, Mutation::Update { .. }) => {}
-            SECRET if matches!(m, Mutation::Delete { .. }) => {}
-            _ => {
-                return Err(Error::Invalid(
-                    "entity is not writable through this operation",
-                ));
-            }
+        if !writable(s, kind) {
+            return Err(Error::Invalid(
+                "entity is not writable through this operation",
+            ));
         }
     }
     distinct(&op.changes)
+}
+
+pub(crate) fn check_builtin(entity: &Entity) -> Result<()> {
+    let builtin = match entity {
+        Entity::AuthzGrant(g) => g.builtin != AuthzGrantBuiltin::None,
+        Entity::AuthzGrantTemplate(t) => t.builtin,
+        Entity::NodeAccessPolicy(p) => p.builtin != NodeAccessBuiltin::None,
+        _ => false,
+    };
+    if builtin {
+        return Err(Error::Invalid("only genesis can create built-ins"));
+    }
+    Ok(())
+}
+
+pub(crate) fn writable(s: u32, kind: datamodel::block::MutationKind) -> bool {
+    use datamodel::block::MutationKind::*;
+    match s {
+        INGRESS | DEPLOYMENT | SPACE | VAULT_DIRECTORY | ASSET_DIRECTORY | NETWORK_POLICY
+        | SPACE_DOMAIN_POLICY | NODE_ACCESS_POLICY | GRANT | GRANT_TEMPLATE | PLAIN_VALUE
+        | ASSET | NODE_PROFILE | SERVICE_ACCOUNT => kind != Clone,
+        USER_INVITE | NODE_INVITE | AGENT_INVITE | USER_RECOVERY => kind == Create,
+        NODE | SYSTEM_CONFIG => kind == Update,
+        SECRET => kind == Delete,
+        _ => false,
+    }
 }

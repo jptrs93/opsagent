@@ -3,7 +3,9 @@ use crate::{LocalHost, Options, genesis};
 use anyhow::{Context, Result, bail, ensure};
 use application::local::persist;
 use blocklog::{Appender, Log};
-use datamodel::entities::core::{Node, PositiveU32};
+use datamodel::entities::core::{
+    CustodialKey, CustodianPair, CustodySuite, Node, PositiveU32, SecretKeyslot, SystemConfig,
+};
 use engine::{Committer, Engine};
 use matstate::PageSize;
 use openssl::{
@@ -25,13 +27,52 @@ pub(super) fn open_log(options: &Options) -> Result<(Appender, JoinHandle<()>)> 
 // A distinct local member key survives a disaster restore with just the
 // original master secret. The worker receives no CA or server private key.
 fn local_member(master: &Master) -> Result<pki::Secondary> {
-    let key = PKey::hmac(&master.local_file().0)?;
+    let key = PKey::hmac(&master.member_seed().0)?;
     let mut mac = Signer::new(MessageDigest::sha256(), &key)?;
     mac.update(b"opendeploy:primary-local-member:v1")?;
     let seed = Credential(mac.sign_to_vec()?);
     let pair = PKey::private_key_from_raw_bytes(&seed.0, Id::ED25519)?;
     pki::Secondary::from_key(Credential(pair.private_key_to_pem_pkcs8()?))
         .context("member identity")
+}
+
+/// The first holder has no independent upstream. Losing its material
+/// requires root recovery. Other holders can establish fresh pairs.
+fn inventory(
+    engine: &Engine,
+    node_id: u64,
+    master: &Master,
+) -> Result<(std::collections::BTreeSet<[u8; 32]>, Vec<u64>)> {
+    let mut live = std::collections::BTreeSet::new();
+    let mut missing = vec![];
+    match master.suite {
+        CustodySuite::Standard => {
+            for k in engine.records::<CustodialKey>()? {
+                if let Some(p) = k.public_key() {
+                    live.insert(p);
+                }
+            }
+        }
+        CustodySuite::Tdh2a => {
+            let local = engine
+                .assignment(node_id)?
+                .context("missing primary assignment")?;
+            for pair in engine.records::<CustodianPair>()? {
+                if pair.assignment_id == local.id {
+                    live.insert(pair.custodian_point);
+                } else if master.share(pair.primary_point).is_none() {
+                    missing.push(pair.id);
+                    continue;
+                }
+                live.insert(pair.primary_point);
+            }
+        }
+    }
+    ensure!(
+        live.iter().all(|&p| master.share(p).is_some()),
+        "missing primary custody material, recover with --root-key-file"
+    );
+    Ok((live, missing))
 }
 
 pub(super) fn attach(
@@ -47,12 +88,23 @@ pub(super) fn attach(
         installing || !new,
         "primary log is empty, initialize or restore the cluster first"
     );
+    let mut founding = None;
     let id = match tenants.as_slice() {
         [] => {
             let mut id = [0; 32];
             getrandom::fill(&mut id)
                 .map_err(|_| anyhow::anyhow!("cannot generate tenant identity"))?;
-            id
+            let master = Master::generate(
+                PositiveU32(1),
+                options.custody.unwrap_or(CustodySuite::Standard),
+            )
+            .map_err(|_| anyhow::anyhow!("cannot generate master"))?;
+            let code = Master::generate_code().context("generating root")?;
+            let root = Master::derive_root(1, &code).context("deriving root")?;
+            let record = genesis::control(&master, &code, id, &root.root);
+            let tenant = record.statement.digest();
+            founding = Some((master, record, code, root));
+            tenant
         }
         [id] => *id,
         _ => bail!("self-hosted primary requires one tenant, use restore --tenant"),
@@ -64,7 +116,10 @@ pub(super) fn attach(
     } else {
         Engine::create(&path, page)?
     };
-    engine.recover_log(&log.reader, id, |id, b| host.verify(id, b))?;
+    engine.recover_controlled(&log.reader, id)?;
+    let control = engine.control()?;
+    let node_id = control.as_ref().map_or(1, |r| r.statement.leader.node_id);
+    let mut creation = None;
     let key_file = data.join("master.key");
     // A crash after the genesis sync must not strand a cluster whose
     // operator has never received its first root key.
@@ -83,24 +138,68 @@ pub(super) fn attach(
     if let Some(proof) = &mut proof {
         proof.0.truncate(proof.0.trim_ascii_end().len());
     }
+    let replacing = !new && (proof.is_some() || pending_code.is_some());
+    let mut restored_pairs = vec![];
     let master = if new {
         ensure!(
             !key_file.exists() && options.root_key_file.is_none(),
             "missing log for existing key material"
         );
-        Master::generate(PositiveU32(1)).map_err(|_| anyhow::anyhow!("cannot generate master"))?
-    } else if let Some(proof) = proof.as_ref().or(pending_code.as_ref()) {
-        engine
-            .root_records()?
-            .iter()
-            .find_map(|root| Master::recover(root, proof))
-            .context("root key refused")?
+        let (master, control, code, root) = founding.unwrap();
+        creation = Some((control, code, root));
+        master
     } else {
-        Master::from_local_file(Credential(
-            fs::read(&key_file).context("missing master.key, recover with --root-key-file")?,
-        ))
-        .context("invalid master.key")?
+        let suite = engine
+            .latest::<SystemConfig>(1)?
+            .and_then(|v| v.value)
+            .context("missing cluster settings")?
+            .unredacted
+            .custody_suite;
+        if let Some(proof) = proof.as_ref().or(pending_code.as_ref()) {
+            let root = engine
+                .root_records()?
+                .pop()
+                .context("missing recovery root")?;
+            let copies = engine.recovery_copies(root)?;
+            let assignment = engine
+                .assignment(node_id)?
+                .context("missing primary assignment")?;
+            let (master, pairs) = Master::restore(
+                id,
+                suite,
+                &copies,
+                proof,
+                &engine.records::<CustodialKey>()?,
+                &assignment,
+            )
+            .context("root key refused")?;
+            restored_pairs = pairs;
+            master
+        } else {
+            let machine = Credential(
+                fs::read(&key_file).context("missing master.key, recover with --root-key-file")?,
+            );
+            Master::from_machine(
+                id,
+                suite,
+                node_id,
+                &machine,
+                &engine.records::<SecretKeyslot>()?,
+            )
+            .context("invalid master.key")?
+        }
     };
+    ensure!(
+        options.custody.is_none_or(|suite| suite == master.suite),
+        "the custody suite is fixed at cluster creation"
+    );
+    master.attach_store(&data.join("custody"))?;
+    if let Some(record) = control {
+        ensure!(
+            record.statement.leader.signing_public_key == master.signing_public_key(),
+            "local machine is not the authorised leader"
+        );
+    }
     let member = local_member(&master)?;
     host.vault.unlock(master);
     let master = host.vault.current().unwrap();
@@ -108,35 +207,61 @@ pub(super) fn attach(
     let epoch = engine.head().map_or(1, |head| head.epoch);
     let mut root_code = pending_code;
     let day = 86_400_000;
-    if new || !enrollment::load(&engine, id, host).is_ok_and(|m| m.valid(now + 30 * day)) {
+    let missing = if new || replacing {
+        vec![]
+    } else {
+        let (live, missing) = inventory(&engine, node_id, &master)?;
+        master.sweep(&live)?;
+        missing
+    };
+    let renew = !new && !enrollment::load(&engine, id, host).is_ok_and(|m| m.valid(now + 30 * day));
+    if new || replacing || renew || !missing.is_empty() {
         let mut writer = Committer::new(log.clone());
         writer.attach(id, engine, |id, b| host.verify(id, b))?;
         let root = if new {
-            let (mut root, code) = master.wrap().context("wrapping root")?;
-            root.id = 1;
+            let (control, code, initial) = creation.unwrap();
+            let root = initial.wrap(&master, id).context("wrapping root")?;
             persist(&pending, &code.0)?;
             root_code = Some(code);
-            Some(root)
+            Some((root, control))
         } else {
             None
         };
         writer.run(
             id,
             |engine| {
-                engine.start_primary(1, epoch, now)?;
-                if let Some(root) = root {
+                engine.start_primary(node_id, epoch, now)?;
+                if let Some((root, control)) = root {
                     genesis::provision(
                         engine,
-                        id,
                         host,
                         options,
                         root,
+                        control,
                         member.identifier.clone(),
                         now,
-                    )
-                } else {
-                    enrollment::renew_primary(engine, id, host)
+                    )?;
+                } else if renew {
+                    enrollment::renew_primary(engine, id, host)?;
                 }
+                if new || replacing {
+                    if !restored_pairs.is_empty() {
+                        engine.restore_pairs(now, restored_pairs)?;
+                    }
+                    engine.install_machine_slots(
+                        now,
+                        master
+                            .machine_slots(id, node_id)
+                            .ok_or(engine::Error::Unavailable)?,
+                    )?;
+                }
+                if !missing.is_empty() {
+                    engine.retire_pairs(now, &missing)?;
+                }
+                engine.report_inventory(now, |keys, pairs, slots| {
+                    master.inventory(node_id, keys, pairs, slots)
+                })?;
+                Ok(())
             },
             |p| host.sign(id, p),
         )?;
@@ -150,20 +275,21 @@ pub(super) fn attach(
     let until = openssl::asn1::Asn1Time::from_unix(now / 1000)?.diff(leaf.not_after())?;
     let renew_in = Duration::from_secs((until.days - 14) as u64 * 86_400);
     let node = engine
-        .latest::<Node>(1)?
+        .latest::<Node>(node_id)?
         .and_then(|row| row.value)
         .context("missing primary")?;
     ensure!(
-        node.reported.identifier == member.identifier,
+        node.unredacted.reported.identifier == member.identifier,
         "primary identity mismatch"
     );
     if root_code.is_some() || proof.is_some() {
         persist(&key_file, &master.local_file().0)?;
+        if replacing {
+            let (live, _) = inventory(&engine, node_id, &master)?;
+            master.sweep(&live)?;
+        }
     }
-    let local_worker = node
-        .operator
-        .roles
-        .contains(&datamodel::entities::core::NodeRole::Secondary);
+    let local_worker = node.unredacted.operator.worker;
     ensure!(
         local_worker == options.local_worker,
         "local worker role differs from the installed cluster"
@@ -182,7 +308,7 @@ pub(super) fn attach(
         persist(&dir.join("ca.pem"), &cert.ca_pem)?;
         persist(&dir.join("key.pem"), &member.key.0)?;
         persist(&dir.join("cert.pem"), &cert.certificate_pem)?;
-        persist(&dir.join("node.id"), b"1")?;
+        persist(&dir.join("node.id"), node_id.to_string().as_bytes())?;
     }
     if let Some(code) = root_code.filter(|_| installing) {
         use std::io::Write;
@@ -195,7 +321,10 @@ pub(super) fn attach(
     let tenant = TenantConfig {
         id,
         engine,
-        primary: Primary { node: 1, epoch },
+        primary: Primary {
+            node: node_id,
+            epoch,
+        },
     };
     Ok((tenant, renew_in))
 }

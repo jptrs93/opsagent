@@ -1,15 +1,17 @@
 //! Deployment laws from datamodel/entities/core/deployment.dm.
 use super::{
-    Listener, distinct, listeners, pinned_space, port, positive, positive_u64, primary,
-    require_live,
+    distinct, listeners, pinned_space, port, positive, positive_u64, primary, require_live,
 };
 use crate::{
     Error, Result, View,
     deployments::{self, node, runtime},
     series::*,
 };
-use datamodel::entities::core::*;
-use std::net::{IpAddr, Ipv6Addr};
+use datamodel::{
+    entities::core::*,
+    partitions::{redacted as private, unredacted as public},
+};
+use std::net::Ipv6Addr;
 
 const READINESS_ENV_KEY: &str = "OPENDEPLOY_READINESS_SOCK_PATH";
 
@@ -39,19 +41,50 @@ pub(super) fn validate_deployment_change(
     d: &Deployment,
     before: Option<&Deployment>,
 ) -> Result<()> {
-    let SchedulingPlacement::DedicatedNodesScheduling(p) = &d.scheduling.placement;
-    let DeploymentSpecWorkload::ContainerSpec(c) = &d.spec.workload;
-    let version = match &c.source {
-        ContainerSpecSource::NixImageBuild(nix) => nix.version.is_some(),
-        ContainerSpecSource::RemoteImage(remote) => remote.version.is_some(),
+    if !d.exact_dependencies() {
+        return Err(Error::Invalid("invalid deployment dependency declaration"));
+    }
+    let c = d.redacted.spec.as_container();
+    let spec = d.unredacted.spec.as_container();
+    let version = match &c.container.source {
+        ContainerSource::NixImageBuild(nix) => nix.version.is_some(),
+        ContainerSource::RemoteImage(remote) => remote.version.is_some(),
     };
-    if p.nodes.len() != 1 || d.name.0.is_empty() || (d.scheduling.running && !version) {
+    if d.unredacted.scheduling.running && !version {
         return Err(Error::Invalid(
             "invalid deployment name, placement, space or version",
         ));
     }
-    validate_container(c)?;
-    validate_networking(&d.spec.networking, p.nodes[0])?;
+    validate_container(c, spec)?;
+    visible_change(&d.unredacted, before.map(|old| &old.unredacted))
+}
+
+pub(crate) fn visible_change(
+    d: &public::Deployment,
+    before: Option<&public::Deployment>,
+) -> Result<()> {
+    let SchedulingPlacement::DedicatedNodesScheduling(p) = &d.scheduling.placement;
+    if p.nodes.len() != 1 || !d.name.is_valid() {
+        return Err(Error::Invalid(
+            "invalid deployment name, placement, space or version",
+        ));
+    }
+    let spec = d.spec.as_container();
+    validate_networking(&spec.networking)?;
+    let resources = spec.container.runtime.resources.as_ref();
+    if let Some(r) = resources {
+        validate_resources(r)?;
+    }
+    if let ContainerSpecUpgradeStrategy::Rollover(rollover) = &spec.upgrade_strategy {
+        if resources.is_some_and(|r| !r.devices.is_empty()) {
+            return Err(Error::Invalid("invalid upgrade strategy"));
+        }
+        if let Some(signal) = &rollover.readiness_signal
+            && let Some(timeout) = signal.timeout_seconds
+        {
+            positive(timeout)?;
+        }
+    }
     if let Some(old) = before {
         if old.name != d.name
             || old.space_id != d.space_id
@@ -83,9 +116,9 @@ fn under(path: &str, root: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
-fn validate_container(c: &ContainerSpec) -> Result<()> {
-    match &c.source {
-        ContainerSpecSource::NixImageBuild(nix) => {
+fn validate_container(c: &private::ContainerSpec, spec: &public::ContainerSpec) -> Result<()> {
+    match &c.container.source {
+        ContainerSource::NixImageBuild(nix) => {
             let flake = &nix.flake;
             if nix.repo.0.is_empty()
                 || flake.trim() != flake
@@ -107,40 +140,34 @@ fn validate_container(c: &ContainerSpec) -> Result<()> {
                 return Err(Error::Invalid("Nix version is not a commit"));
             }
         }
-        ContainerSpecSource::RemoteImage(remote) => {
+        ContainerSource::RemoteImage(remote) => {
             if remote.image.0.is_empty() || remote.version.as_ref().is_some_and(|v| v.0.is_empty())
             {
                 return Err(Error::Invalid("empty image or version"));
             }
         }
     }
-    let rollover = match &c.upgrade_strategy {
-        ContainerSpecUpgradeStrategy::Recreate(_) => None,
-        ContainerSpecUpgradeStrategy::Rollover(rollover) => Some(rollover),
-    };
-    let devices = c
+    if matches!(
+        spec.upgrade_strategy,
+        ContainerSpecUpgradeStrategy::Rollover(_)
+    ) && c
+        .container
         .runtime
-        .resources
-        .as_ref()
-        .is_some_and(|r| !r.devices.is_empty());
-    if rollover.is_some()
-        && (devices
-            || c.runtime
-                .env_vars
-                .contains_key(&EnvKey(READINESS_ENV_KEY.into())))
+        .env_vars
+        .contains_key(&EnvKey(READINESS_ENV_KEY.into()))
     {
         return Err(Error::Invalid("invalid upgrade strategy"));
     }
-    if let Some(rollover) = rollover
-        && let Some(signal) = &rollover.readiness_signal
-        && let Some(timeout) = signal.timeout_seconds
-    {
-        positive(timeout)?;
-    }
-    validate_runtime(&c.runtime)
+    validate_runtime(&c.container.runtime)
 }
 
-fn validate_runtime(r: &ContainerRuntime) -> Result<()> {
+fn validate_runtime(r: &private::ContainerRuntime) -> Result<()> {
+    if r.override_command
+        .first()
+        .is_some_and(|word| word.is_empty() || word.trim() != word)
+    {
+        return Err(Error::Invalid("invalid command executable"));
+    }
     if r.env_vars
         .keys()
         .any(|key| key.0.is_empty() || key.0.trim() != key.0)
@@ -154,14 +181,14 @@ fn validate_runtime(r: &ContainerRuntime) -> Result<()> {
     {
         return Err(Error::Invalid("empty user or working directory"));
     }
-    let volume = &r.default_volume.container_path;
+
     let container_paths = r
         .cross_deployment_mounts
         .iter()
         .map(|m| &m.container_path)
         .chain(r.host_mounts.iter().map(|m| &m.container_path))
         .chain(r.asset_mounts.iter().map(|m| &m.container_path));
-    if !(volume.is_empty() || clean_absolute(volume))
+    if matches!(&r.default_volume, private::ContainerRuntimeDefaultVolume::AtPath(p) if !clean_absolute(&p.container_path.0))
         || container_paths.into_iter().any(|p| !clean_absolute(&p.0))
         || r.host_mounts
             .iter()
@@ -189,15 +216,13 @@ fn validate_runtime(r: &ContainerRuntime) -> Result<()> {
     {
         return Err(Error::Invalid("invalid mount permission"));
     }
-    for limit in [r.dev_shm_size_kb, r.file_descriptor_limit]
-        .into_iter()
-        .flatten()
-    {
+    if let Some(size) = r.dev_shm_size_bytes {
+        positive_u64(size)?;
+    }
+    if let Some(limit) = r.file_descriptor_limit {
         positive(limit)?;
     }
-    if let Some(resources) = &r.resources {
-        validate_resources(resources)?;
-    }
+
     Ok(())
 }
 
@@ -221,14 +246,14 @@ fn validate_resources(r: &ContainerResources) -> Result<()> {
     Ok(())
 }
 
-fn ipv4_prefix(p: &IPv4Prefix) -> bool {
+pub(super) fn ipv4_prefix(p: &IPv4Prefix) -> bool {
     p.prefix_length <= 32
         && u32::from_be_bytes(p.address.octets)
             & u32::MAX.checked_shr(p.prefix_length.into()).unwrap_or(0)
             == 0
 }
 
-fn ipv6_prefix(p: &IPv6Prefix) -> bool {
+pub(super) fn ipv6_prefix(p: &IPv6Prefix) -> bool {
     p.prefix_length <= 128
         && Ipv6Addr::from(p.address.octets).to_ipv4_mapped().is_none()
         && u128::from_be_bytes(p.address.octets)
@@ -236,7 +261,7 @@ fn ipv6_prefix(p: &IPv6Prefix) -> bool {
             == 0
 }
 
-fn path_prefix(prefix: &str) -> bool {
+pub(super) fn path_prefix(prefix: &str) -> bool {
     prefix == "/"
         || clean_absolute(prefix)
             && !prefix
@@ -244,11 +269,9 @@ fn path_prefix(prefix: &str) -> bool {
                 .any(|c| c <= ' ' || matches!(c, '\x7f' | '?' | '#' | '\\'))
 }
 
-fn validate_networking(n: &NetworkingConfig, own: u64) -> Result<()> {
-    if n.mode == NetworkingMode::Host && !(n.port_forwarding.is_empty() && n.ingress.is_empty()) {
-        return Err(Error::Invalid(
-            "port forwards and ingress need virtual networking",
-        ));
+fn validate_networking(n: &NetworkingConfig) -> Result<()> {
+    if n.mode == NetworkingMode::Host && !n.port_forwarding.is_empty() {
+        return Err(Error::Invalid("port forwards need virtual networking"));
     }
     for f in &n.port_forwarding {
         port(f.host_port)?;
@@ -264,85 +287,17 @@ fn validate_networking(n: &NetworkingConfig, own: u64) -> Result<()> {
             return Err(Error::Invalid("invalid port forward filter"));
         }
     }
-    for route in &n.ingress {
-        for listen in &route.listen {
-            if matches!(&listen.node, Some(IngressListenNode::SpecificNode(s)) if s.node_id != own)
-            {
-                return Err(Error::Invalid("ingress listens on another node"));
-            }
-            if listen.addresses.iter().any(|a| !match a {
-                IngressListenAddresses::IPv4Prefix(p) => ipv4_prefix(p),
-                IngressListenAddresses::IPv6Prefix(p) => ipv6_prefix(p),
-            }) || !distinct(&listen.addresses)
-            {
-                return Err(Error::Invalid("invalid ingress listen addresses"));
-            }
-        }
-        match &route.config {
-            IngressConfig::TlsPassthroughConfig(t) => {
-                if let Some(host_port) = t.host_port {
-                    port(host_port)?;
-                    if matches!(host_port.0, 53 | 80) {
-                        return Err(Error::Invalid("reserved passthrough host port"));
-                    }
-                }
-                port(t.container_port)?;
-            }
-            IngressConfig::HttpsConfig(h) => {
-                port(h.container_port)?;
-                if !path_prefix(&h.path_prefix) {
-                    return Err(Error::Invalid("invalid HTTPS path prefix"));
-                }
-                if let Some(limit) = h.max_request_body_bytes {
-                    positive_u64(limit)?;
-                }
-                if let Some(interval) = h.flush_interval_ms {
-                    positive(interval)?;
-                }
-            }
-        }
-    }
     Ok(())
 }
 
-fn listens_on(listen: &IngressListen, address: IpAddr) -> bool {
-    listen.addresses.is_empty()
-        || listen
-            .addresses
-            .iter()
-            .any(|prefix| match (prefix, address) {
-                (IngressListenAddresses::IPv4Prefix(p), IpAddr::V4(a)) => {
-                    (u32::from_be_bytes(p.address.octets) ^ u32::from(a)).leading_zeros()
-                        >= p.prefix_length.into()
-                }
-                (IngressListenAddresses::IPv6Prefix(p), IpAddr::V6(a)) => {
-                    (u128::from_be_bytes(p.address.octets) ^ u128::from(a)).leading_zeros()
-                        >= p.prefix_length.into()
-                }
-                _ => false,
-            })
-}
-
-pub(super) fn validate_listeners(d: &Deployment, held: &[Listener]) -> Result<()> {
-    let network = &d.spec.networking;
+pub(super) fn validate_listeners(d: &Deployment, held: &[&ListenAddress]) -> Result<()> {
+    let network = &d.unredacted.spec.as_container().networking;
     for listener in held {
         let forwarded = network
             .port_forwarding
             .iter()
-            .any(|f| f.protocol == PortForwardProtocol::Tcp && f.host_port.0 == listener.port);
-        let routed = network.ingress.iter().any(|route| {
-            let claimed = match &route.config {
-                IngressConfig::HttpsConfig(_) => matches!(listener.port, 443 | 80),
-                IngressConfig::TlsPassthroughConfig(t) => {
-                    t.host_port.unwrap_or(Port(443)).0 == listener.port
-                }
-            };
-            claimed
-                && listener.address.is_none_or(|address| {
-                    route.listen.is_empty() || route.listen.iter().any(|l| listens_on(l, address))
-                })
-        });
-        if forwarded || routed {
+            .any(|f| f.protocol == PortForwardProtocol::Tcp && f.host_port.0 == listener.port.0);
+        if forwarded {
             return Err(Error::Invalid("listener is held by the cluster settings"));
         }
     }
@@ -354,9 +309,7 @@ pub(super) fn validate_deployment_claims(view: &View<'_>) -> Result<()> {
     let index = &view.laws().deployments;
     index.names.check_unique()?;
     index.check_volumes()?;
-    index.check_forwards()?;
-    index.check_routes()?;
-    index.check_certificates()
+    index.check_forwards()
 }
 
 pub(super) fn validate_deployment(
@@ -364,47 +317,57 @@ pub(super) fn validate_deployment(
     d: &Deployment,
     previous: Option<&Deployment>,
 ) -> Result<()> {
-    require_live(view, SPACE, d.space_id.0)?;
-    if let Some(account) = d.spec.service_account {
+    require_live(view, SPACE, d.unredacted.space_id.0)?;
+    if let Some(account) = d.unredacted.spec.as_container().service_account {
         require_live(view, SERVICE_ACCOUNT, account)?;
     }
     let host = validate_deployment_placement(view, d)?;
-    if primary(&host)
+    if primary(view, host.unredacted.id)?
         && let Some(config) = view.latest::<SystemConfig>(1)?
     {
-        validate_listeners(d, &listeners(view, &config.settings)?)?;
+        validate_listeners(d, &listeners(&config.unredacted.settings))?;
     }
-    validate_deployment_resources(d, previous, &host)?;
+    capacity(
+        &d.unredacted,
+        previous.map(|p| &p.unredacted),
+        &host.unredacted,
+    )?;
     validate_deployment_addresses(view, d)?;
     validate_deployment_mounts(view, d)?;
     validate_deployment_pins(view, d)?;
-    validate_deployment_ingress(view, d)?;
+    super::ingress::validate_deployment(view, d, previous)?;
     validate_affected_deployments(view, d)
 }
 
 fn validate_deployment_placement(view: &View<'_>, d: &Deployment) -> Result<Node> {
-    use NodeLifecycleStatus::*;
     let n = node(d);
     let host = view.require::<Node>(n)?;
-    if !(matches!(host.status, MemberNormal | MemberUnhealthy | MemberMissing)
-        || host.status == MemberDraining && !d.scheduling.running)
-    {
-        return Err(Error::Invalid("deployment cannot run on this node"));
-    }
-    if !view.can_run(n, d.space_id)? {
+    placement(&d.unredacted, &host.unredacted)?;
+    if !view.can_run(n, d.unredacted.space_id)? {
         return Err(Error::Invalid("node policy denies placement"));
     }
     Ok(host)
 }
 
-fn validate_deployment_resources(
-    d: &Deployment,
-    previous: Option<&Deployment>,
-    host: &Node,
+pub(crate) fn placement(d: &public::Deployment, host: &public::Node) -> Result<()> {
+    use NodeLifecycleStatus::*;
+    if !(matches!(host.status, MemberActive)
+        || host.status == MemberDraining && !d.scheduling.running)
+    {
+        return Err(Error::Invalid("deployment cannot run on this node"));
+    }
+    Ok(())
+}
+
+pub(crate) fn capacity(
+    d: &public::Deployment,
+    previous: Option<&public::Deployment>,
+    host: &public::Node,
 ) -> Result<()> {
-    let c = runtime(d);
+    let c = &d.spec.as_container().container.runtime;
     if let Some(resources) = &c.resources
-        && previous.is_none_or(|old| runtime(old).resources != c.resources)
+        && previous
+            .is_none_or(|old| old.spec.as_container().container.runtime.resources != c.resources)
     {
         let capacity = host
             .reported
@@ -432,44 +395,75 @@ fn validate_deployment_resources(
     Ok(())
 }
 
-fn reachable(d: &Deployment, space: SpaceNumber) -> bool {
+pub(super) fn reachable(d: &Deployment, space: SpaceNumber) -> bool {
+    in_reach(&d.unredacted, space)
+}
+
+fn in_reach(d: &public::Deployment, space: SpaceNumber) -> bool {
     space == d.space_id || space.0 == 1
 }
 
+pub(crate) fn address(
+    d: &public::Deployment,
+    a: &DeploymentAddress,
+    other: &public::Deployment,
+) -> Result<()> {
+    if other.id == d.id
+        || other.space_id != a.space_id
+        || !in_reach(d, other.space_id)
+        || other.spec.as_container().networking.mode != NetworkingMode::Virtual
+    {
+        return Err(Error::Invalid("unreachable deployment address"));
+    }
+    Ok(())
+}
+
+pub(crate) fn mount(d: &public::Deployment, other: &public::Deployment) -> Result<()> {
+    if other.id == d.id
+        || deployments::host(other) != deployments::host(d)
+        || !in_reach(d, other.space_id)
+        || matches!(
+            other.spec.as_container().container.runtime.default_volume,
+            public::ContainerRuntimeDefaultVolume::NoVolume(_)
+        )
+    {
+        return Err(Error::Invalid("unreachable deployment mount"));
+    }
+    Ok(())
+}
+
 fn validate_deployment_addresses(view: &View<'_>, d: &Deployment) -> Result<()> {
-    for env in runtime(d).env_vars.values() {
-        if let ContainerRuntimeEnvVars::AddressEnv(a) = env {
-            require_live(view, SPACE, a.space_id.0)?;
-            let other = view.require::<Deployment>(a.deployment_id)?;
-            if other.id == d.id
-                || other.space_id != a.space_id
-                || !reachable(d, other.space_id)
-                || other.spec.networking.mode != NetworkingMode::Virtual
-            {
-                return Err(Error::Invalid("unreachable deployment address"));
-            }
-        }
+    if d.unredacted.spec.as_container().networking.mode != NetworkingMode::Virtual
+        && d.redacted
+            .spec
+            .as_container()
+            .container
+            .runtime
+            .env_vars
+            .values()
+            .any(|e| matches!(e, ContainerRuntimeEnvVars::OwnAddressEnv(_)))
+    {
+        return Err(Error::Invalid("own address requires virtual networking"));
+    }
+    for a in &d.unredacted.dependencies.addresses {
+        require_live(view, SPACE, a.space_id.0)?;
+        let other = view.require::<Deployment>(a.deployment_id)?;
+        address(&d.unredacted, a, &other.unredacted)?;
     }
     Ok(())
 }
 
 fn validate_deployment_mounts(view: &View<'_>, d: &Deployment) -> Result<()> {
-    for m in &runtime(d).cross_deployment_mounts {
+    for m in &d.unredacted.dependencies.volumes {
         let other = view.require::<Deployment>(m.deployment_id)?;
-        if other.id == d.id
-            || node(&other) != node(d)
-            || !reachable(d, other.space_id)
-            || runtime(&other).default_volume.disabled
-        {
-            return Err(Error::Invalid("unreachable deployment mount"));
-        }
+        mount(&d.unredacted, &other.unredacted)?;
     }
     Ok(())
 }
 
 fn validate_deployment_pins(view: &View<'_>, d: &Deployment) -> Result<()> {
     let mut pins = vec![];
-    deployments::pins(d, |s, id, v| pins.push((s, id, v)));
+    deployments::pins(&d.unredacted.dependencies, |s, id, v| pins.push((s, id, v)));
     for (s, id, v) in pins {
         require_live(view, s, id)?;
         if !pinned_space(view, s, id, v)?.is_some_and(|space| reachable(d, space)) {
@@ -479,49 +473,14 @@ fn validate_deployment_pins(view: &View<'_>, d: &Deployment) -> Result<()> {
     Ok(())
 }
 
-fn validate_deployment_ingress(view: &View<'_>, d: &Deployment) -> Result<()> {
-    view.check_hosts(d)?;
-    let n = node(d);
-    let network = &d.spec.networking;
-    let index = &view.laws().deployments;
-    for f in &network.port_forwarding {
-        if f.protocol == PortForwardProtocol::Tcp
-            && index.ingress_owners(n, f.host_port).next().is_some()
-        {
-            return Err(Error::Invalid("port already claimed"));
-        }
-    }
-    let forwarded = |p| {
-        index
-            .forward_owner(&(n, PortForwardProtocol::Tcp, p))
-            .is_some()
-    };
-    for route in &network.ingress {
-        let host = route.hostname.clone();
-        match &route.config {
-            IngressConfig::HttpsConfig(_) => {
-                if forwarded(Port(80))
-                    || forwarded(Port(443))
-                    || index.passthrough_owner(&(n, host, Port(443))).is_some()
-                {
-                    return Err(Error::Invalid("conflicting HTTPS route"));
-                }
-            }
-            IngressConfig::TlsPassthroughConfig(t) => {
-                let port = t.host_port.unwrap_or(Port(443));
-                if forwarded(port) || port == Port(443) && index.has_certificate(&(n, host)) {
-                    return Err(Error::Invalid("conflicting TLS route"));
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
 fn validate_affected_deployments(view: &View<'_>, d: &Deployment) -> Result<()> {
-    let id = d.id;
-    let volume_disabled = runtime(d).default_volume.disabled;
-    let address_disabled = d.spec.networking.mode != NetworkingMode::Virtual;
+    let id = d.unredacted.id;
+    let volume_disabled = matches!(
+        runtime(d).default_volume,
+        public::ContainerRuntimeDefaultVolume::NoVolume(_)
+    );
+    let address_disabled =
+        d.unredacted.spec.as_container().networking.mode != NetworkingMode::Virtual;
     if !volume_disabled && !address_disabled {
         return Ok(());
     }
@@ -530,15 +489,9 @@ fn validate_affected_deployments(view: &View<'_>, d: &Deployment) -> Result<()> 
             continue;
         }
         let other = view.require::<Deployment>(source)?;
-        let c = runtime(&other);
-        let mounted = volume_disabled
-            && c.cross_deployment_mounts
-                .iter()
-                .any(|m| m.deployment_id == id);
-        let addressed = address_disabled
-            && c.env_vars.values().any(|env| {
-                matches!(env, ContainerRuntimeEnvVars::AddressEnv(a) if a.deployment_id == id)
-            });
+        let deps = &other.unredacted.dependencies;
+        let mounted = volume_disabled && deps.volumes.iter().any(|m| m.deployment_id == id);
+        let addressed = address_disabled && deps.addresses.iter().any(|a| a.deployment_id == id);
         if mounted || addressed {
             return Err(Error::Referenced {
                 series: DEPLOYMENT,

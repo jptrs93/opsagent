@@ -81,7 +81,9 @@ const linkPanel = ({kind, created, text, onClose}) => {
                 span({class: "min-w-0 flex-1 truncate font-mono text-xs text-gray-200", "data-testid": "user-link"}, url),
                 copyButton(url)),
             p({class: "text-[11px] text-gray-500"},
-                `Expires in ${days} day${days === 1 ? "" : "s"}. Copy this link now. It is only shown once.`)),
+                created.token.startsWith("signed.")
+                    ? "The link requires your live signing key. Copy a fresh link from Invites after signing out."
+                    : `Expires in ${days} day${days === 1 ? "" : "s"}. Copy this link now. It is only shown once.`)),
         actionRow(actionButton("Done", onClose, {primary: true, testid: "user-link-done"})));
 };
 

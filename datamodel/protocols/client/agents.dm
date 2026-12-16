@@ -1,9 +1,23 @@
+import "entities/reported"
 import "entities/core"
+
+type AgentAccessRequest {
+    link@1: string
+    /// The agent generates and retains the private key before requesting access.
+    signing_key@2: ?[32]u8
+}
+
+type AgentCollection {
+    pickup_secret@1: bytes
+    /// Omit on the first poll. After approval, sign the returned key's
+    /// activation under the requested key and repeat with this proof.
+    activation@2: ?AuthoredWrite
+}
 
 type AgentRequest {
     pickup_secret@1: bytes
     approval_code@2: string
-    status@3: core.AgentSession.AgentSessionStatus
+    status@3: reported.AgentSession.AgentSessionStatus
     expires_at@4: i64
 }
 
@@ -14,15 +28,17 @@ type AgentCredential {
 }
 
 type AgentPickup {
-    status@1: core.AgentSession.AgentSessionStatus
+    status@1: reported.AgentSession.AgentSessionStatus
     issued@2: ?AgentCredential
+    pending_key@3: ?core.AgentSigningKey
+    issued_at@4: i64
 }
 
 protocol Client@1 {
     /// Consume an agent invite and start a pending request.
-    operation RequestAgentSession@26 {
+    operation RequestAgentSession@24 {
         messages {
-            Request@1: string
+            Request@1: AgentAccessRequest
             Result@2: AgentRequest
             Refused@3: Failure
         }
@@ -42,9 +58,9 @@ protocol Client@1 {
 
     /// Present the opaque pickup secret returned by RequestAgentSession. Only
     /// the first successful collection may yield its credential.
-    operation CollectAgentSession@27 {
+    operation CollectAgentSession@25 {
         messages {
-            Request@1: bytes
+            Request@1: AgentCollection
             Result@2: AgentPickup
             Refused@3: Failure
         }
@@ -63,7 +79,7 @@ protocol Client@1 {
     }
 
     /// Create an immediately usable delegation for the bound user.
-    operation CreateAgentSession@28 {
+    operation CreateAgentSession@26 {
         messages {
             Request@1: Empty
             Result@2: AgentCredential
@@ -84,7 +100,7 @@ protocol Client@1 {
     }
 
     /// Reject a pending request or revoke an active delegation.
-    operation RevokeAgentSession@29 {
+    operation RevokeAgentSession@27 {
         messages {
             Request@1: u64
             Result@2: Empty

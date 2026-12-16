@@ -9,14 +9,36 @@ use std::{
     thread::Thread,
 };
 
+/// Administration uses the same serial owner as tunnel requests. Only
+/// the host can submit these messages. They have no connection identity.
+#[derive(Debug)]
+pub(super) enum EngineMessage {
+    Input(Input),
+    Control {
+        tenant: blocklog::TenantId,
+        decision: Box<datamodel::entities::core::ControlRecord>,
+        admit: Vec<datamodel::entities::core::Node>,
+        reply: tokio::sync::oneshot::Sender<engine::Result<()>>,
+    },
+    Retire {
+        tenant: blocklog::TenantId,
+        decision: Box<datamodel::entities::core::ControlRecord>,
+        reply: tokio::sync::oneshot::Sender<engine::Result<engine::Engine>>,
+    },
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct EngineSender {
-    pub inbox: Sender<Input>,
+    pub inbox: Sender<EngineMessage>,
     pub owner: Thread,
 }
 
 impl EngineSender {
     pub(super) fn send(&self, input: Input) -> io::Result<()> {
+        self.post(EngineMessage::Input(input))
+    }
+
+    pub(super) fn post(&self, input: EngineMessage) -> io::Result<()> {
         self.inbox
             .send(input)
             .map_err(|_| io::ErrorKind::BrokenPipe)?;
@@ -27,6 +49,7 @@ impl EngineSender {
 
 #[derive(Debug, Clone)]
 pub(super) struct OutboundRouter {
+    pub replay: crate::node_subscription::ReplayPool,
     pub inboxes: Vec<Sender<Event>>,
     pub stopping: Arc<AtomicBool>,
 }

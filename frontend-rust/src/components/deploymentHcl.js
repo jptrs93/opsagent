@@ -1,7 +1,7 @@
 import {FULL_GIT_COMMIT_RE, validateLocalFlakePath} from "./deploymentSource.js";
 
 import {deploymentDeleted, deploymentId, deploymentOf, placementNodeId, rolloverOf} from "../lib/deployment.js";
-import {formatIpPrefix, IPV4_ANY_PREFIX, IPV6_ANY_PREFIX, parseIpPrefix} from "../lib/ipaddr.js";
+import {formatIpPrefix, parseIpPrefix} from "../lib/ipaddr.js";
 import {imageReference, imageRepositoryFromReference, imageVersionFromReference} from "./deploymentSource.js";
 import {MAX_U32, gpuCount, resourceProblems, resourcesOf} from "../lib/containerResources.js";
 const NETWORK_VIRTUAL = 1;
@@ -10,10 +10,6 @@ const PROTOCOL_TCP = 1;
 const PROTOCOL_UDP = 2;
 const IP_FILTER_ALLOW = 1;
 const IP_FILTER_DENY = 2;
-const HTTP_BACKEND_H2C = 1;
-const HTTP_BACKEND_HTTP1 = 2;
-const ACME_CHALLENGE_HTTP01 = 1;
-const ACME_CHALLENGE_TLS_ALPN01 = 2;
 const PERMISSION_READ_WRITE = 1;
 const PERMISSION_READ_ONLY = 2;
 const PERMISSION_READ_EXECUTE = 3;
@@ -35,28 +31,20 @@ export const deploymentHclCompletionOptions = [
     {label: "dedicated_nodes", type: "keyword", info: "Hand-picked placement: one instance per listed node"},
     {label: "nodes", type: "keyword", info: "Nodes the deployment runs on, e.g. [node(\"name\")]"},
     {label: "running", type: "keyword", info: "Desired running state for every scheduling variant"},
-    {label: "ingress", type: "keyword", info: "Published routes and ports (virtual mode)"},
-    {label: "https", type: "keyword", info: "Terminate HTTPS and route by hostname and path prefix"},
-    {label: "tls_passthrough", type: "keyword", info: "Route TLS by SNI without termination"},
+    {label: "ingress", type: "keyword", info: "Direct port forwards (virtual mode)"},
     {label: "port_forward", type: "keyword", info: "Publish a TCP or UDP port"},
-    {label: "listen", type: "keyword", info: "Where a route is published: node and address selectors"},
     {label: "space", type: "function", info: "Resolve a space by name"},
     {label: "node", type: "function", info: "Resolve a node by name"},
     {label: "service_account", type: "function", info: "Resolve the service account the deployment runs as by name"},
     {label: "secret", type: "function", info: 'Resolve a secret: secret("space", "folder/name"[, version])'},
     {label: "plain_value", type: "function", info: 'Resolve a plain value: plain_value("space", "folder/name"[, version])'},
     {label: "asset", type: "function", info: 'Resolve an asset: asset("space", "folder/key"[, version])'},
+    {label: "own_address", type: "function", info: "Use this instance’s inbound address"},
     {label: "address", type: "function", info: "Resolve an address by space and deployment name"},
     {label: "mount", type: "function", info: "Mount a typed source"},
     {label: "default_volume", type: "function", info: "The deployment default volume"},
     {label: "deployment", type: "function", info: "Resolve a default volume by space and deployment name"},
     {label: "host_path", type: "function", info: "A host bind-mount path"},
-    {label: "acme", type: "function", info: 'Obtain the route certificate via ACME: acme() answers HTTP-01, acme("tls-alpn-01") answers TLS-ALPN-01'},
-    {label: "scheduled_node", type: "function", info: "listen node selector: the node the deployment is scheduled on (the default)"},
-    {label: "any_node", type: "function", info: "listen node selector: every node that can reach the backend"},
-    {label: "any_address", type: "function", info: "listen address selector: every host address"},
-    {label: "ipv4", type: "function", info: "listen address selector: every IPv4 host address (0.0.0.0/0)"},
-    {label: "ipv6", type: "function", info: "listen address selector: every IPv6 host address (::/0)"},
 ];
 
 class ParseFailure extends Error {
@@ -442,6 +430,7 @@ function envValueToHcl(envVar, catalogs, pinVersions) {
     if (value.plainValue) {
         return versionedReferenceForRef(catalogs, "plainValue", value.plainValue.plainValue, pinVersions);
     }
+    if (value.ownAddressEnv) return "own_address()";
     if (value.address) {
         return deploymentReferenceForID(catalogs, "address", value.address.deploymentId);
     }
@@ -453,30 +442,6 @@ function envValueToHcl(envVar, catalogs, pinVersions) {
 
 function mountOption(name, value) {
     return value ? `, { ${name} = true }` : "";
-}
-
-// listenBlockLines renders one listen selector, omitting attributes at their
-// default (scheduled node, any address). A whole-family prefix is the
-// ipv4() / ipv6() selector.
-function listenBlockLines(entry, catalogs) {
-    const lines = [];
-    const node = entry?.node?.value;
-    if (node?.any) {
-        lines.push("node = any_node()");
-    } else if (node?.specific?.nodeId) {
-        lines.push(`node = node(${quote(nameForID(catalogs, "node", node.specific.nodeId))})`);
-    }
-    const prefixes = (entry?.addresses || []).map(formatIpPrefix);
-    if (prefixes.length === 1 && prefixes[0] === IPV4_ANY_PREFIX) {
-        lines.push("address = ipv4()");
-    } else if (prefixes.length === 1 && prefixes[0] === IPV6_ANY_PREFIX) {
-        lines.push("address = ipv6()");
-    } else if (prefixes.length === 1) {
-        lines.push(`address = ${quote(prefixes[0])}`);
-    } else if (prefixes.length > 1) {
-        lines.push(`address = [${prefixes.map(quote).join(", ")}]`);
-    }
-    return lines;
 }
 
 function ipFilterPrefixes(ipFilter, mode) {
@@ -588,7 +553,7 @@ export function deploymentDocumentToHcl(document, catalogs = {}, options = {}) {
 
     add(1, "}");
     // Virtual mode is the default, so the network block is rendered only when
-    // it carries something: the host-mode opt-out or ingress routes.
+    // it carries something: the host-mode opt-out or port forwards.
     const networkLines = [];
     const addNetwork = (indent, line) => networkLines.push([indent, line]);
     if (networking.mode === NETWORK_HOST) {
@@ -607,49 +572,15 @@ export function deploymentDocumentToHcl(document, catalogs = {}, options = {}) {
         if (allow.length) lines.push(`allow = [${allow.map(quote).join(", ")}]`);
         const deny = ipFilterPrefixes(route?.ipFilter, IP_FILTER_DENY);
         if (deny.length) lines.push(`deny = [${deny.map(quote).join(", ")}]`);
-        routeBlocks.push({name: "port_forward", lines, listen: []});
-    }
-    for (const route of networking.ingress || []) {
-        const routeConfig = route?.config?.value || {};
-        if (routeConfig.https) {
-            const config = routeConfig.https;
-            const lines = [`hostname = ${quote(route?.hostname)}`, `container_port = ${Number(config.containerPort || 0)}`];
-            if (config.pathPrefix && config.pathPrefix !== "/") lines.push(`path_prefix = ${quote(config.pathPrefix)}`);
-            if (config.stripPrefix) lines.push("strip_prefix = true");
-            if (config.backendProtocol === HTTP_BACKEND_H2C) lines.push('backend = "h2c"');
-            if (config.maxRequestBodyBytes) lines.push(`max_request_body_bytes = ${Number(config.maxRequestBodyBytes)}`);
-            if (config.flushIntervalMs) lines.push(`flush_interval_ms = ${Number(config.flushIntervalMs)}`);
-            const certSource = config.certSource?.value || {};
-            if (certSource.secret) {
-                lines.push(`cert = ${versionedReferenceForRef(refs, "secret", certSource.secret.secret, pinVersions)}`);
-            } else if (certSource.acme) {
-                lines.push(certSource.acme.challenge === ACME_CHALLENGE_TLS_ALPN01 ? 'cert = acme("tls-alpn-01")' : "cert = acme()");
-            }
-            routeBlocks.push({name: "https", lines, listen: route?.listen || []});
-            continue;
-        }
-        const config = routeConfig.tlsPassthrough || {};
-        const lines = [`hostname = ${quote(route?.hostname)}`, `container_port = ${Number(config.containerPort || 0)}`];
-        if (config.hostPort) lines.push(`host_port = ${Number(config.hostPort)}`);
-        routeBlocks.push({name: "tls_passthrough", lines, listen: route?.listen || []});
+        routeBlocks.push(lines);
     }
     if (routeBlocks.length) {
         if (networkLines.length) addNetwork(0);
         addNetwork(2, "ingress {");
-        routeBlocks.forEach((block, index) => {
+        routeBlocks.forEach((lines, index) => {
             if (index) addNetwork(0);
-            addNetwork(3, `${block.name} {`);
-            for (const line of block.lines) addNetwork(4, line);
-            for (const entry of block.listen) {
-                const listenLines = listenBlockLines(entry, refs);
-                if (!listenLines.length) {
-                    addNetwork(4, "listen {}");
-                    continue;
-                }
-                addNetwork(4, "listen {");
-                for (const line of listenLines) addNetwork(5, line);
-                addNetwork(4, "}");
-            }
+            addNetwork(3, "port_forward {");
+            for (const line of lines) addNetwork(4, line);
             addNetwork(3, "}");
         });
         addNetwork(2, "}");
@@ -992,6 +923,10 @@ function parseEnvVars(text, diagnostics, block, attr, catalogs, spaceId, contain
             diagnostics.push(diagnostic(text, value, PLAIN_VALUE_RENAME_HINT));
             continue;
         }
+        if (value.kind === "call" && value.name === "own_address" && value.args.length === 0) {
+            setEnv(entry.name, {value: {ownAddressEnv: {}}});
+            continue;
+        }
         if (value.kind !== "call" || !["secret", "plain_value", "asset", "address"].includes(value.name)) {
             diagnostics.push(diagnostic(text, value, 'Environment values must be strings or typed references such as secret("space", "folder/name", 1) or address("space", "deployment").'));
             continue;
@@ -1013,7 +948,7 @@ function parseEnvVars(text, diagnostics, block, attr, catalogs, spaceId, contain
 }
 
 const PLAIN_VALUE_RENAME_HINT = 'Plain value references are plain_value("space", "folder/name"[, version]); config is the previous name of plain_value.';
-const INGRESS_BLOCK_HINT = "Ingress routes are declared as blocks: ingress { https { ... } tls_passthrough { ... } port_forward { ... } }.";
+const INGRESS_BLOCK_HINT = "Use ingress { port_forward { ... } } for port forwarding. Create HTTPS or TLS ingress separately in deployment Details.";
 const SCHEDULING_BLOCK_HINT = 'Placement and desired state live in the scheduling block: scheduling { running = true dedicated_nodes { nodes = [node("name")] } }.';
 const SOURCE_VERSION_HINT = 'version is declared inside the source block: nix_image_build { version = "…" }, or the tag of remote_image { image = "repository:tag" }.';
 const SOURCE_RENAME_HINT = 'Source blocks are remote_image { image = "repository:tag" } and nix_image_build { repo, flake, version }; container_image and nix_docker_build are their previous names.';
@@ -1023,187 +958,45 @@ function portValue(text, diagnostics, attr, description) {
     return integerValue(text, diagnostics, attr, description, 1, 65535);
 }
 
-// Ingress is served by the deployment's own node until netproxy can dial
-// backends on other machines, so a node selector may only name that node.
-function parseListenBlocks(text, diagnostics, parent, catalogs, nodeId) {
-    const entries = [];
-    for (const block of members(parent, "block", "listen")) {
-        validateMembers(text, diagnostics, block, new Set(["node", "address"]), new Set());
-        const entry = {};
-        const nodeAttr = firstAttribute(block, "node");
-        if (nodeAttr) {
-            const value = nodeAttr.value;
-            if (value.kind === "call" && value.name === "scheduled_node" && value.args.length === 0) {
-                // The default: omitted from the stored selector.
-            } else if (value.kind === "call" && value.name === "any_node" && value.args.length === 0) {
-                entry.node = {value: {any: {}}};
-            } else if (value.kind === "call" && value.name === "node" && value.args.length === 1 && value.args[0].kind === "string" && value.args[0].value) {
-                const node = resolveNamed(text, diagnostics, value, "node", value.args[0].value, catalogs);
-                if (node && nodeId !== null && nodeId !== undefined && Number(node.id) !== Number(nodeId)) {
-                    diagnostics.push(diagnostic(text, value, "Ingress is served by the deployment's own node; listen node must be that node."));
-                } else if (node) {
-                    entry.node = {value: {specific: {nodeId: Number(node.id)}}};
-                }
-            } else {
-                diagnostics.push(diagnostic(text, value, 'listen node must be scheduled_node(), node("name"), or any_node().'));
-            }
-        }
-        const addressAttr = firstAttribute(block, "address");
-        if (addressAttr) {
-            const value = addressAttr.value;
-            const literals = value.kind === "string" ? [value] : value.kind === "list" ? value.items : null;
-            if (value.kind === "call" && value.name === "any_address" && value.args.length === 0) {
-                // The default: an empty address list.
-            } else if (value.kind === "call" && value.name === "ipv4" && value.args.length === 0) {
-                entry.addresses = [parseIpPrefix(IPV4_ANY_PREFIX)];
-            } else if (value.kind === "call" && value.name === "ipv6" && value.args.length === 0) {
-                entry.addresses = [parseIpPrefix(IPV6_ANY_PREFIX)];
-            } else if (literals && literals.length) {
-                const prefixes = [];
-                for (const item of literals) {
-                    const prefix = item.kind === "string" ? parseIpPrefix(item.value) : null;
-                    if (!prefix) {
-                        diagnostics.push(diagnostic(text, item, "listen address entries must be quoted IP addresses or CIDR prefixes."));
-                        continue;
-                    }
-                    prefixes.push(prefix);
-                }
-                if (prefixes.length) entry.addresses = prefixes;
-            } else {
-                diagnostics.push(diagnostic(text, value, 'listen address must be an IP or CIDR string, a list of them, ipv4(), ipv6(), or any_address().'));
-            }
-        }
-        entries.push(entry);
-    }
-    return entries;
-}
-
-function parseIngressBlock(text, diagnostics, block, networking, catalogs, spaceId, nodeId) {
+function parseIngressBlock(text, diagnostics, block, networking) {
     if (!block) return 0;
     validateMembers(text, diagnostics, block, new Set(), new Set(["port_forward", "tls_passthrough", "https"]), false,
         new Set(["port_forward", "tls_passthrough", "https"]));
     const portForwarding = [];
-    const ingress = [];
     let count = 0;
     for (const route of members(block, "block")) {
-        if (route.name === "port_forward") {
-            count++;
-            validateMembers(text, diagnostics, route, new Set(["protocol", "container_port", "host_port", "allow", "deny"]), new Set());
-            const protocolAttr = requireAttribute(text, diagnostics, route, "protocol");
-            const protocol = stringValue(text, diagnostics, protocolAttr, "Port-forward protocol");
-            if (protocolAttr && protocol !== null && protocol !== "tcp" && protocol !== "udp") {
-                diagnostics.push(diagnostic(text, protocolAttr.value, 'Port-forward protocol must be "tcp" or "udp".'));
-            }
-            const containerPort = portValue(text, diagnostics, requireAttribute(text, diagnostics, route, "container_port"), "Port-forward container_port");
-            const hostPortAttr = firstAttribute(route, "host_port");
-            const hostPort = hostPortAttr ? portValue(text, diagnostics, hostPortAttr, "Port-forward host_port") : containerPort;
-            if (protocol === null || containerPort === null || hostPort === null || (protocol !== "tcp" && protocol !== "udp")) continue;
-            const forward = {
-                protocol: protocol === "tcp" ? PROTOCOL_TCP : PROTOCOL_UDP,
-                hostPort,
-                containerPort,
-            };
-            const ipFilter = [];
-            for (const [name, mode] of [["allow", IP_FILTER_ALLOW], ["deny", IP_FILTER_DENY]]) {
-                const attr = firstAttribute(route, name);
-                if (!attr) continue;
-                for (const prefix of ipPrefixList(text, diagnostics, attr, `Port-forward ${name}`) || []) ipFilter.push({mode, prefix});
-            }
-            if (ipFilter.length) forward.ipFilter = ipFilter;
-            portForwarding.push(forward);
+        if (route.name === "tls_passthrough" || route.name === "https") {
+            diagnostics.push(diagnostic(text, route, INGRESS_BLOCK_HINT));
             continue;
         }
-        if (route.name === "tls_passthrough") {
-            count++;
-            validateMembers(text, diagnostics, route, new Set(["hostname", "container_port", "host_port"]), new Set(["listen"]), false, new Set(["listen"]));
-            const hostname = stringValue(text, diagnostics, requireAttribute(text, diagnostics, route, "hostname"), "TLS passthrough hostname", {nonempty: true});
-            const containerPort = portValue(text, diagnostics, requireAttribute(text, diagnostics, route, "container_port"), "TLS passthrough container_port");
-            const hostPortAttr = firstAttribute(route, "host_port");
-            const hostPort = hostPortAttr ? portValue(text, diagnostics, hostPortAttr, "TLS passthrough host_port") : 0;
-            const listen = parseListenBlocks(text, diagnostics, route, catalogs, nodeId);
-            if (hostname === null || containerPort === null || hostPort === null) continue;
-            const tlsPassthrough = {containerPort};
-            if (hostPort) tlsPassthrough.hostPort = hostPort;
-            const entry = {hostname, config: {value: {tlsPassthrough}}};
-            if (listen.length) entry.listen = listen;
-            ingress.push(entry);
-            continue;
+        if (route.name !== "port_forward") continue;
+        count++;
+        validateMembers(text, diagnostics, route, new Set(["protocol", "container_port", "host_port", "allow", "deny"]), new Set());
+        const protocolAttr = requireAttribute(text, diagnostics, route, "protocol");
+        const protocol = stringValue(text, diagnostics, protocolAttr, "Port-forward protocol");
+        if (protocolAttr && protocol !== null && protocol !== "tcp" && protocol !== "udp") {
+            diagnostics.push(diagnostic(text, protocolAttr.value, 'Port-forward protocol must be "tcp" or "udp".'));
         }
-        if (route.name === "https") {
-            count++;
-            validateMembers(text, diagnostics, route,
-                new Set(["hostname", "container_port", "host_port", "path_prefix", "strip_prefix", "backend", "max_request_body_bytes", "flush_interval_ms", "cert"]),
-                new Set(["listen"]), false, new Set(["listen"]));
-            const hostPortAttr = firstAttribute(route, "host_port");
-            if (hostPortAttr) diagnostics.push(diagnostic(text, hostPortAttr.nameToken, "https is always published on 443; host_port is not configurable."));
-            const hostname = stringValue(text, diagnostics, requireAttribute(text, diagnostics, route, "hostname"), "HTTPS hostname", {nonempty: true});
-            const containerPort = portValue(text, diagnostics, requireAttribute(text, diagnostics, route, "container_port"), "HTTPS container_port");
-            const httpsConfig = {containerPort, backendProtocol: HTTP_BACKEND_HTTP1};
-            const pathPrefixAttr = firstAttribute(route, "path_prefix");
-            if (pathPrefixAttr) {
-                const prefix = stringValue(text, diagnostics, pathPrefixAttr, "HTTPS path_prefix", {nonempty: true});
-                if (prefix !== null && !prefix.startsWith("/")) {
-                    diagnostics.push(diagnostic(text, pathPrefixAttr.value, "HTTPS path_prefix must start with /."));
-                } else if (prefix !== null) {
-                    httpsConfig.pathPrefix = prefix;
-                }
-            }
-            const stripAttr = firstAttribute(route, "strip_prefix");
-            if (stripAttr && booleanValue(text, diagnostics, stripAttr, "HTTPS strip_prefix")) httpsConfig.stripPrefix = true;
-            const backendAttr = firstAttribute(route, "backend");
-            if (backendAttr) {
-                const backend = stringValue(text, diagnostics, backendAttr, "HTTPS backend");
-                if (backend !== null && backend !== "h2c" && backend !== "http1") {
-                    diagnostics.push(diagnostic(text, backendAttr.value, 'HTTPS backend must be "http1" or "h2c".'));
-                } else if (backend === "h2c") {
-                    httpsConfig.backendProtocol = HTTP_BACKEND_H2C;
-                }
-            }
-            const maxBodyAttr = firstAttribute(route, "max_request_body_bytes");
-            if (maxBodyAttr) {
-                const maxBody = integerValue(text, diagnostics, maxBodyAttr, "HTTPS max_request_body_bytes", 1);
-                if (maxBody) httpsConfig.maxRequestBodyBytes = maxBody;
-            }
-            const flushAttr = firstAttribute(route, "flush_interval_ms");
-            if (flushAttr) {
-                const flush = integerValue(text, diagnostics, flushAttr, "HTTPS flush_interval_ms", 1, 60000);
-                if (flush) httpsConfig.flushIntervalMs = flush;
-            }
-            const certAttr = firstAttribute(route, "cert");
-            if (certAttr) {
-                const value = certAttr.value;
-                if (value.kind === "call" && value.name === "acme") {
-                    const challenge = acmeChallenge(value.args);
-                    if (challenge) {
-                        httpsConfig.certSource = {value: {acme: {challenge}}};
-                    } else {
-                        diagnostics.push(diagnostic(text, value, 'HTTPS cert acme() takes one optional method: "http-01" or "tls-alpn-01".'));
-                    }
-                } else if (value.kind === "call" && value.name === "secret") {
-                    const item = versionedReference(text, diagnostics, value, "secret", catalogs, spaceId);
-                    if (item) httpsConfig.certSource = {value: {secret: {secret: typedRef("secret", item)}}};
-                } else {
-                    diagnostics.push(diagnostic(text, value, 'HTTPS cert must be acme([method]) or secret("space", "folder/name"[, version]).'));
-                }
-            }
-            const listen = parseListenBlocks(text, diagnostics, route, catalogs, nodeId);
-            if (hostname === null || containerPort === null) continue;
-            const entry = {hostname, config: {value: {https: httpsConfig}}};
-            if (listen.length) entry.listen = listen;
-            ingress.push(entry);
+        const containerPort = portValue(text, diagnostics, requireAttribute(text, diagnostics, route, "container_port"), "Port-forward container_port");
+        const hostPortAttr = firstAttribute(route, "host_port");
+        const hostPort = hostPortAttr ? portValue(text, diagnostics, hostPortAttr, "Port-forward host_port") : containerPort;
+        if (protocol === null || containerPort === null || hostPort === null || (protocol !== "tcp" && protocol !== "udp")) continue;
+        const forward = {
+            protocol: protocol === "tcp" ? PROTOCOL_TCP : PROTOCOL_UDP,
+            hostPort,
+            containerPort,
+        };
+        const ipFilter = [];
+        for (const [name, mode] of [["allow", IP_FILTER_ALLOW], ["deny", IP_FILTER_DENY]]) {
+            const attr = firstAttribute(route, name);
+            if (!attr) continue;
+            for (const prefix of ipPrefixList(text, diagnostics, attr, `Port-forward ${name}`) || []) ipFilter.push({mode, prefix});
         }
+        if (ipFilter.length) forward.ipFilter = ipFilter;
+        portForwarding.push(forward);
     }
     if (portForwarding.length) networking.portForwarding = portForwarding;
-    if (ingress.length) networking.ingress = ingress;
     return count;
-}
-
-function acmeChallenge(args) {
-    if (args.length === 0) return ACME_CHALLENGE_HTTP01;
-    if (args.length !== 1 || args[0].kind !== "string") return 0;
-    if (args[0].value === "http-01") return ACME_CHALLENGE_HTTP01;
-    if (args[0].value === "tls-alpn-01") return ACME_CHALLENGE_TLS_ALPN01;
-    return 0;
 }
 
 function ipPrefixList(text, diagnostics, entry, description) {
@@ -1400,7 +1193,7 @@ function parseValidatedDocument(text, ast, catalogs, constraints, diagnostics) {
     }
 
     // The network block is optional: virtual mode is the default, and the block
-    // exists to opt out with mode = "host" or to declare ingress routes.
+    // exists to opt out with mode = "host" or to declare port forwards.
     const network = atMostOneBlock(text, diagnostics, deployment, "network");
     const networking = {mode: NETWORK_VIRTUAL};
     if (network) {
@@ -1414,8 +1207,8 @@ function parseValidatedDocument(text, ast, catalogs, constraints, diagnostics) {
         } else if (mode === "host") {
             networking.mode = NETWORK_HOST;
         }
-        const routeCount = parseIngressBlock(text, diagnostics, firstBlock(network, "ingress"), networking, catalogs, spaceId, nodeId);
-        if (mode === "host" && routeCount) diagnostics.push(diagnostic(text, network, "Host networking cannot contain ingress routes."));
+        const routeCount = parseIngressBlock(text, diagnostics, firstBlock(network, "ingress"), networking);
+        if (mode === "host" && routeCount) diagnostics.push(diagnostic(text, network, "Host networking cannot contain port forwards."));
     }
 
     if (running && version !== null && !version) {

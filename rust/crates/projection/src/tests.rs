@@ -1,3 +1,5 @@
+mod entity_replay;
+mod ingress;
 use super::*;
 use datamodel::{
     Record,
@@ -11,15 +13,17 @@ use matstate::{Changes, Database, PageSize};
 use std::path::PathBuf;
 
 fn node() -> Node {
-    Node {
+    Node::from(LogicalNode {
+        signing_public_key: NonEmptyBytes(vec![1; 32]),
         id: 1,
-        status: NodeLifecycleStatus::MemberNormal,
+        status: NodeLifecycleStatus::MemberActive,
         operator: NodeOperator {
             name: Label("primary".into()),
-            roles: vec![NodeRole::Primary],
+            worker: false,
             enrolled_time: Some(0),
         },
         reported: NodeReported {
+            key_material: None,
             identifier: "one".into(),
             underlay_address: NodeReportedUnderlayAddress::IPv4Address(IPv4Address {
                 octets: [127, 0, 0, 1],
@@ -33,13 +37,13 @@ fn node() -> Node {
         invite: None,
         software: None,
         profile: None,
-    }
+    })
 }
 
 fn deployment(id: u64, space: u64, node: u64) -> Deployment {
-    Deployment {
+    Deployment::from(LogicalDeployment {
         id,
-        name: NonEmptyString("web".into()),
+        name: DeploymentName("web".into()),
         space_id: SpaceNumber(space),
         volume_id: None,
         scheduling: Scheduling {
@@ -49,38 +53,36 @@ fn deployment(id: u64, space: u64, node: u64) -> Deployment {
             }),
             restart_generation: 0,
         },
-        spec: DeploymentSpec {
+        spec: DeploymentSpec::ContainerSpec(ContainerSpec {
+            uses_host_mounts: false,
             service_account: None,
             networking: NetworkingConfig {
                 mode: NetworkingMode::Virtual,
                 port_forwarding: vec![],
-                ingress: vec![],
             },
-            workload: DeploymentSpecWorkload::ContainerSpec(ContainerSpec {
-                source: ContainerSpecSource::RemoteImage(RemoteImage {
+            upgrade_strategy: ContainerSpecUpgradeStrategy::Recreate(Recreate {}),
+            container: Container {
+                source: ContainerSource::RemoteImage(RemoteImage {
                     image: NonEmptyString("nginx".into()),
                     version: Some(NonEmptyString("1".into())),
                 }),
-                upgrade_strategy: ContainerSpecUpgradeStrategy::Recreate(Recreate {}),
                 runtime: ContainerRuntime {
                     user: None,
                     env_vars: Default::default(),
                     override_command: vec![],
                     override_working_dir: None,
-                    default_volume: DefaultVolumeMount {
-                        container_path: "/data".into(),
-                        disabled: false,
-                    },
+                    default_volume: ContainerRuntimeDefaultVolume::DefaultPath(DefaultPath {}),
                     cross_deployment_mounts: vec![],
                     host_mounts: vec![],
                     asset_mounts: vec![],
-                    dev_shm_size_kb: None,
+                    dev_shm_size_bytes: None,
                     file_descriptor_limit: None,
                     resources: None,
                 },
-            }),
-        },
-    }
+            },
+        }),
+        dependencies: Default::default(),
+    })
 }
 
 struct Fixture(PathBuf);
@@ -169,18 +171,19 @@ fn rebuilding_matches_incremental_pins_statuses_and_membership() -> Result<()> {
     let mut forest = Forest::build(&e)?;
     e.close()?;
     let mut peer = node();
-    peer.id = 2;
-    peer.operator.name = Label("other".into());
-    peer.reported.identifier = "two".into();
+    peer.unredacted.id = 2;
+    peer.unredacted.operator.name = Label("other".into());
+    peer.unredacted.reported.identifier = "two".into();
     let mut d = deployment(3, 2, 1);
-    let DeploymentSpecWorkload::ContainerSpec(spec) = &mut d.spec.workload;
-    spec.runtime.env_vars.insert(
+    d.unredacted.dependencies.plain_values.push(PlainValueRef {
+        plain_value_id: 4,
+        version: PositiveU32(1),
+    });
+    let spec = d.redacted.spec.as_container_mut();
+    spec.container.runtime.env_vars.insert(
         EnvKey("URL".into()),
         ContainerRuntimeEnvVars::PlainValueEnv(PlainValueEnv {
-            plain_value: PlainValueRef {
-                plain_value_id: 4,
-                version: PositiveU32(1),
-            },
+            plain_value_index: 0,
         }),
     );
     let mut i = Instance {
@@ -195,21 +198,19 @@ fn rebuilding_matches_incremental_pins_statuses_and_membership() -> Result<()> {
         pending_resource: None,
         ending: None,
     };
-    let mut status = InstanceStatus {
+    let mut status = InstanceStatus::from(datamodel::entities::reported::LogicalInstanceStatus {
         instance_id: 5,
         updated_at: 1,
         preparer: None,
         runner: None,
-    };
-    let mut plain = PlainValue {
+    });
+    let mut plain = PlainValue::from(LogicalPlainValue {
         id: 4,
         space_id: SpaceNumber(2),
-        fs: PlainValueFs {
-            key: FileName("url".into()),
-            directory_id: None,
-        },
+        key: FileName("url".into()),
+        directory_id: None,
         value: "first".into(),
-    };
+    });
     file.publish(
         &mut forest,
         vec![
@@ -223,19 +224,19 @@ fn rebuilding_matches_incremental_pins_statuses_and_membership() -> Result<()> {
     )?;
     let mut nodes = NodeForest::build(&forest);
     let mut held = nodes.snapshot(1, 1).unwrap().entries;
-    assert!(held.contains_key(&vec![3, 1, 4, 5]));
-    assert!(held.contains_key(&vec![5, 2, 3, 5, 0, 1]));
+    assert!(held.contains_key(&vec![2, 1, 2, 5]));
+    assert!(held.contains_key(&vec![4, 2, 3, 3, 0, 1]));
     assert!(
         !nodes
             .snapshot(2, 1)
             .unwrap()
             .entries
-            .contains_key(&vec![3, 1, 4, 5])
+            .contains_key(&vec![2, 1, 2, 5])
     );
     assert!(nodes.snapshot(9, 1).is_none());
-    plain.value = "second".into();
+    plain.redacted.value = "second".into();
     let mut next = deployment(3, 2, 1);
-    next.name = NonEmptyString("renamed".into());
+    next.unredacted.name = DeploymentName("renamed".into());
     let delta = file.publish(&mut forest, vec![(2, next.into()), (2, plain.into())])?;
     assert_eq!(forest.branches[&(PLAIN_VALUE, 4)].core.len(), 3);
     assert!(
@@ -244,11 +245,11 @@ fn rebuilding_matches_incremental_pins_statuses_and_membership() -> Result<()> {
             .is_empty()
     );
     assert_eq!(nodes, NodeForest::build(&forest));
-    let NodeLeaf::Assignment(a) = held[&vec![3, 1, 4, 5]].as_deref().unwrap() else {
+    let NodeLeaf::Assignment(a) = held[&vec![2, 1, 2, 5]].as_deref().unwrap() else {
         panic!()
     };
-    assert_eq!(a.config.name.0, "web");
-    status.updated_at = 3;
+    assert_eq!(a.config.unredacted.name.0, "web");
+    status.unredacted.updated_at = 3;
     let delta = file.publish(&mut forest, vec![(2, status.into())])?;
     assert!(
         nodes.apply(&forest, &delta, [1].into_iter(), 3)[&1]
@@ -258,7 +259,7 @@ fn rebuilding_matches_incremental_pins_statuses_and_membership() -> Result<()> {
     assert!(
         forest.branches[&(INSTANCE_STATUS, 5)]
             .reported
-            .contains_key(&vec![1, 2, 2, 3, 2, 5, 3, 2])
+            .contains_key(&vec![1, 2, 2, 3, 2, 5, 2, 2])
     );
     i.state = InstanceTarget::Finalized;
     i.ending = Some(InstanceEnding::Confirmed);
@@ -278,7 +279,7 @@ fn rebuilding_matches_incremental_pins_statuses_and_membership() -> Result<()> {
         NodeForest::build(&forest).snapshot(1, 4).unwrap().entries
     );
     let mut evicted = node();
-    evicted.status = NodeLifecycleStatus::MemberEvicted;
+    evicted.unredacted.status = NodeLifecycleStatus::MemberEvicted;
     let delta = file.publish(&mut forest, vec![(2, evicted.into())])?;
     assert!(nodes.apply(&forest, &delta, [1].into_iter(), 5).is_empty());
     assert!(nodes.snapshot(1, 5).is_none());
@@ -318,18 +319,19 @@ fn apply_and_check(forest: &Forest, nodes: &mut NodeForest, delta: &Delta, seq: 
 }
 
 #[test]
-fn topology_tracks_scope_changes_shared_edges_and_pinned_publishers() -> Result<()> {
+fn topology_tracks_scope_changes_shared_edges_and_independent_publishers() -> Result<()> {
     use std::sync::Arc;
     let file = Fixture(std::env::temp_dir().join(format!("topology-{}.mat", std::process::id())));
     let e = Engine::create(&file.0, PageSize::new(16384).unwrap())?;
     let mut forest = Forest::build(&e)?;
     e.close()?;
+    let mut file = entity_replay::Paired::new(file);
     let host = |id| {
         let mut n = node();
-        n.id = id;
-        n.operator.name = Label(format!("host-{id}"));
-        n.reported.identifier = format!("node-{id}");
-        n.reported.wg_public_key = format!("key-{id}");
+        n.unredacted.id = id;
+        n.unredacted.operator.name = Label(format!("host-{id}"));
+        n.unredacted.reported.identifier = format!("node-{id}");
+        n.unredacted.reported.wg_public_key = format!("key-{id}");
         n
     };
     let instance = |id, node_id, deployment_id| Instance {
@@ -357,31 +359,36 @@ fn topology_tracks_scope_changes_shared_edges_and_pinned_publishers() -> Result<
         },
         ports: vec![],
     };
-    let mut web = deployment(3, 2, 1);
-    web.spec.networking.ingress.push(Ingress {
-        hostname: Hostname("app.example".into()),
-        listen: vec![],
-        config: IngressConfig::TlsPassthroughConfig(TlsPassthroughConfig {
-            host_port: Some(Port(444)),
-            container_port: Port(443),
-        }),
-    });
+    let mut ingress = ingress::https(3);
+    let attempt = ingress::attempt(&ingress);
+    let acme = vec![7, hostname_key(&ingress.hostname.0), 2, 1];
     file.publish(
         &mut forest,
         vec![
             (1, host(1).into()),
             (1, host(2).into()),
             (1, host(3).into()),
-            (1, web.into()),
+            (1, deployment(3, 2, 1).into()),
             (1, deployment(4, 3, 2).into()),
             (1, deployment(5, 1, 3).into()),
+            (1, ingress.clone().into()),
+            (1, attempt.into()),
             (1, instance(6, 1, 3).into()),
             (1, instance(7, 2, 4).into()),
             (1, instance(8, 3, 5).into()),
         ],
     )?;
     let mut nodes = NodeForest::build(&forest);
-    let unchanged = nodes.snapshot(3, 1).unwrap().entries[&vec![3, 3, 4, 8]]
+    let first = nodes.snapshot(1, 1).unwrap();
+    assert!(first.entries.contains_key(&acme));
+    assert!(matches!(
+        first.entries[&vec![2, 1, 7, 1]].as_deref(),
+        Some(NodeLeaf::Ingress(i)) if i.version == 1 && i.ingress == ingress
+    ));
+    let other = nodes.snapshot(2, 1).unwrap();
+    assert!(!other.entries.contains_key(&acme));
+    assert!(!other.entries.contains_key(&vec![2, 1, 7, 1]));
+    let unchanged = nodes.snapshot(3, 1).unwrap().entries[&vec![2, 3, 2, 8]]
         .clone()
         .unwrap();
     assert!(
@@ -389,14 +396,14 @@ fn topology_tracks_scope_changes_shared_edges_and_pinned_publishers() -> Result<
             .snapshot(3, 1)
             .unwrap()
             .entries
-            .contains_key(&vec![5, 3, 4, 4, 7])
+            .contains_key(&vec![4, 3, 4, 2, 7])
     );
     assert!(
         !nodes
             .snapshot(1, 1)
             .unwrap()
             .entries
-            .contains_key(&vec![6, 3, 4])
+            .contains_key(&vec![5, 3, 4])
     );
     let delta = file.publish(
         &mut forest,
@@ -408,14 +415,14 @@ fn topology_tracks_scope_changes_shared_edges_and_pinned_publishers() -> Result<
             .snapshot(1, 2)
             .unwrap()
             .entries
-            .contains_key(&vec![6, 3, 4])
+            .contains_key(&vec![5, 3, 4])
     );
     assert!(
         !nodes
             .snapshot(2, 2)
             .unwrap()
             .entries
-            .contains_key(&vec![6, 2, 3])
+            .contains_key(&vec![5, 2, 3])
     );
     let delta = file.commit(&mut forest, vec![(2, policy(1).into())], true)?;
     apply_and_check(&forest, &mut nodes, &delta, 3);
@@ -424,16 +431,23 @@ fn topology_tracks_scope_changes_shared_edges_and_pinned_publishers() -> Result<
             .snapshot(1, 3)
             .unwrap()
             .entries
-            .contains_key(&vec![6, 3, 4])
+            .contains_key(&vec![5, 3, 4])
     );
 
     // An updated host and policy redirection in one block must not send leaves
     // that are no longer visible. Check all frames against independent snapshots.
     let mut second = host(2);
-    second.reported.wg_public_key = "changed".into();
+    second.unredacted.reported.wg_public_key = "changed".into();
     let mut redirected = policy(2);
     redirected.destination.target = NetworkPolicyPeerTarget::SpacePeer(SpacePeer {
         space_id: SpaceNumber(1),
+    });
+    ingress.config = IngressConfig::TlsPassthroughConfig(TlsPassthroughConfig {
+        host_port: Some(Port(444)),
+        target: IngressTarget {
+            deployment_id: 3,
+            container_port: Port(443),
+        },
     });
     let delta = file.publish(
         &mut forest,
@@ -441,12 +455,18 @@ fn topology_tracks_scope_changes_shared_edges_and_pinned_publishers() -> Result<
             (2, second.clone().into()),
             (2, redirected.into()),
             (2, deployment(3, 2, 1).into()),
+            (2, ingress.clone().into()),
         ],
     )?;
     apply_and_check(&forest, &mut nodes, &delta, 4);
     let one = nodes.snapshot(1, 4).unwrap();
-    assert!(!one.entries.contains_key(&vec![6, 3, 4]));
-    assert!(one.entries.contains_key(&vec![4, 5, 3, 1]));
+    assert!(!one.entries.contains_key(&vec![5, 3, 4]));
+    assert!(one.entries.contains_key(&vec![3, 2, 3, 1]));
+    assert!(!one.entries.contains_key(&acme));
+    assert!(matches!(
+        one.entries[&vec![2, 1, 7, 1]].as_deref(),
+        Some(NodeLeaf::Ingress(i)) if i.version == 2 && i.ingress == ingress
+    ));
     let mut standby = instance(9, 1, 3);
     standby.deployment.version = PositiveU32(2);
     standby.state = InstanceTarget::RunStandby;
@@ -462,36 +482,107 @@ fn topology_tracks_scope_changes_shared_edges_and_pinned_publishers() -> Result<
             .snapshot(1, 5)
             .unwrap()
             .entries
-            .contains_key(&vec![5, 2, 3, 5, 0, 1])
+            .contains_key(&vec![4, 2, 3, 3, 0, 1])
     );
     draining.state = InstanceTarget::Finalized;
     draining.ending = Some(InstanceEnding::Confirmed);
     standby.state = InstanceTarget::RunServing;
-    let delta = file.publish(&mut forest, vec![(3, draining.into()), (2, standby.into())])?;
+    let delta = file.publish(
+        &mut forest,
+        vec![
+            (3, draining.into()),
+            (2, standby.into()),
+            (3, ingress::https(3).into()),
+        ],
+    )?;
     apply_and_check(&forest, &mut nodes, &delta, 6);
-    assert!(
-        !nodes
-            .snapshot(1, 6)
-            .unwrap()
-            .entries
-            .contains_key(&vec![4, 5, 3, 1])
-    );
+    let before = nodes.snapshot(1, 6).unwrap();
+    assert!(before.entries.contains_key(&vec![2, 1, 7, 1]));
+    assert!(before.entries.contains_key(&acme));
 
-    second.status = NodeLifecycleStatus::MemberEvicted;
-    let delta = file.publish(&mut forest, vec![(3, second.into())])?;
+    // A retarget to a stopped deployment takes effect without an instance
+    // or assignment change. Only its placement can bind the selected IP.
+    let mut stopped = deployment(6, 2, 3);
+    stopped.unredacted.scheduling.running = false;
+    stopped.unredacted.name = DeploymentName("stopped".into());
+    let ip = IPv4Address {
+        octets: [192, 0, 2, 5],
+    };
+    let mut third = host(3);
+    third.unredacted.reported.host_addresses =
+        vec![NodeReportedHostAddresses::IPv4Address(ip.clone())];
+    let mut ingress = ingress::https(6);
+    ingress.listen = vec![IngressListen {
+        node: Some(IngressListenNode::SpecificNode(SpecificNode { node_id: 3 })),
+        addresses: vec![IngressListenAddresses::IPv4Prefix(IPv4Prefix {
+            address: ip.clone(),
+            prefix_length: 32,
+        })],
+    }];
+    let delta = file.publish(
+        &mut forest,
+        vec![
+            (2, third.clone().into()),
+            (1, stopped.into()),
+            (4, ingress.clone().into()),
+        ],
+    )?;
     apply_and_check(&forest, &mut nodes, &delta, 7);
+    let publisher = nodes.snapshot(3, 7).unwrap();
+    assert!(matches!(
+        publisher.entries[&vec![2, 3, 7, 1]].as_deref(),
+        Some(NodeLeaf::Ingress(i)) if i.version == 4 && i.ingress == ingress
+    ));
+    assert!(publisher.entries.contains_key(&acme));
+    let Some(NodeLeaf::Local(local)) = publisher.entries[&vec![2, 3, 4]].as_deref() else {
+        panic!()
+    };
+    assert_eq!(
+        local.ingress_publish,
+        [Port(80), Port(443)].map(|port| datamodel::projections::IngressPublish {
+            address: Some(datamodel::projections::IngressPublishAddress::IPv4Address(
+                ip.clone()
+            )),
+            port,
+        })
+    );
+    let former = nodes.snapshot(1, 7).unwrap();
+    assert!(!former.entries.contains_key(&vec![2, 1, 7, 1]));
+    assert!(!former.entries.contains_key(&vec![3, 2, 3, 1]));
+    assert!(!former.entries.contains_key(&acme));
+
+    second.unredacted.status = NodeLifecycleStatus::MemberEvicted;
+    let delta = file.publish(&mut forest, vec![(3, second.into())])?;
+    apply_and_check(&forest, &mut nodes, &delta, 8);
     assert!(
         !nodes
-            .snapshot(3, 7)
+            .snapshot(3, 8)
             .unwrap()
             .entries
-            .contains_key(&vec![5, 3, 4, 4, 7])
+            .contains_key(&vec![4, 3, 4, 2, 7])
     );
     assert!(Arc::ptr_eq(
         &unchanged,
-        nodes.snapshot(3, 7).unwrap().entries[&vec![3, 3, 4, 8]]
+        nodes.snapshot(3, 8).unwrap().entries[&vec![2, 3, 2, 8]]
             .as_ref()
             .unwrap()
+    ));
+    let delta = file.publish(&mut forest, vec![(3, host(3).into())])?;
+    apply_and_check(&forest, &mut nodes, &delta, 9);
+    let offline = nodes.snapshot(3, 9).unwrap();
+    assert!(!offline.entries.contains_key(&vec![2, 3, 7, 1]));
+    assert!(!offline.entries.contains_key(&acme));
+    let delta = file.publish(&mut forest, vec![(4, third.into())])?;
+    apply_and_check(&forest, &mut nodes, &delta, 10);
+    assert!(nodes.snapshot(3, 10).unwrap().entries.contains_key(&acme));
+    let delta = file.commit(&mut forest, vec![(5, ingress.into())], true)?;
+    apply_and_check(&forest, &mut nodes, &delta, 11);
+    let after = nodes.snapshot(3, 11).unwrap();
+    assert!(!after.entries.contains_key(&vec![2, 3, 7, 1]));
+    assert!(!after.entries.contains_key(&acme));
+    assert!(matches!(
+        after.entries[&vec![2, 3, 4]].as_deref(),
+        Some(NodeLeaf::Local(v)) if v.ingress_publish.is_empty()
     ));
     Ok(())
 }
@@ -503,13 +594,13 @@ fn members_receive_reset_versions_on_change_and_reconnect() -> Result<()> {
     Engine::create(&file.0, PageSize::new(16384).unwrap())?.close()?;
     let mut forest = Forest::default();
     let mut peer = node();
-    peer.id = 2;
-    peer.operator.name = Label("other".into());
-    peer.reported.identifier = "other".into();
+    peer.unredacted.id = 2;
+    peer.unredacted.operator.name = Label("other".into());
+    peer.unredacted.reported.identifier = "other".into();
     file.publish(&mut forest, vec![(1, node().into()), (1, peer.into())])?;
     let mut nodes = NodeForest::build(&forest);
     assert!(nodes.snapshot(1, 1).unwrap().resets.unwrap().is_empty());
-    let reset = NixStoreReset {
+    let reset = NixStoreGeneration {
         id: 1,
         repo: NonEmptyString("org/repo".into()),
     };
@@ -565,10 +656,10 @@ fn a_promotion_waits_for_former_viewers_only_when_the_target_disappears() -> Res
             ending: None,
         };
         let mut other = node();
-        other.id = 2;
-        other.reported.identifier = "two".into();
-        other.operator.name = Label("other".into());
-        other.reported.wg_public_key = "key-two".into();
+        other.unredacted.id = 2;
+        other.unredacted.reported.identifier = "two".into();
+        other.unredacted.operator.name = Label("other".into());
+        other.unredacted.reported.wg_public_key = "key-two".into();
         let mut policy = NetworkPolicy {
             id: 1,
             action: NetworkPolicyAction::Allow,
@@ -589,7 +680,7 @@ fn a_promotion_waits_for_former_viewers_only_when_the_target_disappears() -> Res
         viewer.node_id = 2;
         viewer.deployment.deployment_id = 3;
         let mut web = deployment(2, 2, 1);
-        web.spec.networking.mode = from;
+        web.unredacted.spec.as_container_mut().networking.mode = from;
         file.publish(
             &mut forest,
             vec![
@@ -606,10 +697,10 @@ fn a_promotion_waits_for_former_viewers_only_when_the_target_disappears() -> Res
         new.id = 3;
         new.deployment.version = PositiveU32(2);
         new.state = InstanceTarget::RunStandby;
-        web.spec.networking.mode = to;
+        web.unredacted.spec.as_container_mut().networking.mode = to;
         file.publish(&mut forest, vec![(2, web.into()), (1, new.clone().into())])?;
         let mut nodes = NodeForest::build(&forest);
-        let path = vec![5, 2, 2, 5, 0, 1];
+        let path = vec![4, 2, 2, 3, 0, 1];
         assert_eq!(
             nodes.snapshot(2, 2).unwrap().entries.contains_key(&path),
             from == Virtual
@@ -634,7 +725,7 @@ fn a_promotion_waits_for_former_viewers_only_when_the_target_disappears() -> Res
         let assignment = frame
             .entries
             .iter()
-            .find(|e| e.path.elements == [3, 1, 4, 2])
+            .find(|e| e.path.elements == [2, 1, 2, 2])
             .unwrap()
             .node
             .as_ref()
@@ -643,7 +734,16 @@ fn a_promotion_waits_for_former_viewers_only_when_the_target_disappears() -> Res
             datamodel::projections::Assignment::decode_leaf(assignment.key, &assignment.leaf)?;
         assert_eq!(decoded.instance_id, 2);
         assert_eq!(decoded.instance.state, InstanceTarget::RunDraining);
-        assert_eq!(decoded.config.spec.networking.mode, from);
+        assert_eq!(
+            decoded
+                .config
+                .unredacted
+                .spec
+                .as_container()
+                .networking
+                .mode,
+            from
+        );
         if from == Virtual {
             let lost: datamodel::wire::ProjectionFrame =
                 published.frames.remove(&2).unwrap().into();
@@ -671,19 +771,19 @@ fn only_assigned_members_receive_profile_edits() -> Result<()> {
     Engine::create(&file.0, PageSize::new(16384).unwrap())?.close()?;
     let mut forest = Forest::default();
     let mut one = node();
-    one.profile = Some(5);
+    one.unredacted.profile = Some(5);
     let mut other = node();
-    other.id = 2;
-    other.operator.name = Label("other".into());
-    other.reported.identifier = "other".into();
-    let mut profile = NodeProfile {
+    other.unredacted.id = 2;
+    other.unredacted.operator.name = Label("other".into());
+    other.unredacted.reported.identifier = "other".into();
+    let mut profile = NodeProfile::from(LogicalNodeProfile {
         id: 5,
         name: Label("operators".into()),
         ssh: None,
         sudo: Some(Sudo {
             passwordless_users: vec![NonEmptyString("deploy".into())],
         }),
-    };
+    });
     file.publish(
         &mut forest,
         vec![
@@ -693,10 +793,10 @@ fn only_assigned_members_receive_profile_edits() -> Result<()> {
         ],
     )?;
     let mut nodes = NodeForest::build(&forest);
-    let path = vec![3, 1, 9];
+    let path = vec![2, 1, 6];
     assert!(nodes.snapshot(1, 1).unwrap().entries.contains_key(&path));
     assert!(!nodes.snapshot(2, 1).unwrap().entries.contains_key(&path));
-    profile.sudo = None;
+    profile.redacted.sudo = None;
     let delta = file.publish(&mut forest, vec![(2, profile.clone().into())])?;
     let frames = nodes.apply(&forest, &delta, [1, 2].into_iter(), 2);
     let Some(NodeLeaf::Profile(item)) = frames[&1].entries[&path].as_deref() else {
@@ -705,7 +805,7 @@ fn only_assigned_members_receive_profile_edits() -> Result<()> {
     assert_eq!(item.profile, profile);
     assert_eq!(item.version, 2);
     assert!(frames[&2].entries.is_empty());
-    one.profile = None;
+    one.unredacted.profile = None;
     let delta = file.publish(&mut forest, vec![(2, one.into())])?;
     apply_and_check(&forest, &mut nodes, &delta, 3);
     assert!(!nodes.snapshot(1, 3).unwrap().entries.contains_key(&path));

@@ -1,10 +1,8 @@
 # State page fixture
 
 The State page of the app (`src/pages/state.js`) inside the real sidebar,
-over an in-memory cluster of a chosen size, with no backend. The page, the
-counts it reads and the stream that carries them are documented in
-[docs/engineering/frontend.md](../../../docs/engineering/frontend.md) and
-[docs/engineering/api.md](../../../docs/engineering/api.md).
+over an in-memory cluster of a chosen size, with no backend. See the
+[page implementation](../../src/pages/state.js) for the fixture inputs.
 
 ```sh
 cd frontend

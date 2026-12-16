@@ -3,6 +3,19 @@ use crate::series::*;
 use datamodel::entities::core::*;
 use matstate::{Changes, Database, PageSize};
 
+pub(super) fn content(space: Option<SpaceNumber>) -> SecretSealed {
+    SecretSealed::CustodialSealed(CustodialSealed {
+        key_id: space.map_or(1, |s| s.0 + 1),
+        encrypted_value: NonEmptyBytes(vec![3; 64]),
+        wrap_hash: [4; 32],
+        sealed_dek_wrap: KeeperSeal {
+            keeper_key_version: PositiveU32(1),
+            nonce: NonEmptyBytes(vec![2]),
+            ciphertext: NonEmptyBytes(vec![8]),
+        },
+    })
+}
+
 fn release(laws: &mut LawIndexes, old: Entity) {
     laws.stage_mutation(&old, false);
     laws.apply_committed();
@@ -16,9 +29,9 @@ impl LawIndexes {
 }
 
 pub(super) fn deployment(id: u64, space: u64, node: u64) -> Deployment {
-    Deployment {
+    Deployment::from(LogicalDeployment {
         id,
-        name: NonEmptyString("web".into()),
+        name: DeploymentName("web".into()),
         space_id: SpaceNumber(space),
         volume_id: None,
         scheduling: Scheduling {
@@ -28,38 +41,36 @@ pub(super) fn deployment(id: u64, space: u64, node: u64) -> Deployment {
             }),
             restart_generation: 0,
         },
-        spec: DeploymentSpec {
+        spec: DeploymentSpec::ContainerSpec(ContainerSpec {
+            uses_host_mounts: false,
             service_account: None,
             networking: NetworkingConfig {
                 mode: NetworkingMode::Virtual,
                 port_forwarding: vec![],
-                ingress: vec![],
             },
-            workload: DeploymentSpecWorkload::ContainerSpec(ContainerSpec {
-                source: ContainerSpecSource::RemoteImage(RemoteImage {
+            upgrade_strategy: ContainerSpecUpgradeStrategy::Recreate(Recreate {}),
+            container: Container {
+                source: ContainerSource::RemoteImage(RemoteImage {
                     image: NonEmptyString("nginx".into()),
                     version: Some(NonEmptyString("1".into())),
                 }),
-                upgrade_strategy: ContainerSpecUpgradeStrategy::Recreate(Recreate {}),
                 runtime: ContainerRuntime {
                     user: None,
                     env_vars: Default::default(),
                     override_command: vec![],
                     override_working_dir: None,
-                    default_volume: DefaultVolumeMount {
-                        container_path: "/data".into(),
-                        disabled: false,
-                    },
+                    default_volume: ContainerRuntimeDefaultVolume::DefaultPath(DefaultPath {}),
                     cross_deployment_mounts: vec![],
                     host_mounts: vec![],
                     asset_mounts: vec![],
-                    dev_shm_size_kb: None,
+                    dev_shm_size_bytes: None,
                     file_descriptor_limit: None,
                     resources: None,
                 },
-            }),
-        },
-    }
+            },
+        }),
+        dependencies: Default::default(),
+    })
 }
 
 #[test]
@@ -80,63 +91,44 @@ fn a_deployment_claims_a_space_wide_name_and_a_cluster_wide_volume() {
     assert_eq!(laws, LawIndexes::default());
 }
 
-pub(super) fn https(path: &str) -> Ingress {
+pub(super) fn https(target: u64, path: &str) -> Ingress {
     Ingress {
+        id: 0,
         hostname: Hostname("example.org".into()),
         listen: vec![],
         config: IngressConfig::HttpsConfig(HttpsConfig {
-            container_port: Port(3000),
-            path_prefix: path.into(),
-            strip_prefix: false,
-            backend_protocol: HttpBackendProtocol::Http1,
-            max_request_body_bytes: None,
-            flush_interval_ms: None,
             cert_source: None,
+            routes: vec![HttpsRoute {
+                target: IngressTarget {
+                    deployment_id: target,
+                    container_port: Port(3000),
+                },
+                path_prefix: path.into(),
+                strip_prefix: false,
+                backend_protocol: HttpBackendProtocol::Http1,
+                max_request_body_bytes: None,
+                flush_interval_ms: None,
+            }],
         }),
     }
 }
 
 #[test]
-fn removing_a_deployment_releases_only_its_routes_and_certificate_claims() {
+fn removing_an_ingress_releases_only_its_hostname_and_references() {
     let mut laws = LawIndexes::default();
-    let mut web = deployment(10, 2, 1);
-    web.spec.networking.ingress = vec![https("/"), https("/web")];
-    let mut api = deployment(11, 3, 1);
-    api.spec.networking.ingress = vec![https("/api")];
-    api.volume_id = Some(52);
-    api.spec.networking.port_forwarding.push(PortForward {
-        protocol: PortForwardProtocol::Udp,
-        host_port: Port(443),
-        container_port: Port(5000),
-        ip_filter: vec![],
-    });
-    for d in [&web, &api] {
-        laws.insert(&d.clone().into());
-    }
-    let host = Hostname("example.org".into());
-    assert_eq!(
-        laws.deployments
-            .ingress_owners(1, Port(443))
-            .collect::<Vec<_>>(),
-        [10, 11]
-    );
-    assert_eq!(laws.deployments.acme[&host][&10], AcmeChallenge::Http01);
-    assert_eq!(laws.deployments.volumes[&52], 11);
-    assert_eq!(
-        laws.deployments.forwards[&(1, PortForwardProtocol::Udp, Port(443))],
-        11
-    );
+    laws.insert(&deployment(10, 2, 1).into());
+    let mut web = https(10, "/");
+    web.id = 1;
+    let mut api = https(10, "/api");
+    api.id = 2;
+    api.hostname = Hostname("api.example.org".into());
+    laws.insert(&web.clone().into());
+    laws.insert(&api.clone().into());
+    assert_eq!(laws.ingresses_on(1).collect::<Vec<_>>(), [1, 2]);
     release(&mut laws, web.clone().into());
-    assert_eq!(
-        laws.deployments
-            .ingress_owners(1, Port(80))
-            .collect::<Vec<_>>(),
-        [11]
-    );
-    assert_eq!(laws.deployments.certificates[&(1, host)].len(), 1);
-    assert_eq!(laws.deployments.https.len(), 1);
-    release(&mut laws, api.clone().into());
-    assert_eq!(laws, LawIndexes::default());
+    assert_eq!(laws.ingresses_on(1).collect::<Vec<_>>(), [2]);
+    assert_eq!(laws.names.ingress(&web.hostname), None);
+    assert_eq!(laws.names.ingress(&api.hostname), Some(2));
 }
 
 #[test]
@@ -181,7 +173,7 @@ fn stopping_service_releases_the_ordinal_but_keeps_the_deployment_version_pinned
 #[test]
 fn rejection_releases_the_user_name_and_email_but_keeps_the_credential_claim() {
     let mut laws = LawIndexes::default();
-    let mut user = User {
+    let mut user = User::from(LogicalUser {
         id: 7,
         name: Some(NonEmptyString("Lee".into())),
         email: Some(NonEmptyString("lee@example.org".into())),
@@ -198,13 +190,13 @@ fn rejection_releases_the_user_name_and_email_but_keeps_the_credential_claim() {
                 last_used_at: None,
             }],
         },
-    };
+    });
     laws.insert(&user.clone().into());
     assert_eq!(laws.access.users.len(), 1);
     assert_eq!(laws.access.emails.len(), 1);
     assert!(laws.access.approved_users.is_empty());
     release(&mut laws, user.clone().into());
-    user.status = UserStatus::Rejected;
+    user.unredacted.status = UserStatus::Rejected;
     laws.insert(&user.clone().into());
     assert!(laws.access.users.is_empty());
     assert!(laws.access.emails.is_empty());
@@ -219,38 +211,28 @@ fn element(series: u32, name: Option<&str>) -> Vec<u8> {
         let space_id = SpaceNumber(2);
         let key = FileName(name.into());
         let entity = match series {
-            PLAIN_VALUE => Entity::from(PlainValue {
+            PLAIN_VALUE => Entity::from(PlainValue::from(LogicalPlainValue {
                 id: 7,
                 space_id,
-                fs: PlainValueFs {
-                    key,
-                    directory_id: None,
-                },
+                key,
+                directory_id: None,
                 value: String::new(),
-            }),
-            ASSET => Entity::from(Asset {
+            })),
+            ASSET => Entity::from(Asset::from(LogicalAsset {
                 id: 7,
                 space_id,
-                fs: AssetFs {
-                    key,
-                    directory_id: None,
-                },
+                key,
+                directory_id: None,
                 content_id: 1,
-            }),
-            SECRET => Entity::from(Secret {
+            })),
+            SECRET => Entity::from(Secret::from(LogicalSecret {
                 id: 9,
                 space_id: Some(space_id),
-                fs: SecretFs {
-                    key,
-                    directory_id: None,
-                },
+                key,
+                directory_id: None,
                 value: None,
-                sealed: Some(SealedSecret {
-                    smk_version: PositiveU32(1),
-                    ciphertext: NonEmptyBytes(vec![1]),
-                    nonce: NonEmptyBytes(vec![2]),
-                }),
-            }),
+                sealed: Some(content(Some(space_id))),
+            })),
             _ => unreachable!(),
         };
         NonEmptyBytes(entity.encoded())
@@ -477,7 +459,7 @@ fn reports_keep_separate_log_and_metric_sequences_and_only_reference_the_node() 
         archive: None,
     };
     laws.insert(
-        &LogChunk {
+        &LogChunk::from(datamodel::entities::reported::LogicalLogChunk {
             id: 20,
             node_id: 2,
             deployment_id: 3,
@@ -490,27 +472,29 @@ fn reports_keep_separate_log_and_metric_sequences_and_only_reference_the_node() 
             size_bytes: ChunkBytes(20),
             sha256: [0; 32],
             location: location.clone(),
-        }
+        })
         .into(),
     );
     laws.insert(
-        &DeploymentMetricsChunk {
-            id: 30,
-            node_id: 2,
-            deployment_id: 3,
-            day: 12,
-            seq: PositiveU32(1),
-            min_time: 0,
-            max_time: 1,
-            row_count: ChunkRows(1),
-            size_bytes: ChunkBytes(20),
-            sha256: [0; 32],
-            location: location.clone(),
-        }
+        &DeploymentMetricsChunk::from(
+            datamodel::entities::reported::LogicalDeploymentMetricsChunk {
+                id: 30,
+                node_id: 2,
+                deployment_id: 3,
+                day: 12,
+                seq: PositiveU32(1),
+                min_time: 0,
+                max_time: 1,
+                row_count: ChunkRows(1),
+                size_bytes: ChunkBytes(20),
+                sha256: [0; 32],
+                location: location.clone(),
+            },
+        )
         .into(),
     );
     laws.insert(
-        &NodeMetricsChunk {
+        &NodeMetricsChunk::from(datamodel::entities::reported::LogicalNodeMetricsChunk {
             id: 40,
             node_id: 2,
             day: 12,
@@ -521,7 +505,7 @@ fn reports_keep_separate_log_and_metric_sequences_and_only_reference_the_node() 
             size_bytes: ChunkBytes(20),
             sha256: [0; 32],
             location,
-        }
+        })
         .into(),
     );
     assert_eq!(laws.reports.logs[&(2, 3, 12, 1)], 20);
@@ -543,20 +527,20 @@ fn matdb_callback_ignores_accepted_and_unaccepted_staging() {
     let laws = &mut db.indexes.laws;
     let accepted = deployment(6, 2, 1);
     let mut pending = deployment(7, 2, 1);
-    pending.name = NonEmptyString("api".into());
+    pending.unredacted.name = DeploymentName("api".into());
     laws.stage_mutation(&accepted.clone().into(), true);
     laws.accept_operation();
     laws.stage_mutation(&pending.clone().into(), true);
     assert_eq!(
         laws.deployments
             .names
-            .owner(accepted.space_id, &accepted.name),
+            .owner(accepted.unredacted.space_id, &accepted.unredacted.name),
         Some(6)
     );
     assert_eq!(
         laws.deployments
             .names
-            .owner(pending.space_id, &pending.name),
+            .owner(pending.unredacted.space_id, &pending.unredacted.name),
         Some(7)
     );
     assert!(laws.deployments.names.committed.is_empty());
@@ -590,60 +574,172 @@ fn matdb_callback_ignores_accepted_and_unaccepted_staging() {
 }
 
 #[test]
-fn rejected_certificate_change_preserves_the_accepted_owners() {
+fn rejected_hostname_claim_preserves_accepted_retargeting() {
     let mut laws = LawIndexes::default();
-    let make = |id, path: &str, challenge| {
-        let mut d = deployment(id, id, 1);
-        let mut route = https(path);
-        let IngressConfig::HttpsConfig(h) = &mut route.config else {
+    let mut a = https(2, "/");
+    a.id = 1;
+    let mut b = https(3, "/b");
+    b.id = 1;
+    laws.insert(&a.clone().into());
+    laws.stage_mutation(&a.clone().into(), false);
+    laws.stage_mutation(&b.into(), true);
+    laws.names.check_unique().unwrap();
+    laws.accept_operation();
+    let mut duplicate = https(4, "/c");
+    duplicate.id = 2;
+    laws.stage_mutation(&duplicate.into(), true);
+    assert!(laws.names.check_unique().is_err());
+    laws.discard_operation();
+    assert_eq!(laws.names.ingress(&a.hostname), Some(1));
+    assert_eq!(laws.ingresses_for(3).collect::<Vec<_>>(), [1]);
+    assert_eq!(laws.ingresses_for(2).next(), None);
+    laws.discard_block();
+    assert_eq!(laws.ingresses_for(2).collect::<Vec<_>>(), [1]);
+    assert_eq!(laws.ingresses_for(3).next(), None);
+}
+
+#[test]
+fn a_redacted_move_reconstructs_the_author_digest_and_binds_private_deployment_fields() {
+    use datamodel::{
+        Record,
+        block::{EventHeader, WriteEvent},
+        operation_id::client,
+        protocols::*,
+        wire::CoreEvent,
+    };
+    let parts = CustodialWriteParts {
+        custody: CustodyKeyContext {
+            cluster: [1; 32],
+            suite: CustodySuite::Standard,
+            key: CustodialKey {
+                id: 3,
+                space_id: Some(SpaceNumber(2)),
+                epoch: PositiveU64(1),
+                state: CustodialKeyState::Established(Established {
+                    public_key: [2; 32],
+                }),
+            },
+        },
+        encrypted_value: NonEmptyBytes(vec![9; 72]),
+        wrap: DataKeyWrap {
+            point: [1; 32],
+            ciphertext: vec![2; 72],
+            challenge: [3; 32],
+            second: None,
+            origin: [5; 32],
+            response: [4; 32],
+        },
+    };
+    let changes = |id, image: &str| {
+        let clone = Secret::from(LogicalSecret {
+            id,
+            key: FileName("token".into()),
+            directory_id: None,
+            space_id: Some(SpaceNumber(2)),
+            value: None,
+            sealed: (id != 0).then(|| {
+                SecretSealed::CustodialSealed(CustodialSealed {
+                    key_id: parts.custody.key.id,
+                    encrypted_value: parts.encrypted_value.clone(),
+                    wrap_hash: sha2::Sha256::digest(parts.wrap.encoded()).into(),
+                    sealed_dek_wrap: KeeperSeal {
+                        keeper_key_version: PositiveU32(1),
+                        nonce: NonEmptyBytes(vec![8; 24]),
+                        ciphertext: NonEmptyBytes(vec![11; 80]),
+                    },
+                })
+            }),
+        });
+        let mut d = deployment(5, 2, 1);
+        d.unredacted.dependencies.secrets.push(SecretRef {
+            secret_id: if id == 0 { 1 << 52 } else { id },
+            version: PositiveU32(1),
+        });
+        let c = &mut d.redacted.spec.as_container_mut().container;
+        c.source = ContainerSource::RemoteImage(RemoteImage {
+            image: NonEmptyString(image.into()),
+            version: None,
+        });
+        c.runtime.env_vars.insert(
+            EnvKey("TOKEN".into()),
+            ContainerRuntimeEnvVars::SecretEnv(SecretEnv { secret_index: 0 }),
+        );
+        let mut ingress = https(5, "/");
+        ingress.id = 9;
+        let IngressConfig::HttpsConfig(h) = &mut ingress.config else {
             unreachable!()
         };
-        h.cert_source = Some(HttpsConfigCertSource::AcmeCertSource(AcmeCertSource {
-            challenge,
+        h.cert_source = Some(HttpsConfigCertSource::SecretCertSource(SecretCertSource {
+            secret: SecretRef {
+                secret_id: if id == 0 { 1 << 52 } else { id },
+                version: PositiveU32(1),
+            },
         }));
-        d.spec.networking.ingress.push(route);
-        Entity::from(d)
+        [
+            Mutation::Clone {
+                entity: clone.into(),
+                source_id: 6,
+            },
+            Mutation::Update {
+                entity: d.into(),
+                version: 3,
+            },
+            Mutation::Update {
+                entity: ingress.into(),
+                version: 2,
+            },
+            Mutation::Delete {
+                entity_type: EntityType::Secret,
+                id: 6,
+                version: 2,
+            },
+        ]
     };
-    let a = make(2, "/a", AcmeChallenge::Http01);
-    let b = make(3, "/b", AcmeChallenge::Http01);
-    let new_b = make(3, "/b", AcmeChallenge::TlsAlpn01);
-    let new_c = make(4, "/c", AcmeChallenge::TlsAlpn01);
-    laws.insert(&a);
-    laws.stage_mutation(&b, true);
-    laws.deployments.check_certificates().unwrap();
-    laws.accept_operation();
-    laws.stage_mutation(&b, false);
-    laws.stage_mutation(&new_b, true);
-    assert!(laws.deployments.check_certificates().is_err());
-    laws.discard_operation();
-    // Removing the committed owner still leaves the accepted owner.
-    laws.stage_mutation(&a, false);
-    laws.stage_mutation(&new_c, true);
-    assert!(laws.deployments.check_certificates().is_err());
-    laws.discard_operation();
+    use sha2::Digest;
+    let author = SessionInfo {
+        kind: SessionKind::User,
+        principal_id: 1,
+        session_id: 1,
+        expires_at: 90,
+    };
+    let write = author.write(2, changes(0, "example"));
+    let expected = write.custodial_digest(client::SECRET_MOVE, &parts).unwrap();
+    let frame = |id, image| {
+        CoreEvent::from_full(&WriteEvent {
+            header: EventHeader {
+                author_kind: write.author_kind,
+                author: write.author,
+                session: write.session.clone(),
+                author_time: 2,
+                operation_id: client::SECRET_MOVE,
+            },
+            mutations: changes(id, image).into_iter().map(Into::into).collect(),
+            signature: None,
+        })
+    };
+    let redacted = frame(12, "example");
+    assert_eq!(redacted.custodial_digest(), Some(expected));
+    let accepted = &redacted.mutations[1];
+    let authored = &frame(0, "example").mutations[1];
+    assert_eq!(accepted.parts.len(), 1);
+    assert_eq!(accepted.parts, authored.parts);
+    assert_ne!(accepted.payload, authored.payload);
+    let public =
+        datamodel::partitions::unredacted::Deployment::decode(accepted.payload.as_deref().unwrap())
+            .unwrap();
     assert_eq!(
-        laws.deployments
-            .ingress_owners(1, Port(443))
-            .collect::<Vec<_>>(),
-        [2, 3]
+        public.dependencies.secrets,
+        [SecretRef {
+            secret_id: 12,
+            version: PositiveU32(1)
+        }]
     );
-    laws.stage_mutation(&a, false);
-    laws.stage_mutation(&b, false);
-    laws.stage_mutation(&new_b, true);
-    laws.stage_mutation(&new_c, true);
-    laws.deployments.check_certificates().unwrap();
-    laws.accept_operation();
-    assert_eq!(
-        laws.deployments
-            .ingress_owners(1, Port(443))
-            .collect::<Vec<_>>(),
-        [3, 4]
-    );
-    laws.discard_block();
-    assert_eq!(
-        laws.deployments
-            .ingress_owners(1, Port(443))
-            .collect::<Vec<_>>(),
-        [2]
-    );
+    let mut tampered = redacted.clone();
+    let mut wrong = public;
+    wrong.dependencies.secrets[0].secret_id = 13;
+    tampered.mutations[1].payload = Some(wrong.encoded());
+    assert_ne!(tampered.custodial_digest(), Some(expected));
+    let changed = frame(12, "other");
+    assert_eq!(changed.mutations[1].payload, redacted.mutations[1].payload);
+    assert_ne!(changed.custodial_digest(), Some(expected));
 }

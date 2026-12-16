@@ -6,8 +6,6 @@ const fields = [null, "spaces", "deployments", "accounts"];
 const wireKey = field => field === "accounts" ? "serviceAccounts" : field;
 const permissions = Object.fromEntries(Object.entries(resources).map(([kind, resource]) =>
     [kind, [null, ...resource.permissions]]));
-// The retired secret permissions occupy tags 3 and 5.
-permissions.secret = [null, "View", "Reveal", null, "Write", null, "Delete"];
 
 function readRule(record, inputs) {
     const [[kind, body]] = Object.entries(record.kind.value);

@@ -2,11 +2,10 @@
   import CodeBlock from '$lib/CodeBlock.svelte';
   import { base } from '$app/paths';
 
-  const installCommand = `curl -fsSL https://raw.githubusercontent.com/jptrs93/opsagent/main/scripts/install_secondary.sh | bash -s -- \\
-   --cluster-addr "opendeploy.example.com:9443" \\
-   --invite "https://opendeploy.example.com/node-invite/n_3.Zk3v…?ca=sha256:4f3a…" \\
-   --version "v0.0.654"
-`;
+  const installCommand = `sudo ./opendeploy-node install worker \\
+  --cluster-addr primary.example.org:9443 \\
+  --invite "https://primary.example.org/node-invite/REPLACE_WITH_INVITE?ca=sha256:REPLACE_WITH_FINGERPRINT" \\
+  --underlay-address 192.0.2.11`;
 
   const placement = `scheduling {
   running = true
@@ -22,7 +21,7 @@
 </svelte:head>
 
 <h1 class="page-title">Enrol a node</h1>
-<p class="lead">Add a second machine to a cluster. You create a node invite, install the agent in secondary mode on the new machine with the invite's link, and accept the machine from the Nodes page of the primary.</p>
+<p class="lead">Add a second machine to a cluster. You create a node invite, install the agent in worker mode on the new machine with the invite's link, and accept the machine from the Nodes page of the primary.</p>
 
 <!-- ============================================================ -->
 <section id="prerequisites" class="page">
@@ -39,30 +38,26 @@
 
 <p>On the primary's Web UI open <strong>Nodes</strong>, then the <strong>Enrollments</strong> tab, and click <strong>New node invite</strong>. Give it a label. You can also limit how many machines may ask with it and set a number of days after which it expires. Both are optional, and an invite with neither works until you revoke it.</p>
 
-<p>The dialog then shows the install command and the link. The link is shown once, so copy the command before you close the dialog.</p>
+<p>The dialog then shows the install command and the link. You can copy the link again while it is open if you have permission to view the invite.</p>
 </section>
 
 <!-- ============================================================ -->
 <section id="install" class="page">
 <h2>Install the agent</h2>
 
-<p>Run the command on the new machine. It is filled in for your cluster: the primary's cluster address, the link of the invite, and the agent version the primary runs.</p>
-
+<p>Use the command from the dialog, or run the matching node binary as shown below. Replace the entire invite URL with the one from the primary and check the underlay address. Keep the invite private. If the primary uses a private web CA, supply its public certificate with <code class="inl">--web-ca</code>.</p>
 <CodeBlock code={installCommand} language="text" />
-
-<p>The link starts with the address your browser used for the Web UI. If the new machine reaches the primary at another address, replace the host of the link with that address.</p>
-
-<p>The installer makes the same changes to the machine as a primary install, described under <a href="{base}/guides/getting-started/#install-effects">What does the installation do?</a>, except that it creates no database and no root key. When the service starts, the agent generates a key pair and sends its request to the primary's Web UI address with the invite. It then waits to be accepted and asks at intervals, retrying if the primary is unreachable. The private key never leaves the machine.</p>
-
+<p>The worker generates its own identity and submits the request to the web listener. The private key stays on the machine. After approval the worker uses the cluster certificate and the separate member listener.</p>
 </section>
 
 <!-- ============================================================ -->
 <section id="accept" class="page">
 <h2>Accept the request</h2>
+<p><strong>Check the machine before accepting it.</strong> In the current self-hosted build, admission also assigns the node <a href="{base}/design/values-and-assets/#custody">custody</a> for every space and system ingress. A remote member receives redacted core history and, in Standard mode, full private keys for those scopes. Restricting workload placement does not narrow this assignment.</p>
 
 <p>Back on the <strong>Enrollments</strong> tab the new machine appears under <strong>Pending requests</strong> with its identifier, its remote address, its agent version and the invite it used. The agent prints the same identifier in its log when it starts, which is how you tell one machine from another. Type the name the node should have in the cluster, and click <strong>Accept</strong>.</p>
 
-<p>A request waits until you answer it. <strong>Reject</strong> refuses the machine for good: it stops asking, and the primary refuses a later request from it. To add a rejected machine after all, uninstall and install the agent again, which gives it a new identity.</p>
+<p>A request waits until you answer it. <strong>Reject</strong> refuses the machine for good: it stops asking, and the primary refuses a later request from it. A fresh enrolment requires a new machine identity.</p>
 
 <p>The name is just a display label that can be changed at any time.</p>
 </section>
@@ -75,7 +70,7 @@
 
 <p>The <strong>Nodes requested</strong> column counts every machine that asked with the invite, including rejected ones. An invite with a limit stops working when the count reaches it.</p>
 
-<p>A machine whose invite was revoked before it asked waits without joining. Set <code class="inl">OPENDEPLOY_NODE_INVITE</code> in <code class="inl">/etc/opendeploy/env</code> on that machine to the link of a new invite and restart <code class="inl">opendeploy.service</code>.</p>
+<p>If the invite expired before the request was submitted, create a fresh invite.</p>
 </section>
 
 <!-- ============================================================ -->
@@ -93,5 +88,5 @@
 <section id="remove" class="page">
 <h2>Remove a node</h2>
 
-<p>Select the node on the <strong>Nodes</strong> tab and click <strong>Evict</strong>. Eviction is permanent: the node is removed from the cluster, its containers and data are wiped, and its identifier stays listed so the same machine cannot rejoin by accident. Move or stop the deployments placed on it first, since they have nowhere to run once it is gone. To reuse the machine, uninstall and install the agent again, which gives it a new identity.</p>
+<p>Stop or move the workloads and preserve any data you need first. Select the node and click <strong>Evict</strong>. Eviction is permanent. A disconnected worker learns of it on reconnect. Confirm local shutdown and data removal separately before reusing a host.</p>
 </section>

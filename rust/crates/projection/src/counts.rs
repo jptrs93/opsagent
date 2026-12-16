@@ -30,7 +30,12 @@ impl Counts {
     ) -> Result<Vec<(u32, Branch)>> {
         let mut changed = BTreeSet::new();
         if self.totals.is_empty() {
-            changed.extend(engine::EntityType::ALL.map(|t| t as u32));
+            changed.extend(
+                engine::EntityType::ALL
+                    .map(|t| t as u32)
+                    .into_iter()
+                    .filter(|&s| s != ASSET_CONTENT),
+            );
         }
         for key in keys {
             // A grant can switch template or become disabled without changing its total.
@@ -123,7 +128,8 @@ fn contribution(e: &Engine, (s, id): Source, pins: &BTreeMap<Pin, usize>) -> Res
         }
         NODE if !gone => {
             c.removed = u64::from(
-                current::<Node>(e, id)?.value.status == NodeLifecycleStatus::MemberEvicted,
+                current::<Node>(e, id)?.value.unredacted.status
+                    == NodeLifecycleStatus::MemberEvicted,
             );
             c.active -= c.removed;
         }
@@ -156,7 +162,9 @@ impl Contribution {
             selected,
             removed,
         } = *self;
-        if reported(s) {
+        // The account viewer groups both read sessions under their owner,
+        // independently of which stream stores the session.
+        if reported(s) && !matches!(s, USER_SESSION | AGENT_SESSION) {
             let value = match s {
                 INSTANCE_STATUS => R::InstanceStatusCounts(InstanceStatusCounts {
                     total,
@@ -174,7 +182,16 @@ impl Contribution {
                 }
                 _ => R::ReportedEntityCounts(ReportedEntityCounts { total, pruned }),
             };
-            b.report(vec![7, s.into()], value);
+            let tag = match s {
+                INSTANCE_STATUS => 1,
+                NODE_OBSERVED_STATUS => 2,
+                NODE_REPORTED_STATUS => 3,
+                LOG_CHUNK => 4,
+                DEPLOYMENT_METRICS => 5,
+                NODE_METRICS => 6,
+                _ => unreachable!(),
+            };
+            b.report(vec![4, tag], value);
         } else {
             let leaf = match s {
                 DEPLOYMENT => C::DeploymentCounts(DeploymentCounts {
@@ -208,8 +225,8 @@ impl Contribution {
                     versions_reconciling: selected,
                     versions_pruned: removed,
                 }),
-                NETWORK_POLICY | SPACE | GRANT | GRANT_TEMPLATE | SYSTEM_CONFIG
-                | NIX_STORE_RESET | SPACE_DOMAIN_POLICY | NODE_ACCESS_POLICY => {
+                NETWORK_POLICY | INGRESS | SPACE | GRANT | GRANT_TEMPLATE | SYSTEM_CONFIG
+                | NIX_STORE_GENERATION | SPACE_DOMAIN_POLICY | NODE_ACCESS_POLICY => {
                     let grants = &e.indexes().laws.access.enabled_grants;
                     let reconciling = match s {
                         GRANT => grants.len() as u64,
@@ -234,7 +251,52 @@ impl Contribution {
                 }
                 _ => C::CoreEntityCounts(CoreEntityCounts { total, pruned }),
             };
-            b.core(vec![6, s.into()], leaf);
+            let tag = match s {
+                DEPLOYMENT => 1,
+                INSTANCE => 2,
+                NODE => 3,
+                SECRET => 4,
+                PLAIN_VALUE => 5,
+                ASSET => 6,
+                NETWORK_POLICY => 7,
+                SPACE => 8,
+                USER => 9,
+                VAULT_DIRECTORY => 10,
+                ASSET_DIRECTORY => 11,
+                GRANT_TEMPLATE => 12,
+                GRANT => 13,
+                SYSTEM_CONFIG => 14,
+                AGENT_SESSION => 15,
+                USER_SESSION => 16,
+                NIX_STORE_GENERATION => 17,
+                SECRET_KEYSLOT => 18,
+                SPACE_DOMAIN_POLICY => 19,
+                NODE_ACCESS_POLICY => 20,
+                ACME_ISSUANCE => 21,
+                USER_INVITE => 22,
+                USER_RECOVERY => 23,
+                NODE_INVITE => 24,
+                NODE_PROFILE => 25,
+                SERVICE_ACCOUNT => 26,
+                INSTANCE_SESSION => 27,
+                ROOT_KEY => 28,
+                AGENT_INVITE => 29,
+                CUSTODIAL_KEY => 30,
+                CUSTODIAL_KEY_RECOVERY => 31,
+                CUSTODY_ASSIGNMENT => 32,
+                CUSTODIAN_PAIR => 33,
+                CUSTODIAN_CONTRIBUTION => 34,
+                CONTROL_RECORD => 35,
+                INGRESS => 36,
+                USER_KEY => 37,
+                USER_SIGNING_KEY => 38,
+                AGENT_SIGNING_KEY => 39,
+                USER_INVITE_KEY => 40,
+                NODE_INVITE_KEY => 42,
+                USER_RECOVERY_KEY => 41,
+                _ => unreachable!(),
+            };
+            b.core(vec![5, tag], leaf);
         }
         Ok(b)
     }

@@ -9,6 +9,7 @@ import (
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/lib/engine/prepare/opendeployrelease"
+	"github.com/jptrs93/opsagent/backend/lib/netmapstate"
 	"github.com/jptrs93/opsagent/backend/lib/nodesoftware"
 	"github.com/jptrs93/opsagent/backend/lib/projection"
 	"github.com/jptrs93/opsagent/backend/lib/repo/github"
@@ -25,19 +26,39 @@ type networkEntry struct {
 	Rule  *apigen.NetPolicyRule        `json:"rule"`
 }
 
-func desired(raw []byte) (apigen.DesiredState, apigen.ApiEndpoint, error) {
+type snapshot struct {
+	apigen.DesiredState
+	Ingress []netmapstate.Ingress
+}
+
+func desired(raw []byte) (snapshot, apigen.ApiEndpoint, error) {
 	var in struct {
-		State   apigen.DesiredState `json:"state"`
-		API     apigen.ApiEndpoint  `json:"api"`
-		Network []networkEntry      `json:"network"`
-		Proxy   string              `json:"proxy"`
+		State struct {
+			apigen.DesiredState
+			Ingress []nodeIngress `json:"ingress"`
+		} `json:"state"`
+		API     apigen.ApiEndpoint `json:"api"`
+		Network []networkEntry     `json:"network"`
+		Proxy   string             `json:"proxy"`
 	}
 	if err := json.Unmarshal(raw, &in); err != nil {
-		return in.State, in.API, err
+		return snapshot{}, in.API, err
 	}
-	d := in.State
+	d := snapshot{DesiredState: in.State.DesiredState, Ingress: make([]netmapstate.Ingress, len(in.State.Ingress))}
 	if !d.Snapshot || d.NodeID == 0 {
 		return d, in.API, errors.New("expected full node snapshot")
+	}
+	for i, held := range in.State.Ingress {
+		publication, err := held.publication()
+		if err != nil {
+			return d, in.API, err
+		}
+		d.Ingress[i] = publication
+	}
+	// Pre-split offline snapshots can still contain deployment routes.
+	// They grant no current publication or certificate input.
+	for i := range d.Instances {
+		d.Instances[i].Config.Deployment.Spec.Networking.Ingress = nil
 	}
 	t := projection.NewTree()
 	t.Put(projection.Path{projection.BranchCluster}, d.Prefix)
@@ -67,6 +88,11 @@ func desired(raw []byte) (apigen.DesiredState, apigen.ApiEndpoint, error) {
 	net, err := projection.ReadNet(t, d.NodeID, paths, d.BlockSeq)
 	if err != nil {
 		return d, in.API, err
+	}
+	if d.Stored && in.State.Ingress == nil {
+		// An older cache has no standalone records to justify its listeners.
+		net.Publish = nil
+		d.Acme = apigen.Some(apigen.DesiredAcme{})
 	}
 	d.Net = apigen.Some(*net)
 	if in.Proxy != "" {

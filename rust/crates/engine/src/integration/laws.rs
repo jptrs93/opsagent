@@ -12,7 +12,7 @@ fn device(id: &str) -> NodeDevice {
 
 fn host() -> Node {
     let mut host = node();
-    host.reported.capacity = Some(NodeCapacity {
+    host.unredacted.reported.capacity = Some(NodeCapacity {
         cpu_count: PositiveU32(4),
         memory_bytes: PositiveU64(8 << 30),
         disk_bytes: PositiveU64(1 << 30),
@@ -23,10 +23,10 @@ fn host() -> Node {
 
 fn worker() -> Node {
     let mut worker = host();
-    worker.id = 7;
-    worker.operator.roles = vec![NodeRole::Secondary];
-    worker.operator.name = Label("worker".into());
-    worker.reported.identifier = "worker".into();
+    worker.unredacted.id = 7;
+    worker.unredacted.operator.worker = true;
+    worker.unredacted.operator.name = Label("worker".into());
+    worker.unredacted.reported.identifier = "worker".into();
     worker
 }
 
@@ -56,52 +56,32 @@ fn refused(b: &mut WriteContext<'_>, change: Mutation, reason: &str) {
     }
 }
 
-fn container(d: &mut Deployment) -> &mut ContainerSpec {
-    let DeploymentSpecWorkload::ContainerSpec(c) = &mut d.spec.workload;
-    c
+fn container(d: &mut LogicalDeployment) -> &mut ContainerSpec {
+    d.spec.as_container_mut()
 }
 
-fn nix(d: &mut Deployment) -> &mut NixImageBuild {
-    let ContainerSpecSource::NixImageBuild(source) = &mut container(d).source else {
+fn nix(d: &mut LogicalDeployment) -> &mut NixImageBuild {
+    let ContainerSource::NixImageBuild(source) = &mut container(d).container.source else {
         unreachable!()
     };
     source
 }
 
-fn runtime(d: &mut Deployment) -> &mut ContainerRuntime {
-    &mut container(d).runtime
+fn runtime(d: &mut LogicalDeployment) -> &mut ContainerRuntime {
+    &mut container(d).container.runtime
 }
 
-fn resources(d: &mut Deployment) -> &mut ContainerResources {
+fn resources(d: &mut LogicalDeployment) -> &mut ContainerResources {
     runtime(d).resources.as_mut().unwrap()
 }
 
-fn recreated(d: &mut Deployment) {
+fn recreated(d: &mut LogicalDeployment) {
     let c = container(d);
     c.upgrade_strategy = ContainerSpecUpgradeStrategy::Recreate(Recreate {});
 }
 
-fn forward(d: &mut Deployment) -> &mut PortForward {
-    &mut d.spec.networking.port_forwarding[0]
-}
-
-fn web(d: &mut Deployment) -> &mut HttpsConfig {
-    let IngressConfig::HttpsConfig(config) = &mut d.spec.networking.ingress[0].config else {
-        unreachable!()
-    };
-    config
-}
-
-fn tunnel(d: &mut Deployment) -> &mut TlsPassthroughConfig {
-    let IngressConfig::TlsPassthroughConfig(config) = &mut d.spec.networking.ingress[1].config
-    else {
-        unreachable!()
-    };
-    config
-}
-
-fn listen(d: &mut Deployment) -> &mut IngressListen {
-    &mut d.spec.networking.ingress[0].listen[0]
+fn forward(d: &mut LogicalDeployment) -> &mut PortForward {
+    &mut d.spec.as_container_mut().networking.port_forwarding[0]
 }
 
 fn v4(octets: [u8; 4], prefix_length: u8) -> IPv4Prefix {
@@ -147,19 +127,23 @@ fn host_mount(host_path: &str, container_path: &str) -> HostMount {
 
 fn passthrough(host_port: Option<u32>) -> Ingress {
     Ingress {
+        id: 0,
         hostname: Hostname("example.org".into()),
         listen: vec![],
         config: IngressConfig::TlsPassthroughConfig(TlsPassthroughConfig {
             host_port: host_port.map(Port),
-            container_port: Port(8443),
+            target: IngressTarget {
+                deployment_id: 2,
+                container_port: Port(8443),
+            },
         }),
     }
 }
 
-fn full() -> Deployment {
-    let mut d = deployment(0, 1, 1);
+fn full() -> LogicalDeployment {
+    let mut d = LogicalDeployment::try_from(deployment(0, 1, 1)).unwrap();
     let c = container(&mut d);
-    c.source = ContainerSpecSource::NixImageBuild(NixImageBuild {
+    c.container.source = ContainerSource::NixImageBuild(NixImageBuild {
         repo: NonEmptyString("https://example.org/app.git".into()),
         flake: "services/api/flake.nix".into(),
         target: Some(NixTarget(".#image".into())),
@@ -170,19 +154,20 @@ fn full() -> Deployment {
             timeout_seconds: Some(PositiveU32(1)),
         }),
     });
-    let r = &mut c.runtime;
+    let r = &mut c.container.runtime;
     r.env_vars.insert(
         EnvKey("MODE".into()),
         ContainerRuntimeEnvVars::LiteralEnv(LiteralEnv {
             value: "live".into(),
         }),
     );
-    r.default_volume.container_path = String::new();
+    r.default_volume = ContainerRuntimeDefaultVolume::DefaultPath(DefaultPath {});
+    c.uses_host_mounts = true;
     r.host_mounts = vec![
         host_mount("/srv/data", "/host"),
         host_mount("/etcetera", "/more"),
     ];
-    r.dev_shm_size_kb = Some(PositiveU32(1));
+    r.dev_shm_size_bytes = Some(PositiveU64(1));
     r.file_descriptor_limit = Some(PositiveU32(1));
     r.resources = Some(ContainerResources {
         memory_bytes: Some(PositiveU64(4 << 20)),
@@ -190,25 +175,7 @@ fn full() -> Deployment {
         cpu_limit_millis: Some(PositiveU32(500)),
         devices: vec![],
     });
-    let mut route = https("/api");
-    route.listen = vec![
-        IngressListen {
-            node: Some(IngressListenNode::SpecificNode(SpecificNode { node_id: 1 })),
-            addresses: vec![
-                IngressListenAddresses::IPv4Prefix(v4([192, 0, 2, 0], 24)),
-                IngressListenAddresses::IPv6Prefix(v6([0x20, 0x01], 0, 16)),
-            ],
-        },
-        IngressListen {
-            node: Some(IngressListenNode::AnyNode(AnyNode {})),
-            addresses: vec![],
-        },
-    ];
-    d.spec.networking.ingress = vec![route, passthrough(Some(8443))];
-    let config = web(&mut d);
-    config.max_request_body_bytes = Some(PositiveU64(1));
-    config.flush_interval_ms = Some(PositiveU32(1));
-    d.spec.networking.port_forwarding = vec![PortForward {
+    d.spec.as_container_mut().networking.port_forwarding = vec![PortForward {
         protocol: PortForwardProtocol::Tcp,
         host_port: Port(65535),
         container_port: Port(1),
@@ -229,7 +196,7 @@ fn a_deployment_states_a_valid_source_runtime_and_network() -> Result<()> {
     let (_file, mut e) = File::create("laws-deployment");
     let mut b = e.open_block(1, 10)?;
     seed(&mut b)?;
-    let cases: Vec<(&str, fn(&mut Deployment))> = vec![
+    let cases: Vec<(&str, fn(&mut LogicalDeployment))> = vec![
         ("invalid Nix source", |d| nix(d).repo.0.clear()),
         ("invalid Nix source", |d| nix(d).flake.clear()),
         ("invalid Nix source", |d| {
@@ -266,13 +233,13 @@ fn a_deployment_states_a_valid_source_runtime_and_network() -> Result<()> {
             nix(d).version = Some(NixCommit("a".repeat(41)))
         }),
         ("empty image or version", |d| {
-            container(d).source = ContainerSpecSource::RemoteImage(RemoteImage {
+            container(d).container.source = ContainerSource::RemoteImage(RemoteImage {
                 image: NonEmptyString(String::new()),
                 version: Some(NonEmptyString("1".into())),
             })
         }),
         ("empty image or version", |d| {
-            container(d).source = ContainerSpecSource::RemoteImage(RemoteImage {
+            container(d).container.source = ContainerSource::RemoteImage(RemoteImage {
                 image: NonEmptyString("nginx".into()),
                 version: Some(NonEmptyString(String::new())),
             })
@@ -305,7 +272,7 @@ fn a_deployment_states_a_valid_source_runtime_and_network() -> Result<()> {
             })
         }),
         ("expected a positive number", |d| {
-            runtime(d).dev_shm_size_kb = Some(PositiveU32(0))
+            runtime(d).dev_shm_size_bytes = Some(PositiveU64(0))
         }),
         ("expected a positive number", |d| {
             runtime(d).file_descriptor_limit = Some(PositiveU32(0))
@@ -323,12 +290,6 @@ fn a_deployment_states_a_valid_source_runtime_and_network() -> Result<()> {
                 count: PositiveU32(0),
             })
         }),
-        ("expected a positive number", |d| {
-            web(d).max_request_body_bytes = Some(PositiveU64(0))
-        }),
-        ("expected a positive number", |d| {
-            web(d).flush_interval_ms = Some(PositiveU32(0))
-        }),
         ("invalid environment key", |d| {
             let value = runtime(d).env_vars.pop_first().unwrap().1;
             runtime(d).env_vars.insert(EnvKey(String::new()), value);
@@ -342,13 +303,19 @@ fn a_deployment_states_a_valid_source_runtime_and_network() -> Result<()> {
             runtime(d).env_vars.insert(EnvKey("MODE\t".into()), value);
         }),
         ("mount path is not a clean absolute path", |d| {
-            runtime(d).default_volume.container_path = "relative".into()
+            runtime(d).default_volume = ContainerRuntimeDefaultVolume::AtPath(AtPath {
+                container_path: ContainerPath("relative".into()),
+            })
         }),
         ("mount path is not a clean absolute path", |d| {
-            runtime(d).default_volume.container_path = "/".into()
+            runtime(d).default_volume = ContainerRuntimeDefaultVolume::AtPath(AtPath {
+                container_path: ContainerPath("/".into()),
+            })
         }),
         ("mount path is not a clean absolute path", |d| {
-            runtime(d).default_volume.container_path = "/data/".into()
+            runtime(d).default_volume = ContainerRuntimeDefaultVolume::AtPath(AtPath {
+                container_path: ContainerPath("/data/".into()),
+            })
         }),
         ("mount path is not a clean absolute path", |d| {
             runtime(d).host_mounts[0].container_path = ContainerPath("/a/../b".into())
@@ -366,20 +333,24 @@ fn a_deployment_states_a_valid_source_runtime_and_network() -> Result<()> {
             runtime(d).host_mounts[0].host_path = HostPath("/".into())
         }),
         ("mount path is not a clean absolute path", |d| {
+            d.dependencies
+                .volumes
+                .push(DeploymentVolume { deployment_id: 9 });
             runtime(d)
                 .cross_deployment_mounts
                 .push(CrossDeploymentMount {
-                    deployment_id: 9,
+                    volume_index: 0,
                     container_path: ContainerPath("/".into()),
                     permission: FilePermission::ReadOnly,
                 })
         }),
         ("mount path is not a clean absolute path", |d| {
+            d.dependencies.assets.push(AssetRef {
+                asset_id: 9,
+                version: PositiveU32(1),
+            });
             runtime(d).asset_mounts.push(AssetMount {
-                asset: AssetRef {
-                    asset_id: 9,
-                    version: PositiveU32(1),
-                },
+                asset_index: 0,
                 container_path: ContainerPath("files".into()),
                 permission: FilePermission::ReadOnly,
             })
@@ -406,20 +377,24 @@ fn a_deployment_states_a_valid_source_runtime_and_network() -> Result<()> {
             runtime(d).host_mounts[0].permission = FilePermission::ReadExecute
         }),
         ("invalid mount permission", |d| {
+            d.dependencies
+                .volumes
+                .push(DeploymentVolume { deployment_id: 9 });
             runtime(d)
                 .cross_deployment_mounts
                 .push(CrossDeploymentMount {
-                    deployment_id: 9,
+                    volume_index: 0,
                     container_path: ContainerPath("/shared".into()),
                     permission: FilePermission::ReadExecute,
                 })
         }),
         ("invalid mount permission", |d| {
+            d.dependencies.assets.push(AssetRef {
+                asset_id: 9,
+                version: PositiveU32(1),
+            });
             runtime(d).asset_mounts.push(AssetMount {
-                asset: AssetRef {
-                    asset_id: 9,
-                    version: PositiveU32(1),
-                },
+                asset_index: 0,
                 container_path: ContainerPath("/files".into()),
                 permission: FilePermission::ReadWrite,
             })
@@ -449,22 +424,12 @@ fn a_deployment_states_a_valid_source_runtime_and_network() -> Result<()> {
             };
             resources(d).devices = vec![request.clone(), request];
         }),
-        ("port forwards and ingress need virtual networking", |d| {
-            d.spec.networking.mode = NetworkingMode::Host;
-            d.spec.networking.ingress.clear();
-        }),
-        ("port forwards and ingress need virtual networking", |d| {
-            d.spec.networking.mode = NetworkingMode::Host;
-            d.spec.networking.port_forwarding.clear();
+        ("port forwards need virtual networking", |d| {
+            d.spec.as_container_mut().networking.mode = NetworkingMode::Host;
         }),
         ("port out of range", |d| forward(d).host_port = Port(0)),
         ("port out of range", |d| forward(d).host_port = Port(65536)),
         ("port out of range", |d| forward(d).container_port = Port(0)),
-        ("port out of range", |d| tunnel(d).host_port = Some(Port(0))),
-        ("port out of range", |d| {
-            tunnel(d).container_port = Port(65536)
-        }),
-        ("port out of range", |d| web(d).container_port = Port(0)),
         ("invalid port forward filter", |d| {
             forward(d).ip_filter[1].mode = IpFilterMode::Deny
         }),
@@ -487,72 +452,25 @@ fn a_deployment_states_a_valid_source_runtime_and_network() -> Result<()> {
         ("invalid port forward filter", |d| {
             forward(d).ip_filter[4].prefix = IpFilterPrefix::IPv6Prefix(mapped())
         }),
-        ("ingress listens on another node", |d| {
-            listen(d).node = Some(IngressListenNode::SpecificNode(SpecificNode {
-                node_id: 99,
-            }))
-        }),
-        ("ingress listens on another node", |d| {
-            listen(d).node = Some(IngressListenNode::SpecificNode(SpecificNode { node_id: 7 }))
-        }),
-        ("ingress listens on another node", |d| {
-            listen(d).node = Some(IngressListenNode::SpecificNode(SpecificNode { node_id: 0 }))
-        }),
-        ("invalid ingress listen addresses", |d| {
-            let repeated = listen(d).addresses[0].clone();
-            listen(d).addresses.push(repeated);
-        }),
-        ("invalid ingress listen addresses", |d| {
-            listen(d).addresses[0] = IngressListenAddresses::IPv4Prefix(v4([192, 0, 2, 1], 24))
-        }),
-        ("invalid ingress listen addresses", |d| {
-            listen(d).addresses[1] = IngressListenAddresses::IPv6Prefix(mapped())
-        }),
-        ("reserved passthrough host port", |d| {
-            tunnel(d).host_port = Some(Port(80))
-        }),
-        ("reserved passthrough host port", |d| {
-            tunnel(d).host_port = Some(Port(53))
-        }),
-        ("invalid HTTPS path prefix", |d| {
-            web(d).path_prefix = "relative".into()
-        }),
-        ("invalid HTTPS path prefix", |d| web(d).path_prefix.clear()),
-        ("invalid HTTPS path prefix", |d| {
-            web(d).path_prefix = "/api/".into()
-        }),
-        ("invalid HTTPS path prefix", |d| {
-            web(d).path_prefix = "/a b".into()
-        }),
-        ("invalid HTTPS path prefix", |d| {
-            web(d).path_prefix = "/a?b".into()
-        }),
-        ("invalid HTTPS path prefix", |d| {
-            web(d).path_prefix = "/a#b".into()
-        }),
-        ("invalid HTTPS path prefix", |d| {
-            web(d).path_prefix = "/a\\b".into()
-        }),
-        ("invalid HTTPS path prefix", |d| {
-            web(d).path_prefix = "/a//b".into()
-        }),
-        ("invalid HTTPS path prefix", |d| {
-            web(d).path_prefix = "/a/./b".into()
-        }),
-        ("invalid HTTPS path prefix", |d| {
-            web(d).path_prefix = "/a\u{7f}".into()
-        }),
     ];
     for (reason, change) in cases {
         let mut d = full();
         change(&mut d);
-        refused(&mut b, Mutation::Create(d.into()), reason);
+        refused(&mut b, Mutation::Create(Deployment::from(d).into()), reason);
     }
-    assert_eq!(write(&mut b, Mutation::Create(full().into()))?, 2);
+    assert_eq!(
+        write(&mut b, Mutation::Create(Deployment::from(full()).into()))?,
+        2
+    );
 
     let mut gpu = deployment(0, 1, 1);
-    gpu.name = NonEmptyString("gpu".into());
-    runtime(&mut gpu).resources = Some(ContainerResources {
+    gpu.unredacted.name = DeploymentName("gpu".into());
+    gpu.unredacted
+        .spec
+        .as_container_mut()
+        .container
+        .runtime
+        .resources = Some(ContainerResources {
         memory_bytes: None,
         cpu_millis: None,
         cpu_limit_millis: None,
@@ -564,48 +482,170 @@ fn a_deployment_states_a_valid_source_runtime_and_network() -> Result<()> {
     write(&mut b, Mutation::Create(gpu.into()))?;
 
     let mut direct = deployment(0, 1, 1);
-    direct.name = NonEmptyString("direct".into());
-    direct.spec.networking.mode = NetworkingMode::Host;
+    direct.unredacted.name = DeploymentName("direct".into());
+    direct.unredacted.spec.as_container_mut().networking.mode = NetworkingMode::Host;
     write(&mut b, Mutation::Create(direct.into()))?;
     b.commit(&mut Log::default())?;
     Ok(())
 }
 
+fn web(i: &mut Ingress) -> &mut HttpsRoute {
+    &mut config_https(i).routes[0]
+}
+
+fn config_https(i: &mut Ingress) -> &mut HttpsConfig {
+    let IngressConfig::HttpsConfig(h) = &mut i.config else {
+        unreachable!()
+    };
+    h
+}
+
+fn site() -> Ingress {
+    let mut i = https(2, "/api");
+    i.listen.push(IngressListen {
+        node: Some(IngressListenNode::SpecificNode(SpecificNode { node_id: 1 })),
+        addresses: vec![
+            IngressListenAddresses::IPv4Prefix(v4([192, 0, 2, 0], 24)),
+            IngressListenAddresses::IPv6Prefix(v6([0x20, 0x01], 0, 16)),
+        ],
+    });
+    web(&mut i).max_request_body_bytes = Some(PositiveU64(1));
+    web(&mut i).flush_interval_ms = Some(PositiveU32(1));
+    i
+}
+
 #[test]
-fn a_hostname_is_one_kind_of_route_on_a_port_of_a_node() -> Result<()> {
-    let (_file, mut e) = File::create("laws-route-kind");
+fn ingress_checks_routes_listeners_and_targets() -> Result<()> {
+    let (_file, mut e) = File::create("laws-ingress");
     let mut b = e.open_block(1, 10)?;
     seed(&mut b)?;
-    let named = |name: &str, ingress| {
-        let mut d = deployment(0, 1, 1);
-        d.name = NonEmptyString(name.into());
-        d.spec.networking.ingress = ingress;
-        Mutation::Create(d.into())
-    };
-    for port in [None, Some(443)] {
-        refused(
-            &mut b,
-            named("both", vec![https("/"), passthrough(port)]),
-            "conflicting HTTPS route",
-        );
+    assert!(write(&mut b, Mutation::Create(site().into())).is_err());
+    assert!(
+        b.submit(
+            op(vec![
+                Mutation::Create(deployment(0, 1, 1).into()),
+                Mutation::Create(site().into())
+            ]),
+            |_, _| Ok(())
+        )
+        .is_err()
+    );
+    write(&mut b, Mutation::Create(deployment(0, 1, 1).into()))?;
+    type InvalidIngress = (&'static str, fn(&mut Ingress));
+    let cases: Vec<InvalidIngress> = vec![
+        ("expected a positive number", |d| {
+            web(d).max_request_body_bytes = Some(PositiveU64(0))
+        }),
+        ("expected a positive number", |d| {
+            web(d).flush_interval_ms = Some(PositiveU32(0))
+        }),
+        ("port out of range", |d| {
+            web(d).target.container_port = Port(0)
+        }),
+        ("ingress must listen on the placement node", |d| {
+            d.listen[0].node = Some(IngressListenNode::SpecificNode(SpecificNode {
+                node_id: 99,
+            }))
+        }),
+        ("ingress must listen on the placement node", |d| {
+            d.listen[0].node = Some(IngressListenNode::SpecificNode(SpecificNode { node_id: 7 }))
+        }),
+        ("ingress must listen on the placement node", |d| {
+            d.listen[0].node = Some(IngressListenNode::SpecificNode(SpecificNode { node_id: 0 }))
+        }),
+        ("invalid ingress listen addresses", |d| {
+            let repeated = d.listen[0].addresses[0].clone();
+            d.listen[0].addresses.push(repeated);
+        }),
+        ("invalid ingress listen addresses", |d| {
+            d.listen[0].addresses[0] = IngressListenAddresses::IPv4Prefix(v4([192, 0, 2, 1], 24))
+        }),
+        ("invalid ingress listen addresses", |d| {
+            d.listen[0].addresses[1] = IngressListenAddresses::IPv6Prefix(mapped())
+        }),
+        ("invalid or duplicate HTTPS path prefix", |d| {
+            web(d).path_prefix = "relative".into()
+        }),
+        ("invalid or duplicate HTTPS path prefix", |d| {
+            web(d).path_prefix.clear()
+        }),
+        ("invalid or duplicate HTTPS path prefix", |d| {
+            web(d).path_prefix = "/api/".into()
+        }),
+        ("invalid or duplicate HTTPS path prefix", |d| {
+            web(d).path_prefix = "/a b".into()
+        }),
+        ("invalid or duplicate HTTPS path prefix", |d| {
+            web(d).path_prefix = "/a?b".into()
+        }),
+        ("invalid or duplicate HTTPS path prefix", |d| {
+            web(d).path_prefix = "/a#b".into()
+        }),
+        ("invalid or duplicate HTTPS path prefix", |d| {
+            web(d).path_prefix = "/a\\b".into()
+        }),
+        ("invalid or duplicate HTTPS path prefix", |d| {
+            web(d).path_prefix = "/a//b".into()
+        }),
+        ("invalid or duplicate HTTPS path prefix", |d| {
+            web(d).path_prefix = "/a/./b".into()
+        }),
+        ("invalid or duplicate HTTPS path prefix", |d| {
+            web(d).path_prefix = "/a\u{7f}".into()
+        }),
+        ("invalid hostname", |i| i.hostname.0 = "Example.org".into()),
+        ("ingress must listen on the placement node", |i| {
+            i.listen[0].node = Some(IngressListenNode::AnyNode(AnyNode {}))
+        }),
+        ("missing ingress target", |i| config_https(i).routes.clear()),
+        ("invalid or duplicate HTTPS path prefix", |i| {
+            let extra = web(i).clone();
+            config_https(i).routes.push(extra);
+        }),
+        ("multiple ingress deployments are unsupported", |i| {
+            let mut extra = web(i).clone();
+            extra.path_prefix = "/login".into();
+            extra.target.deployment_id = 3;
+            config_https(i).routes.push(extra);
+        }),
+    ];
+    for (reason, change) in cases {
+        let mut i = site();
+        change(&mut i);
+        refused(&mut b, Mutation::Create(i.into()), reason);
     }
-    write(
-        &mut b,
-        named("both", vec![https("/"), passthrough(Some(8443))]),
-    )?;
-    for port in [None, Some(443)] {
+    for p in [53, 80] {
         refused(
             &mut b,
-            named("other", vec![passthrough(port)]),
-            "conflicting TLS route",
+            Mutation::Create(passthrough(Some(p)).into()),
+            "reserved passthrough host port",
         );
     }
     refused(
         &mut b,
-        named("other", vec![passthrough(Some(80))]),
-        "reserved passthrough host port",
+        Mutation::Create(passthrough(Some(0)).into()),
+        "port out of range",
     );
-    write(&mut b, named("other", vec![passthrough(Some(9000))]))?;
+    let mut tls = passthrough(None);
+    let IngressConfig::TlsPassthroughConfig(t) = &mut tls.config else {
+        unreachable!()
+    };
+    t.target.container_port = Port(65536);
+    refused(&mut b, Mutation::Create(tls.into()), "port out of range");
+    let mut i = site();
+    let mut extra = web(&mut i).clone();
+    extra.path_prefix = "/".into();
+    extra.target.container_port = Port(4000);
+    config_https(&mut i).routes.push(extra);
+    write(&mut b, Mutation::Create(i.into()))?;
+    for port in [None, Some(443), Some(8443)] {
+        refused(
+            &mut b,
+            Mutation::Create(passthrough(port).into()),
+            "duplicate key",
+        );
+    }
+    b.commit(&mut Log::default())?;
     Ok(())
 }
 
@@ -622,7 +662,7 @@ fn a_deployment_is_deleted_only_when_it_is_set_to_stop() -> Result<()> {
     };
     refused(&mut b, delete(2), "deployment must be stopped");
     let mut stopped = deployment(id, 1, 1);
-    stopped.scheduling.running = false;
+    stopped.unredacted.scheduling.running = false;
     write(
         &mut b,
         Mutation::Update {
@@ -647,52 +687,47 @@ fn a_deployment_claims_no_listener_the_settings_hold_on_the_primary_node() -> Re
     seed(&mut b)?;
     let forwarding = |name: &str, node, protocol, port| {
         let mut d = deployment(0, 1, node);
-        d.name = NonEmptyString(name.into());
-        d.spec.networking.port_forwarding.push(PortForward {
-            protocol,
-            host_port: Port(port),
-            container_port: Port(3000),
-            ip_filter: vec![],
-        });
+        d.unredacted.name = DeploymentName(name.into());
+        d.unredacted
+            .spec
+            .as_container_mut()
+            .networking
+            .port_forwarding
+            .push(PortForward {
+                protocol,
+                host_port: Port(port),
+                container_port: Port(3000),
+                ip_filter: vec![],
+            });
         Mutation::Create(d.into())
     };
-    let routed = |name: &str, route| {
-        let mut d = deployment(0, 1, 1);
-        d.name = NonEmptyString(name.into());
-        d.spec.networking.ingress.push(route);
-        Mutation::Create(d.into())
-    };
+    write(&mut b, Mutation::Create(deployment(0, 1, 1).into()))?;
+    let routed = |route: Ingress| Mutation::Create(route.into());
     let settings = |change: fn(&mut ClusterSettings), version| {
-        let mut c = config();
+        let mut c = LogicalSystemConfig::try_from(config()).unwrap();
         change(&mut c.settings);
         Mutation::Update {
-            entity: c.into(),
+            entity: SystemConfig::from(c).into(),
             version,
         }
     };
     use PortForwardProtocol::*;
     refused(&mut b, forwarding("cluster", 1, Tcp, 9443), HELD);
-    refused(&mut b, forwarding("web", 1, Tcp, 8080), HELD);
-    refused(&mut b, routed("tunnel", passthrough(Some(9443))), HELD);
+    refused(&mut b, forwarding("public", 1, Tcp, 8080), HELD);
+    refused(&mut b, routed(passthrough(Some(9443))), HELD);
     write(&mut b, forwarding("datagrams", 1, Udp, 9443))?;
     write(&mut b, forwarding("elsewhere", 7, Tcp, 9443))?;
     write(&mut b, forwarding("free", 1, Tcp, 9000))?;
 
-    fn text(value: &str) -> StringSettingValue {
-        StringSettingValue::String(value.into())
-    }
     refused(
         &mut b,
-        settings(|s| s.cluster.listen.value = text(":9000"), 2),
+        settings(|s| hosted(s).cluster.listen = super::listen(":9000"), 2),
         HELD,
     );
     refused(
         &mut b,
         settings(
-            |s| {
-                s.https_web.enabled.value = BoolSettingValue::Bool(true);
-                s.https_web.listen.value = text("0.0.0.0:9000");
-            },
+            |s| hosted(s).public.listen = super::listen("0.0.0.0:9000"),
             2,
         ),
         HELD,
@@ -700,42 +735,41 @@ fn a_deployment_claims_no_listener_the_settings_hold_on_the_primary_node() -> Re
     write(
         &mut b,
         settings(
-            |s| {
-                s.https_web.listen.value = text(":9000");
-                s.http_web.listen.value = text("192.0.2.10:80");
-            },
+            |s| hosted(s).public.listen = super::listen("192.0.2.10:80"),
             2,
         ),
     )?;
 
     let listening = |prefix| {
-        let mut route = https("/");
+        let mut route = https(2, "/");
         route.listen.push(IngressListen {
             node: None,
             addresses: vec![IngressListenAddresses::IPv4Prefix(prefix)],
         });
         route
     };
-    refused(&mut b, routed("site", https("/")), HELD);
+    refused(&mut b, routed(https(2, "/")), HELD);
+    refused(&mut b, routed(listening(v4([192, 0, 2, 0], 24))), HELD);
+    write(&mut b, routed(listening(v4([198, 51, 100, 0], 24))))?;
     refused(
         &mut b,
-        routed("site", listening(v4([192, 0, 2, 0], 24))),
+        settings(
+            |s| hosted(s).public.listen = super::listen("198.51.100.7:80"),
+            3,
+        ),
         HELD,
     );
-    write(&mut b, routed("site", listening(v4([198, 51, 100, 0], 24))))?;
     refused(
         &mut b,
-        settings(|s| s.http_web.listen.value = text("198.51.100.7:80"), 3),
-        HELD,
-    );
-    refused(
-        &mut b,
-        settings(|s| s.http_web.listen.value = text(":443"), 3),
+        settings(|s| hosted(s).public.listen = super::listen(":443"), 3),
         HELD,
     );
     write(
         &mut b,
-        settings(|s| s.http_web.listen.value = text("[2001:db8::1]:80"), 3),
+        settings(
+            |s| hosted(s).public.listen = super::listen("[2001:db8::1]:80"),
+            3,
+        ),
     )?;
     Ok(())
 }
@@ -746,15 +780,13 @@ fn settings_enable_a_web_listener_on_valid_and_distinct_addresses() -> Result<()
     let mut b = e.open_block(1, 10)?;
     seed(&mut b)?;
     let mut stored = |value: &str| -> Result<PlainValueRef> {
-        let entity = PlainValue {
+        let entity = PlainValue::from(LogicalPlainValue {
             id: 0,
             space_id: SpaceNumber(1),
-            fs: PlainValueFs {
-                key: FileName(format!("flag-{value}")),
-                directory_id: None,
-            },
+            key: FileName(format!("flag-{value}")),
+            directory_id: None,
             value: value.into(),
-        };
+        });
         Ok(PlainValueRef {
             plain_value_id: write(&mut b, Mutation::Create(entity.into()))?,
             version: PositiveU32(1),
@@ -764,87 +796,45 @@ fn settings_enable_a_web_listener_on_valid_and_distinct_addresses() -> Result<()
     let off = BoolSettingValue::PlainValueRef(stored("false")?);
     let unclear = BoolSettingValue::PlainValueRef(stored("perhaps")?);
     let shouted = BoolSettingValue::PlainValueRef(stored("TRUE")?);
-    let text = |value: &str| StringSettingValue::String(value.into());
-    let changed = |change: &dyn Fn(&mut ClusterSettings), version| {
-        let mut c = config();
-        change(&mut c.settings);
+    let changed = |public: &str, cluster: &str, flag: BoolSettingValue, version| {
+        let mut c = LogicalSystemConfig::try_from(config()).unwrap();
+        let h = hosted(&mut c.settings);
+        h.public.listen = super::listen(public);
+        h.cluster.listen = super::listen(cluster);
+        h.keep_local_copy.value = flag;
         Mutation::Update {
-            entity: c.into(),
+            entity: SystemConfig::from(c).into(),
             version,
         }
     };
-
-    const DISABLED: &str = "no web listener is enabled";
-    const NOT_BOOL: &str = "setting names a value that is not true or false";
-    const ADDRESS: &str = "invalid listen address";
-    let disabled =
-        |s: &mut ClusterSettings| s.http_web.enabled.value = BoolSettingValue::Bool(false);
-    refused(&mut b, changed(&disabled, 2), DISABLED);
-    refused(
-        &mut b,
-        changed(&|s| s.http_web.enabled.value = off.clone(), 2),
-        DISABLED,
-    );
-    refused(
-        &mut b,
-        changed(&|s| s.http_web.enabled.value = unclear.clone(), 2),
-        NOT_BOOL,
-    );
-    refused(
-        &mut b,
-        changed(&|s| s.http_web.enabled.value = shouted.clone(), 2),
-        NOT_BOOL,
-    );
-    refused(
-        &mut b,
-        changed(&|s| s.archive.enabled.value = unclear.clone(), 2),
-        NOT_BOOL,
-    );
-    for listen in [
-        "",
-        "invalid",
-        "localhost:",
-        "::1:8080",
-        "[::1]",
-        "[::ffff:192.0.2.1]:80",
+    for v in [unclear, shouted] {
+        refused(
+            &mut b,
+            changed(":80", ":443", v, 2),
+            "setting names a value that is not true or false",
+        );
+    }
+    for addr in ["[::ffff:192.0.2.1]:80", "[fe80::1]:80"] {
+        refused(
+            &mut b,
+            changed(addr, ":443", on.clone(), 2),
+            "invalid listen address",
+        );
+    }
+    for (public, cluster) in [
+        (":80", "[::1]:80"),
+        ("0.0.0.0:80", "127.0.0.1:80"),
+        ("[::]:80", "[::1]:80"),
+        ("[::1]:80", "[::1]:80"),
     ] {
         refused(
             &mut b,
-            changed(&|s| s.http_web.listen.value = text(listen), 2),
-            ADDRESS,
-        );
-        refused(
-            &mut b,
-            changed(&|s| s.cluster.listen.value = text(listen), 2),
-            ADDRESS,
+            changed(public, cluster, on.clone(), 2),
+            "public and cluster listeners overlap",
         );
     }
-    let both = |listen: &'static str| {
-        move |s: &mut ClusterSettings| {
-            s.https_web.enabled.value = BoolSettingValue::Bool(true);
-            s.https_web.listen.value = StringSettingValue::String(listen.into());
-        }
-    };
-    refused(&mut b, changed(&both("invalid"), 2), ADDRESS);
-    refused(
-        &mut b,
-        changed(&both(":8080"), 2),
-        "web listeners share a listen address",
-    );
-    write(&mut b, changed(&both("[::1]:8443"), 2))?;
-    write(
-        &mut b,
-        changed(
-            &|s| {
-                s.http_web.enabled.value = on.clone();
-                s.http_web.listen.value = text("localhost:8080");
-                s.https_web.listen.value = text("invalid");
-                s.cluster.listen.value = text("127.0.0.1:9443");
-                s.archive.enabled.value = off.clone();
-            },
-            3,
-        ),
-    )?;
+    write(&mut b, changed("127.0.0.1:80", "127.0.0.2:80", on, 2))?;
+    write(&mut b, changed("0.0.0.0:80", "[::]:80", off, 3))?;
     Ok(())
 }
 
@@ -905,14 +895,14 @@ fn a_node_profile_lists_account_names_and_one_line_keys_once() -> Result<()> {
     };
     let profile = |name: &str, ssh, sudo: Option<&[&str]>| {
         Mutation::Create(
-            NodeProfile {
+            NodeProfile::from(LogicalNodeProfile {
                 id: 0,
                 name: Label(name.into()),
                 ssh,
                 sudo: sudo.map(|names| Sudo {
                     passwordless_users: users(names),
                 }),
-            }
+            })
             .into(),
         )
     };
@@ -1118,7 +1108,12 @@ fn a_node_reports_positive_capacity_and_devices_in_order() -> Result<()> {
     seed(&mut b)?;
     let reported = |change: fn(&mut NodeReported)| {
         let mut n = host();
-        change(&mut n.reported);
+        let mut report =
+            datamodel::partitions::merge_node_reported(n.redacted.reported, n.unredacted.reported)
+                .unwrap();
+        change(&mut report);
+        (n.redacted.reported, n.unredacted.reported) =
+            datamodel::partitions::split_node_reported(report);
         scheduler::report(
             submission::NODE_REPORT,
             vec![Mutation::Update {
@@ -1186,7 +1181,7 @@ fn a_node_reports_a_positive_process_id() -> Result<()> {
         else {
             unreachable!()
         };
-        status.runner.as_mut().unwrap().running_pid = Some(PositiveU32(pid));
+        status.redacted.runner.as_mut().unwrap().running_pid = Some(PositiveU32(pid));
         scheduler::report(
             submission::INSTANCE_STATUSES,
             vec![Mutation::Create(Entity::InstanceStatus(status))],
@@ -1213,7 +1208,10 @@ fn a_signature_of_an_operation_is_not_empty() -> Result<()> {
         b.submit(signed("default", Some(vec![])), |_, _| Ok(())),
         Err(Error::Invalid("empty signature"))
     ));
-    b.submit(signed("default", Some(vec![1])), |_, _| Ok(()))?;
+    assert!(
+        b.submit(signed("default", Some(vec![1])), |_, _| Ok(()))
+            .is_err()
+    );
     b.submit(signed("unsigned", None), |_, _| Ok(()))?;
     Ok(())
 }
@@ -1229,17 +1227,19 @@ fn a_credential_of_a_user_keeps_its_creation_time() -> Result<()> {
         created_at,
         last_used_at: None,
     };
-    let user = |credentials| User {
-        id: 1,
-        name: Some(NonEmptyString("lee".into())),
-        email: None,
-        authentication: UserAuthentication {
-            web_authn_id: vec![1],
-            credentials,
-        },
-        password_hash: None,
-        status: UserStatus::Active,
-        invite: None,
+    let user = |credentials| {
+        User::from(LogicalUser {
+            id: 1,
+            name: Some(NonEmptyString("lee".into())),
+            email: None,
+            authentication: UserAuthentication {
+                web_authn_id: vec![1],
+                credentials,
+            },
+            password_hash: None,
+            status: UserStatus::Active,
+            invite: None,
+        })
     };
     let update = |credentials, version| {
         vec![Mutation::Update {
@@ -1270,5 +1270,175 @@ fn a_credential_of_a_user_keeps_its_creation_time() -> Result<()> {
     used.last_used_at = Some(6);
     fixture(&mut b, update(vec![used, credential(b"b", 6)], 2))?;
     fixture(&mut b, update(vec![credential(b"c", 7)], 3))?;
+    Ok(())
+}
+
+#[test]
+fn only_current_ingress_owns_a_hostname_and_its_shared_ports() -> Result<()> {
+    let (_file, mut e) = File::create("ingress-ports");
+    let mut b = e.open_block(1, 10)?;
+    seed(&mut b)?;
+    let mut policy = domain_policy(1);
+    let SpaceDomainSelectorDomains::ExactDomains(domains) = &mut policy.rule.selector.domains
+    else {
+        unreachable!()
+    };
+    domains.domains.push(DomainPattern("second.org".into()));
+    write(
+        &mut b,
+        Mutation::Update {
+            entity: policy.into(),
+            version: 2,
+        },
+    )?;
+    write(&mut b, Mutation::Create(deployment(0, 1, 1).into()))?;
+    let mut remote = deployment(0, 1, 7);
+    remote.unredacted.name = DeploymentName("api".into());
+    write(&mut b, Mutation::Create(remote.into()))?;
+    let mut outside = deployment(0, 2, 1);
+    outside.unredacted.name = DeploymentName("outside".into());
+    write(&mut b, Mutation::Create(outside.into()))?;
+    write(&mut b, Mutation::Create(site().into()))?;
+    refused(
+        &mut b,
+        Mutation::Create(https(3, "/api").into()),
+        "duplicate key",
+    );
+    let edit = |mut i: Ingress| {
+        i.id = 1;
+        Mutation::Update {
+            entity: i.into(),
+            version: 2,
+        }
+    };
+    refused(&mut b, edit(https(4, "/")), "ingress space is fixed");
+    let mut named = https(2, "/");
+    named.hostname = Hostname("second.org".into());
+    refused(&mut b, edit(named.clone()), "ingress hostname is fixed");
+    refused(
+        &mut b,
+        Mutation::Create(named.clone().into()),
+        "incompatible ingress address selectors on a shared port",
+    );
+    let mut alternate = site().listen;
+    alternate[0].addresses.reverse();
+    alternate[0].node = None;
+    named.listen = alternate;
+    write(&mut b, Mutation::Create(named.into()))?;
+    let mut host_mode = deployment(2, 1, 1);
+    host_mode.unredacted.spec.as_container_mut().networking.mode = NetworkingMode::Host;
+    refused(
+        &mut b,
+        Mutation::Update {
+            entity: host_mode.into(),
+            version: 2,
+        },
+        "ingress needs virtual networking",
+    );
+    let mut forwards = deployment(2, 1, 1);
+    forwards
+        .unredacted
+        .spec
+        .as_container_mut()
+        .networking
+        .port_forwarding
+        .push(PortForward {
+            protocol: PortForwardProtocol::Tcp,
+            host_port: Port(443),
+            container_port: Port(8433),
+            ip_filter: vec![],
+        });
+    refused(
+        &mut b,
+        Mutation::Update {
+            entity: forwards.clone().into(),
+            version: 2,
+        },
+        "port already claimed",
+    );
+    // Releasing the last listener and claiming its port in the same write
+    // is legal. A plain forward blocks the opposite change too.
+    b.submit(
+        op(vec![
+            Mutation::Update {
+                entity: forwards.into(),
+                version: 2,
+            },
+            edit(https(3, "/")),
+            Mutation::Delete {
+                entity_type: EntityType::Ingress,
+                id: 2,
+                version: 2,
+            },
+        ]),
+        |_, _| Ok(()),
+    )?;
+    let mut tls = passthrough(None);
+    tls.hostname = Hostname("second.org".into());
+    refused(&mut b, Mutation::Create(tls.into()), "port already claimed");
+    assert_eq!(b.view().laws().ingresses_on(1).next(), None);
+    assert_eq!(b.view().laws().ingresses_on(7).collect::<Vec<_>>(), [1]);
+    Ok(())
+}
+
+#[test]
+fn dependency_slots_are_exact_typed_and_in_first_use_order() -> Result<()> {
+    let (_file, mut e) = File::create("dependency-slots");
+    let mut b = e.open_block(1, 10)?;
+    seed(&mut b)?;
+    let secret = |version| SecretRef {
+        secret_id: 9,
+        version: PositiveU32(version),
+    };
+    let make = |pins: Vec<SecretRef>, indexes: &[u32]| {
+        let mut d = deployment(0, 1, 1);
+        d.unredacted.dependencies.secrets = pins;
+        let env = &mut d
+            .redacted
+            .spec
+            .as_container_mut()
+            .container
+            .runtime
+            .env_vars;
+        for (i, &secret_index) in indexes.iter().enumerate().rev() {
+            env.insert(
+                EnvKey(format!("KEY_{i}")),
+                ContainerRuntimeEnvVars::SecretEnv(SecretEnv { secret_index }),
+            );
+        }
+        d
+    };
+    let mut d = make(vec![secret(7), secret(2)], &[0, 0, 1]);
+    assert!(d.exact_dependencies());
+    let mut pins = vec![];
+    crate::deployment_pins(&d.unredacted.dependencies, |s, id, v| {
+        pins.push((s, id, v.0))
+    });
+    assert_eq!(pins, [(SECRET, 9, 7), (SECRET, 9, 2)]);
+    d.unredacted.spec.as_container_mut().uses_host_mounts = true;
+    for invalid in [
+        d,
+        make(vec![], &[0]),
+        make(vec![secret(1)], &[u32::MAX]),
+        make(vec![secret(1), secret(2)], &[0]),
+        make(vec![secret(1), secret(1)], &[0, 1]),
+        make(vec![secret(1), secret(2)], &[1, 0]),
+    ] {
+        refused(
+            &mut b,
+            Mutation::Create(invalid.into()),
+            "invalid deployment dependency declaration",
+        );
+    }
+    let mut wrong_kind = make(vec![], &[0]);
+    wrong_kind
+        .unredacted
+        .dependencies
+        .plain_values
+        .push(PlainValueRef {
+            plain_value_id: 9,
+            version: PositiveU32(1),
+        });
+    assert!(!wrong_kind.exact_dependencies());
     Ok(())
 }

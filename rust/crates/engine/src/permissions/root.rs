@@ -59,8 +59,8 @@ impl Engine {
                 let user = state.require::<User>(id)?;
                 result.push(Admin {
                     user_id: id,
-                    name: user.name.map(|v| v.0).unwrap_or_default(),
-                    status: user.status,
+                    name: user.redacted.name.map(|v| v.0).unwrap_or_default(),
+                    status: user.unredacted.status,
                 });
             }
         }
@@ -76,7 +76,7 @@ impl Engine {
         now: i64,
         caller: Caller,
         expected: &[u64],
-        mut replacement: RootKey,
+        replacement: datamodel::protocols::PreparedRoot,
     ) -> Result<()> {
         self.write(now, |w| {
             let user = State::Writer(w).rotation(caller, now)?;
@@ -93,8 +93,34 @@ impl Engine {
                 old.revoked_at = Some(now);
                 changes.push(w.put(old)?);
             }
-            replacement.id = w.next_id(series::ROOT_KEY);
-            changes.push(w.put(replacement)?);
+            if replacement.root.id != w.next_id(series::ROOT_KEY)
+                || w.established_keys()?
+                    .into_iter()
+                    .ne(replacement.custody.iter().map(|r| r.unredacted.key_id))
+            {
+                return Err(Error::Invalid("recovery inventory changed"));
+            }
+            changes.push(w.put(replacement.root)?);
+            for id in w.live_ids(series::SECRET_KEYSLOT) {
+                if matches!(
+                    w.view().require::<SecretKeyslot>(id)?.unredacted.recipient,
+                    datamodel::partitions::unredacted::SecretKeyslotRecipient::Recovery(_)
+                ) {
+                    changes.push(w.delete(datamodel::operations::EntityType::SecretKeyslot, id)?);
+                }
+            }
+            for id in w.live_ids(series::CUSTODIAL_KEY_RECOVERY) {
+                changes
+                    .push(w.delete(datamodel::operations::EntityType::CustodialKeyRecovery, id)?);
+            }
+            for (i, mut s) in replacement.slots.into_iter().enumerate() {
+                s.unredacted.id = w.next_id(series::SECRET_KEYSLOT) + i as u64;
+                changes.push(w.put(s)?)
+            }
+            for (i, mut r) in replacement.custody.into_iter().enumerate() {
+                r.unredacted.id = w.next_id(series::CUSTODIAL_KEY_RECOVERY) + i as u64;
+                changes.push(w.put(r)?)
+            }
             let delta = w.prepare_changes(changes)?;
             w.apply(
                 EventHeader {
@@ -133,7 +159,7 @@ impl Engine {
                         return Err(Error::Invalid("missing cluster admin template"));
                     }
                     let id = w.next_id(series::USER);
-                    let user = User {
+                    let user = User::from(datamodel::entities::core::LogicalUser {
                         id,
                         name: Some(NonEmptyString(name)),
                         email: None,
@@ -144,7 +170,7 @@ impl Engine {
                         password_hash: password.map(NonEmptyString),
                         status: UserStatus::Active,
                         invite: None,
-                    };
+                    });
                     let grant = AuthzGrant {
                         id: w.next_id(series::GRANT),
                         name: None,
@@ -168,9 +194,9 @@ impl Engine {
                         return Err(Error::Denied);
                     }
                     let previous = user.clone();
-                    user.authentication.credentials.clear();
-                    user.password_hash = password.map(NonEmptyString);
-                    user.status = UserStatus::Active;
+                    user.redacted.authentication.credentials.clear();
+                    user.redacted.password_hash = password.map(NonEmptyString);
+                    user.unredacted.status = UserStatus::Active;
                     if user != previous {
                         changes.push(w.put(user)?);
                     }

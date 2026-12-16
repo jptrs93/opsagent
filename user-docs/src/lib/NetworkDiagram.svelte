@@ -103,7 +103,7 @@
         { x: 180, y: HOST_Y, text: 'A client connects to 203.0.113.10 on a published port.' },
         { x: cubeX(A, proxy) - 2, y: BRIDGE_Y, text: 'netproxy matches the SNI or Host header and picks the backend by its virtual address.' },
         { x: (hostX(A) + hostX(B)) / 2, y: HOST_Y, text: 'It continues as ordinary virtual traffic through the tunnel to Node B.' },
-        { x: cubeCX(B, web), y: SHELF_Y, text: 'web receives it on its stable inbound address. The backend could be on any node.' },
+        { x: cubeCX(B, web), y: SHELF_Y, text: 'In this planned path, web receives the request on Node B. Today the proxy publishes on the backend’s node.' },
       ],
     },
     {
@@ -114,7 +114,7 @@
         { d: ewD, kind: 'virtual', dur: 6, begin: '3s' },
       ],
       steps: [
-        { x: cubeCX(C, worker), y: SHELF_Y, text: 'worker resolves api.internal and gets api\'s stable address.' },
+        { x: cubeCX(C, worker), y: SHELF_Y, text: 'worker resolves api.space-1.internal and gets api\'s stable address.' },
         { x: hostX(C), y: SHELF_Y + 36, text: 'Node C routes the packet into the tunnel to Node A.' },
         { x: (hostX(A) + hostX(C)) / 2, y: HOST_Y + 52, text: 'WireGuard encrypts it. Node A accepts it only from Node C\'s routed prefixes.' },
         { x: cubeCX(A, api), y: SHELF_Y, text: 'api receives it unchanged: no NAT on the path.' },

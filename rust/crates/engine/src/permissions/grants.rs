@@ -85,7 +85,7 @@ fn rule(r: &AuthzRule) -> Result<()> {
     }
 }
 
-fn rules(r: &AuthzRules) -> Result<()> {
+pub(crate) fn rules(r: &AuthzRules) -> Result<()> {
     if r.rules.is_empty() {
         return Err(Error::Invalid("empty grant"));
     }
@@ -386,7 +386,7 @@ pub(crate) fn check_binding(view: &View<'_>, grant: &AuthzGrant) -> Result<()> {
 }
 
 pub(crate) fn check_invite(view: &View<'_>, invite: &UserInvite) -> Result<()> {
-    for offer in &invite.grants {
+    for offer in &invite.unredacted.grants {
         match offer {
             UserInviteGrants::AuthzRules(r) => rules(r)?,
             UserInviteGrants::AuthzTemplateGrant(b) => {

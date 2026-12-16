@@ -254,9 +254,10 @@ checked in 1.5 s. Most blocks hold one write: at its rate (0.27 writes a
 second) a 5 ms block rarely meets a second one. The blocks of 100 writes and
 more are the daily retention, when every node deletes its old log chunks.
 
-At one write a block, the seal (a 64-byte signature and two heads with
-32-byte hashes) is about 150 bytes a block. In the `large` log the seals
-are about 100 MB of the 236 MB; the payloads are about 110 MB.
+That simulation used about 150 bytes per seal. In the `large` log the
+seals accounted for about 100 MB of the 236 MB and the payloads about
+110 MB. For the current two-hash heads and the planned ten-block interval,
+see [sparse stream heads](event-log-storage.md#sparse-stream-heads).
 
 ## Benchmarks
 
@@ -266,9 +267,9 @@ write and syncs each write. Its SQLite `NORMAL` cases take one block per
 transaction. The runs `matstate-sync-100` and `matstate-sync-200`
 commit each block and sync every 100 or 200 commits. Record blocks per
 write and blocks per sync separately.
-The [Rust tenant engine](refining-the-engine.md#from-an-open-block-to-committed-state)
+The [Rust tenant engine](../engineering/refining-the-engine.md#from-an-open-block-to-committed-state)
 will commit each accepted tenant block and share syncs across commits.
-The [local comparison](refining-the-engine.md#performance-and-scale)
+The [local comparison](../engineering/refining-the-engine.md#performance-and-scale)
 used a temporary harness to vary the write size at a fixed sync interval.
 
 Run from the Rust workspace with a generated input file and a fresh
@@ -278,7 +279,7 @@ output directory.
 cargo run --release -p replay -- sample.blocks output 16384 1 --compact --retention-days=30 matstate-100 sqlite-normal sqlite-normal-keyed
 ```
 
-The [retention workload](refining-the-engine.md#tenant-data-and-retention)
+The [retention workload](../engineering/refining-the-engine.md#tenant-data-and-retention)
 prunes during writes. Without retention, the harness tests prunes after
 the reads. It checks retained records after reopen, runs the same seeded
 queries on each store and compares results. Record both elapsed time and
@@ -287,7 +288,7 @@ write volume. A write with prunes can also contain adds.
 ### Historical measurements
 
 The following measurements were collected on 11–12 December 2026
-before [format 3 and the page buffer](state-file-page-buffer.md).
+before [format 3 and the page buffer](../engineering/state-file-page-buffer.md).
 The early runs committed one block at a time and synced every N commits.
 The later retention runs combined N blocks in one write. These are
 baselines for repeating the experiments on the current implementation.
@@ -458,7 +459,7 @@ before they finished.
   `large` open took 3.28 s and the repeat took 0.37 s. One lookup
   workload averaged 58.9 µs against 6.6–9.7 µs in other runs.
 - Measure whether extending the file increases the next sync cost.
-  See [page buffer measurements](state-file-page-buffer.md#further-measurements).
+  See [page buffer measurements](../engineering/state-file-page-buffer.md#further-measurements).
 
 ## Future work
 

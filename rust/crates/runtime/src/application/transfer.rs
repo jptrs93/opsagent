@@ -196,6 +196,7 @@ impl ApplicationThread {
             tenant,
             engine,
             Incoming::Request { id, request: call },
+            None,
         )
     }
 
@@ -291,7 +292,7 @@ impl Gateway {
         };
         let store = job.storage.clone();
         let tenant = job.tenant;
-        let remaining = asset.0.size_bytes;
+        let remaining = asset.0.unredacted.size_bytes;
         let file = job
             .run(store.verified_file(tenant, &asset.0, asset.1.as_ref()))
             .await?;

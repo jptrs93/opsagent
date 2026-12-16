@@ -82,8 +82,7 @@ impl<K: Eq + Hash, V> Staged<(K, Option<V>)> {
     }
 }
 
-// Membership changes can repeat, for example several routes can claim
-// the same ingress listener. Only the last change for a member is visible.
+// Membership changes can repeat. Only the last change for a member is visible.
 impl<K: Ord + Copy> Staged<(K, bool)> {
     pub(crate) fn range<'a>(
         &'a self,

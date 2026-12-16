@@ -46,6 +46,7 @@ pub(super) fn shortage(
     let mut need = Amount::default();
     need.reserve(request);
     let room = host
+        .unredacted
         .reported
         .capacity
         .as_ref()
@@ -53,7 +54,7 @@ pub(super) fn shortage(
         .unwrap_or_default();
     let view = block.view();
     let mut used = Amount::default();
-    for (id, version) in view.laws().deployments.reservations(host.id) {
+    for (id, version) in view.laws().deployments.reservations(host.unredacted.id) {
         let pinned = view.pinned::<Deployment>(id, version.0)?;
         if let Some(r) = &runtime(&pinned).resources {
             used.reserve(r);

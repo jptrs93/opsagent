@@ -10,7 +10,7 @@ impl WriteContext<'_> {
         &mut self,
         mut op: Operation,
         authorize: impl FnOnce(&Self, &Operation) -> Result<()>,
-        reseal: impl FnOnce(u64, u64, &SealedSecret) -> Result<SealedSecret>,
+        reseal: impl FnOnce(u64, u64, &SecretSealed) -> Result<SecretSealed>,
     ) -> Result<Vec<MutationHeader>> {
         let series = match op.header.operation_id {
             DEPLOYMENT_MOVE => DEPLOYMENT,
@@ -64,11 +64,15 @@ impl WriteContext<'_> {
             }
             rewrite(stated, series, placeholder, 1, assigned, space)?;
             if let Entity::Deployment(d) = stated {
-                deployments.insert(d.id);
+                deployments.insert(d.unredacted.id);
             }
         }
         if let (Entity::Secret(old), Entity::Secret(new)) = (original, proposed) {
-            new.sealed = Some(reseal(source, assigned, old.sealed.as_ref().unwrap())?);
+            new.redacted.sealed = Some(reseal(
+                source,
+                assigned,
+                old.redacted.sealed.as_ref().unwrap(),
+            )?);
         }
         let accepted = self.apply(op.header, op.signature, delta)?;
         if !deployments.is_empty() {
@@ -82,14 +86,14 @@ impl WriteContext<'_> {
         expected.assign(proposed.id())?;
         let (old, new) = match (&mut expected, proposed) {
             (Entity::Deployment(d), Entity::Deployment(next)) => {
-                if d.scheduling.running {
+                if d.unredacted.scheduling.running {
                     return Err(Error::Invalid("deployment must be stopped"));
                 }
                 for id in self.view().laws().deployments.active_instances(source.id()) {
                     let runner = self
                         .view()
                         .latest::<InstanceStatus>(id)?
-                        .and_then(|s| s.runner);
+                        .and_then(|s| s.unredacted.runner);
                     if !matches!(
                         runner.map(|r| r.status),
                         Some(RunningStatus::Stopped | RunningStatus::NoDeployment)
@@ -97,21 +101,22 @@ impl WriteContext<'_> {
                         return Err(Error::Invalid("deployment still has an active instance"));
                     }
                 }
-                d.volume_id = Some(d.volume_id.unwrap_or(source.id()));
-                (&mut d.space_id, next.space_id)
+                d.unredacted.volume_id = Some(d.unredacted.volume_id.unwrap_or(source.id()));
+                (&mut d.unredacted.space_id, next.unredacted.space_id)
             }
             (Entity::PlainValue(v), Entity::PlainValue(next)) => {
-                v.fs.directory_id = next.fs.directory_id;
-                (&mut v.space_id, next.space_id)
+                v.unredacted.directory_id = next.unredacted.directory_id;
+                (&mut v.unredacted.space_id, next.unredacted.space_id)
             }
             (Entity::Asset(v), Entity::Asset(next)) => {
-                v.fs.directory_id = next.fs.directory_id;
-                (&mut v.space_id, next.space_id)
+                v.unredacted.directory_id = next.unredacted.directory_id;
+                (&mut v.unredacted.space_id, next.unredacted.space_id)
             }
             (Entity::Secret(v), Entity::Secret(next)) => {
-                v.fs.directory_id = next.fs.directory_id;
-                v.sealed = None;
-                let (Some(old), Some(new)) = (&mut v.space_id, next.space_id) else {
+                v.unredacted.directory_id = next.unredacted.directory_id;
+                v.redacted.sealed = None;
+                let (Some(old), Some(new)) = (&mut v.unredacted.space_id, next.unredacted.space_id)
+                else {
                     return Err(Error::Invalid("a system secret does not move"));
                 };
                 (old, new)
@@ -167,7 +172,7 @@ fn clone_position(op: &Operation, series: u32) -> Result<usize> {
             matches!(
                 m,
                 Mutation::Update {
-                    entity: Entity::Deployment(_) | Entity::NetworkPolicy(_),
+                    entity: Entity::Deployment(_) | Entity::NetworkPolicy(_) | Entity::Ingress(_),
                     ..
                 }
             )
@@ -182,6 +187,29 @@ fn clone_position(op: &Operation, series: u32) -> Result<usize> {
 /// then to resolve it. A historical pin cannot become the latest value.
 fn rewrite(
     entity: &mut Entity,
+    series: u32,
+    from: u64,
+    version: u32,
+    to: u64,
+    space: SpaceNumber,
+) -> Result<()> {
+    let target = match entity {
+        Entity::Deployment(d) => Target::Deployment(&mut d.unredacted.dependencies),
+        Entity::Ingress(i) => Target::Ingress(i),
+        Entity::NetworkPolicy(p) => Target::NetworkPolicy(p),
+        _ => unreachable!(),
+    };
+    rewrite_target(target, series, from, version, to, space)
+}
+
+pub(crate) enum Target<'a> {
+    Deployment(&'a mut DeploymentDependencies),
+    Ingress(&'a mut Ingress),
+    NetworkPolicy(&'a mut NetworkPolicy),
+}
+
+pub(crate) fn rewrite_target(
+    entity: Target<'_>,
     series: u32,
     from: u64,
     version: u32,
@@ -204,54 +232,39 @@ fn rewrite(
         Ok(true)
     };
     match entity {
-        Entity::Deployment(d) => {
-            let DeploymentSpecWorkload::ContainerSpec(c) = &mut d.spec.workload;
-            for env in c.runtime.env_vars.values_mut() {
-                use ContainerRuntimeEnvVars::*;
-                match env {
-                    AddressEnv(a) => {
-                        if replace(DEPLOYMENT, &mut a.deployment_id, None)? {
-                            a.space_id = space;
-                        }
-                    }
-                    PlainValueEnv(v) => {
-                        replace(
-                            PLAIN_VALUE,
-                            &mut v.plain_value.plain_value_id,
-                            Some(&mut v.plain_value.version),
-                        )?;
-                    }
-                    AssetEnv(v) => {
-                        replace(ASSET, &mut v.asset.asset_id, Some(&mut v.asset.version))?;
-                    }
-                    SecretEnv(v) => {
-                        replace(SECRET, &mut v.secret.secret_id, Some(&mut v.secret.version))?;
-                    }
-                    _ => {}
+        Target::Deployment(deps) => {
+            for a in &mut deps.addresses {
+                if replace(DEPLOYMENT, &mut a.deployment_id, None)? {
+                    a.space_id = space;
                 }
             }
-            for m in &mut c.runtime.cross_deployment_mounts {
+            for m in &mut deps.volumes {
                 replace(DEPLOYMENT, &mut m.deployment_id, None)?;
             }
-            for m in &mut c.runtime.asset_mounts {
-                replace(ASSET, &mut m.asset.asset_id, Some(&mut m.asset.version))?;
+            for v in &mut deps.plain_values {
+                replace(PLAIN_VALUE, &mut v.plain_value_id, Some(&mut v.version))?;
             }
-            for route in &mut d.spec.networking.ingress {
-                if let IngressConfig::HttpsConfig(h) = &mut route.config
-                    && let Some(HttpsConfigCertSource::SecretCertSource(s)) = &mut h.cert_source
-                {
-                    replace(SECRET, &mut s.secret.secret_id, Some(&mut s.secret.version))?;
-                }
+            for v in &mut deps.assets {
+                replace(ASSET, &mut v.asset_id, Some(&mut v.version))?;
+            }
+            for v in &mut deps.secrets {
+                replace(SECRET, &mut v.secret_id, Some(&mut v.version))?;
             }
         }
-        Entity::NetworkPolicy(p) => {
+        Target::Ingress(i) => {
+            if let IngressConfig::HttpsConfig(h) = &mut i.config
+                && let Some(HttpsConfigCertSource::SecretCertSource(s)) = &mut h.cert_source
+            {
+                replace(SECRET, &mut s.secret.secret_id, Some(&mut s.secret.version))?;
+            }
+        }
+        Target::NetworkPolicy(p) => {
             for peer in [&mut p.source, &mut p.destination] {
                 if let NetworkPolicyPeerTarget::DeploymentPeer(d) = &mut peer.target {
                     replace(DEPLOYMENT, &mut d.deployment_id, None)?;
                 }
             }
         }
-        _ => unreachable!(),
     }
     if !found {
         return Err(Error::Invalid("unrelated update in move"));

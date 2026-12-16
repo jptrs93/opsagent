@@ -10,7 +10,8 @@
 // never hidden by a fold.
 
 import van from "vanjs-core";
-import {clearLoginState} from "../state/login.js";
+import {api} from "../browser/index.js";
+import {clearLoginState, loginS} from "../state/login.js";
 import {navigate} from "../lib/router.js";
 import {chevronDownIcon, logOutIcon} from "../lib/icons.js";
 import {NAV_GROUPS, groupOfPage} from "./nav.js";
@@ -134,9 +135,18 @@ export function sidebar(activePage, {badges = {}} = {}) {
                 title: "Sign out",
                 "aria-label": "Sign out",
                 class: "icon-button",
-                onclick: () => {
-                    clearLoginState();
-                    navigate("/login");
+                onclick: async event => {
+                    const button = event.currentTarget;
+                    button.disabled = true;
+                    try {
+                        await api.revokeSession({sessionId: loginS.val.sessionId});
+                    } catch (error) {
+                        window.alert("Server-side sign-out could not be confirmed. " +
+                            "Check active sessions when you next sign in. " + error.message);
+                    } finally {
+                        clearLoginState();
+                        navigate("/login");
+                    }
                 },
             }, logOutIcon({class: "h-4 w-4"})),
         ),

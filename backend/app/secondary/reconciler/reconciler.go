@@ -154,6 +154,16 @@ func Start(ctx context.Context, cfg Config) *Reconciler {
 // Apply takes a desired state. Before its first snapshot the reconciler
 // keeps only the Nix store resets, which it applies with that snapshot.
 func (r *Reconciler) Apply(d apigen.DesiredState) {
+	r.apply(d, nil)
+}
+
+// ApplySnapshot takes the Rust core's full network and independent ingress
+// at one block. An empty set withdraws all routes.
+func (r *Reconciler) ApplySnapshot(d apigen.DesiredState, ingress []netmapstate.Ingress) {
+	r.apply(d, ingress)
+}
+
+func (r *Reconciler) apply(d apigen.DesiredState, ingress []netmapstate.Ingress) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	ctx := r.ctx
@@ -200,7 +210,8 @@ func (r *Reconciler) Apply(d apigen.DesiredState) {
 		r.volumes.Kick()
 	}
 	if d.Net.Present {
-		applied := applyNet(ctx, d.BlockSeq, &d.Net.Value, int32(r.nodeID), r.nets, network.Default.ApplyRemote)
+		net := &netmapstate.Snapshot{NodeNet: &d.Net.Value, Ingress: ingress}
+		applied := applyNet(ctx, d.BlockSeq, net, int32(r.nodeID), r.nets, network.Default.ApplyRemote)
 		r.cfg.Report(apigen.ReconcilerStatus{Value: apigen.ReconcilerStatusValueOneof{Net: applied}})
 	}
 	if d.Acme.Present {
@@ -239,9 +250,9 @@ func (r *Reconciler) observeAgain() {
 // applyNet holds the network of a desired state and programs it for the
 // node local. The prefix of a node is fixed by its first snapshot, so a
 // network under another prefix is neither held nor programmed.
-func applyNet(ctx context.Context, blockSeq int64, net *apigen.NodeNet, local int32, nets *netmapstate.Holder, program func(network.Remote) error) *apigen.NetApplied {
+func applyNet(ctx context.Context, blockSeq int64, net *netmapstate.Snapshot, local int32, nets *netmapstate.Holder, program func(network.Remote) error) *apigen.NetApplied {
 	applied := &apigen.NetApplied{BlockSeq: blockSeq}
-	remote, err := network.RemoteOf(net, local)
+	remote, err := network.RemoteOf(net.NodeNet, local)
 	if err == nil {
 		if configured, ok := network.Default.PrefixValue(); ok && remote.Topology.Prefix != configured {
 			err = fmt.Errorf("the cluster prefix %s of the projection does not match the configured prefix %s", remote.Topology.Prefix, configured)
@@ -266,7 +277,7 @@ func (r *Reconciler) startLoops(ctx context.Context) {
 	prepareMemoryOrder(ctx)
 	go r.acmeNode.Run(ctx)
 	certsHeld := make(chan struct{}, 1)
-	go runCertSecretFetch(ctx, r.instances, r.inputs, r.acme, certsHeld)
+	go runCertSecretFetch(ctx, r.instances, r.inputs, r.acme, r.nets, certsHeld)
 	go netproxy.NetStateWriter{
 		Store:          r.instances,
 		NodeIdentifier: r.cfg.NodeIdentifier,
@@ -282,7 +293,7 @@ func (r *Reconciler) startLoops(ctx context.Context) {
 	go metrics.Default.Run(ctx, metrics.DefaultInterval, r.cfg.Metrics)
 	go metrics.Default.RunVolumes(ctx, ainit.StaticConfig.VolumesDir, r.volumes.Holders)
 	go metrics.RunNode(ctx, metrics.DefaultInterval, metrics.OpenDeployRoots(), r.cfg.NodeMetrics)
-	go runRuntimeInputRetention(ctx, r.instances, r.inputs, r.acme)
+	go runRuntimeInputRetention(ctx, r.instances, r.inputs, r.acme, r.nets)
 	go r.volumes.Run(ctx)
 	runner.SweepForeignContainers(ctx, r.instances)
 	engine.DeploymentOperator{

@@ -42,7 +42,7 @@ fn member(certificate: &runtime::pki::Certificate, key: &Credential) -> Arc<Clie
     http2::identity(&certificate.ca_pem, &certificate.certificate_pem, &key.0).unwrap()
 }
 
-async fn dial(
+pub(super) async fn dial(
     addr: std::net::SocketAddr,
     name: &str,
     tls: Arc<ClientConfig>,
@@ -69,13 +69,20 @@ async fn refused(addr: std::net::SocketAddr, name: &str, tls: Arc<ClientConfig>)
 fn a_worker_reaches_the_primary_over_mutual_tls_and_http2() -> Result<()> {
     let dir = directory("cluster-h2")?;
     let members = Arc::new(edge::cluster::Directory::default());
-    let mut host = host_with(Master::generate(PositiveU32(1)).unwrap());
+    let mut host = host_with(
+        Master::generate(
+            PositiveU32(1),
+            datamodel::entities::core::CustodySuite::Tdh2a,
+        )
+        .unwrap(),
+    );
     // The TLS handshake checks certificates against the system clock.
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_millis() as i64;
     host.time.store(now, Ordering::Relaxed);
+    host.settings = Some(settings(":9443", false, false));
     host.cluster = Some(members.clone());
     let (mut rt, worker) = start(&dir, host, true)?;
     let app = rt.application(0);
@@ -89,9 +96,9 @@ fn a_worker_reaches_the_primary_over_mutual_tls_and_http2() -> Result<()> {
     let machine = Secondary::generate().unwrap();
     let guest = app.connect(A)?;
     let mut node = enroll(app, guest, submit(&machine, 1))?;
-    node.status = NodeLifecycleStatus::MemberNormal;
-    node.operator.enrolled_time = Some(1);
-    node.operator.name = Label("worker".into());
+    node.unredacted.status = NodeLifecycleStatus::MemberActive;
+    node.unredacted.operator.enrolled_time = Some(1);
+    node.unredacted.operator.name = Label("worker".into());
     update(app, alice, &node, 2)?;
     let Status::Accepted { certificate, .. } = poll(app, guest, &machine)? else {
         panic!()
@@ -143,18 +150,27 @@ fn a_worker_reaches_the_primary_over_mutual_tls_and_http2() -> Result<()> {
             .await
             .unwrap();
         let tunnel = tokio::spawn(tunnel);
-        let mut control = client.connect(p::NodeHello {
-            software_version: "test".into(),
-            cluster_protocol_version: PROTOCOL_VERSION,
-        }).unwrap();
-        assert!(matches!(timeout(WAIT, control.next()).await.unwrap().unwrap(), msg::Connect::Welcome(_)));
-        assert!(matches!(timeout(WAIT, control.next()).await.unwrap().unwrap(), msg::Connect::Resets(items) if items.is_empty()));
-        let mut projection = client.follow_projection().unwrap();
-        let msg::FollowProjection::Snapshot(snapshot) =
-            timeout(WAIT, projection.next()).await.unwrap().unwrap()
-        else {
-            panic!()
+        let mut control = client.connect(hello()).unwrap();
+        assert!(matches!(
+            timeout(WAIT, control.next()).await.unwrap().unwrap(),
+            msg::Connect::Welcome(_)
+        ));
+        assert!(matches!(
+            timeout(WAIT, control.next()).await.unwrap().unwrap(),
+            msg::Connect::Resets(items) if items.is_empty()
+        ));
+        let mut through = 0;
+        let snapshot = loop {
+            match timeout(WAIT, control.next()).await.unwrap().unwrap() {
+                msg::Connect::Replay(batch) => {
+                    assert_eq!(batch.first, through + 1);
+                    through = batch.through;
+                }
+                msg::Connect::Snapshot(frame) => break frame,
+                _ => panic!("expected replay or snapshot"),
+            }
         };
+        assert_eq!(through, snapshot.block_seq);
         assert!(snapshot.snapshot && !snapshot.entries.is_empty());
         app_request(
             rt.application(0),
@@ -163,11 +179,11 @@ fn a_worker_reaches_the_primary_over_mutual_tls_and_http2() -> Result<()> {
             Exchange::Write(create_space("workloads")),
         )
         .unwrap();
-        let msg::FollowProjection::Update(next) =
-            timeout(WAIT, projection.next()).await.unwrap().unwrap()
+        let msg::Connect::Update(next) = timeout(WAIT, control.next()).await.unwrap().unwrap()
         else {
             panic!()
         };
+        let next = next.projection;
         assert_eq!(next.block_seq, snapshot.block_seq + 1);
         timeout(
             WAIT,
@@ -213,21 +229,27 @@ fn a_worker_reaches_the_primary_over_mutual_tls_and_http2() -> Result<()> {
         assert_ne!(renewed.certificate_pem, certificate.certificate_pem);
         assert_eq!(renewed.ca_pem, certificate.ca_pem);
         assert!(matches!(
-            timeout(WAIT, renewer.follow_projection().unwrap().next())
+            timeout(WAIT, renewer.connect(hello()).unwrap().next())
                 .await
                 .unwrap(),
-            Ok(msg::FollowProjection::Refused(_))
+            Ok(msg::Connect::Refused(_))
         ));
         renewer.close();
         timeout(WAIT, renewal).await.unwrap().unwrap().unwrap();
 
-        node.status = NodeLifecycleStatus::MemberEvicted;
+        node.unredacted.status = NodeLifecycleStatus::MemberEvicted;
         update(rt.application(0), alice, &node, 3).unwrap();
-        assert!(matches!(timeout(WAIT, control.next()).await.unwrap().unwrap(), msg::Connect::Evicted(_)));
+        assert!(matches!(
+            timeout(WAIT, control.next()).await.unwrap().unwrap(),
+            msg::Connect::Evicted(_)
+        ));
         timeout(WAIT, tunnel).await.unwrap().unwrap().unwrap();
         // A worker that was offline while it was evicted opens a fresh TLS
         // connection. It must still distinguish eviction from access denial.
-        let denied = http2::connect(direct, "primary", tls, |_| {}).await.err().unwrap();
+        let denied = http2::connect(direct, "primary", tls, |_| {})
+            .await
+            .err()
+            .unwrap();
         assert_eq!(denied.kind(), io::ErrorKind::PermissionDenied);
         assert!(http2::is_evicted(&denied));
         for server in servers {
@@ -240,72 +262,69 @@ fn a_worker_reaches_the_primary_over_mutual_tls_and_http2() -> Result<()> {
     worker.join().unwrap();
     let e = Engine::open(dir.0.join("1.mat"), PageSize::new(16384).unwrap())?;
     // The eviction wrote the last observation. The connection wrote an earlier one.
-    let last = e.latest::<NodeObservedStatus>(node.id)?.unwrap();
+    let last = e.latest::<NodeObservedStatus>(node.unredacted.id)?.unwrap();
     let mut addresses = vec![];
     for version in 1..=last.metadata.authorship.version.0 {
-        let observed = e.version::<NodeObservedStatus>(node.id, version)?.unwrap();
-        addresses.push(observed.value.unwrap().remote_address);
+        let observed = e
+            .version::<NodeObservedStatus>(node.unredacted.id, version)?
+            .unwrap();
+        addresses.push(observed.value.unwrap().redacted.remote_address);
     }
     assert!(addresses.iter().any(|a| a == "127.0.0.1"), "{addresses:?}");
     e.close()?;
     Ok(())
 }
 
-fn settings(cluster: &str, require_passkey: bool, backup: bool) -> SystemConfig {
+pub(super) fn settings(cluster: &str, require_passkey: bool, backup: bool) -> SystemConfig {
     let flag = |value| BoolSetting {
         value: BoolSettingValue::Bool(value),
     };
     let text = |value: &str| StringSetting {
         value: StringSettingValue::String(value.into()),
     };
-    SystemConfig {
+    SystemConfig::from(LogicalSystemConfig {
+        custody_suite: CustodySuite::Tdh2a,
         id: SingletonId(1),
         network_ula_prefix: [253, 1, 2, 3, 4, 5],
         settings: ClusterSettings {
-            http_web: HttpWebSettings {
-                enabled: flag(true),
-                listen: text(":8080"),
-            },
-            https_web: HttpsWebSettings {
-                enabled: flag(false),
-                listen: text(":8443"),
-                tls_self_managed: flag(false),
-                tls_cert_pem: None,
-                acme_hosts: text(""),
-                acme_email: text(""),
-            },
-            cluster: ClusterListenSettings {
-                listen: text(cluster),
-            },
+            retention: RetentionPolicy::forever(),
             repo: RepoSettings { github_token: None },
-            backup: BackupSettings {
-                enabled: flag(backup),
-                s3_access_key_id: text(""),
-                s3_secret_access_key: None,
-                s3_bucket: text(""),
-                s3_path: text(""),
-                s3_region: text(""),
-                s3_endpoint: text(""),
-            },
-            large_assets: LargeAssetsSettings {
-                use_separate_s3: flag(false),
-                s3_access_key_id: text(""),
-                s3_secret_access_key: None,
-                s3_bucket: text(""),
-                s3_path: text(""),
-                s3_region: text(""),
-                s3_endpoint: text(""),
-                keep_local_copy: flag(false),
-            },
+            assets: ClusterSettingsAssets::HostStore(HostStore {}),
+            archive: ClusterSettingsArchive::ArchiveOff(ArchiveOff {}),
             auth: AuthSettings {
                 require_passkey: flag(require_passkey),
             },
-            archive: ArchiveSettings {
-                enabled: flag(false),
-                s3_path: text(""),
-            },
+            host: ClusterSettingsHost::SelfHosted(SelfHosted {
+                keep_local_copy: BoolSetting {
+                    value: BoolSettingValue::Bool(false),
+                },
+                public: PublicListener {
+                    hostnames: text(""),
+                    listen: listen(":8080"),
+                    tls: PublicListenerTls::PlainHttp(PlainHttp {}),
+                },
+                cluster: ClusterListener {
+                    listen: listen(cluster),
+                },
+                backup: if backup {
+                    SelfHostedBackup::BackupOn(BackupOn {
+                        target: S3Target {
+                            access_key_id: text(""),
+                            secret_access_key: None,
+                            bucket: text(""),
+                            path: text(""),
+                            region: text(""),
+                            endpoint: text(""),
+                        },
+                        assets_path: text(""),
+                        archive_path: text(""),
+                    })
+                } else {
+                    SelfHostedBackup::BackupOff(BackupOff {})
+                },
+            }),
         },
-    }
+    })
 }
 
 fn change(app: &Application, c: ConnectionId, config: SystemConfig, version: u32) -> Result<()> {
@@ -323,13 +342,19 @@ fn change(app: &Application, c: ConnectionId, config: SystemConfig, version: u32
 #[test]
 fn a_self_hosted_primary_restarts_for_its_listeners_and_a_managed_host_fixes_them() -> Result<()> {
     let dir = directory("host-settings")?;
-    let mut host = host_with(Master::generate(PositiveU32(1)).unwrap());
+    let mut host = host_with(
+        Master::generate(
+            PositiveU32(1),
+            datamodel::entities::core::CustodySuite::Tdh2a,
+        )
+        .unwrap(),
+    );
     let managed = host.managed.clone();
     let restart = Arc::new(Notify::new());
     host.listeners = Some(edge::listeners::Watch {
         bound: Some(Listeners {
-            http: Some(":8080".into()),
-            https: None,
+            public: ":8080".into(),
+            tls: PublicListenerTls::PlainHttp(PlainHttp {}),
             cluster: ":9443".into(),
         }),
         changed: restart.clone(),
@@ -368,7 +393,13 @@ fn only_a_dedicated_log_follows_the_tenants_backup_settings() -> Result<()> {
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
     for ids in [&[A][..], &[A, B][..]] {
         let dir = directory("backup-settings")?;
-        let mut host = host_with(Master::generate(PositiveU32(1)).unwrap());
+        let mut host = host_with(
+            Master::generate(
+                PositiveU32(1),
+                datamodel::entities::core::CustodySuite::Tdh2a,
+            )
+            .unwrap(),
+        );
         host.settings = Some(settings(":9443", true, false));
         let (mut rt, worker) = start_for(&dir, host, true, Default::default(), ids)?;
         let target = rt.backup.config.clone();
@@ -379,30 +410,45 @@ fn only_a_dedicated_log_follows_the_tenants_backup_settings() -> Result<()> {
             app,
             alice,
             3,
-            Exchange::GenerateSecret(runtime::GenerateSecret {
-                key: "bucket".into(),
-                space: Some(1),
-                directory_id: None,
-                length: 20,
-                include_symbols: false,
+            Exchange::Write(Operation {
+                header: user_header(submission::SECRET_VALUE),
+                changes: vec![Mutation::Create(
+                    Secret::from(LogicalSecret {
+                        id: 0,
+                        space_id: None,
+                        key: FileName("bucket".into()),
+                        directory_id: None,
+                        sealed: None,
+                        value: Some(NonEmptyBytes(vec![42; 20])),
+                    })
+                    .into(),
+                )],
+                signature: None,
             }),
         )?;
         let mut config = settings(":9443", true, true);
-        let b = &mut config.settings.backup;
-        b.s3_secret_access_key = Some(SecretRef {
+        let datamodel::partitions::redacted::ClusterSettingsHost::SelfHosted(h) =
+            &mut config.redacted.settings.host
+        else {
+            unreachable!()
+        };
+        let SelfHostedBackup::BackupOn(on) = &mut h.backup else {
+            unreachable!()
+        };
+        let b = &mut on.target;
+        b.secret_access_key = Some(SecretRef {
             secret_id: 7,
             version: PositiveU32(1),
         });
-        b.s3_bucket.value = StringSettingValue::String("history".into());
-        b.s3_access_key_id.value = StringSettingValue::String("test".into());
-        b.s3_endpoint.value =
-            StringSettingValue::String(format!("http://{}", listener.local_addr()?));
+        b.bucket.value = StringSettingValue::String("history".into());
+        b.access_key_id.value = StringSettingValue::String("test".into());
+        b.endpoint.value = StringSettingValue::String(format!("http://{}", listener.local_addr()?));
         change(app, alice, config.clone(), 2)?;
         if ids.len() == 1 {
             let Config::Enabled(first) = target.borrow().clone() else {
                 panic!("expected tenant backup")
             };
-            config.settings.auth.require_passkey.value = BoolSettingValue::Bool(false);
+            config.unredacted.settings.auth.require_passkey.value = BoolSettingValue::Bool(false);
             change(app, alice, config, 3)?;
             assert!(
                 matches!(&*target.borrow(), Config::Enabled(store) if Arc::ptr_eq(&first, store))
@@ -414,4 +460,7 @@ fn only_a_dedicated_log_follows_the_tenants_backup_settings() -> Result<()> {
         worker.join().unwrap();
     }
     Ok(())
+}
+fn listen(value: &str) -> ListenAddress {
+    value.parse().unwrap()
 }

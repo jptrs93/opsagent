@@ -9,6 +9,7 @@ import {userRejected} from '../lib/userLinks.js';
 // deploymentsS is the one-row-per-desired-deployment UI view. Each row merges
 // the latest desired config with all non-final instances and keeps
 // newest-instance aliases for consumers that only need one runtime.
+export const ingressesS = van.state([]);
 export const deploymentsS = van.state([]);
 // usersMapS holds a Map<userId, {name, createdAt}> for resolving
 // display names and account dates. Timestamps are unix millis, 0 when unknown.
@@ -99,15 +100,15 @@ export const expandValueVersionRefs = metas => (metas || []).flatMap(meta => (me
     version: ref.version, value: ref.value, createdAt: ref.createdAt, author: ref.author,
 })));
 
-const memberStatus = status => status >= 4 && status <= 7;
-const runSpacesByNode = tree => new Map((tree.nodeAccess?.items || []).map(item => [Number(item.nodeId), (item.runDeploymentSpaces || []).map(Number)]));
-export const nodeViewModel = (event, runSpaces, reported) => ({
+const memberStatus = status => status === 3 || status === 4;
+export const nodeViewModel = (event, access, reported) => ({
     id: event.nodeId, blockSeq: event.blockSeq,
     name: event.value.operator?.name || '', identifier: event.value.reported?.identifier || '',
-    roles: event.value.operator?.roles || [], allowedSpaces: runSpaces?.get(event.nodeId) || [],
+    isPrimary: !!access?.leader, isStandby: !!access?.standby,
+    allowedSpaces: (access?.runDeploymentSpaces || []).map(Number),
     enrolledAt: new Date(event.value.operator?.enrolledTime || 0),
     status: event.value.status, invite: Number(event.value.invite || 0),
-    draining: event.value.status === 6, evicted: event.value.status === 8, eventTime: event.eventTime || 0,
+    draining: event.value.status === 4, evicted: event.value.status === 5, eventTime: event.eventTime || 0,
     addresses: event.value.reported?.underlayAddress ? [formatIpAddress(event.value.reported.underlayAddress)] : [],
     hostAddresses: (event.value.reported?.hostAddresses || []).map(formatIpAddress),
     wgPublicKey: event.value.reported?.wgPublicKey || '',
@@ -150,7 +151,7 @@ export const authzGrantViewModel = event => ({
 // The rows are the nodes that are not members and not evicted: a request
 // that is open (status 1), and one that a user rejected.
 export function deriveEnrollments(tree) {
-    return [...tree.nodes.values()].filter(event => event.value.status !== 8 && !memberStatus(event.value.status)).map(event => {
+    return [...tree.nodes.values()].filter(event => event.value.status !== 5 && !memberStatus(event.value.status)).map(event => {
         const observed = tree.nodeObservedStatuses.get(event.nodeId) || {};
         return {
             id: event.nodeId, blockSeq: event.blockSeq,
@@ -169,17 +170,18 @@ export function deriveEnrollments(tree) {
 export function publishDerived(tree, changed) {
     const any = (...names) => names.some(name => changed.has(name));
     blockSeqS.val = tree.blockSeq;
+    if (any('ingresses')) ingressesS.val = [...tree.ingresses.values()].sort((a,b) => a.hostname.localeCompare(b.hostname));
     if (any('deployments', 'instances', 'instanceStatuses')) deploymentsS.val = deriveDeploymentRows(tree);
     if (any('nodes', 'nodeObservedStatuses', 'nodeReportedStatuses', 'nodeAccess')) {
         const events = [...tree.nodes.values()];
-        const runSpaces = runSpacesByNode(tree);
-        const withAccess = event => nodeViewModel(event, runSpaces, tree.nodeReportedStatuses.get(event.nodeId));
+        const access = new Map((tree.nodeAccess?.items || []).map(item => [Number(item.nodeId), item]));
+        const withAccess = event => nodeViewModel(event, access.get(event.nodeId), tree.nodeReportedStatuses.get(event.nodeId));
         nodesS.val = sortByName(events.filter(e => memberStatus(e.value.status)).map(withAccess));
         nodeStatusesS.val = [...tree.nodeObservedStatuses.values()];
         enrollmentsS.val = deriveEnrollments(tree);
-        machinesS.val = [...nodesS.val, ...sortByName(events.filter(e => e.value.status === 8).map(withAccess))].map(node => {
+        machinesS.val = [...nodesS.val, ...sortByName(events.filter(e => e.value.status === 5).map(withAccess))].map(node => {
             const status = node.evicted ? {} : tree.nodeObservedStatuses.get(node.id) || {};
-            return {...node, isPrimary: node.roles.includes(0), connected: status.isConnected === true, connectedAt: status.lastConnectedAt};
+            return {...node, connected: status.isConnected === true, connectedAt: status.lastConnectedAt};
         });
     }
     if (any('users')) usersMapS.val = new Map([...tree.users].filter(([, user]) => !userRejected(user)).map(([id, user]) => [id, {...user, createdAt: Number(user.createdAt || 0)}]));

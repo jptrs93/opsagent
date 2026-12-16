@@ -21,7 +21,6 @@ type Follow {
 }
 
 protocol Client@1 {
-    reserve @5
     /// Read the current committed sequence.
     operation Head@1 {
         messages {

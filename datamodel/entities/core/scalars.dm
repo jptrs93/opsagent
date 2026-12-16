@@ -43,7 +43,7 @@ scalar SingletonId@S5 = u8 {
     }
 }
 
-/// The name an operator gives an entity.
+/// A display name. Its length counts Unicode scalar values.
 scalar Name@S6 = string {
     laws value {
         not_empty@1 {
@@ -66,7 +66,7 @@ scalar FileName@S7 = string {
             assert self.len() >= 1
         }
         max_length@2 {
-            assert self.len() <= 255
+            prose "The UTF-8 encoding of the file name is at most 255 bytes."
         }
         not_a_dot_name@3 {
             forbid self in [".", ".."]
@@ -111,7 +111,7 @@ scalar NonEmptyBytes@S10 = bytes {
     }
 }
 
-/// A name with no limit on its length: of a space, of a node.
+/// A display label for a space, node, account, profile or invite.
 scalar Label@S11 = string {
     laws value {
         not_empty@1 {
@@ -166,7 +166,7 @@ scalar HostPath@S15 = string {
 }
 
 /// A hostname, or *. followed by one.
-scalar DomainPattern@S17 = string {
+scalar DomainPattern@S16 = string {
     laws value {
         hostname_or_wildcard@1 {
             prose "The value is a hostname as Hostname states it, or *. followed by one."
@@ -175,7 +175,7 @@ scalar DomainPattern@S17 = string {
 }
 
 /// The output of a flake to build, as a selector within the flake.
-scalar NixTarget@S18 = string {
+scalar NixTarget@S17 = string {
     laws value {
         local_selector@1 {
             prose "The value starts with .# and has no surrounding white space."
@@ -184,10 +184,20 @@ scalar NixTarget@S18 = string {
 }
 
 /// A full Git commit hash.
-scalar NixCommit@S19 = string {
+scalar NixCommit@S18 = string {
     laws value {
         full_hash@1 {
             assert self.matches("^[0-9a-fA-F]{40}$")
+        }
+    }
+}
+
+/// Keep the spelling supplied by the user. For DNS and uniqueness, lowercase
+/// ASCII letters and replace each run of hyphens and underscores with one hyphen.
+scalar DeploymentName@S19 = string {
+    laws value {
+        spelling@1 {
+            assert self.matches("^[A-Za-z0-9]([A-Za-z0-9_-]{0,61}[A-Za-z0-9])?$")
         }
     }
 }

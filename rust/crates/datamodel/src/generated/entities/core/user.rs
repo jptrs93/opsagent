@@ -4,6 +4,12 @@ use super::{NonEmptyBytes, NonEmptyString};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct User {
+    pub redacted: crate::partitions::redacted::User,
+    pub unredacted: crate::partitions::unredacted::User,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct LogicalUser {
     pub id: u64,
     pub name: Option<NonEmptyString>,
     pub authentication: UserAuthentication,
@@ -14,18 +20,18 @@ pub struct User {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct UserAuthentication {
-    pub web_authn_id: Vec<u8>,
-    pub credentials: Vec<WebAuthnCredential>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct WebAuthnCredential {
     pub id: NonEmptyBytes,
     pub data: NonEmptyBytes,
     pub label: String,
     pub created_at: i64,
     pub last_used_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct UserAuthentication {
+    pub web_authn_id: Vec<u8>,
+    pub credentials: Vec<WebAuthnCredential>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

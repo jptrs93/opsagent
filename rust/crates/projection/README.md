@@ -25,11 +25,18 @@ bytes to a root.
    and revocation before distributing the next update.
 
 [Viewer paths](../../../datamodel/projections/viewer_core.dm) use field
-tags and entity IDs. The renderer excludes key material, instance session
+tags and entity IDs. The renderer excludes private key bytes, instance session
 records and chunk bodies. It clears secret content, password and token
 hashes, WebAuthn material and invitation and recovery link keys before
 a viewer leaf enters the forest. The same leaves supply one-shot reads,
-streamed updates and scoped write receipts.
+streamed updates and scoped write receipts. The [node inventory](../../../datamodel/entities/core/node.dm)
+lists IDs only and requires cluster view in addition to node visibility.
+
+Ingress is a separate resource at `[2, space, 9, ingress_id]`. Its target
+deployment determines the space and the deployment view permission needed
+to see it. A change of target also rechecks access to the hostname's ACME
+attempts. A certificate reference pins its secret version independently
+of workload assignments. Secret content stays outside the viewer.
 
 ## Node distribution
 
@@ -43,10 +50,11 @@ branch. The reverse profile index refreshes the affected member leaves
 when an administrator edits a profile. The runtime
 expects the caller to have authenticated the node.
 
-Reports and unrelated writes advance the block sequence without changing
-node paths. ACME and cluster prefix changes update independent leaves.
+Unrelated writes still advance the projection sequence. The node's own
+inventory is part of its projection. A remote custodian derives its duties
+from [redacted history](../worker/README.md#core-history-and-custody). ACME and cluster prefix changes update independent leaves.
 
-The [topology indexes](src/node/topology.rs) link instances to deployments,
+The [topology indexes](src/node/topology.rs) link instances and ingress to deployments,
 deployments to their hosts and publishers, and policies to the deployments
 they reference. Both directions of each network edge carry the policy ID
 so that removing one of two matching policies preserves connectivity.
@@ -55,8 +63,14 @@ A commit refreshes affected deployments and policies first, then the
 nodes whose own leaves or visibility depend on them. Rebuilding one
 deployment includes its active instances and serving ordinals. Losing the
 last host in a space can also change what every global host sees. An
-evicted node drops out of delivery. Ingress follows the engine's dedicated
-placement model.
+evicted node drops out of delivery.
+
+The current target's placement node receives the latest matching
+`NodeIngress` at `[2, node, 7, ingress_id]`, even for a stopped deployment.
+An instance pinned to an old deployment version cannot retain an old
+ingress. The listener selectors resolve against the node's reported host
+addresses. Changes to the addresses, placement or ingress refresh the
+node's listeners, peer scope and matching ACME attempts together.
 
 The forest compares only the paths owned by each refreshed source. It
 shares unchanged leaves and keeps previous scopes only for nodes whose
@@ -66,6 +80,46 @@ changed paths against each connected node. Startup builds all branches
 from the committed facts with the same rules.
 The in-process frames use typed leaves. Cluster transport encoding and
 external reconciliation services are separate.
+
+## Local worker projection
+
+In Entities mode the [selector](src/entities.rs) tracks an exact set of
+(type, ID, version) keys per member. An assignment index limits selection
+to that worker. A newly relevant version is sent in full once. Losing its
+last assignment withdraws the version even if it remains live elsewhere.
+Pending and finalised instances have no assignment. Terminating ones
+continue to pin their version. The node and its assigned profile are
+included at their current versions.
+
+Ingress is available in the common core partition. A worker can select
+its own publications without requesting the full deployment of an
+unassigned target.
+
+The [worker builder](src/node/topology/local.rs) replays common facts
+in block order. It uses the full versions at the handoff head, checks
+that the expected versions are present, and derives its own assignments,
+peers, routes, DNS, ingress, ACME and policy leaves. It shares policy,
+publisher and scope rules with the primary. An unrelated block advances
+the cursor without changing the local leaves. If topology changes, it
+rebuilds from current and pinned inputs and diffs the result locally.
+This first implementation favours comparison against the primary over
+incremental indexing on the worker. Large-cluster cost remains unmeasured.
+
+Deployment pins, peer addresses and volume targets travel in the common
+record. The builder compares it with the public half of the assigned
+version and checks every private index against its declared list. Only
+the full deployment discloses the environment bindings and mount paths.
+
+The [worker subscription](../worker/src/subscription.rs) checks
+[core state transitions](../engine/README.md#redacted-core-state) before
+passing frames to the builder. A structural mismatch ends the subscription.
+The builder checks both partitions of each supplied full version against
+the core commitment. The [authenticated verifier](../../../docs/engineering/signed-core.md)
+can check author signatures and visible permissions before rendering.
+Freshness remains external. The
+[replay comparison](src/tests/entity_replay.rs) checks each member's
+result against a fresh primary snapshot through placement, policy,
+rollout and eviction changes.
 
 ## Checks
 

@@ -5,6 +5,7 @@ import {
 } from "../lib/icons.js";
 import {deploymentsS, deploymentsStreamS, machinesS, spacesS} from "../state/deployments.js";
 import {deploymentHistoryPanel} from "../components/deploymentHistory.js";
+import {ingressList, ingressEditor} from "../components/ingress.js";
 import {deploymentNetworkPolicies} from "../components/networkPolicySummary.js";
 import {prepareOutputOverlay} from "../components/prepareOutputOverlay.js";
 import {runReportOverlay} from "../components/runReportOverlay.js";
@@ -16,7 +17,7 @@ import {formatDeploymentLabel, restartDeploymentOverlay, restartDeploymentPayloa
 import {api} from "../browser/index.js";
 import {deleteDeployment, updateDeployment} from "../state/deploymentWrites.js";
 import {nodeDisplayName} from "../lib/machines.js";
-import {containerWorkload, deploymentDeleted, deploymentId as deploymentIdOf, deploymentMeta, deploymentBlockSeq, deploymentWorkload, historyItem, historyRecords, placementNodeId, desiredRunning, setWorkloadVersion, workloadVersion} from "../lib/deployment.js";
+import {containerWorkload, deploymentDnsLabel, deploymentDeleted, deploymentId as deploymentIdOf, deploymentMeta, deploymentBlockSeq, deploymentWorkload, historyItem, historyRecords, placementNodeId, desiredRunning, setWorkloadVersion, workloadVersion} from "../lib/deployment.js";
 import {deploymentUsages} from "../lib/referenceUsage.js";
 import {authorDisplayName} from "../lib/users.js";
 import {preparerPhase} from "../lib/preparerStatus.js";
@@ -387,6 +388,7 @@ const deploymentRowView = (d, spaceNames, machines, machinesByNodeId) => {
         deployedAt: new Date(Number(meta.updatedTime || 0)),
         createdAt: new Date(Number(meta.createdTime || 0)),
         hasNetworking: Boolean(spec.networking),
+        hostNetwork: spec.networking?.mode === 2,
         deployedVersion: workloadVersion(workload),
         desiredRunning: desiredRunning(d.config),
         preparer: prep,
@@ -424,12 +426,7 @@ const findRawConfig = (id) => {
 
 const shortVersion = (v) => (v.length > 7 && /^[0-9a-f]+$/i.test(v) ? v.slice(0, 7) : v);
 
-const dnsLabel = (s) => {
-    const cleaned = String(s || '').trim().toLowerCase().replaceAll('_', '-')
-        .replace(/[^a-z0-9-]/g, '').replace(/-+/g, '-').replace(/^-+|-+$/g, '');
-    return cleaned || 'deployment';
-};
-const deploymentDnsName = (name, spaceId) => `${dnsLabel(name)}.space-${spaceId}.internal`;
+const deploymentDnsName = (name, spaceId) => `${deploymentDnsLabel(name)}.space-${spaceId}.internal`;
 
 const STATUS_ORDER = ['Running', 'Starting', 'Preparing', ...PENDING_LABELS, 'Stopped', 'Crashed', 'Prepare failed', 'Unknown', 'No Deployment', 'No existing deployment'];
 const STATUS_TONE = {
@@ -1392,6 +1389,10 @@ export function statusPage(onOpenLogs = () => {}, hooks = {}) {
             factsTable(row),
             sectionLabel(`${row.lastRun ? "Last instances" : "Instances"} · ${subInstances(row).length}`),
             div({class: "px-2 pb-2"}, instancesTable(row), crashNotes(row), deviceNotes(row)),
+            sectionLabel("Ingress"),
+            div({class: "px-2 pb-2"}, ingressList(row, entry => {
+                overlayNode.val = ingressEditor(row, entry, closeOverlay);
+            })),
             sectionLabel("Network policies"),
             div({class: "px-2 pb-2"}, deploymentNetworkPolicies(row.id, row.spaceId))),
         div({class: "dep-hr flex flex-none flex-wrap gap-1.5 border-t px-3 py-2.5"},

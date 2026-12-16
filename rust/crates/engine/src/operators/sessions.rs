@@ -2,11 +2,12 @@
 use crate::operations::system;
 use crate::{Error, Result, WriteContext, series::*};
 use datamodel::entities::core::*;
+use datamodel::entities::reported::*;
 use std::collections::BTreeSet;
 
 impl WriteContext<'_> {
     pub(crate) fn agent_invite_used(&mut self, mut invite: AgentSessionInvite) -> Result<()> {
-        invite.uses += 1;
+        invite.unredacted.uses += 1;
         let delta = self.prepare_changes([self.put(invite)?])?;
         self.apply(
             self.primary_header(system::CONSUME_AGENT_INVITE),
@@ -40,14 +41,14 @@ impl WriteContext<'_> {
             match series {
                 USER_SESSION => {
                     let mut s = self.view().require::<UserSession>(id)?;
-                    if s.revoked_at.is_none() && s.expires_at > at {
-                        s.revoked_at = Some(at);
+                    if s.unredacted.revoked_at.is_none() && s.unredacted.expires_at > at {
+                        s.unredacted.revoked_at = Some(at);
                         changes.push(self.put(s)?);
                     }
                 }
                 AGENT_SESSION => {
                     let mut s = self.view().require::<AgentSession>(id)?;
-                    s.status = match s.status {
+                    s.unredacted.status = match s.unredacted.status {
                         Pending => Rejected,
                         Approved => Revoked,
                         Rejected | Revoked => continue,
@@ -56,11 +57,14 @@ impl WriteContext<'_> {
                 }
                 AGENT_INVITE => {
                     let mut link = self.view().require::<AgentSessionInvite>(id)?;
-                    if link.revoked_at.is_none()
-                        && link.expires_at > at
-                        && link.max_uses.is_none_or(|max| link.uses < max.0)
+                    if link.unredacted.revoked_at.is_none()
+                        && link.unredacted.expires_at > at
+                        && link
+                            .unredacted
+                            .max_uses
+                            .is_none_or(|max| link.unredacted.uses < max.0)
                     {
-                        link.revoked_at = Some(at);
+                        link.unredacted.revoked_at = Some(at);
                         changes.push(self.put(link)?);
                     }
                 }

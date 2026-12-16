@@ -5,11 +5,21 @@ use crate::{
     materialised, projections, wire,
 };
 use std::collections::BTreeMap;
+#[derive(Clone, PartialEq, Debug)]
+pub struct AgentAccessRequest {
+    pub link: String,
+    pub signing_key: Option<[u8; 32]>,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct AgentCollection {
+    pub pickup_secret: Vec<u8>,
+    pub activation: Option<AuthoredWrite>,
+}
 #[derive(Clone, PartialEq)]
 pub struct AgentRequest {
     pub pickup_secret: Vec<u8>,
     pub approval_code: String,
-    pub status: core::AgentSessionStatus,
+    pub status: reported::AgentSessionStatus,
     pub expires_at: i64,
 }
 impl std::fmt::Debug for AgentRequest {
@@ -25,8 +35,10 @@ pub struct AgentCredential {
 }
 #[derive(Clone, PartialEq, Debug)]
 pub struct AgentPickup {
-    pub status: core::AgentSessionStatus,
+    pub status: reported::AgentSessionStatus,
     pub issued: Option<AgentCredential>,
+    pub pending_key: Option<core::AgentSigningKey>,
+    pub issued_at: i64,
 }
 #[derive(Clone, PartialEq)]
 pub struct TransferTicket {
@@ -83,10 +95,19 @@ pub struct SignedIn {
     pub credential: Credential,
 }
 #[derive(Clone, PartialEq, Debug)]
+pub struct AdminContext {
+    pub tenant: [u8; 32],
+    pub salt: Vec<u8>,
+    pub public_key: [u8; 32],
+    pub relying_party_id: String,
+    pub issued_at: i64,
+}
+#[derive(Clone, PartialEq, Debug)]
 pub struct LoginMethods {
     pub passkey_enabled: bool,
     pub passkey_required: bool,
     pub local_ca_available: bool,
+    pub admin: Option<AdminContext>,
 }
 #[derive(Clone, PartialEq)]
 pub struct PasswordCredentials {
@@ -99,6 +120,20 @@ impl std::fmt::Debug for PasswordCredentials {
     }
 }
 #[derive(Clone, PartialEq, Debug)]
+pub struct SigningContext {
+    pub tenant: [u8; 32],
+    pub nonce: [u8; 32],
+    pub relying_party_id: String,
+    pub credentials: Vec<core::UserKey>,
+    pub signing_keys: Vec<core::UserSigningKey>,
+    pub issued_at: i64,
+    pub agent_keys: Vec<core::AgentSigningKey>,
+    pub pending_keys: Vec<core::UserKey>,
+    pub user_version: u32,
+    pub invite: Option<u64>,
+    pub user_handle: Vec<u8>,
+}
+#[derive(Clone, PartialEq, Debug)]
 pub struct AccountView {
     pub user_id: u64,
     pub name: Option<String>,
@@ -107,6 +142,7 @@ pub struct AccountView {
     pub passkeys: Vec<AccountPasskey>,
     pub status: core::UserStatus,
     pub cluster_admin: bool,
+    pub signing: Option<SigningContext>,
 }
 #[derive(Clone, PartialEq)]
 pub struct PasswordChange {
@@ -133,6 +169,24 @@ impl std::fmt::Debug for RootProof {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("RootProof([redacted])")
     }
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct RootReplacement {
+    pub kdf_salt: core::NonEmptyBytes,
+    pub recovery_public_key: core::WrapKey,
+    pub smk_recovery: core::SmkRecovery,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct RootSlotRequest {
+    pub current: core::RootKey,
+    pub replacement: core::RootKey,
+    pub slots: Vec<core::SecretKeyslot>,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct PreparedRoot {
+    pub root: core::RootKey,
+    pub slots: Vec<core::SecretKeyslot>,
+    pub custody: Vec<core::CustodialKeyRecovery>,
 }
 #[derive(Clone, PartialEq, Debug)]
 pub struct RootAdmin {
@@ -218,6 +272,7 @@ pub struct Enrollment {
     pub write: AuthoredWrite,
     pub certificate_request: Vec<u8>,
     pub cluster_protocol_version: u32,
+    pub worker_signature: Option<Vec<u8>>,
 }
 impl std::fmt::Debug for Enrollment {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -278,7 +333,7 @@ pub enum InvitationGrants {
 }
 #[derive(Clone, PartialEq, Debug)]
 pub struct Invitation {
-    pub label: String,
+    pub label: Option<core::Label>,
     pub max_uses: u32,
     pub expires_in_days: Option<u32>,
     pub grants: Vec<InvitationGrants>,
@@ -293,6 +348,21 @@ impl std::fmt::Debug for CreatedLink {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("CreatedLink([redacted])")
     }
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct RedemptionContext {
+    pub tenant: [u8; 32],
+    pub issuer_key: [u8; 32],
+    pub issued_at: i64,
+    pub relying_party_id: String,
+    pub recovery: Option<RecoveryPlan>,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct RecoveryPlan {
+    pub record: core::UserRecovery,
+    pub user_version: u32,
+    pub invite: Option<u64>,
+    pub credentials: Vec<core::UserKey>,
 }
 #[derive(Clone, PartialEq, Debug)]
 pub struct ArchiveCounts {
@@ -509,6 +579,85 @@ pub struct MetricResultsRange {
     pub took_ms: u32,
 }
 #[derive(Clone, PartialEq, Debug)]
+pub struct CustodyKeyContext {
+    pub cluster: [u8; 32],
+    pub suite: core::CustodySuite,
+    pub key: core::CustodialKey,
+}
+#[derive(Clone, PartialEq)]
+pub struct DataKeyWrap {
+    pub point: [u8; 32],
+    pub ciphertext: Vec<u8>,
+    pub challenge: [u8; 32],
+    pub response: [u8; 32],
+    pub second: Option<[u8; 32]>,
+    pub origin: [u8; 32],
+}
+impl std::fmt::Debug for DataKeyWrap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DataKeyWrap([redacted])")
+    }
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct CustodialWriteParts {
+    pub custody: CustodyKeyContext,
+    pub encrypted_value: core::NonEmptyBytes,
+    pub wrap: DataKeyWrap,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct SecretWrite {
+    pub write: AuthoredWrite,
+    pub parts: Option<CustodialWriteParts>,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct ReleaseContext {
+    pub cluster: [u8; 32],
+    pub requester: Requester,
+    pub requester_id: u64,
+    pub reference: core::SecretRef,
+    pub content_hash: [u8; 32],
+    pub expires_at: i64,
+    pub observed_core_head: [u8; 32],
+    pub purpose: ReleasePurpose,
+    pub custodial: bool,
+    pub issued_at: i64,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct ReleaseRecipient {
+    pub public_key: [u8; 32],
+    pub request_id: [u8; 32],
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct ReleaseRequest {
+    pub context: ReleaseContext,
+    pub recipient: ReleaseRecipient,
+    pub signature: Option<Vec<u8>>,
+}
+#[derive(Clone, PartialEq, Debug, Copy, Eq, PartialOrd, Ord)]
+pub enum CustodySource {
+    CustodyAssignmentId(u64),
+    CustodianPairId(u64),
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct EncryptedContribution {
+    pub request_hash: [u8; 32],
+    pub source: CustodySource,
+    pub role: ShareRole,
+    pub ephemeral: [u8; 32],
+    pub ciphertext: Vec<u8>,
+    pub signature: Option<Vec<u8>>,
+    pub verification: [u8; 32],
+}
+#[derive(Clone, PartialEq, Debug)]
+pub enum ReleasedValueContent {
+    PrimaryValue(PrimaryValue),
+    CustodialRelease(Box<CustodialRelease>),
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct ReleasedValue {
+    pub content: ReleasedValueContent,
+}
+#[derive(Clone, PartialEq, Debug)]
 pub enum GeneratePasswordSpace {
     SystemSpace(SystemSpace),
     NamedSpace(NamedSpace),
@@ -536,6 +685,42 @@ pub struct SecretsStatus {
     pub unlocked: bool,
     pub root_key_configured: bool,
     pub root_key_rotation_due: bool,
+}
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Requester {
+    UserSession = 1,
+    AgentSession = 2,
+    InstanceSession = 3,
+    Node = 4,
+}
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[repr(u32)]
+pub enum ReleasePurpose {
+    SessionReveal = 1,
+    RuntimeInput = 2,
+    IngressCertificate = 3,
+}
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[repr(u32)]
+pub enum ShareRole {
+    Primary = 1,
+    Custodian = 2,
+}
+#[derive(Clone, PartialEq)]
+pub struct PrimaryValue {
+    pub data: Vec<u8>,
+}
+impl std::fmt::Debug for PrimaryValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PrimaryValue([redacted])")
+    }
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct CustodialRelease {
+    pub parts: CustodialWriteParts,
+    pub primary: Option<EncryptedContribution>,
+    pub custodian: EncryptedContribution,
 }
 #[derive(Clone, PartialEq, Debug)]
 pub struct SystemSpace {}
@@ -685,12 +870,17 @@ impl std::fmt::Debug for Upload {
 pub struct NodeHello {
     pub software_version: String,
     pub cluster_protocol_version: u32,
+    pub redacted_through: Option<RedactedCursor>,
+    pub full_through: Option<core::BlockReference>,
+    pub entities: bool,
 }
 #[derive(Clone, PartialEq, Debug)]
 pub struct NodeWelcome {
     pub cluster_protocol_version: u32,
     pub api: wire::ApiEndpoint,
     pub opening: wire::WriteStreamOpening,
+    pub mode: SubscriptionMode,
+    pub head: u64,
 }
 #[derive(Clone, PartialEq, Debug)]
 pub struct StoreReset {
@@ -705,6 +895,154 @@ pub struct NetworkProgress {
     pub reconciliation_error: Option<String>,
 }
 #[derive(Clone, PartialEq)]
+pub struct ReplayBatch {
+    pub first: u64,
+    pub through: u64,
+    pub format: BatchFormat,
+    pub data: Vec<u8>,
+}
+impl std::fmt::Debug for ReplayBatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ReplayBatch([redacted])")
+    }
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct NodeUpdate {
+    pub projection: wire::ProjectionFrame,
+    pub core: Option<wire::CoreStreamFrame>,
+}
+#[derive(Clone, PartialEq)]
+pub struct EntityEntry {
+    pub entity_type: u32,
+    pub entity_id: u64,
+    pub version: u32,
+    pub payload: Option<Vec<u8>>,
+}
+impl std::fmt::Debug for EntityEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("EntityEntry([redacted])")
+    }
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct EntityFrame {
+    pub block_seq: u64,
+    pub entries: Vec<EntityEntry>,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct EntityUpdate {
+    pub entities: EntityFrame,
+    pub core: wire::CoreStreamFrame,
+}
+#[derive(Clone, PartialEq)]
+pub struct AcquireRequest {
+    pub assignment_id: u64,
+    pub key_id: u64,
+    pub recipient: ReleaseRecipient,
+    pub offset_seed: Option<[u8; 32]>,
+}
+impl std::fmt::Debug for AcquireRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AcquireRequest([redacted])")
+    }
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct ShareProof {
+    pub point: [u8; 32],
+    pub proof: core::ShareProof,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct JoinOffer {
+    pub custody: CustodyKeyContext,
+    pub node: u64,
+    pub join_id: [u8; 32],
+    pub primary: Option<ShareProof>,
+    pub ephemeral: [u8; 32],
+    pub ciphertext: Vec<u8>,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct JoinConfirmation {
+    pub join_id: [u8; 32],
+    pub custodian: ShareProof,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct MintConfirmation {
+    pub write: AuthoredWrite,
+    pub recovery: core::AsymmetricWrap,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct TransferRequest {
+    pub custody: CustodyKeyContext,
+    pub source: CustodySource,
+    pub node: u64,
+    pub assignment_id: u64,
+    pub recipient: ReleaseRecipient,
+    pub join_id: [u8; 32],
+}
+#[derive(Clone, PartialEq)]
+pub struct CustodyTransfer {
+    pub ephemeral: [u8; 32],
+    pub ciphertext: Vec<u8>,
+    pub mask: Option<Vec<u8>>,
+}
+impl std::fmt::Debug for CustodyTransfer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CustodyTransfer([redacted])")
+    }
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct ContributionRequest {
+    pub request: ReleaseRequest,
+    pub source: CustodySource,
+    pub parts: CustodialWriteParts,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct RedactedCursor {
+    pub block_seq: core::PositiveU64,
+    pub control_hash: [u8; 32],
+}
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[repr(u32)]
+pub enum SubscriptionMode {
+    Projection = 1,
+    Redacted = 2,
+    Full = 3,
+    Entities = 4,
+}
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[repr(u32)]
+pub enum BatchFormat {
+    Plain = 1,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct ControlProposal {
+    pub statement: core::ControlStatement,
+    pub resume_signature: core::NonEmptyBytes,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub enum PrimaryMaterialRequestMaterial {
+    MasterVersion(MasterVersion),
+    CustodianPairId(u64),
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct PrimaryMaterialRequest {
+    pub control_hash: [u8; 32],
+    pub material: PrimaryMaterialRequestMaterial,
+    pub recipient: ReleaseRecipient,
+    pub signature: Option<core::NonEmptyBytes>,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct PrimaryMaterialTransfer {
+    pub request_hash: [u8; 32],
+    pub ephemeral: [u8; 32],
+    pub ciphertext: core::NonEmptyBytes,
+    pub signature: Option<core::NonEmptyBytes>,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct MasterVersion {
+    pub purpose: core::KeyPurpose,
+    pub key_version: core::PositiveU32,
+}
+#[derive(Clone, PartialEq)]
 pub struct RepositoryCredential {
     pub token: String,
     pub changed_at: i64,
@@ -714,10 +1052,32 @@ impl std::fmt::Debug for RepositoryCredential {
         f.write_str("RepositoryCredential([redacted])")
     }
 }
+#[derive(Clone, PartialEq, Debug)]
+pub struct InputRequest {
+    pub refs: RuntimeInputRefs,
+    pub recipient: ReleaseRecipient,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub enum InputReleaseReleased {
+    LocalInput(Box<LocalInput>),
+    CustodialRelease(Box<CustodialRelease>),
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct InputRelease {
+    pub context: ReleaseContext,
+    pub released: InputReleaseReleased,
+    pub certificate_chain: Option<Vec<u8>>,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct InputReleases {
+    pub secrets: Vec<InputRelease>,
+    pub plain_values: Vec<PlainValue>,
+}
 #[derive(Clone, PartialEq)]
 pub struct SecretValue {
     pub reference: core::SecretRef,
     pub value: Vec<u8>,
+    pub certificate_chain: Option<Vec<u8>>,
 }
 impl std::fmt::Debug for SecretValue {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -746,8 +1106,19 @@ pub struct RenewedCertificate {
     pub not_after: i64,
 }
 #[derive(Clone, PartialEq, Debug)]
+pub struct LocalInput {
+    pub parts: CustodialWriteParts,
+    pub primary: Option<EncryptedContribution>,
+    pub source: CustodySource,
+}
+#[derive(Clone, PartialEq, Debug)]
 pub struct NodeReceipt {
     pub entity_ids: Vec<u64>,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct CertificateWrite {
+    pub write: AuthoredWrite,
+    pub parts: CustodialWriteParts,
 }
 #[derive(Clone, PartialEq)]
 pub struct AuthoredWrite {
@@ -791,6 +1162,7 @@ pub enum Reason {
     Conflict = 4,
     Expired = 5,
     Unavailable = 6,
+    Busy = 7,
 }
 pub mod messages {
     use super::*;
@@ -1172,7 +1544,7 @@ pub mod messages {
     }
     #[derive(Clone, PartialEq)]
     pub enum RequestAgentSession {
-        Request(String),
+        Request(AgentAccessRequest),
         Result(AgentRequest),
         Refused(Failure),
     }
@@ -1187,7 +1559,7 @@ pub mod messages {
     }
     #[derive(Clone, PartialEq)]
     pub enum CollectAgentSession {
-        Request(Vec<u8>),
+        Request(AgentCollection),
         Result(AgentPickup),
         Refused(Failure),
     }
@@ -1460,21 +1832,6 @@ pub mod messages {
         Stored(StoredContent),
         Refused(Failure),
     }
-    impl std::fmt::Debug for GenerateSecret {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            match self {
-                Self::Request(_) => f.write_str("Request"),
-                Self::Result(_) => f.write_str("Result"),
-                Self::Refused(_) => f.write_str("Refused"),
-            }
-        }
-    }
-    #[derive(Clone, PartialEq)]
-    pub enum GenerateSecret {
-        Request(GeneratePassword),
-        Result(Box<wire::BlockFrame>),
-        Refused(Failure),
-    }
     impl std::fmt::Debug for RevealSecret {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             match self {
@@ -1486,8 +1843,8 @@ pub mod messages {
     }
     #[derive(Clone, PartialEq)]
     pub enum RevealSecret {
-        Request(core::SecretRef),
-        Result(Vec<u8>),
+        Request(Box<ReleaseRequest>),
+        Result(ReleasedValue),
         Refused(Failure),
     }
     impl std::fmt::Debug for CheckCertificate {
@@ -1627,7 +1984,7 @@ pub mod messages {
     }
     #[derive(Clone, PartialEq)]
     pub enum SecretValue {
-        Request(AuthoredWrite),
+        Request(Box<SecretWrite>),
         Written(wire::BlockFrame),
         Refused(wire::OperationError),
     }
@@ -1657,7 +2014,7 @@ pub mod messages {
     }
     #[derive(Clone, PartialEq)]
     pub enum SecretMove {
-        Request(AuthoredWrite),
+        Request(Box<SecretWrite>),
         Written(wire::BlockFrame),
         Refused(wire::OperationError),
     }
@@ -1690,6 +2047,171 @@ pub mod messages {
         Request(AuthoredWrite),
         Written(wire::BlockFrame),
         Refused(wire::OperationError),
+    }
+    impl std::fmt::Debug for CustodialKey {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Result(_) => f.write_str("Result"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum CustodialKey {
+        Request(u64),
+        Result(CustodyKeyContext),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for PrepareReveal {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Result(_) => f.write_str("Result"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum PrepareReveal {
+        Request(core::SecretRef),
+        Result(ReleaseContext),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for EnableWrites {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Written(_) => f.write_str("Written"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum EnableWrites {
+        Request(AuthoredWrite),
+        Written(wire::BlockFrame),
+        Refused(wire::OperationError),
+    }
+    impl std::fmt::Debug for RevokeSigningSession {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Result(_) => f.write_str("Result"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum RevokeSigningSession {
+        Request(AuthoredWrite),
+        Result(Empty),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for RevokeUserKey {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Written(_) => f.write_str("Written"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum RevokeUserKey {
+        Request(AuthoredWrite),
+        Written(wire::BlockFrame),
+        Refused(wire::OperationError),
+    }
+    impl std::fmt::Debug for RegisterUserKey {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Written(_) => f.write_str("Written"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum RegisterUserKey {
+        Request(AuthoredWrite),
+        Written(wire::BlockFrame),
+        Refused(wire::OperationError),
+    }
+    impl std::fmt::Debug for AdmitAdmin {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Result(_) => f.write_str("Result"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum AdmitAdmin {
+        Request(AuthoredWrite),
+        Result(Empty),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for CheckSignedLink {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Result(_) => f.write_str("Result"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum CheckSignedLink {
+        Request(AuthoredWrite),
+        Result(RedemptionContext),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for CreateSignedLink {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Result(_) => f.write_str("Result"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum CreateSignedLink {
+        Request(AuthoredWrite),
+        Result(u64),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for SubmitSignedLink {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Result(_) => f.write_str("Result"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum SubmitSignedLink {
+        Request(AuthoredWrite),
+        Result(u64),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for RegisterLinkKey {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Result(_) => f.write_str("Result"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum RegisterLinkKey {
+        Request(AuthoredWrite),
+        Result(u64),
+        Refused(Failure),
     }
     impl std::fmt::Debug for GithubCredentials {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1734,8 +2256,8 @@ pub mod messages {
     }
     #[derive(Clone, PartialEq)]
     pub enum RuntimeInputs {
-        Request(RuntimeInputRefs),
-        Result(RuntimeInputValues),
+        Request(InputRequest),
+        Result(InputReleases),
         Refused(Failure),
     }
     impl std::fmt::Debug for RenewCertificate {
@@ -1807,6 +2329,14 @@ pub mod messages {
                 Self::Evicted(_) => f.write_str("Evicted"),
                 Self::Closed(_) => f.write_str("Closed"),
                 Self::Refused(_) => f.write_str("Refused"),
+                Self::Replay(_) => f.write_str("Replay"),
+                Self::Snapshot(_) => f.write_str("Snapshot"),
+                Self::Update(_) => f.write_str("Update"),
+                Self::CaughtUp(_) => f.write_str("CaughtUp"),
+                Self::Full(_) => f.write_str("Full"),
+                Self::Rebase(_) => f.write_str("Rebase"),
+                Self::EntitySnapshot(_) => f.write_str("EntitySnapshot"),
+                Self::EntityUpdate(_) => f.write_str("EntityUpdate"),
             }
         }
     }
@@ -1818,27 +2348,14 @@ pub mod messages {
         Evicted(Empty),
         Closed(Empty),
         Refused(Failure),
-    }
-    impl std::fmt::Debug for FollowProjection {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            match self {
-                Self::Request(_) => f.write_str("Request"),
-                Self::Snapshot(_) => f.write_str("Snapshot"),
-                Self::Update(_) => f.write_str("Update"),
-                Self::Stopped(_) => f.write_str("Stopped"),
-                Self::Refused(_) => f.write_str("Refused"),
-                Self::Stop(_) => f.write_str("Stop"),
-            }
-        }
-    }
-    #[derive(Clone, PartialEq)]
-    pub enum FollowProjection {
-        Request(Empty),
+        Replay(ReplayBatch),
         Snapshot(wire::ProjectionFrame),
-        Update(wire::ProjectionFrame),
-        Stopped(Empty),
-        Refused(Failure),
-        Stop(Empty),
+        Update(Box<NodeUpdate>),
+        CaughtUp(u64),
+        Full(std::sync::Arc<block::Block>),
+        Rebase(Vec<core::ControlRecord>),
+        EntitySnapshot(EntityFrame),
+        EntityUpdate(Box<EntityUpdate>),
     }
     impl std::fmt::Debug for InstanceStatuses {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1958,7 +2475,7 @@ pub mod messages {
     }
     #[derive(Clone, PartialEq)]
     pub enum AcmeAttemptCertificate {
-        Request(AuthoredWrite),
+        Request(Box<CertificateWrite>),
         Written(NodeReceipt),
         Refused(wire::OperationError),
     }
@@ -2006,5 +2523,98 @@ pub mod messages {
         Request(AuthoredWrite),
         Written(NodeReceipt),
         Refused(wire::OperationError),
+    }
+    impl std::fmt::Debug for AcquireCustody {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Mint(_) => f.write_str("Mint"),
+                Self::Join(_) => f.write_str("Join"),
+                Self::RetryAfter(_) => f.write_str("RetryAfter"),
+                Self::ConfirmMint(_) => f.write_str("ConfirmMint"),
+                Self::Acquired(_) => f.write_str("Acquired"),
+                Self::Refused(_) => f.write_str("Refused"),
+                Self::ConfirmJoin(_) => f.write_str("ConfirmJoin"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum AcquireCustody {
+        Request(AcquireRequest),
+        Mint(core::MintOffer),
+        Join(Box<JoinOffer>),
+        RetryAfter(u32),
+        ConfirmMint(MintConfirmation),
+        Acquired(CustodySource),
+        Refused(Failure),
+        ConfirmJoin(JoinConfirmation),
+    }
+    impl std::fmt::Debug for TransferCustody {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Result(_) => f.write_str("Result"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum TransferCustody {
+        Request(Box<TransferRequest>),
+        Result(CustodyTransfer),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for Contribute {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Result(_) => f.write_str("Result"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum Contribute {
+        Request(Box<ContributionRequest>),
+        Result(EncryptedContribution),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for IngressKey {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::Result(_) => f.write_str("Result"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum IngressKey {
+        Request(Empty),
+        Result(CustodyKeyContext),
+        Refused(Failure),
+    }
+    impl std::fmt::Debug for AcquirePrimaryMaterial {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Request(_) => f.write_str("Request"),
+                Self::MasterKey(_) => f.write_str("MasterKey"),
+                Self::PrimaryShare(_) => f.write_str("PrimaryShare"),
+                Self::InstallSlot(_) => f.write_str("InstallSlot"),
+                Self::Installed(_) => f.write_str("Installed"),
+                Self::RetryAfter(_) => f.write_str("RetryAfter"),
+                Self::Refused(_) => f.write_str("Refused"),
+            }
+        }
+    }
+    #[derive(Clone, PartialEq)]
+    pub enum AcquirePrimaryMaterial {
+        Request(PrimaryMaterialRequest),
+        MasterKey(PrimaryMaterialTransfer),
+        PrimaryShare(PrimaryMaterialTransfer),
+        InstallSlot(AuthoredWrite),
+        Installed(NodeReceipt),
+        RetryAfter(u32),
+        Refused(Failure),
     }
 }

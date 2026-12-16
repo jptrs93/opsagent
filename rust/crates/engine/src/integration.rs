@@ -9,6 +9,8 @@ use std::{io, path::PathBuf};
 
 mod appender;
 mod assets;
+mod authority;
+mod core_replay;
 mod permissions;
 
 // These tests exercise individual operation handlers without provisioning
@@ -78,7 +80,7 @@ fn op(changes: Vec<Mutation>) -> Operation {
     Operation {
         header: header(),
         changes,
-        signature: Some(NonEmptyBytes(vec![4])),
+        signature: None,
     }
 }
 // Seed explicit IDs and versions without running an operation's operators.
@@ -161,10 +163,21 @@ fn history_survives_sync_and_replay_recovers_the_unsynced_tail() -> Result<()> {
     b.submit(op(vec![create("default"), create("alpha")]), |_, _| Ok(()))?;
     b.submit(op(vec![rename(2, "beta", 2)]), |_, _| Ok(()))?;
     let first = b.commit(&mut log)?;
-    assert_eq!(first.seal.core.write_seq, 2);
+    assert_eq!(first.seal.core.write_seq, 3);
+    let events = &first.core.as_ref().unwrap().events;
+    assert_eq!(
+        events[1].header.operation_id,
+        crate::operations::system::PREPARE_CUSTODY
+    );
+    assert_eq!(events[1].header.author, 1);
+    assert_eq!(events[1].mutations.len(), 2);
+    assert!(matches!(
+        e.current_key(Some(SpaceNumber(2))),
+        Err(Error::Unavailable)
+    ));
     assert_eq!(
         e.latest::<Space>(2)?.unwrap().metadata.acceptance.write_seq,
-        2
+        3
     );
     e.sync()?;
     let mut b = e.open_block(2, 20)?;
@@ -242,15 +255,17 @@ fn uncertain_append_stops_publication_until_recovery() -> Result<()> {
 }
 
 fn node() -> Node {
-    Node {
+    Node::from(LogicalNode {
+        signing_public_key: NonEmptyBytes(vec![1; 32]),
         id: 1,
-        status: NodeLifecycleStatus::MemberNormal,
+        status: NodeLifecycleStatus::MemberActive,
         operator: NodeOperator {
             name: Label("primary".into()),
-            roles: vec![NodeRole::Primary, NodeRole::Secondary],
+            worker: true,
             enrolled_time: Some(0),
         },
         reported: NodeReported {
+            key_material: None,
             identifier: "one".into(),
             underlay_address: NodeReportedUnderlayAddress::IPv4Address(IPv4Address {
                 octets: [127, 0, 0, 1],
@@ -264,7 +279,7 @@ fn node() -> Node {
         invite: None,
         software: None,
         profile: None,
-    }
+    })
 }
 
 #[test]
@@ -272,7 +287,7 @@ fn primary_without_worker_cannot_host_deployments() -> Result<()> {
     let (_file, mut e) = File::create("primary-only");
     let mut b = e.open_block(1, 100)?;
     let mut primary = node();
-    primary.operator.roles = vec![NodeRole::Primary];
+    primary.unredacted.operator.worker = false;
     fixture(
         &mut b,
         vec![
@@ -313,17 +328,17 @@ fn scheduler_and_reporters_share_the_block_and_replay_both_streams() -> Result<(
     fixture(
         &mut b,
         vec![Mutation::Create(
-            InstanceStatus {
+            InstanceStatus::from(datamodel::entities::reported::LogicalInstanceStatus {
                 instance_id: 2,
                 updated_at: 100,
                 preparer: None,
                 runner: None,
-            }
+            })
             .into(),
         )],
     )?;
-    d.id = 2;
-    d.scheduling.restart_generation = 1;
+    d.unredacted.id = 2;
+    d.unredacted.scheduling.restart_generation = 1;
     b.submit(
         op(vec![Mutation::Update {
             entity: d.into(),
@@ -357,8 +372,8 @@ fn scheduler_and_reporters_share_the_block_and_replay_both_streams() -> Result<(
     e.start_primary(1, 1, 101)?;
     let mut b = e.open_block(1, 101)?;
     let mut stopped = crate::tests::deployment(2, 1, 1);
-    stopped.scheduling.running = false;
-    stopped.scheduling.restart_generation = 1;
+    stopped.unredacted.scheduling.running = false;
+    stopped.unredacted.scheduling.restart_generation = 1;
     let mut ended = instance;
     ended.state = InstanceTarget::Finalized;
     ended.ending = Some(InstanceEnding::Confirmed);
@@ -398,6 +413,32 @@ fn scheduler_and_reporters_share_the_block_and_replay_both_streams() -> Result<(
     assert_eq!(e.indexes().entities.instances_of(2).count(), 1);
     Ok(())
 }
+#[test]
+fn finite_retention_cannot_be_enabled_at_launch() -> Result<()> {
+    let (_dir, mut e) = File::create("retention");
+    let mut cfg = config();
+    cfg.unredacted.settings.retention.logs.keep = RetentionKeep::Days(Days {
+        days: PositiveU32(30),
+    });
+    assert!(matches!(
+        e.provision_settings(0, cfg),
+        Err(Error::Invalid("history retention must be forever"))
+    ));
+    assert!(!e.has_pending_writes());
+    e.provision_settings(0, config())?;
+    e.commit(&mut Log::default())?;
+    assert_eq!(
+        e.latest::<SystemConfig>(1)?
+            .unwrap()
+            .value
+            .unwrap()
+            .unredacted
+            .settings
+            .retention,
+        RetentionPolicy::forever()
+    );
+    Ok(())
+}
 fn config() -> SystemConfig {
     let flag = BoolSetting {
         value: BoolSettingValue::Bool(false),
@@ -405,84 +446,88 @@ fn config() -> SystemConfig {
     let text = StringSetting {
         value: StringSettingValue::String(String::new()),
     };
-    SystemConfig {
+    SystemConfig::from(LogicalSystemConfig {
+        custody_suite: CustodySuite::Standard,
         id: SingletonId(1),
         network_ula_prefix: [253, 1, 2, 3, 4, 5],
         settings: ClusterSettings {
-            http_web: HttpWebSettings {
-                enabled: BoolSetting {
-                    value: BoolSettingValue::Bool(true),
-                },
-                listen: StringSetting {
-                    value: StringSettingValue::String(":8080".into()),
-                },
-            },
-            https_web: HttpsWebSettings {
-                enabled: flag.clone(),
-                listen: text.clone(),
-                tls_self_managed: flag.clone(),
-                tls_cert_pem: None,
-                acme_hosts: text.clone(),
-                acme_email: text.clone(),
-            },
-            cluster: ClusterListenSettings {
-                listen: StringSetting {
-                    value: StringSettingValue::String(":9443".into()),
-                },
-            },
+            retention: RetentionPolicy::forever(),
             repo: RepoSettings { github_token: None },
-            backup: BackupSettings {
-                enabled: flag.clone(),
-                s3_access_key_id: text.clone(),
-                s3_secret_access_key: None,
-                s3_bucket: text.clone(),
-                s3_path: text.clone(),
-                s3_region: text.clone(),
-                s3_endpoint: text.clone(),
-            },
-            large_assets: LargeAssetsSettings {
-                use_separate_s3: flag.clone(),
-                s3_access_key_id: text.clone(),
-                s3_secret_access_key: None,
-                s3_bucket: text.clone(),
-                s3_path: text.clone(),
-                s3_region: text.clone(),
-                s3_endpoint: text.clone(),
-                keep_local_copy: flag.clone(),
-            },
+            assets: ClusterSettingsAssets::HostStore(HostStore {}),
+            archive: ClusterSettingsArchive::ArchiveOff(ArchiveOff {}),
             auth: AuthSettings {
-                require_passkey: flag.clone(),
+                require_passkey: flag,
             },
-            archive: ArchiveSettings {
-                enabled: flag,
-                s3_path: text,
-            },
+            host: ClusterSettingsHost::SelfHosted(SelfHosted {
+                keep_local_copy: BoolSetting {
+                    value: BoolSettingValue::Bool(false),
+                },
+                public: PublicListener {
+                    hostnames: text,
+                    listen: listen(":8080"),
+                    tls: PublicListenerTls::PlainHttp(PlainHttp {}),
+                },
+                cluster: ClusterListener {
+                    listen: listen(":9443"),
+                },
+                backup: SelfHostedBackup::BackupOff(BackupOff {}),
+            }),
         },
+    })
+}
+
+#[test]
+fn entity_writes_cannot_reference_their_own_creates() -> Result<()> {
+    let (_file, mut e) = File::create("same-write-references");
+    let mut b = e.open_block(1, 2)?;
+    let directory = |space| {
+        Mutation::Create(
+            VaultDirectory::from(LogicalVaultDirectory {
+                id: 0,
+                key: FileName("dir".into()),
+                space_id: SpaceNumber(space),
+                parent_id: None,
+            })
+            .into(),
+        )
+    };
+    let guessed = b.next_id(SPACE);
+    for changes in [
+        vec![create("default"), directory(guessed)],
+        vec![directory(guessed), create("default")],
+        vec![create("default"), directory(1 << 52)],
+    ] {
+        assert!(matches!(
+            b.submit(op(changes), |_, _| Ok(())),
+            Err(Error::Missing { series: SPACE, .. })
+        ));
     }
+    assert!(b.is_empty());
+    Ok(())
 }
 
 #[test]
 fn directory_laws_see_the_whole_operation() -> Result<()> {
     let (_file, mut e) = File::create("directories");
     let mut b = e.open_block(1, 2)?;
+    let space = b.submit(op(vec![create("default")]), |_, _| Ok(()))?[0].entity_id;
     let dir = |id, key: &str, parent_id| {
-        Entity::from(VaultDirectory {
+        Entity::from(VaultDirectory::from(LogicalVaultDirectory {
             id,
             key: FileName(key.into()),
-            space_id: SpaceNumber(1),
+            space_id: SpaceNumber(space),
             parent_id,
-        })
+        }))
     };
-    b.submit(
-        op(vec![
-            Mutation::Create(dir(0, "a", None)),
-            Mutation::Create(dir(0, "b", Some(1))),
-            create("default"),
-        ]),
+    let parent =
+        b.submit(op(vec![Mutation::Create(dir(0, "a", None))]), |_, _| Ok(()))?[0].entity_id;
+    let child = b.submit(
+        op(vec![Mutation::Create(dir(0, "b", Some(parent)))]),
         |_, _| Ok(()),
-    )?;
+    )?[0]
+        .entity_id;
     let cycle = Mutation::Update {
-        entity: dir(1, "a", Some(2)),
+        entity: dir(parent, "a", Some(child)),
         version: 2,
     };
     assert!(matches!(
@@ -491,7 +536,7 @@ fn directory_laws_see_the_whole_operation() -> Result<()> {
     ));
     let delete = Mutation::Delete {
         entity_type: EntityType::VaultDirectory,
-        id: 1,
+        id: parent,
         version: 2,
     };
     assert!(matches!(
@@ -499,15 +544,13 @@ fn directory_laws_see_the_whole_operation() -> Result<()> {
         Err(Error::Referenced { .. })
     ));
     let collision = Mutation::Create(
-        PlainValue {
+        PlainValue::from(LogicalPlainValue {
             id: 0,
-            fs: PlainValueFs {
-                key: FileName("a".into()),
-                directory_id: None,
-            },
-            space_id: SpaceNumber(1),
+            key: FileName("a".into()),
+            directory_id: None,
+            space_id: SpaceNumber(space),
             value: "text".into(),
-        }
+        })
         .into(),
     );
     assert!(
@@ -518,7 +561,7 @@ fn directory_laws_see_the_whole_operation() -> Result<()> {
         op(vec![
             delete,
             Mutation::Update {
-                entity: dir(2, "b", None),
+                entity: dir(child, "b", None),
                 version: 2,
             },
             collision,
@@ -526,7 +569,7 @@ fn directory_laws_see_the_whole_operation() -> Result<()> {
         |_, _| Ok(()),
     )?;
     b.commit(&mut Log::default())?;
-    assert!(e.latest::<VaultDirectory>(1)?.unwrap().value.is_none());
+    assert!(e.latest::<VaultDirectory>(parent)?.unwrap().value.is_none());
     assert_eq!(e.indexes().laws.files.vault.len(), 2);
     Ok(())
 }
@@ -578,12 +621,14 @@ fn submitted_status_batch_is_ordered_owned_and_atomic() -> Result<()> {
         ],
     )?;
     let status = |time| {
-        Entity::from(InstanceStatus {
-            instance_id: 2,
-            updated_at: time,
-            preparer: None,
-            runner: None,
-        })
+        Entity::from(InstanceStatus::from(
+            datamodel::entities::reported::LogicalInstanceStatus {
+                instance_id: 2,
+                updated_at: time,
+                preparer: None,
+                runner: None,
+            },
+        ))
     };
     let operation = |author, version| {
         let mut request = op(vec![
@@ -632,23 +677,17 @@ fn sealed_secret_survives_a_rename_without_logging_plaintext() -> Result<()> {
     let mut b = e.open_block(1, 10)?;
     b.submit(op(vec![create("default")]), |_, _| Ok(()))?;
     let plaintext = b"example plaintext";
-    let mut secret = Secret {
+    let mut secret = Secret::from(LogicalSecret {
         id: 0,
         space_id: Some(SpaceNumber(1)),
-        fs: SecretFs {
-            key: FileName("token".into()),
-            directory_id: None,
-        },
+        key: FileName("token".into()),
+        directory_id: None,
         value: Some(NonEmptyBytes(plaintext.to_vec())),
         sealed: None,
-    };
+    });
     let mut request = op(vec![Mutation::Create(secret.clone().into())]);
     request.header.operation_id = submission::SECRET_VALUE;
-    let sealed = SealedSecret {
-        smk_version: PositiveU32(7),
-        ciphertext: NonEmptyBytes(vec![1, 2, 3]),
-        nonce: NonEmptyBytes(vec![4]),
-    };
+    let sealed = crate::tests::content(Some(SpaceNumber(1)));
     b.submit_secret(
         request,
         |_, _| Ok(()),
@@ -658,9 +697,9 @@ fn sealed_secret_survives_a_rename_without_logging_plaintext() -> Result<()> {
             Ok(sealed.clone())
         },
     )?;
-    secret.id = 1;
-    secret.value = None;
-    secret.fs.key = FileName("renamed".into());
+    secret.unredacted.id = 1;
+    secret.redacted.value = None;
+    secret.unredacted.key = FileName("renamed".into());
     let mut request = op(vec![Mutation::Update {
         entity: secret.clone().into(),
         version: 2,
@@ -674,7 +713,7 @@ fn sealed_secret_survives_a_rename_without_logging_plaintext() -> Result<()> {
     drop(e);
     let mut e = file.reopen();
     e.replay_encoded(&bytes)?;
-    secret.sealed = Some(sealed);
+    secret.redacted.sealed = Some(sealed);
     assert_eq!(e.latest::<Secret>(1)?.unwrap().value, Some(secret));
     Ok(())
 }
@@ -699,11 +738,10 @@ fn domain_policy(id: u64) -> SpaceDomainPolicy {
 }
 
 #[test]
-fn policy_writes_recheck_existing_placements_and_historical_hostnames() -> Result<()> {
+fn policy_writes_recheck_current_ingresses_and_placements() -> Result<()> {
     let (_file, mut e) = File::create("policy");
     let mut b = e.open_block(1, 10)?;
-    let mut d = crate::tests::deployment(0, 1, 1);
-    d.spec.networking.ingress.push(crate::tests::https("/"));
+    let d = crate::tests::deployment(0, 1, 1);
     let policy = domain_policy(0);
     let mut nodes = allow_nodes();
     nodes.builtin = NodeAccessBuiltin::None;
@@ -715,29 +753,13 @@ fn policy_writes_recheck_existing_placements_and_historical_hostnames() -> Resul
             Mutation::Create(nodes.into()),
         ],
     )?;
-    assert!(
-        b.submit(op(vec![Mutation::Create(d.clone().into())]), |_, _| Ok(()))
-            .is_err()
-    );
-    assert_eq!(b.view().deployment_owner(d.space_id, &d.name), None);
-    b.submit(
-        op(vec![
-            Mutation::Create(d.clone().into()),
-            Mutation::Create(policy.into()),
-        ]),
-        |_, _| Ok(()),
-    )?;
-    assert_eq!(b.view().deployment_owner(d.space_id, &d.name), Some(2));
+    b.submit(op(vec![Mutation::Create(d.into())]), |_, _| Ok(()))?;
+    let create = Mutation::Create(crate::tests::https(2, "/").into());
+    assert!(b.submit(op(vec![create.clone()]), |_, _| Ok(())).is_err());
+    b.submit(op(vec![create, Mutation::Create(policy.into())]), |_, _| {
+        Ok(())
+    })?;
     assert_eq!(b.view().require::<Instance>(2)?.deployment.deployment_id, 2);
-    d.id = 2;
-    d.spec.networking.ingress.clear();
-    b.submit(
-        op(vec![Mutation::Update {
-            entity: d.into(),
-            version: 2,
-        }]),
-        |_, _| Ok(()),
-    )?;
     for entity_type in [EntityType::SpaceDomainPolicy, EntityType::NodeAccessPolicy] {
         assert!(
             b.submit(
@@ -755,6 +777,29 @@ fn policy_writes_recheck_existing_placements_and_historical_hostnames() -> Resul
     assert!(
         b.view()
             .can_publish(SpaceNumber(1), &Hostname("example.org".into()))?
+    );
+    b.submit(
+        op(vec![
+            Mutation::Delete {
+                entity_type: EntityType::Ingress,
+                id: 1,
+                version: 2,
+            },
+            Mutation::Delete {
+                entity_type: EntityType::SpaceDomainPolicy,
+                id: 1,
+                version: 2,
+            },
+        ]),
+        |_, _| Ok(()),
+    )?;
+    assert!(
+        !b.view()
+            .can_publish(SpaceNumber(1), &Hostname("example.org".into()))?
+    );
+    assert_eq!(
+        b.view().require::<Instance>(2)?.state,
+        InstanceTarget::RunServing
     );
     b.commit(&mut Log::default())?;
     Ok(())
@@ -834,15 +879,13 @@ fn rebuilding_the_whole_log_matches_incremental_sync_across_pages() -> Result<()
         let mut b = e.open_block(1, i64::from(version) + 1)?;
         let mut changes = vec![];
         for id in 1..=3 {
-            let value = Entity::from(PlainValue {
+            let value = Entity::from(PlainValue::from(LogicalPlainValue {
                 id: if version == 1 { 0 } else { id },
                 space_id: SpaceNumber(1),
-                fs: PlainValueFs {
-                    key: FileName(format!("entry-{id}")),
-                    directory_id: None,
-                },
+                key: FileName(format!("entry-{id}")),
+                directory_id: None,
                 value: format!("entry-{id}-version-{version}-").repeat(130),
-            });
+            }));
             changes.push(if version == 1 {
                 Mutation::Create(value)
             } else {
@@ -878,24 +921,23 @@ fn rebuilding_the_whole_log_matches_incremental_sync_across_pages() -> Result<()
 fn a_file_cannot_be_deleted_while_an_older_deployment_still_runs_it() -> Result<()> {
     let (_file, mut e) = File::create("pinned-file");
     let mut b = e.open_block(1, 100)?;
-    let file = PlainValue {
+    let file = PlainValue::from(LogicalPlainValue {
         id: 1,
         space_id: SpaceNumber(2),
-        fs: PlainValueFs {
-            key: FileName("endpoint".into()),
-            directory_id: None,
-        },
+        key: FileName("endpoint".into()),
+        directory_id: None,
         value: "db".into(),
-    };
+    });
     let mut d = crate::tests::deployment(2, 2, 1);
-    let DeploymentSpecWorkload::ContainerSpec(spec) = &mut d.spec.workload;
-    spec.runtime.env_vars.insert(
+    d.unredacted.dependencies.plain_values.push(PlainValueRef {
+        plain_value_id: 1,
+        version: PositiveU32(1),
+    });
+    let spec = d.redacted.spec.as_container_mut();
+    spec.container.runtime.env_vars.insert(
         EnvKey("DB".into()),
         ContainerRuntimeEnvVars::PlainValueEnv(PlainValueEnv {
-            plain_value: PlainValueRef {
-                plain_value_id: 1,
-                version: PositiveU32(1),
-            },
+            plain_value_index: 0,
         }),
     );
     let mut i = Instance {
@@ -926,7 +968,7 @@ fn a_file_cannot_be_deleted_while_an_older_deployment_still_runs_it() -> Result<
     b.commit(&mut Log::default())?;
     let mut b = e.open_block(1, 200)?;
     let mut released = crate::tests::deployment(2, 2, 1);
-    released.scheduling.running = false;
+    released.unredacted.scheduling.running = false;
     b.submit(
         op(vec![Mutation::Update {
             entity: released.into(),
@@ -980,14 +1022,14 @@ fn a_file_cannot_be_deleted_while_an_older_deployment_still_runs_it() -> Result<
 fn plain_value_names_follow_versions_across_moves_swaps_and_replay() -> Result<()> {
     let (file, mut engine) = File::create("rename");
     let mut log = Log::default();
-    let value = |id, name: &str, directory_id| PlainValue {
-        id,
-        space_id: SpaceNumber(1),
-        fs: PlainValueFs {
+    let value = |id, name: &str, directory_id| {
+        PlainValue::from(LogicalPlainValue {
+            id,
+            space_id: SpaceNumber(1),
             key: FileName(name.into()),
             directory_id,
-        },
-        value: "unchanged".into(),
+            value: "unchanged".into(),
+        })
     };
     let key = |name: &str, dir| (Some(SpaceNumber(1)), dir, FileName(name.into()));
     let alpha = key("alpha", None);
@@ -998,12 +1040,12 @@ fn plain_value_names_follow_versions_across_moves_swaps_and_replay() -> Result<(
         vec![
             Mutation::Create(space(1, "default").into()),
             Mutation::Create(
-                VaultDirectory {
+                VaultDirectory::from(LogicalVaultDirectory {
                     id: 1,
                     space_id: SpaceNumber(1),
                     parent_id: None,
                     key: FileName("dir".into()),
-                }
+                })
                 .into(),
             ),
             Mutation::Create(value(6, "alpha", None).into()),
@@ -1163,7 +1205,7 @@ fn node_reports_can_only_change_the_authors_reported_fields() -> Result<()> {
     let mut b = e.open_block(1, 10)?;
     fixture(&mut b, vec![Mutation::Create(node().into())])?;
     let mut n = node();
-    n.reported.wg_public_key = "new".into();
+    n.unredacted.reported.wg_public_key = "new".into();
     let update = |n: Node| Mutation::Update {
         entity: n.into(),
         version: 2,
@@ -1188,7 +1230,7 @@ fn node_reports_can_only_change_the_authors_reported_fields() -> Result<()> {
         Err(Error::Denied)
     ));
     let mut invalid = n.clone();
-    invalid.operator.name = Label("invalid".into());
+    invalid.unredacted.operator.name = Label("invalid".into());
     assert!(matches!(
         b.submit(
             report(1, submission::NODE_REPORT, update(invalid)),
@@ -1200,14 +1242,15 @@ fn node_reports_can_only_change_the_authors_reported_fields() -> Result<()> {
         report(1, submission::NODE_REPORT, update(n.clone())),
         |_, _| Ok(()),
     )?;
-    let status = NodeReportedStatus {
-        node_id: 1,
-        node_version: PositiveU32(2),
-        profile: None,
-        failures: vec![],
-        proxy: None,
-        runtime_versions: "1".into(),
-    };
+    let status =
+        NodeReportedStatus::from(datamodel::entities::reported::LogicalNodeReportedStatus {
+            node_id: 1,
+            node_version: PositiveU32(2),
+            profile: None,
+            failures: vec![],
+            proxy: None,
+            runtime_versions: "1".into(),
+        });
     b.submit(
         report(
             1,
@@ -1265,10 +1308,10 @@ fn primary_not_drained_applies_to_authored_and_internal_node_writes() -> Result<
     let (_file, mut e) = File::create("primary-not-drained");
     let primary = node();
     let mut worker = node();
-    worker.id = 2;
-    worker.operator.roles = vec![NodeRole::Secondary];
-    worker.operator.name = Label("worker".into());
-    worker.reported.identifier = "two".into();
+    worker.unredacted.id = 2;
+    worker.unredacted.operator.worker = true;
+    worker.unredacted.operator.name = Label("worker".into());
+    worker.unredacted.reported.identifier = "two".into();
     let mut b = e.open_block(1, 10)?;
     fixture(
         &mut b,
@@ -1281,7 +1324,7 @@ fn primary_not_drained_applies_to_authored_and_internal_node_writes() -> Result<
 
     let mut b = e.open_block(1, 11)?;
     let update = |mut node: Node, status| {
-        node.status = status;
+        node.unredacted.status = status;
         Mutation::Update {
             entity: node.into(),
             version: 2,
@@ -1309,7 +1352,12 @@ fn primary_not_drained_applies_to_authored_and_internal_node_writes() -> Result<
     b.commit(&mut Log::default())?;
     assert_eq!(e.history::<Node>(1)?.len(), 1);
     assert_eq!(
-        e.latest::<Node>(2)?.unwrap().value.unwrap().status,
+        e.latest::<Node>(2)?
+            .unwrap()
+            .value
+            .unwrap()
+            .unredacted
+            .status,
         MemberDraining
     );
     Ok(())
@@ -1321,12 +1369,20 @@ fn deployment_mounts_see_the_complete_proposal_in_both_directions() -> Result<()
     let mut b = e.open_block(1, 100)?;
     let mut consumer = crate::tests::deployment(2, 1, 1);
     let mut provider = crate::tests::deployment(3, 1, 1);
-    provider.name = NonEmptyString("data".into());
-    let DeploymentSpecWorkload::ContainerSpec(spec) = &mut consumer.spec.workload;
-    spec.runtime
+    provider.unredacted.name = DeploymentName("data".into());
+    consumer
+        .unredacted
+        .dependencies
+        .volumes
+        .push(DeploymentVolume {
+            deployment_id: provider.unredacted.id,
+        });
+    let spec = consumer.redacted.spec.as_container_mut();
+    spec.container
+        .runtime
         .cross_deployment_mounts
         .push(CrossDeploymentMount {
-            deployment_id: provider.id,
+            volume_index: 0,
             container_path: ContainerPath("/shared".into()),
             permission: FilePermission::ReadOnly,
         });
@@ -1344,8 +1400,24 @@ fn deployment_mounts_see_the_complete_proposal_in_both_directions() -> Result<()
 
     e.start_primary(1, 1, 101)?;
     let mut b = e.open_block(1, 101)?;
-    let DeploymentSpecWorkload::ContainerSpec(spec) = &mut provider.spec.workload;
-    spec.runtime.default_volume.disabled = true;
+    (
+        provider
+            .redacted
+            .spec
+            .as_container_mut()
+            .container
+            .runtime
+            .default_volume,
+        provider
+            .unredacted
+            .spec
+            .as_container_mut()
+            .container
+            .runtime
+            .default_volume,
+    ) = datamodel::partitions::split_container_runtime_default_volume(
+        ContainerRuntimeDefaultVolume::NoVolume(NoVolume {}),
+    );
     let disable = Mutation::Update {
         entity: provider.into(),
         version: 2,
@@ -1447,7 +1519,7 @@ fn stream_root_binds_stored_counters_even_after_the_last_record_is_gone() -> Res
             let mut e = file.reopen();
             assert_eq!(e.series_facts(NODE), facts);
             let mut w = e.open_block(1, 1)?;
-            w.submit(op(vec![create("default")]), |_, _| Ok(()))?;
+            fixture(&mut w, vec![Mutation::Create(space(1, "default").into())])?;
             let block = w.commit(&mut Log::default())?;
             let root = block.seal.core.state_root;
             assert!(roots.insert(root));
@@ -1477,22 +1549,40 @@ fn stream_root_binds_stored_counters_even_after_the_last_record_is_gone() -> Res
 fn upload_confirmation_rechecks_content_and_inventory_coverage() -> Result<()> {
     use crate::archive::*;
     let (_dir, mut e) = File::create("metrics-inventory");
-    e.write(1, |w| fixture(w, vec![Mutation::Create(node().into())]))?;
+    let mut cfg = config();
+    (cfg.redacted.settings.host, cfg.unredacted.settings.host) =
+        datamodel::partitions::split_cluster_settings_host(ClusterSettingsHost::ManagedHost(
+            ManagedHost {},
+        ));
+    cfg.redacted.settings.archive = ClusterSettingsArchive::ArchiveOn(ArchiveOn {
+        store: ArchiveOnStore::HostStore(HostStore {}),
+    });
+    e.write(1, |w| {
+        fixture(
+            w,
+            vec![
+                Mutation::Create(node().into()),
+                Mutation::Create(cfg.into()),
+            ],
+        )
+    })?;
     let location = ChunkLocation {
         local: true,
         archive: None,
     };
-    let row = |hash| NodeMetricsChunk {
-        id: 0,
-        node_id: 0,
-        day: 2,
-        seq: PositiveU32(1),
-        min_time: 0,
-        max_time: 1,
-        row_count: ChunkRows(1),
-        size_bytes: ChunkBytes(2),
-        sha256: [hash; 32],
-        location: location.clone(),
+    let row = |hash| {
+        NodeMetricsChunk::from(datamodel::entities::reported::LogicalNodeMetricsChunk {
+            id: 0,
+            node_id: 0,
+            day: 2,
+            seq: PositiveU32(1),
+            min_time: 0,
+            max_time: 1,
+            row_count: ChunkRows(1),
+            size_bytes: ChunkBytes(2),
+            sha256: [hash; 32],
+            location: location.clone(),
+        })
     };
     let inventory = |rows| Inventory {
         from_day: 1,
@@ -1501,19 +1591,21 @@ fn upload_confirmation_rechecks_content_and_inventory_coverage() -> Result<()> {
         ..Default::default()
     };
     let mut initial = inventory(vec![row(1)]);
-    initial.deployment_metrics = Some(vec![DeploymentMetricsChunk {
-        id: 0,
-        node_id: 0,
-        day: 1,
-        deployment_id: 2,
-        seq: PositiveU32(1),
-        min_time: 0,
-        max_time: 1,
-        row_count: ChunkRows(1),
-        size_bytes: ChunkBytes(2),
-        sha256: [5; 32],
-        location: location.clone(),
-    }]);
+    initial.deployment_metrics = Some(vec![DeploymentMetricsChunk::from(
+        datamodel::entities::reported::LogicalDeploymentMetricsChunk {
+            id: 0,
+            node_id: 0,
+            day: 1,
+            deployment_id: 2,
+            seq: PositiveU32(1),
+            min_time: 0,
+            max_time: 1,
+            row_count: ChunkRows(1),
+            size_bytes: ChunkBytes(2),
+            sha256: [5; 32],
+            location: location.clone(),
+        },
+    )]);
     assert_eq!(e.sync_chunks(1, 1, initial)?.created, 2);
     assert_eq!(e.sync_chunks(1, 1, inventory(vec![row(1)]))?.created, 0);
     let b = e.commit(&mut Log::default())?.unwrap();
@@ -1529,8 +1621,15 @@ fn upload_confirmation_rechecks_content_and_inventory_coverage() -> Result<()> {
             .is_err()
     );
     e.sync_chunks(2, 1, inventory(vec![row(2)]))?;
-    assert_eq!(e.mark_archived(2, 1, vec![stale])?, 0);
-    assert_eq!(e.mark_archived(2, 1, candidates.clone())?, 1);
+    assert_eq!(e.mark_archived(2, 1, PositiveU32(1), vec![stale])?, 0);
+    assert_eq!(
+        e.mark_archived(2, 1, PositiveU32(2), candidates.clone())?,
+        0
+    );
+    assert_eq!(
+        e.mark_archived(2, 1, PositiveU32(1), candidates.clone())?,
+        1
+    );
     let b = e.commit(&mut Log::default())?.unwrap();
     assert_eq!(
         b.reported.unwrap().events[1].header.operation_id,
@@ -1550,7 +1649,7 @@ fn upload_confirmation_rechecks_content_and_inventory_coverage() -> Result<()> {
         .is_empty()
     );
     assert_eq!(e.sync_chunks(3, 1, inventory(vec![]))?.released, 1);
-    assert_eq!(e.mark_archived(3, 1, pending)?, 0);
+    assert_eq!(e.mark_archived(3, 1, PositiveU32(1), pending)?, 0);
     e.commit(&mut Log::default())?;
     assert!(e.upload_candidates(1, WorkRequest::default())?.is_empty());
     assert!(
@@ -1558,6 +1657,7 @@ fn upload_confirmation_rechecks_content_and_inventory_coverage() -> Result<()> {
             .unwrap()
             .value
             .unwrap()
+            .redacted
             .location
             .archive
             .is_some()
@@ -1574,7 +1674,7 @@ fn software_selection_pins_one_release_and_both_binaries() {
         sha256: digest,
     };
     let check = |n: &Node| validation::validate_operator_update(&held, n);
-    update.software = Some(NodeSoftware {
+    update.unredacted.software = Some(NodeSoftware {
         agent: release("v0.2.1", Some([1; 32])),
         reconciler: release("v0.2.1", Some([2; 32])),
     });
@@ -1584,9 +1684,32 @@ fn software_selection_pins_one_release_and_both_binaries() {
         release("v0.2.0", Some([2; 32])),
         release("not/a/version", Some([3; 32])),
     ] {
-        update.software.as_mut().unwrap().reconciler = bad;
+        update.unredacted.software.as_mut().unwrap().reconciler = bad;
         assert!(check(&update).is_err());
     }
-    update.software.as_mut().unwrap().agent = release("not/a/version", Some([4; 32]));
+    update.unredacted.software.as_mut().unwrap().agent = release("not/a/version", Some([4; 32]));
     assert!(check(&update).is_err());
+}
+fn listen(value: &str) -> ListenAddress {
+    value.parse().unwrap()
+}
+fn hosted(s: &mut ClusterSettings) -> &mut SelfHosted {
+    let ClusterSettingsHost::SelfHosted(h) = &mut s.host else {
+        unreachable!()
+    };
+    h
+}
+fn setting(value: &str) -> StringSetting {
+    StringSetting {
+        value: StringSettingValue::String(value.into()),
+    }
+}
+
+fn private_host(c: &mut SystemConfig) -> &mut datamodel::partitions::redacted::SelfHosted {
+    let datamodel::partitions::redacted::ClusterSettingsHost::SelfHosted(host) =
+        &mut c.redacted.settings.host
+    else {
+        unreachable!()
+    };
+    host
 }

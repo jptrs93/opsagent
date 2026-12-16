@@ -223,15 +223,13 @@ fn client_uploads_claims_and_reads_a_pinned_asset() -> Result<()> {
     let second = upload();
     assert_eq!(first.sha256, second.sha256);
     assert_ne!(first.content_id, second.content_id);
-    let asset = Asset {
+    let asset = Asset::from(LogicalAsset {
         id: 0,
         space_id: SpaceNumber(1),
-        fs: AssetFs {
-            key: FileName("config".into()),
-            directory_id: None,
-        },
+        key: FileName("config".into()),
+        directory_id: None,
         content_id: first.content_id,
-    };
+    });
     link.call(
         client.entity_writes(session.write(2, [Mutation::Create(asset.into())])),
         1,
@@ -241,7 +239,7 @@ fn client_uploads_claims_and_reads_a_pinned_asset() -> Result<()> {
     let Some(CoreStateLeafValue::AssetViewWrapper(row)) = state.latest(EntityType::Asset, 1) else {
         panic!()
     };
-    assert_eq!(row.value.asset.content_id, first.content_id);
+    assert_eq!(row.value.asset.unredacted.content_id, first.content_id);
     assert_eq!(row.value.sha256, first.sha256);
     assert_eq!(row.value.size_bytes, 4);
     assert!(

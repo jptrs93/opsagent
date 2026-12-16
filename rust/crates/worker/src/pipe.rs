@@ -134,11 +134,17 @@ impl Child {
         Ok(())
     }
 
-    pub(crate) fn request(&self, frame: Frame, member: Option<Member>, node: u64) {
+    pub(crate) fn request(
+        &self,
+        frame: Frame,
+        member: Option<(Member, crate::custodian::Custodian)>,
+        node: u64,
+        signer: Option<std::sync::Arc<auth::authority::NodeSigner>>,
+    ) {
         let tx = self.writes.clone();
         let assets = self.assets.path().to_owned();
         tokio::spawn(async move {
-            let reply = match provide(&frame, member, node, assets).await {
+            let reply = match provide(&frame, member, node, assets, signer.as_deref()).await {
                 Ok(data) => json!({"kind":"reply","id":frame.id,"data":data}),
                 Err(e) => json!({"kind":"reply","id":frame.id,"error":e.to_string()}),
             };
@@ -157,11 +163,12 @@ struct Pin {
 
 async fn provide(
     frame: &Frame,
-    member: Option<Member>,
+    member: Option<(Member, crate::custodian::Custodian)>,
     node: u64,
     assets: PathBuf,
+    signer: Option<&auth::authority::NodeSigner>,
 ) -> Result<Value> {
-    let member = member.ok_or("worker is disconnected")?;
+    let (member, custody) = member.ok_or("worker is disconnected")?;
     let client = &member.client;
     match frame.kind.as_str() {
         "secrets" | "plain_values" => {
@@ -184,9 +191,15 @@ async fn provide(
                     })
                 }
             }
-            let result = client.runtime_inputs(input).await?;
+            let result = client
+                .runtime_inputs(node, input, |r, c, i| custody.input(r, c, i))
+                .await?;
             let mut values = vec![];
-            for item in result.secrets {
+            for mut item in result.secrets {
+                if let Some(chain) = item.certificate_chain {
+                    item.value = application::certificate::bundle(chain, &item.value)
+                        .ok_or("issued certificate key mismatch")?;
+                }
                 values.push(json!({"ID":item.reference.secret_id,"Version":item.reference.version.0,"Value":encode_block(&item.value)}));
             }
             for item in result.plain_values {
@@ -217,7 +230,18 @@ async fn provide(
         }
         "instance_session" => {
             let body = &frame.data;
-            let session = InstanceSession {
+            let session = InstanceSession::from(LogicalInstanceSession {
+                signing_public_key: body
+                    .get("signing_public_key")
+                    .and_then(Value::as_str)
+                    .map(|s| {
+                        decode_block(s)?.try_into().map_err(
+                            |_| -> Box<dyn std::error::Error + Send + Sync> {
+                                "invalid signing key".into()
+                            },
+                        )
+                    })
+                    .transpose()?,
                 id: 0,
                 node_id: node,
                 instance_id: body["instance_id"].as_u64().ok_or("missing instance")?,
@@ -227,13 +251,20 @@ async fn provide(
                 secret_hash: decode_block(body["secret_hash"].as_str().ok_or("missing hash")?)?
                     .try_into()
                     .map_err(|_| "invalid secret digest")?,
-            };
-            let receipt = client
-                .instance_session(session::write(node, Mutation::Create(session.into())))
-                .await?;
+            });
+            let mut op = session::write(node, Mutation::Create(session.into()));
+            if let Some(s) = signer {
+                s.sign(
+                    datamodel::operation_id::cluster::INSTANCE_SESSION,
+                    &mut op,
+                    None,
+                )
+                .ok_or("signing instance session")?;
+            }
+            let receipt = client.instance_session(op).await?;
             Ok(json!(receipt.entity_ids))
         }
-        "acme" => status::acme(client, node, &frame.data).await,
+        "acme" => status::acme(client, node, &frame.data, signer).await,
         _ => Err("unknown reconciler request".into()),
     }
 }

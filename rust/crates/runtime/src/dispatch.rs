@@ -1,20 +1,21 @@
 use crate::{
     Credential, Host, Message, Reply, Request,
     engine_thread::{Batch, Command, Queued, Tenant},
+    limiter::Principal,
 };
 use blocklog::TenantId;
-use datamodel::{
-    block::{AuthorKind, EventHeader, EventHeaderSession},
-    entities::core::*,
-    operation_id::client,
-};
-use engine::{Caller, Engine, Error, Mutation, Operation, QueryReply, Result};
+use datamodel::{entities::core::*, operation_id::client};
+use engine::{Engine, Entity, Error, Mutation, QueryReply, Result};
 
 fn is_write(c: &Queued) -> bool {
     let Queued::Request(command) = c else {
         return !matches!(c, Queued::Disconnect(_));
     };
-    match &command.request {
+    writes(&command.request)
+}
+
+fn writes(request: &Request) -> bool {
+    match request {
         Request::Access(op) => op.writes(),
         Request::Cluster(call) => call.writes(),
         Request::Node(call) => call.writes(),
@@ -24,9 +25,16 @@ fn is_write(c: &Queued) -> bool {
         | Request::Issue { .. }
         | Request::Change(_)
         | Request::ResetNixStore(_)
-        | Request::Generate(_) => true,
+        | Request::Protected(..) => true,
         _ => false,
     }
+}
+
+/// Host services and the tenant clock for one batch of operations.
+pub(super) struct Context<'a, H> {
+    pub tenant: TenantId,
+    pub now: i64,
+    pub host: &'a H,
 }
 
 pub(super) fn batch(
@@ -37,6 +45,11 @@ pub(super) fn batch(
     limit: usize,
     host: &impl Host,
 ) -> Result<Batch> {
+    let context = Context {
+        tenant: tenant_id,
+        now,
+        host,
+    };
     let mut replies = Batch::new();
     // Session changes and queries see a committed head. A following write
     // that fails to sign must not roll back session resumption or a subscription.
@@ -68,20 +81,52 @@ pub(super) fn batch(
             connection,
             id,
             request,
+            charge,
         } = command;
         let Some(identity) = tenant.connections.get_mut(&connection) else {
             // Expiry or revocation invalidated this session.
             continue;
         };
-        let token = |secret: Option<(u64, SealedSecret)>| {
+        // An internal step of an exchange has no charge. Members keep to
+        // their queue allowance alone.
+        if let Some(charge) = &charge
+            && !tenant.nodes.sessions.contains_key(&connection)
+        {
+            let principal = Principal::of(connection, *identity);
+            let write_bytes = writes(&request).then(|| charge.bytes());
+            if !tenant
+                .limiter
+                .admit(charge.limits(), principal, write_bytes, now)
+            {
+                let result = Err(Error::Busy);
+                replies.push((connection, Message::Reply { id, result }));
+                continue;
+            }
+        }
+        let token = |secret: Option<(u64, SecretSealed)>| {
             secret
                 .map(|(id, sealed)| host.unseal(tenant_id, id, &sealed).map(Credential))
                 .transpose()
+        };
+        // Finish the block before a later write can use an epoch whose
+        // holder has just been evicted. Reads already wait for publication.
+        let eviction = match &request {
+            Request::Write(op) => op.changes.iter().any(|change| match change {
+                Mutation::Update {
+                    entity: Entity::Node(node),
+                    ..
+                } => node.unredacted.status == NodeLifecycleStatus::MemberEvicted,
+                _ => false,
+            }),
+            _ => false,
         };
         let result = (|| match (*identity, request) {
             (_, Request::NetworkStatus(_)) => unreachable!("processed on receipt"),
             (_, Request::MemberHello(hello)) => {
                 let welcome = tenant.nodes.welcome(engine, connection, id, hello)?;
+                if matches!(welcome, Reply::Rebase(_)) {
+                    return Ok(welcome);
+                }
                 replies.push((
                     connection,
                     Message::Reply {
@@ -91,18 +136,48 @@ pub(super) fn batch(
                 ));
                 Ok(Reply::Resets(tenant.forest.member_resets()))
             }
-            (_, Request::FollowProjection) => tenant.nodes.follow(&tenant.forest, connection, id),
-            (_, Request::Node(call)) => call.execute(engine, now, tenant_id, host),
+            (_, Request::Node(call)) => call.execute(
+                engine,
+                &context,
+                crate::secrets::Session::Member(connection, id),
+                &tenant.nodes.members,
+                &mut tenant.acquisitions,
+            ),
             (binding, Request::Cluster(call)) => {
                 call.execute(engine, now, binding, tenant_id, host)
             }
             (binding, Request::Root(call)) => call.execute(engine, now, binding, tenant_id, host),
-            (binding, Request::Access(op)) => crate::access::execute(engine, now, binding, op),
-            (_, Request::AuthMethods) => engine.auth_policy().map(|policy| Reply::Methods {
-                passkey_required: policy.passkey_required,
-                passkey_enabled: false,
-                local_ca_available: host.local_ca_available(tenant_id),
-            }),
+            (binding, Request::Access(op)) => {
+                crate::access::execute(engine, now, binding, host.signing_origin(tenant_id), op)
+            }
+            (None, Request::Write(op)) if op.header.operation_id == client::ADMIT_ADMIN => {
+                host.signing_origin(tenant_id).ok_or(Error::Denied)?;
+                engine.admit_admin(now, tenant_id, op)?;
+                Ok(Reply::Done)
+            }
+            (_, Request::AuthMethods) => {
+                let admin = if let Some((rp, _)) = host.signing_origin(tenant_id) {
+                    engine
+                        .latest::<RootKey>(1)?
+                        .and_then(|r| r.value)
+                        .filter(|k| k.revoked_at.is_none())
+                        .map(|k| datamodel::protocols::AdminContext {
+                            tenant: tenant_id,
+                            salt: k.kdf_salt.0,
+                            public_key: k.signing_public_key,
+                            relying_party_id: rp.into(),
+                            issued_at: now,
+                        })
+                } else {
+                    None
+                };
+                engine.auth_policy().map(|policy| Reply::Methods {
+                    admin,
+                    passkey_required: policy.passkey_required,
+                    passkey_enabled: false,
+                    local_ca_available: host.local_ca_available(tenant_id),
+                })
+            }
             (None, Request::PasswordRecord(name)) => {
                 engine.password_record(name).map(Reply::Record)
             }
@@ -125,11 +200,25 @@ pub(super) fn batch(
             (Some(s), Request::ArchiveStatus) => engine
                 .archive_status(s.caller, now)
                 .map(Reply::ArchiveStatus),
-            (Some(s), Request::Account) => engine.account(s.caller, now).map(Reply::Account),
+            (Some(s), Request::Account) => {
+                let mut account = engine.account(s.caller, now)?;
+                if let Some((rp, _)) = host.signing_origin(tenant_id) {
+                    let nonce = auth::passkey::challenge().map_err(|_| Error::Unavailable)?;
+                    account.signing = engine.signing_context(account.user_id, now, rp, nonce)?;
+                    if let Some(ctx) = &mut account.signing {
+                        if account.cluster_admin {
+                            ctx.pending_keys = engine.pending_credentials(s.caller, now)?;
+                        }
+                        tenant.challenges.insert(connection, (s.caller, now, nonce));
+                    }
+                }
+                Ok(Reply::Account(account))
+            }
             (Some(s), Request::OwnRecord) => engine
                 .own_record(s.caller, now)
                 .map(|r| Reply::Record(Some(r))),
             (Some(s), Request::Change(change)) => {
+                let closing = matches!((&change,s.caller),(engine::account::Change::Revoke(id),engine::Caller::UserSession(current)) if *id==current);
                 let op = change.operation_id();
                 let (account, mutations) = engine.change_account(now, s.caller, change)?;
                 Ok(match op {
@@ -139,6 +228,7 @@ pub(super) fn batch(
                         mutations,
                     },
                     client::PASSKEY_REGISTER => Reply::Account(account),
+                    _ if closing => Reply::SelfRevoked,
                     _ => Reply::Done,
                 })
             }
@@ -159,7 +249,7 @@ pub(super) fn batch(
             (Some(s), Request::DeploymentSource(id)) => {
                 let source = engine.deployment_source(s.caller, now, id)?;
                 let credential = match source {
-                    ContainerSpecSource::NixImageBuild(_) => token(engine.github_token()?)?,
+                    ContainerSource::NixImageBuild(_) => token(engine.github_token()?)?,
                     _ => None,
                 };
                 Ok(Reply::Source(source, credential))
@@ -198,54 +288,64 @@ pub(super) fn batch(
                 host.unseal(tenant_id, id, &sealed)
                     .map(|data| Reply::CertificateData(Credential(data), now))
             }
-            (Some(s), Request::Reveal(r)) => {
-                let id = r.secret_id;
-                let sealed = engine.reveal_secret(s.caller, now, r)?;
-                host.unseal(tenant_id, id, &sealed)
-                    .map(|v| Reply::Secret(Credential(v)))
+            (Some(_), Request::CustodialKey(space)) => {
+                let master = crate::secrets::master(host, tenant_id)?;
+                crate::secrets::current(engine, tenant_id, Some(SpaceNumber(space)), &master)
+                    .map(Reply::CustodialKey)
             }
-            (Some(s), Request::Generate(g)) => {
-                let session = match s.caller {
-                    Caller::UserSession(id) => EventHeaderSession::UserSessionId(id),
-                    Caller::AgentSession(id) => EventHeaderSession::AgentSessionId(id),
-                    _ => return Err(Error::Denied),
-                };
-                if !(16..=4096).contains(&g.length) {
-                    return Err(Error::Invalid("invalid password length"));
+            (Some(s), Request::PrepareReveal(r)) => {
+                let sealed = engine.reveal_secret(s.caller, now, r.clone())?;
+                Ok(Reply::PreparedRelease(crate::secrets::context(
+                    engine, tenant_id, now, s.caller, r, &sealed,
+                )?))
+            }
+            (Some(s), Request::Reveal(request, reply)) => tenant.acquisitions.reveal(
+                &context,
+                engine,
+                &tenant.nodes.members,
+                s.caller,
+                *request,
+                reply,
+            ),
+            (Some(session), Request::Protected(operation, parts)) => {
+                let master = crate::secrets::master(host, tenant_id)?;
+                let space = parts
+                    .custody
+                    .key
+                    .space_id
+                    .ok_or(Error::Invalid("expected a space key"))?;
+                if operation.custody_origin() != Some(parts.wrap.origin)
+                    || crate::secrets::current(engine, tenant_id, Some(space), &master)?
+                        != parts.custody
+                {
+                    return Err(Error::Invalid("wrong custody key"));
                 }
-                let mut password = auth::password::generate(g.length, g.include_symbols)
-                    .map_err(|_| Error::Unavailable)?;
-                let secret = Secret {
-                    id: 0,
-                    space_id: g.space.map(SpaceNumber),
-                    fs: SecretFs {
-                        key: FileName(g.key),
-                        directory_id: g.directory_id,
-                    },
-                    sealed: None,
-                    value: Some(NonEmptyBytes(std::mem::take(&mut password.0))),
+                let seal = |id| {
+                    master
+                        .protect(id, &parts)
+                        .ok_or(Error::Invalid("invalid key wrap"))
                 };
-                let op = Operation {
-                    header: EventHeader {
-                        author_kind: AuthorKind::User,
-                        author: s.principal_id,
-                        session: Some(session),
-                        author_time: now,
-                        operation_id: client::GENERATE_SECRET,
-                    },
-                    changes: vec![Mutation::Create(secret.into())],
-                    signature: None,
+                let mutations = match operation.header.operation_id {
+                    client::SECRET_VALUE => {
+                        engine.submit_protected(now, session.caller, operation, space, seal)?
+                    }
+                    client::SECRET_MOVE => {
+                        if !matches!(operation.changes.first(),Some(Mutation::Clone{entity:Entity::Secret(v),..}) if v.unredacted.space_id==Some(space))
+                        {
+                            return Err(Error::Invalid("wrong move destination"));
+                        }
+                        engine.submit_secret_move(now, session.caller, operation, |_, id, _| {
+                            seal(id)
+                        })?
+                    }
+                    _ => return Err(Error::Invalid("unexpected encrypted parts")),
                 };
-                let mutations = engine.submit_secret(now, s.caller, op, |id, bytes| {
-                    host.seal(tenant_id, id, bytes)
-                })?;
                 Ok(Reply::Written {
                     frame: None,
                     seq: engine.head().unwrap().block_seq.0 + 1,
                     mutations,
                 })
             }
-
             (None, Request::ResumeSession(credential)) => host
                 .authenticate(tenant_id, engine, now, &credential.0)
                 .and_then(|caller| {
@@ -271,6 +371,7 @@ pub(super) fn batch(
                 | Request::Issue { .. },
             ) => Err(Error::Denied),
             (Some(session), Request::Logout) => {
+                tenant.challenges.remove(&connection);
                 tenant.expiries.remove(&(session.expires_at, connection));
                 tenant.subscriptions.remove_all(connection, |id| {
                     replies.push((connection, Message::End { id }));
@@ -286,8 +387,8 @@ pub(super) fn batch(
                         .snapshot(engine.head().unwrap(), &scope, tenant.log_size);
                 if scope.cluster_view() {
                     state.backup_status = tenant.backup_status.clone();
+                    state.secrets_status = Some(crate::root::status(engine, host, tenant_id)?);
                 }
-                state.secrets_status = Some(crate::root::status(engine, host, tenant_id)?);
                 if matches!(request, Request::StateSnapshot) {
                     return Ok(Reply::State(state.into()));
                 }
@@ -320,16 +421,44 @@ pub(super) fn batch(
                 }
                 let caller = session.caller;
                 let mutations = match operation.header.operation_id {
+                    client::REVOKE_SIGNING_SESSION => {
+                        // A session that closes itself no longer has a viewer scope.
+                        let closing = matches!((operation.changes.first(),caller),
+                            (Some(Mutation::Update{entity:Entity::UserSigningKey(k),..}),engine::Caller::UserSession(id)) if k.session_id==id);
+                        engine.submit(now, caller, operation)?;
+                        return Ok(if closing {
+                            Reply::SelfRevoked
+                        } else {
+                            Reply::Done
+                        });
+                    }
+                    client::ENABLE_WRITES | client::REGISTER_USER_KEY | client::REVOKE_USER_KEY => {
+                        let (who, issued, nonce) =
+                            tenant.challenges.remove(&connection).ok_or(Error::Denied)?;
+                        if who != caller || !(0..=300_000).contains(&now.saturating_sub(issued)) {
+                            return Err(Error::Denied);
+                        }
+                        let (rp, origin) = host.signing_origin(tenant_id).ok_or(Error::Denied)?;
+                        let policy = engine::verifier::AuthorityPolicy {
+                            tenant: tenant_id,
+                            rp_id: rp.to_owned(),
+                            origin: origin.to_owned(),
+                            allow_external_keys: false,
+                            verify_invites: true,
+                        };
+                        engine.credential_write(now, caller, &policy, nonce, operation)
+                    }
                     client::SECRET_VALUE => {
+                        if !matches!(operation.changes.first(),Some(Mutation::Create(Entity::Secret(s))|Mutation::Update{entity:Entity::Secret(s),..}) if s.unredacted.space_id.is_none())
+                        {
+                            return Err(Error::Invalid("space secret requires encrypted parts"));
+                        }
                         engine.submit_secret(now, caller, operation, |id, bytes| {
                             host.seal(tenant_id, id, bytes)
                         })
                     }
                     client::SECRET_MOVE => {
-                        engine.submit_secret_move(now, caller, operation, |source, id, sealed| {
-                            let value = Credential(host.unseal(tenant_id, source, sealed)?);
-                            host.seal(tenant_id, id, &value.0)
-                        })
+                        Err(Error::Invalid("expected encrypted destination value"))
                     }
                     _ => engine.submit(now, caller, operation),
                 }?;
@@ -340,6 +469,7 @@ pub(super) fn batch(
                 })
             }
         })();
+        let seal = eviction && result.is_ok();
         match result {
             Ok(_)
             | Err(
@@ -353,6 +483,9 @@ pub(super) fn batch(
                 replies.push((connection, Message::Reply { id, result }));
             }
             Err(error) => return Err(error),
+        }
+        if seal {
+            break;
         }
     }
     Ok(replies)

@@ -38,6 +38,7 @@ pub struct AcmeIssuedCertificate {
     pub secret: SecretRef,
     pub not_after: i64,
     pub not_before: i64,
+    pub certificate_chain: Vec<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

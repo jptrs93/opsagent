@@ -5,7 +5,7 @@ import {agentSessionInvitesS, deriveEnrollments, plainValueViewModel, authzGrant
 
 import {createTree, applyMessage, frame, gone, put, status} from './frames.js';
 
-const DEPLOYMENT = 1, INSTANCE = 2, NODE = 3, USER = 9, INSTANCE_STATUS = 16, NODE_OBSERVED_STATUS = 17, NODE_REPORTED_STATUS = 32, SPACE_DOMAIN_POLICY = 22, NODE_ACCESS_POLICY = 23, NODE_INVITE = 30, AGENT_SESSION_INVITE = 36;
+import {DEPLOYMENT, INSTANCE, NODE, USER, INSTANCE_STATUS, NODE_OBSERVED_STATUS, NODE_REPORTED_STATUS, SPACE_DOMAIN_POLICY, NODE_ACCESS_POLICY, NODE_INVITE, AGENT_SESSION_INVITE} from './tree.js';
 const deployment = version => ({id: 7, spec: {workload: {value: {container: {source: {value: {nixImageBuild: {version: `sha-${version}`}}}}}}}});
 const instance = (id, version = 1, state = 0, ordinal = 0) => ({id, deployment: {deploymentId: 7, version}, state, instanceOrdinal: ordinal});
 const fold = (changes, blockSeq = 1) => {
@@ -57,7 +57,7 @@ test('enrollments are the nodes that are no members, with the invite and what th
     const tree = createTree();
     const v4 = {value: {ipv4: {octets: Uint8Array.from([10, 0, 0, 2])}}};
     applyMessage(tree, frame(4, [
-        put(NODE, 2, {status: 4, invite: 9}, {blockSeq: 2}),
+        put(NODE, 2, {status: 3, invite: 9}, {blockSeq: 2}),
         put(NODE, 3, {status: 2, invite: 9, reported: {identifier: 'rejected'}}, {blockSeq: 2, createdTime: 100}),
         put(NODE, 1, {status: 1, invite: 9, reported: {identifier: 'waiting', underlayAddress: v4, hostAddresses: [v4], agent: {version: 'v0.0.700'}}}, {blockSeq: 4, createdTime: 123}),
         put(NODE_OBSERVED_STATUS, 1, {nodeId: 1, updatedAt: new Date(10), isConnected: false, remoteAddress: '203.0.113.7'}),
@@ -120,8 +120,8 @@ test('a rejected user stays in the tree and is published to no page', () => {
 test('evicted nodes are neither members nor pending enrollments', () => {
     const tree = createTree();
     applyMessage(tree, frame(2, [
-        put(NODE, 1, {status: 4, reported: {identifier: 'member'}}, {blockSeq: 1, time: 100}), put(NODE, 3, {status: 6, reported: {identifier: 'draining'}}, {blockSeq: 1, time: 100}),
-        put(NODE, 2, {status: 8, reported: {identifier: 'gone'}}, {blockSeq: 2, time: 500}),
+        put(NODE, 1, {status: 3, reported: {identifier: 'member'}}, {blockSeq: 1, time: 100}), put(NODE, 3, {status: 4, reported: {identifier: 'draining'}}, {blockSeq: 1, time: 100}),
+        put(NODE, 2, {status: 5, reported: {identifier: 'gone'}}, {blockSeq: 2, time: 500}),
     ]));
     assert.deepEqual(deriveEnrollments(tree).map(r => r.id), []);
     const gone = nodeViewModel(tree.nodes.get(2));
@@ -137,7 +137,7 @@ test('node views render reported addresses in their text form', () => {
     const tree = createTree();
     const v4 = {value: {ipv4: {octets: Uint8Array.from([10, 7, 20, 100])}}};
     const v6 = {value: {ipv6: {octets: Uint8Array.from([0xfd, 0x12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1])}}};
-    applyMessage(tree, frame(1, [put(NODE, 1, {status: 4, operator: {enrolledTime: new Date(50)}, reported: {identifier: 'n', underlayAddress: v6, hostAddresses: [v4, v6]}}, {blockSeq: 1})]));
+    applyMessage(tree, frame(1, [put(NODE, 1, {status: 3, operator: {enrolledTime: new Date(50)}, reported: {identifier: 'n', underlayAddress: v6, hostAddresses: [v4, v6]}}, {blockSeq: 1})]));
     const node = nodeViewModel(tree.nodes.get(1));
     assert.deepEqual(node.addresses, ['fd12::1']);
     assert.deepEqual(node.hostAddresses, ['10.7.20.100', 'fd12::1']);
@@ -220,12 +220,29 @@ test('the spaces a node may run come from the node access sidecar, not the node'
     const tree = createTree();
     const node = identifier => ({status: 4, operator: {name: identifier}, reported: {identifier}});
     let changed = applyMessage(tree, frame(1, [put(NODE, 1, node('a'), {blockSeq: 1}), put(NODE, 2, node('b'), {blockSeq: 1})],
-        {nodeAccess: {items: [{nodeId: 1, runDeploymentSpaces: [1, 2]}, {nodeId: 2, runDeploymentSpaces: [2]}]}}));
+        {nodeAccess: {items: [{nodeId: 1, leader: true, runDeploymentSpaces: [1, 2]}, {nodeId: 2, standby: true, runDeploymentSpaces: [2]}]}}));
     publishDerived(tree, changed);
     assert.deepEqual(nodesS.val.map(n => n.allowedSpaces), [[1, 2], [2]]);
     assert.deepEqual(machinesS.val.map(n => n.allowedSpaces), [[1, 2], [2]]);
+    assert.equal(machinesS.val[0].isPrimary, true);
+    assert.equal(machinesS.val[1].isStandby, true);
 
     changed = applyMessage(tree, {nodeAccess: {items: [{nodeId: 1, runDeploymentSpaces: [1]}]}});
     publishDerived(tree, changed);
     assert.deepEqual(nodesS.val.map(n => n.allowedSpaces), [[1], []]);
+});
+
+test('ingress replacement and removal update their own collection', async () => {
+    const {ingressesS} = await import('./derive.js');
+    const {INGRESS, coreCounts} = await import('./tree.js');
+    assert.equal(coreCounts[36], INGRESS);
+    const tree = createTree();
+    const ingress = {id: 7, hostname: 'site.example.org'};
+    applyMessage(tree, frame(51, [put(INGRESS, 7, ingress, {blockSeq: 51}, {space: 2})]), true);
+    publishDerived(tree, new Set(['ingresses']));
+    assert.equal(ingressesS.val[0].hostname, ingress.hostname);
+    assert.equal(ingressesS.val[0].blockSeq, 51);
+    applyMessage(tree, frame(52, [gone(INGRESS, 7, {space: 2})]));
+    publishDerived(tree, new Set(['ingresses']));
+    assert.deepEqual(ingressesS.val, []);
 });

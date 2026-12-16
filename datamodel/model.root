@@ -1,10 +1,14 @@
+annotation_keywords redact unredact
+
 // Each module is an independent namespace.
 module block@1
 module entities/core@2
-module entities/reported@4
-module materialised@5
-module wire@6
-module reconciliator_contract@7
-module storage@8
-module protocols@9
-module projections@10
+module entities/reported@3
+module materialised@4
+module wire@5
+module reconciliator_contract@6
+module storage@7
+module protocols@8
+module projections@9
+// Target designs under review. Live modules have no dependency on them.
+module proposed@10

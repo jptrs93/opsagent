@@ -225,9 +225,11 @@ fn password(password: &str) -> p::PasswordCredentials {
     }
 }
 
-async fn bootstrap() -> Result<(Cluster, Process, Client, p::SessionInfo)> {
+async fn bootstrap(suite: &str) -> Result<(Cluster, Process, Client, p::SessionInfo)> {
     let cluster = Cluster::new()?;
-    let (primary, root) = cluster.start(true).await?;
+    let (primary, root) = cluster
+        .launch(true, "primary", &["--custody", suite])
+        .await?;
     let client = cluster.connect().await?;
     assert!(matches!(
         client.head().await,
@@ -243,30 +245,73 @@ async fn bootstrap() -> Result<(Cluster, Process, Client, p::SessionInfo)> {
     Ok((cluster, primary, client, login.session))
 }
 
-async fn enroll() -> Result {
-    let (cluster, mut primary, client, session) = bootstrap().await?;
+async fn release_pair(client: &Client, pin: &SecretRef) -> Result<p::CustodySource> {
+    let context = client.prepare_reveal(pin.clone()).await?;
+    let recipient = custody::Recipient::new().unwrap();
+    let reply = client
+        .reveal_secret_wire(recipient.request(context.clone()))
+        .await?;
+    let p::ReleasedValueContent::CustodialRelease(release) = reply.content else {
+        panic!("unprotected space secret")
+    };
+    let pair = release.custodian.source;
+    if let Some(primary) = &release.primary {
+        assert_eq!(primary.source, pair)
+    }
+    assert_eq!(
+        release.primary.is_none(),
+        release.parts.custody.suite == CustodySuite::Standard
+    );
+    assert!(recipient.decrypt(context, *release).unwrap() == b"test-worker-custody");
+    Ok(pair)
+}
+
+async fn enroll(suite: &str, expected: CustodySuite) -> Result {
+    let (cluster, mut primary, client, session) = bootstrap(suite).await?;
+    let initial = client.custodial_key(1).await?;
+    assert_eq!(initial.suite, expected);
+    assert_eq!(initial.key.epoch.0, 1);
+    let secret = Secret::from(datamodel::entities::core::LogicalSecret {
+        id: 0,
+        key: FileName("custody-e2e".into()),
+        space_id: Some(SpaceNumber(1)),
+        directory_id: None,
+        sealed: None,
+        value: Some(NonEmptyBytes(b"test-worker-custody".to_vec())),
+    });
+    let receipt = client
+        .secret_value(session.write(now(), [Mutation::Create(secret.into())]))
+        .await?;
+    let pin = created(&receipt, |leaf| match leaf {
+        Leaf::SecretWrapper(w) => Some(SecretRef {
+            secret_id: w.value.unredacted.id,
+            version: PositiveU32(1),
+        }),
+        _ => None,
+    });
+    let local = release_pair(&client, &pin).await?;
     let mut stream = client.follow_state().await?;
     eprintln!("Admin created. Checking live state and worker enrollment.");
-    let invite = NodeInvite {
+    let invite = NodeInvite::from(datamodel::entities::core::LogicalNodeInvite {
         id: 0,
-        label: "E2E workers".into(),
+        label: Some(Label("E2E workers".into())),
         link_key: "t".repeat(32),
         uses: 0,
         max_uses: Some(PositiveU32(1)),
         revoked_at: None,
         expires_at: None,
-    };
+    });
     let receipt = client
         .entity_writes(session.write(now(), [Mutation::Create(invite.clone().into())]))
         .await?;
     let id = created(&receipt, |leaf| match leaf {
-        Leaf::NodeInviteWrapper(w) => Some(w.value.id),
+        Leaf::NodeInviteWrapper(w) => Some(w.value.unredacted.id),
         _ => None,
     });
     let fingerprint = hex::encode(client.cluster_ca_fingerprint().await?);
     let link = cluster.url(&format!(
         "/node-invite/n_{id}.{}?ca=sha256:{fingerprint}",
-        invite.link_key
+        invite.redacted.link_key
     ));
     let member = cluster.dir.path().join("worker");
     let mut worker = cluster.worker(&member, Some(&link))?;
@@ -278,11 +323,14 @@ async fn enroll() -> Result {
             break w.value.clone();
         }
     };
-    assert_eq!(node.status, NodeLifecycleStatus::EnrollmentRequested);
-    assert_eq!(node.reported.identifier, identity);
-    node.operator.name = Label("worker-1".into());
-    node.operator.enrolled_time = Some(now());
-    node.status = NodeLifecycleStatus::MemberNormal;
+    assert_eq!(
+        node.unredacted.status,
+        NodeLifecycleStatus::EnrollmentRequested
+    );
+    assert_eq!(node.unredacted.reported.identifier, identity);
+    node.unredacted.operator.name = Label("worker-1".into());
+    node.unredacted.operator.enrolled_time = Some(now());
+    node.unredacted.status = NodeLifecycleStatus::MemberActive;
     client
         .entity_writes(session.write(
             now(),
@@ -292,17 +340,31 @@ async fn enroll() -> Result {
             }],
         ))
         .await?;
-    worker.wait_for("Following node 2 at block ").await?;
+    worker.wait_for("Custody ready on node 2").await?;
+    let remote = release_pair(&client, &pin).await?;
+    assert_ne!(remote, local);
     let view = stream.stop().await?;
     let Some(Leaf::NodeInviteWrapper(row)) = view.latest(EntityType::NodeInvite, id) else {
         panic!("invite missing")
     };
-    assert_eq!(row.value.uses, 1);
+    assert_eq!(row.value.unredacted.uses, 1);
 
     eprintln!("Restarting both processes with their existing data.");
     worker.child.kill().await?;
     primary.child.kill().await?;
-    let (_primary, _) = cluster.start(false).await?;
+    let different = if expected == CustodySuite::Standard {
+        "tdh2a"
+    } else {
+        "standard"
+    };
+    let change = bin("opendeploy-node")
+        .args(["init", "--custody", different, "--data"])
+        .arg(cluster.dir.path().join("primary"))
+        .output()
+        .await?;
+    assert!(!change.status.success());
+    assert!(String::from_utf8_lossy(&change.stderr).contains("custody suite is fixed"));
+    let (mut primary, _) = cluster.start(false).await?;
     let client = cluster.connect().await?;
     assert!(matches!(
         client.password_login(password("wrong")).await,
@@ -312,15 +374,115 @@ async fn enroll() -> Result {
     assert_eq!(current.session.principal_id, session.principal_id);
     let view = Viewer::snapshot(client.state_snapshot().await?).unwrap();
     assert!(
-        matches!(view.latest(EntityType::Node, 2), Some(Leaf::NodeWrapper(v)) if v.value.reported.identifier==identity)
+        matches!(view.latest(EntityType::Node, 2), Some(Leaf::NodeWrapper(v)) if v.value.unredacted.reported.identifier==identity)
     );
     let mut worker = cluster.worker(&member, None)?;
-    worker.wait_for("Following node 2 at block ").await?;
+    worker.wait_for("Custody ready on node 2").await?;
+    let fresh = release_pair(&client, &pin).await?;
+    assert_eq!(fresh, remote);
+    assert_ne!(fresh, local);
+
+    // Test loss of the temporary worker's local wrapping key. Its identity
+    // survives, but the old sealed material cannot be reused.
+    worker.child.kill().await?;
+    fs::remove_file(member.join("member/custody.key"))?;
+    let mut worker = cluster.worker(&member, None)?;
+    worker.wait_for("Custody ready on node 2").await?;
+    let repaired = release_pair(&client, &pin).await?;
+    assert_ne!(repaired, local);
+    assert_eq!(repaired == fresh, expected == CustodySuite::Standard);
+    assert_eq!(client.custodial_key(1).await?, initial);
+    let view = Viewer::snapshot(client.state_snapshot().await?).unwrap();
+    let Some(Leaf::NodeWrapper(row)) = view.latest(EntityType::Node, 2) else {
+        panic!("missing member")
+    };
+    let mut node = row.value.clone();
+    let report = node
+        .redacted
+        .reported
+        .key_material
+        .take()
+        .expect("member reported custody");
+    assert!(report.primary_shares.is_empty() && report.machine_slots.is_empty());
+    match repaired {
+        p::CustodySource::CustodyAssignmentId(_) => {
+            assert!(report.private_keys.contains(&initial.key.id))
+        }
+        p::CustodySource::CustodianPairId(id) => assert!(report.custodian_shares.contains(&id)),
+    }
+    // An operator can edit a node from a projection with its inventory omitted.
+    node.unredacted.status = NodeLifecycleStatus::MemberEvicted;
+    client
+        .entity_writes(current.session.write(
+            now(),
+            [Mutation::Update {
+                entity: node.into(),
+                version: row.metadata.authorship.version.0 + 1,
+            }],
+        ))
+        .await?;
+    let next = client.custodial_key(1).await?;
+    if expected == CustodySuite::Standard {
+        assert_eq!(next.key.epoch.0, 2);
+        assert_ne!(next.key.public_key(), initial.key.public_key());
+    } else {
+        assert_eq!(next, initial);
+    }
+    let after = release_pair(&client, &pin).await?;
+    assert_ne!(after, repaired);
+    let new = Secret::from(datamodel::entities::core::LogicalSecret {
+        id: 0,
+        key: FileName("after-eviction".into()),
+        space_id: Some(SpaceNumber(1)),
+        directory_id: None,
+        sealed: None,
+        value: Some(NonEmptyBytes(b"test-worker-custody".to_vec())),
+    });
+    if expected == CustodySuite::Standard {
+        let mut stale = new.clone();
+        let raw = stale.redacted.value.take().unwrap();
+        let write = current
+            .session
+            .write(now(), [Mutation::Create(stale.into())]);
+        let origin = write
+            .custody_origin(datamodel::operation_id::client::SECRET_VALUE)
+            .unwrap();
+        let parts = custody::encrypt(initial, origin, &raw.0).unwrap();
+        assert!(
+            client
+                .secret_value_wire(p::SecretWrite {
+                    write,
+                    parts: Some(parts)
+                })
+                .await
+                .is_err()
+        );
+    }
+    let receipt = client
+        .secret_value(current.session.write(now(), [Mutation::Create(new.into())]))
+        .await?;
+    let new_pin = created(&receipt, |leaf| match leaf {
+        Leaf::SecretWrapper(w) => Some(SecretRef {
+            secret_id: w.value.unredacted.id,
+            version: PositiveU32(1),
+        }),
+        _ => None,
+    });
+    release_pair(&client, &new_pin).await?;
+    if expected == CustodySuite::Standard {
+        primary.child.kill().await?;
+        let (_primary, _) = cluster.start(false).await?;
+        let client = cluster.connect().await?;
+        client.password_login(password(PASSWORD)).await?;
+        assert_eq!(client.custodial_key(1).await?, next);
+        release_pair(&client, &pin).await?;
+        release_pair(&client, &new_pin).await?;
+    }
     Ok(())
 }
 
 async fn transfer() -> Result {
-    let (cluster, mut primary, client, session) = bootstrap().await?;
+    let (cluster, mut primary, client, session) = bootstrap("standard").await?;
     eprintln!("Checking private values and one-use asset transfers.");
     let space = Space {
         id: SpaceNumber(0),
@@ -334,19 +496,23 @@ async fn transfer() -> Result {
         _ => None,
     });
     let receipt = client
-        .generate_secret(p::GeneratePassword {
-            key: "e2e-private".into(),
-            space: p::GeneratePasswordSpace::NamedSpace(p::NamedSpace { id: space.0 }),
-            directory_id: None,
-            length: 32,
-            include_symbols: false,
-        })
+        .generate_secret(
+            &session,
+            now(),
+            p::GeneratePassword {
+                key: "e2e-private".into(),
+                space: p::GeneratePasswordSpace::NamedSpace(p::NamedSpace { id: space.0 }),
+                directory_id: None,
+                length: 32,
+                include_symbols: false,
+            },
+        )
         .await?;
     let secret = created(&receipt, |leaf| match leaf {
         Leaf::SecretWrapper(w) => {
-            assert!(w.value.sealed.is_none() && w.value.value.is_none());
+            assert!(w.value.redacted.sealed.is_none() && w.value.redacted.value.is_none());
             Some(SecretRef {
-                secret_id: w.value.id,
+                secret_id: w.value.unredacted.id,
                 version: PositiveU32(1),
             })
         }
@@ -356,20 +522,18 @@ async fn transfer() -> Result {
     assert_eq!(plain.len(), 32);
     let bytes = b"hello-from-asset-page";
     let content_id = cluster.upload(&client, bytes).await?;
-    let asset = Asset {
+    let asset = Asset::from(datamodel::entities::core::LogicalAsset {
         id: 0,
         space_id: space,
-        fs: AssetFs {
-            key: FileName("e2e.txt".into()),
-            directory_id: None,
-        },
+        key: FileName("e2e.txt".into()),
+        directory_id: None,
         content_id,
-    };
+    });
     let receipt = client
         .entity_writes(session.write(now(), [Mutation::Create(asset.into())]))
         .await?;
     let asset = created(&receipt, |leaf| match leaf {
-        Leaf::AssetViewWrapper(w) => Some(w.value.asset.id),
+        Leaf::AssetViewWrapper(w) => Some(w.value.asset.unredacted.id),
         _ => None,
     });
     cluster.download(&client, asset, bytes).await?;
@@ -384,7 +548,7 @@ async fn transfer() -> Result {
     assert_eq!(current.session.principal_id, session.principal_id);
     let view = Viewer::snapshot(client.state_snapshot().await?).unwrap();
     assert!(
-        matches!(view.latest(EntityType::Asset, asset), Some(Leaf::AssetViewWrapper(v)) if v.value.asset.content_id==content_id)
+        matches!(view.latest(EntityType::Asset, asset), Some(Leaf::AssetViewWrapper(v)) if v.value.asset.unredacted.content_id==content_id)
     );
     assert!(client.reveal_secret(secret).await? == plain);
     cluster.download(&client, asset, bytes).await?;
@@ -397,8 +561,20 @@ async fn transfer() -> Result {
 }
 
 #[tokio::test]
-async fn enroll_approve_and_reconnect() -> Result {
-    timeout(Duration::from_secs(90), enroll()).await?
+async fn standard_custody() -> Result {
+    timeout(
+        Duration::from_secs(90),
+        enroll("standard", CustodySuite::Standard),
+    )
+    .await?
+}
+#[tokio::test]
+async fn tdh2a_custody() -> Result {
+    timeout(
+        Duration::from_secs(90),
+        enroll("tdh2a", CustodySuite::Tdh2a),
+    )
+    .await?
 }
 
 #[tokio::test]
@@ -406,7 +582,7 @@ async fn assets_and_secrets_survive_a_crash() -> Result {
     timeout(Duration::from_secs(90), transfer()).await?
 }
 
-async fn restore() -> Result {
+async fn restore(suite: &str) -> Result {
     let cluster = Cluster::new()?;
     let dir = cluster.dir.path();
     let backup = dir.join("backup");
@@ -414,37 +590,62 @@ async fn restore() -> Result {
         .launch(
             true,
             "original",
-            &["--backup-directory", backup.to_str().unwrap()],
+            &[
+                "--custody",
+                suite,
+                "--backup-directory",
+                backup.to_str().unwrap(),
+            ],
         )
         .await?;
     let key = key.unwrap();
     let proof = dir.join("proof");
     fs::write(&proof, &key.root_key)?;
     let client = cluster.connect().await?;
-    client
+    let session = client
         .create_root_admin(p::NewAdmin {
             proof: key,
             name: USER.into(),
             password: Some(PASSWORD.into()),
         })
-        .await?;
+        .await?
+        .session;
     let frame = client
-        .generate_secret(p::GeneratePassword {
-            key: "restore me".into(),
-            space: p::GeneratePasswordSpace::NamedSpace(p::NamedSpace { id: 1 }),
-            directory_id: None,
-            length: 32,
-            include_symbols: false,
-        })
+        .generate_secret(
+            &session,
+            now(),
+            p::GeneratePassword {
+                key: "restore me".into(),
+                space: p::GeneratePasswordSpace::NamedSpace(p::NamedSpace { id: 1 }),
+                directory_id: None,
+                length: 32,
+                include_symbols: false,
+            },
+        )
         .await?;
     let secret = created(&frame, |leaf| match leaf {
         Leaf::SecretWrapper(w) => Some(SecretRef {
-            secret_id: w.value.id,
+            secret_id: w.value.unredacted.id,
             version: PositiveU32(1),
         }),
         _ => None,
     });
     let value = client.reveal_secret(secret.clone()).await?;
+    let scope = client.custodial_key(1).await?;
+    let inventory = |viewer: &Viewer| {
+        let Some(Leaf::NodeWrapper(n)) = viewer.latest(EntityType::Node, 1) else {
+            panic!("missing primary")
+        };
+        n.value.redacted.reported.key_material.clone().unwrap()
+    };
+    let before = inventory(&Viewer::snapshot(client.state_snapshot().await?).unwrap());
+    let rotated = client.rotate_root_key().await?;
+    fs::write(&proof, &rotated.root_key)?;
+    assert_eq!(client.custodial_key(1).await?, scope);
+    assert_eq!(
+        inventory(&Viewer::snapshot(client.state_snapshot().await?).unwrap()),
+        before
+    );
     let target = client.head().await?.seq.unwrap();
     let mut updates = client.follow_state().await?;
     loop {
@@ -481,11 +682,38 @@ async fn restore() -> Result {
     let client = cluster.connect().await?;
     client.password_login(password(PASSWORD)).await?;
     assert!(client.reveal_secret(secret).await? == value);
+    assert_eq!(client.custodial_key(1).await?, scope);
+    let after = inventory(&Viewer::snapshot(client.state_snapshot().await?).unwrap());
+    assert_eq!(after.machine_slots.len(), 2);
+    assert_ne!(before.machine_slots, after.machine_slots);
+    match scope.suite {
+        CustodySuite::Standard => {
+            assert!(after.primary_shares.is_empty() && after.custodian_shares.is_empty());
+            assert_eq!(after.private_keys, before.private_keys);
+            assert!(after.private_keys.contains(&scope.key.id));
+        }
+        CustodySuite::Tdh2a => {
+            assert!(after.private_keys.is_empty());
+            assert_eq!(after.custodian_shares, after.primary_shares);
+            assert_eq!(after.primary_shares.len(), 2);
+            assert!(
+                after
+                    .primary_shares
+                    .iter()
+                    .all(|id| !before.primary_shares.contains(id))
+            );
+        }
+    }
     assert!(client.head().await?.seq.unwrap() >= target);
     Ok(())
 }
 
 #[tokio::test]
 async fn backup_restores_admin_and_encrypted_secret() -> Result {
-    timeout(Duration::from_secs(75), restore()).await?
+    timeout(Duration::from_secs(90), restore("standard")).await?
+}
+
+#[tokio::test]
+async fn recovery_reestablishes_tdh2a_pairs() -> Result {
+    timeout(Duration::from_secs(90), restore("tdh2a")).await?
 }

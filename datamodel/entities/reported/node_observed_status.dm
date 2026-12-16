@@ -7,11 +7,7 @@ import "entities/core"
 /// - A node the primary observed nothing of has none.
 /// - What a node states of itself is in core.Node.reported, and what it
 /// states of its reconciliation in NodeReportedStatus.
-/// - Tag 6 was the release of the agent, which core.Node.reported.agent
-/// states, and tag 7 the versions of the runtimes of the node, which
-/// NodeReportedStatus states. Storage format 7 removed both from the log.
-type NodeObservedStatus@R17 {
-    reserve @6, @7
+type NodeObservedStatus@R16 {
     node_id@1: core.Node.id [key]
     /// The time the status was observed. It orders nothing: a status is a
     /// version of the statuses of its node, and the write states it.
@@ -20,7 +16,7 @@ type NodeObservedStatus@R17 {
     last_connected_at@4: ?i64
     /// the address the session of the node, or its request for enrolment,
     /// came from
-    remote_address@5: string
+    remote_address@5: string [redact]
     laws access {
         permissions@1 {
             prose "Viewing a NodeObservedStatus requires its node to be visible."

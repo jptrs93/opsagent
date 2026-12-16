@@ -145,49 +145,59 @@ pub(super) fn inventory(
         }
         let inv = result.last_mut().unwrap();
         match kind {
-            1 => inv.logs.as_mut().unwrap().push(LogChunk {
-                id: 0,
-                deployment_id,
-                node_id,
-                day,
-                level: 1,
-                seq: seq.into(),
-                min_time,
-                max_time,
-                row_count,
-                size_bytes,
-                sha256,
-                location,
-            }),
-            2 => inv
-                .deployment_metrics
-                .as_mut()
-                .unwrap()
-                .push(DeploymentMetricsChunk {
+            1 => inv.logs.as_mut().unwrap().push(LogChunk::from(
+                datamodel::entities::reported::LogicalLogChunk {
                     id: 0,
                     deployment_id,
                     node_id,
                     day,
-                    seq: PositiveU32(seq),
+                    level: 1,
+                    seq: seq.into(),
                     min_time,
                     max_time,
                     row_count,
                     size_bytes,
                     sha256,
                     location,
-                }),
-            3 => inv.node_metrics.as_mut().unwrap().push(NodeMetricsChunk {
-                id: 0,
-                node_id,
-                day,
-                seq: PositiveU32(seq),
-                min_time,
-                max_time,
-                row_count,
-                size_bytes,
-                sha256,
-                location,
-            }),
+                },
+            )),
+            2 => inv
+                .deployment_metrics
+                .as_mut()
+                .unwrap()
+                .push(DeploymentMetricsChunk::from(
+                    datamodel::entities::reported::LogicalDeploymentMetricsChunk {
+                        id: 0,
+                        deployment_id,
+                        node_id,
+                        day,
+                        seq: PositiveU32(seq),
+                        min_time,
+                        max_time,
+                        row_count,
+                        size_bytes,
+                        sha256,
+                        location,
+                    },
+                )),
+            3 => inv
+                .node_metrics
+                .as_mut()
+                .unwrap()
+                .push(NodeMetricsChunk::from(
+                    datamodel::entities::reported::LogicalNodeMetricsChunk {
+                        id: 0,
+                        node_id,
+                        day,
+                        seq: PositiveU32(seq),
+                        min_time,
+                        max_time,
+                        row_count,
+                        size_bytes,
+                        sha256,
+                        location,
+                    },
+                )),
             _ => unreachable!(),
         }
     }
@@ -235,11 +245,17 @@ pub(super) async fn sync(
         .map_err(error)?;
     for upload in work.uploads {
         let (kind, id, sha) = match upload.chunk {
-            UploadChunk::LogChunk(c) => (ChunkRefKind::Log, c.id, c.sha256),
-            UploadChunk::DeploymentMetricsChunk(c) => {
-                (ChunkRefKind::DeploymentMetrics, c.id, c.sha256)
-            }
-            UploadChunk::NodeMetricsChunk(c) => (ChunkRefKind::NodeMetrics, c.id, c.sha256),
+            UploadChunk::LogChunk(c) => (ChunkRefKind::Log, c.unredacted.id, c.unredacted.sha256),
+            UploadChunk::DeploymentMetricsChunk(c) => (
+                ChunkRefKind::DeploymentMetrics,
+                c.unredacted.id,
+                c.unredacted.sha256,
+            ),
+            UploadChunk::NodeMetricsChunk(c) => (
+                ChunkRefKind::NodeMetrics,
+                c.unredacted.id,
+                c.unredacted.sha256,
+            ),
         };
         let data: Vec<u8> = store
             .run(move |db, _| {

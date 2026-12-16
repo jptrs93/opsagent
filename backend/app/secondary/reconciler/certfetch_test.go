@@ -12,6 +12,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/lib/acmenode"
 	"github.com/jptrs93/opsagent/backend/lib/engine/prepare/runtimeinputs"
+	"github.com/jptrs93/opsagent/backend/lib/netmapstate"
 )
 
 func issuedAttempt(id uint64, hostname string, ref apigen.ValueRef) apigen.AcmeIssuanceAttempt {
@@ -26,7 +27,7 @@ func TestSweepKeepsTheCertificateSecretTheProjectionNames(t *testing.T) {
 	holder := acmenode.NewHolder()
 	holder.Set(heldAttempts(issuedAttempt(1, "app.test", vr(2))), false)
 
-	sweepRuntimeInputs(context.Background(), store, inputs, holder)
+	sweepRuntimeInputs(context.Background(), store, inputs, holder, nil)
 
 	if _, ok := inputs.ResolveSecret(vr(2)); !ok {
 		t.Fatal("the certificate secret of an issued attempt was dropped though no instance names it")
@@ -45,7 +46,7 @@ func TestSweepDropsNoSecretWhileACertificateOfTheProjectionIsNotHeld(t *testing.
 	holder := acmenode.NewHolder()
 	holder.Set(heldAttempts(issuedAttempt(1, "app.test", apigen.ValueRef{ID: 2, Version: 2})), true)
 
-	sweepRuntimeInputs(context.Background(), store, inputs, holder)
+	sweepRuntimeInputs(context.Background(), store, inputs, holder, nil)
 
 	if _, ok := inputs.ResolveSecret(vr(2)); !ok {
 		t.Fatal("the certificate the bundle still serves was dropped before its successor was held")
@@ -94,7 +95,7 @@ func TestCertSecretFetchTakesEachCertificateTheProjectionNames(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
-		runCertSecretFetch(ctx, store, inputs, holder, held)
+		runCertSecretFetch(ctx, store, inputs, holder, netmapstate.NewHolder(), held)
 		close(done)
 	}()
 	defer func() {
@@ -117,7 +118,7 @@ func TestCertSecretFetchTakesEachCertificateTheProjectionNames(t *testing.T) {
 	if _, ok := inputs.ResolveSecret(refused); ok {
 		t.Fatal("a refused certificate secret is held")
 	}
-	if missing := missingCertSecrets(store, inputs, holder); len(missing) != 1 || missing[0] != refused {
+	if missing := missingCertSecrets(store, inputs, holder, nil); len(missing) != 1 || missing[0] != refused {
 		t.Fatalf("missing = %v, want the refused secret alone: one refusal must not stop the other fetch", missing)
 	}
 
@@ -149,4 +150,47 @@ func heldAttempts(attempts ...apigen.AcmeIssuanceAttempt) []apigen.NodeAcmeAttem
 		out[i] = apigen.NodeAcmeAttempt{Attempt: attempts[i], Version: 1}
 	}
 	return out
+}
+
+func TestStoppedDeploymentStillFetchesAndRetainsPublishedCertificate(t *testing.T) {
+	store := newInstances(func(apigen.InstanceStatus, *apigen.DeploymentRecord) {})
+	withRetentionAssetDir(t)
+	ref := vr(2)
+	provider := &certSecretProvider{values: map[apigen.ValueRef]string{ref: "certificate"}}
+	inputs, err := runtimeinputs.NewPersistent(nil, provider, nil, newMemInputs())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert := apigen.Some(apigen.CertSource{Value: apigen.CertSourceValueOneof{
+		Secret: &apigen.SecretCertSource{Secret: ref.Secret()},
+	}})
+	route := apigen.Ingress{Hostname: "host.test", Config: apigen.IngressConfig{
+		Value: apigen.IngressConfigValueOneof{Https: &apigen.HttpsConfig{CertSource: cert}},
+	}}
+	publication := netmapstate.Ingress{DeploymentID: 16, Routes: []apigen.Ingress{route}}
+	nets := netmapstate.NewHolder()
+	nets.Set(&netmapstate.Snapshot{NodeNet: &apigen.NodeNet{}, Ingress: []netmapstate.Ingress{publication}})
+	acme := acmenode.NewHolder()
+	held := make(chan struct{}, 1)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runCertSecretFetch(ctx, store, inputs, acme, nets, held)
+	}()
+	defer func() { cancel(); <-done }()
+	select {
+	case <-held:
+	case <-time.After(2 * time.Second):
+		t.Fatal("certificate fetch waited for an instance")
+	}
+	sweepRuntimeInputs(ctx, store, inputs, acme, nets.Get())
+	if value, ok := inputs.ResolveSecret(ref); !ok || value != "certificate" {
+		t.Fatal("live publication lost its certificate")
+	}
+	nets.Set(&netmapstate.Snapshot{NodeNet: &apigen.NodeNet{}, Ingress: []netmapstate.Ingress{}})
+	sweepRuntimeInputs(ctx, store, inputs, acme, nets.Get())
+	if _, ok := inputs.ResolveSecret(ref); ok {
+		t.Fatal("withdrawn publication retained its certificate")
+	}
 }

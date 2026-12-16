@@ -33,14 +33,27 @@ impl Reports {
     pub(super) fn stage_mutation(&mut self, v: &Entity, add: bool) {
         let (key, location) = match v {
             Entity::LogChunk(c) => (
-                Sequence::Log((c.node_id, c.deployment_id, c.day, c.seq)),
-                &c.location,
+                Sequence::Log((
+                    c.unredacted.node_id,
+                    c.unredacted.deployment_id,
+                    c.unredacted.day,
+                    c.unredacted.seq,
+                )),
+                &c.redacted.location,
             ),
             Entity::DeploymentMetricsChunk(c) => (
-                Sequence::Deployment((c.node_id, c.deployment_id, c.day, c.seq)),
-                &c.location,
+                Sequence::Deployment((
+                    c.unredacted.node_id,
+                    c.unredacted.deployment_id,
+                    c.unredacted.day,
+                    c.unredacted.seq,
+                )),
+                &c.redacted.location,
             ),
-            Entity::NodeMetricsChunk(c) => (Sequence::Node((c.node_id, c.day, c.seq)), &c.location),
+            Entity::NodeMetricsChunk(c) => (
+                Sequence::Node((c.unredacted.node_id, c.unredacted.day, c.unredacted.seq)),
+                &c.redacted.location,
+            ),
             _ => return,
         };
         let (node, day) = match &key {

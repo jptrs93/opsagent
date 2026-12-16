@@ -449,7 +449,7 @@ function referenceDecorations(view) {
     const decorations = [];
     for (const range of view.visibleRanges) {
         const text = view.state.sliceDoc(range.from, range.to);
-        const functionPattern = /\b(?:secret|plain_value|asset|address|deployment|space|node|mount|default_volume|host_path|port_forward|tls_passthrough|https|acme)(?=\s*\()/g;
+        const functionPattern = /\b(?:secret|plain_value|asset|address|deployment|space|node|mount|default_volume|host_path|port_forward)(?=\s*\()/g;
         const symbolPattern = /\b(?:secret|plain_value|asset|address|deployment|space|node)\(\s*("(?:\\.|[^"\\])*")/g;
         let match;
         while ((match = functionPattern.exec(text))) {
@@ -577,12 +577,12 @@ export function deploymentCodeWidget(args) {
 
     const documentKey = () => JSON.stringify(documentModel.read());
 
-    const initialParse = parseDeploymentHcl(currentText, catalogs, constraints);
-    diagnostics.val = initialParse.diagnostics;
+    const parseDraft = text => parseDeploymentHcl(text, catalogs, constraints);
+    diagnostics.val = parseDraft(currentText).diagnostics;
 
     const evaluate = (state, commit) => {
         const text = state.doc.toString();
-        const parsed = parseDeploymentHcl(text, catalogs, constraints);
+        const parsed = parseDraft(text);
         // The hand-written parser is authoritative for the deployment dialect;
         // when it fully succeeds there is nothing for the syntax pass to add.
         const parsedClean = Boolean(parsed.document) && !parsed.diagnostics.some(item => item.severity === "error");
@@ -655,7 +655,7 @@ export function deploymentCodeWidget(args) {
                 referenceHighlighting,
                 autocompletion({override: [schemaCompletion(catalogs, args.versionCompletions)]}),
                 linter(editorView => {
-                    const parsed = parseDeploymentHcl(editorView.state.doc.toString(), catalogs, constraints);
+                    const parsed = parseDraft(editorView.state.doc.toString());
                     const parsedClean = Boolean(parsed.document) && !parsed.diagnostics.some(item => item.severity === "error");
                     const syntax = parsedClean ? [] : syntaxDiagnostics(editorView.state);
                     return [...syntax, ...parsed.diagnostics];

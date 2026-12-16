@@ -8,8 +8,8 @@ import {orderedCases} from '../cases/bootstrap-enroll-nixdocker.js';
 import {userInviteCases} from '../cases/user-invites.js';
 import {runCases} from '../cases/runner.js';
 import {
-  createNodeInvite, acceptWaitingWorker, revokeNodeInvite, createContainerImageDeployment, uploadAsset,
-  expectDeploymentStopped, expectDeploymentConfigVersion, updateNixDockerDeployment, deleteDeployment,
+  selectExplorerRow, createNodeInvite, acceptWaitingWorker, revokeNodeInvite, createContainerImageDeployment, uploadAsset,
+  NETWORKING_VIRTUAL, expectDeploymentStopped, expectDeploymentConfigVersion, updateNixDockerDeployment, deleteDeployment,
 } from '../helpers/ui.js';
 
 function scenario(id) {
@@ -49,6 +49,15 @@ test('self-hosted primary, browser WASM, durable resources and member tunnel', a
     scenario('service-account-created'),
     scenario('plain-value-created'),
     scenario('secret-created'),
+    {
+      id: 'secret-revealed',
+      title: 'decrypt the committed secret in WASM',
+      async run() {
+        await selectExplorerRow(page, 'e2e.secret.message');
+        await page.getByRole('button', {name: 'Reveal value', exact: true}).click();
+        await expect(page.getByText('hello-from-secret-page', {exact: true})).toBeVisible();
+      },
+    },
     scenario('small-asset-created'),
     scenario('vault-directories-explorer-verified'),
     scenario('asset-directories-explorer-verified'),
@@ -76,6 +85,15 @@ test('self-hosted primary, browser WASM, durable resources and member tunnel', a
       const machineID = value.slice('Worker identity '.length);
       await acceptWaitingWorker(page, {machineID, workerName: 'worker-1', expectNoPending: true});
       await revokeNodeInvite(page, {label, expectedUses: 1, members: ['worker-1']});
+      for (;;) {
+        const line = await lines.next();
+        expect(line.done, 'the member exited before its custody join').toBeFalsy();
+        if (line.value.startsWith('Custody ready on node 2')) break;
+      }
+      await page.getByTestId('nav-secrets').click();
+      await selectExplorerRow(page, 'e2e.secret.message');
+      await page.getByRole('button', {name: 'Reveal value', exact: true}).click();
+      await expect(page.getByText('hello-from-secret-page', {exact: true})).toBeVisible();
     } finally {
       worker.kill();
       await closed;
@@ -112,8 +130,36 @@ test('self-hosted primary, browser WASM, durable resources and member tunnel', a
   });
   await test.step('create, edit and delete a stopped deployment', async () => {
     const deployment = {name: 'e2e-container', machine: 'worker-1'};
-    await createContainerImageDeployment(page, {...deployment, image: 'alpine:latest', running: false});
+    const token = {type: 'secret', name: 'e2e.secret.message'};
+    await createContainerImageDeployment(page, {
+      ...deployment, image: 'alpine:latest', running: false, networkingMode: NETWORKING_VIRTUAL,
+      env: {TOKEN: token, ALIAS: token, LABEL: {type: 'plainValue', name: 'e2e.config.message'}},
+    });
     await expectDeploymentStopped(page, deployment);
+    await test.step('publish, replace and withdraw a hostname without changing the deployment version', async () => {
+      const host = 'web.ingress.opendeploy.test';
+      const inspector = page.getByTestId('deployment-inspector');
+      await page.locator('tr').filter({hasText: deployment.name}).filter({hasText: deployment.machine}).first().locator('td').first().click();
+      await inspector.getByRole('button', {name: 'Add hostname'}).click();
+      await page.getByLabel('Hostname', {exact: true}).fill(host);
+      await page.getByLabel('Container port', {exact: true}).fill('8080');
+      await page.getByRole('button', {name: 'Save ingress'}).click();
+      await expect(inspector.getByText(host, {exact: true})).toBeVisible();
+      await expect(inspector).toContainText('/ → 8080');
+      await inspector.getByRole('button', {name: 'Edit', exact: true}).click();
+      await expect(page.getByLabel('Hostname', {exact: true})).toBeDisabled();
+      await page.getByLabel('Protocol', {exact: true}).selectOption('tls');
+      await page.getByLabel('Container port', {exact: true}).fill('8443');
+      await page.getByRole('button', {name: 'Save ingress'}).click();
+      await expect(inspector).toContainText('TLS passthrough');
+      await expect(inspector).not.toContainText('/ → 8080');
+      await inspector.getByRole('button', {name: 'Edit', exact: true}).click();
+      page.once('dialog', dialog => dialog.accept());
+      await page.getByRole('dialog', {name: 'Edit ingress'}).getByRole('button', {name: 'Delete ingress'}).click();
+      await expect(inspector.getByText(host, {exact: true})).toHaveCount(0);
+      await inspector.getByLabel('Close inspector').click();
+      await expectDeploymentConfigVersion(page, {...deployment, version: 1});
+    });
     await updateNixDockerDeployment(page, {...deployment, env: {MARK: 'new-version'}});
     await expectDeploymentConfigVersion(page, {...deployment, version: 2});
     await deleteDeployment(page, deployment);

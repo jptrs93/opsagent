@@ -8,17 +8,31 @@ import (
 	"github.com/jptrs93/opsagent/backend/apigen"
 )
 
+// Ingress groups the paths a publisher serves for one deployment.
+// Routes and the service catalog used to resolve their targets travel together.
+type Ingress struct {
+	DeploymentID uint64
+	Routes       []apigen.Ingress
+}
+
+type Snapshot struct {
+	*apigen.NodeNet
+	// A nil slice is the Go core's assignment-derived ingress. The Rust
+	// core always supplies the complete list, including an empty withdrawal.
+	Ingress []Ingress
+}
+
 type Holder struct {
 	mu          sync.Mutex
-	state       *apigen.NodeNet
-	subscribers map[chan *apigen.NodeNet]struct{}
+	state       *Snapshot
+	subscribers map[chan *Snapshot]struct{}
 }
 
 func NewHolder() *Holder {
-	return &Holder{subscribers: make(map[chan *apigen.NodeNet]struct{})}
+	return &Holder{subscribers: make(map[chan *Snapshot]struct{})}
 }
 
-func (h *Holder) Set(state *apigen.NodeNet) {
+func (h *Holder) Set(state *Snapshot) {
 	if state == nil {
 		return
 	}
@@ -38,16 +52,16 @@ func (h *Holder) Set(state *apigen.NodeNet) {
 	}
 }
 
-func (h *Holder) Get() *apigen.NodeNet {
+func (h *Holder) Get() *Snapshot {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.state
 }
 
-func (h *Holder) SnapshotAndSubscribe() (*apigen.NodeNet, <-chan *apigen.NodeNet, func()) {
+func (h *Holder) SnapshotAndSubscribe() (*Snapshot, <-chan *Snapshot, func()) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	updates := make(chan *apigen.NodeNet, 1)
+	updates := make(chan *Snapshot, 1)
 	h.subscribers[updates] = struct{}{}
 	var once sync.Once
 	return h.state, updates, func() {

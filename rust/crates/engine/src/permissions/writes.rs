@@ -9,7 +9,7 @@ use datamodel::entities::core::*;
 use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Write {
+pub(crate) enum Write {
     Create,
     Update,
     Delete,
@@ -18,14 +18,33 @@ enum Write {
 impl Permissions {
     pub(super) fn authorize(&self, w: &WriteContext<'_>, op: &Operation) -> Result<()> {
         match op.header.operation_id {
-            USER_APPROVAL | DEPLOYMENT_MOVE | ASSET_MOVE | PLAIN_VALUE_MOVE | SECRET_MOVE => {
-                self.admin()
-            }
-            datamodel::operation_id::client::GENERATE_SECRET => {
-                let [Mutation::Create(Entity::Secret(s))] = op.changes.as_slice() else {
-                    return Err(Error::Invalid("expected one generated secret"));
+            USER_APPROVAL | DEPLOYMENT_MOVE | ASSET_MOVE | PLAIN_VALUE_MOVE => self.admin(),
+            SECRET_MOVE => {
+                self.admin()?;
+                let Some(Mutation::Clone {
+                    entity: Entity::Secret(secret),
+                    ..
+                }) = op.changes.first()
+                else {
+                    return Err(Error::Denied);
                 };
-                granted(self.secret(AuthzSecretPermission::Write, s.space_id.map(|s| s.0)))
+                for m in &op.changes {
+                    if let Mutation::Update {
+                        entity: Entity::Ingress(i),
+                        ..
+                    } = m
+                    {
+                        // A move may only substitute a pin. Its destination
+                        // has no ID yet, so check the clone's space directly.
+                        let saved = w.view().require::<Ingress>(i.id)?;
+                        self.manage_ingress(&w.view(), &saved)?;
+                        granted(self.secret(
+                            AuthzSecretPermission::View,
+                            secret.unredacted.space_id.map(|s| s.0),
+                        ))?;
+                    }
+                }
+                Ok(())
             }
             VIEWED_UPDATES => {
                 for m in &op.changes {
@@ -96,9 +115,27 @@ impl Permissions {
         let id = target.id();
         match target {
             Entity::Space(_) => granted(self.space(AuthzSpacePermission::Manage)),
+            Entity::Ingress(_) => {
+                for value in before.into_iter().chain(after) {
+                    let Entity::Ingress(i) = value else {
+                        return Err(Error::Denied);
+                    };
+                    self.manage_ingress(view, i)?;
+                }
+                if let Some(Entity::Ingress(i)) = after
+                    && let Some(pin) = i.certificate_secret()
+                {
+                    let secret = view.latest::<Secret>(pin.secret_id)?.ok_or(Error::Denied)?;
+                    granted(self.secret(
+                        AuthzSecretPermission::View,
+                        secret.unredacted.space_id.map(|s| s.0),
+                    ))?;
+                }
+                Ok(())
+            }
             Entity::Deployment(d) => {
                 use AuthzDeploymentPermission as P;
-                let space = d.space_id.0;
+                let space = d.unredacted.space_id.0;
                 granted(match write {
                     Create => self.deployment(P::Write, space, None),
                     Update => [P::View, P::Write]
@@ -113,13 +150,17 @@ impl Permissions {
                 }
                 Ok(())
             }
-            Entity::Asset(a) => granted(self.asset_write(write, a.space_id.0)),
-            Entity::AssetDirectory(d) => granted(self.asset_write(write, d.space_id.0)),
-            Entity::PlainValue(p) => granted(self.plain_value_write(write, p.space_id.0)),
-            Entity::Secret(s) => granted(self.secret_write(write, s.space_id.map(|s| s.0))),
+            Entity::Asset(a) => granted(self.asset_write(write, a.unredacted.space_id.0)),
+            Entity::AssetDirectory(d) => granted(self.asset_write(write, d.unredacted.space_id.0)),
+            Entity::PlainValue(p) => {
+                granted(self.plain_value_write(write, p.unredacted.space_id.0))
+            }
+            Entity::Secret(s) => {
+                granted(self.secret_write(write, s.unredacted.space_id.map(|s| s.0)))
+            }
             Entity::VaultDirectory(d) => granted(
-                self.secret_write(write, Some(d.space_id.0))
-                    || self.plain_value_write(write, d.space_id.0),
+                self.secret_write(write, Some(d.unredacted.space_id.0))
+                    || self.plain_value_write(write, d.unredacted.space_id.0),
             ),
             Entity::AuthzGrant(g) => {
                 if g.builtin != AuthzGrantBuiltin::None
@@ -177,15 +218,17 @@ impl Permissions {
                     return Err(Error::Denied);
                 };
                 granted(self.node_visible(view, id)?)?;
-                granted(self.node(match (old.status, new.status) {
-                    (EnrollmentRequested, to) if to != EnrollmentRequested => P::Enrol,
-                    (from, MemberEvicted) if from != MemberEvicted => P::Evict,
-                    _ => P::Update,
-                }))?;
-                if old.software != new.software {
+                granted(
+                    self.node(match (old.unredacted.status, new.unredacted.status) {
+                        (EnrollmentRequested, to) if to != EnrollmentRequested => P::Enrol,
+                        (from, MemberEvicted) if from != MemberEvicted => P::Evict,
+                        _ => P::Update,
+                    }),
+                )?;
+                if old.unredacted.software != new.unredacted.software {
                     granted(self.node(P::Upgrade))?;
                 }
-                if old.profile != new.profile {
+                if old.unredacted.profile != new.unredacted.profile {
                     granted(self.cluster(AuthzClusterPermission::Configure))?;
                 }
                 Ok(())
@@ -201,7 +244,7 @@ impl Permissions {
         }
     }
 
-    fn asset_write(&self, write: Write, space: u64) -> bool {
+    pub(crate) fn asset_write(&self, write: Write, space: u64) -> bool {
         use AuthzAssetPermission as P;
         match write {
             Write::Create => self.asset(P::Write, space),
@@ -210,7 +253,7 @@ impl Permissions {
         }
     }
 
-    fn plain_value_write(&self, write: Write, space: u64) -> bool {
+    pub(crate) fn plain_value_write(&self, write: Write, space: u64) -> bool {
         use AuthzPlainValuePermission as P;
         match write {
             Write::Create => self.plain_value(P::Write, space),
@@ -219,7 +262,7 @@ impl Permissions {
         }
     }
 
-    fn secret_write(&self, write: Write, space: Option<u64>) -> bool {
+    pub(crate) fn secret_write(&self, write: Write, space: Option<u64>) -> bool {
         use AuthzSecretPermission as P;
         match write {
             Write::Create => self.secret(P::Write, space),
@@ -228,43 +271,36 @@ impl Permissions {
         }
     }
 
+    fn manage_ingress(&self, view: &View<'_>, i: &Ingress) -> Result<()> {
+        let target = i.deployment_id().ok_or(Error::Denied)?;
+        let d = view.latest::<Deployment>(target)?.ok_or(Error::Denied)?;
+        self.ingress_in(i, d.unredacted.space_id, target)
+    }
+
+    pub(crate) fn ingress_in(&self, i: &Ingress, space: SpaceNumber, target: u64) -> Result<()> {
+        use AuthzDeploymentPermission as P;
+        let require = |p| granted(self.deployment(p, space.0, Some(target)));
+        require(P::View)?;
+        require(P::ManageIngress)?;
+        if let IngressConfig::TlsPassthroughConfig(t) = &i.config
+            && t.host_port.is_some_and(|p| p.0 < 1024 && p.0 != 443)
+        {
+            require(P::UsePrivilegedPorts)?;
+        }
+        Ok(())
+    }
+
     fn deployment_features(
         &self,
         view: &View<'_>,
         saved: Option<&Deployment>,
         new: &Deployment,
     ) -> Result<()> {
-        use AuthzDeploymentPermission as P;
-        for d in saved.into_iter().chain([new]) {
-            let target = saved.map(|d| d.id);
-            let require = |p| granted(self.deployment(p, d.space_id.0, target));
-            if !deployments::runtime(d).host_mounts.is_empty() {
-                require(P::UseHostMounts)?;
-            }
-            let network = &d.spec.networking;
-            if network.mode == NetworkingMode::Host {
-                require(P::UseHostNetwork)?;
-            } else if network.port_forwarding.iter().any(|p| p.host_port.0 < 1024)
-                || network.ingress.iter().any(|route| {
-                    matches!(&route.config, IngressConfig::TlsPassthroughConfig(t)
-                        if t.host_port.is_some_and(|p| p.0 < 1024 && p.0 != 443))
-                })
-            {
-                require(P::UsePrivilegedPorts)?;
-            }
-            if let Some(account) = d.spec.service_account {
-                granted(self.service_account(AuthzServiceAccountPermission::RunAs, Some(account)))?;
-            }
-        }
+        self.visible_features(saved.map(|d| &d.unredacted), &new.unredacted)?;
         let mut refs = BTreeSet::new();
-        deployments::pins(new, |s, id, _| {
+        deployments::pins(&new.unredacted.dependencies, |s, id, _| {
             refs.insert((s, id));
         });
-        if let Some(old) = saved {
-            deployments::pins(old, |s, id, _| {
-                refs.remove(&(s, id));
-            });
-        }
         for (s, id) in refs {
             let space = |space: Option<SpaceNumber>| space.ok_or(Error::Denied).map(|s| s.0);
             granted(match s {
@@ -272,19 +308,48 @@ impl Permissions {
                     AuthzSecretPermission::View,
                     view.latest::<Secret>(id)?
                         .ok_or(Error::Denied)?
+                        .unredacted
                         .space_id
                         .map(|s| s.0),
                 ),
                 ASSET => self.asset(
                     AuthzAssetPermission::View,
-                    space(view.latest::<Asset>(id)?.map(|v| v.space_id))?,
+                    space(view.latest::<Asset>(id)?.map(|v| v.unredacted.space_id))?,
                 ),
                 PLAIN_VALUE => self.plain_value(
                     AuthzPlainValuePermission::View,
-                    space(view.latest::<PlainValue>(id)?.map(|v| v.space_id))?,
+                    space(
+                        view.latest::<PlainValue>(id)?
+                            .map(|v| v.unredacted.space_id),
+                    )?,
                 ),
                 _ => unreachable!(),
             })?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn visible_features(
+        &self,
+        saved: Option<&datamodel::partitions::unredacted::Deployment>,
+        new: &datamodel::partitions::unredacted::Deployment,
+    ) -> Result<()> {
+        use AuthzDeploymentPermission as P;
+        for d in saved.into_iter().chain([new]) {
+            let target = saved.map(|d| d.id);
+            let require = |p| granted(self.deployment(p, d.space_id.0, target));
+            if d.spec.as_container().uses_host_mounts {
+                require(P::UseHostMounts)?;
+            }
+            let network = &d.spec.as_container().networking;
+            if network.mode == NetworkingMode::Host {
+                require(P::UseHostNetwork)?;
+            } else if network.port_forwarding.iter().any(|p| p.host_port.0 < 1024) {
+                require(P::UsePrivilegedPorts)?;
+            }
+            if let Some(account) = d.spec.as_container().service_account {
+                granted(self.service_account(AuthzServiceAccountPermission::RunAs, Some(account)))?;
+            }
         }
         Ok(())
     }

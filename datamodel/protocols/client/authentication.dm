@@ -41,16 +41,45 @@ type SignedIn {
     credential@2: Credential
 }
 
+/// Public parameters of the founding administrative key. No root
+/// recovery envelopes or private browser credential are sent.
+type AdminContext {
+    tenant@1: [32]u8
+    salt@2: bytes
+    public_key@3: [32]u8
+    relying_party_id@4: string
+    issued_at@5: i64
+}
+
 type LoginMethods {
-    reserve @4
     passkey_enabled@1: bool
     passkey_required@2: bool
     local_ca_available@3: bool
+    admin@4: ?AdminContext
 }
 
 type PasswordCredentials {
     username@1: string
     password@2: string
+}
+
+/// Fresh, connection-bound WebAuthn challenge material. Only the
+/// authenticated owner receives this context. Signing keys are public.
+type SigningContext {
+    tenant@1: [32]u8
+    nonce@2: [32]u8
+    relying_party_id@3: string
+    credentials@4: []core.UserKey
+    signing_keys@5: []core.UserSigningKey
+    issued_at@6: i64
+    agent_keys@7: []core.AgentSigningKey
+    /// Only cluster administrators receive candidate public credentials.
+    pending_keys@8: []core.UserKey
+    /// The owner signs profile edits over the exact resulting body.
+    /// Other account fields come from AccountView.
+    user_version@9: u32
+    invite@10: ?u64
+    user_handle@11: bytes
 }
 
 type AccountView {
@@ -66,6 +95,7 @@ type AccountView {
     }
     status@6: core.User.UserStatus
     cluster_admin@7: bool
+    signing@8: ?SigningContext
 }
 
 type PasswordChange {
@@ -74,12 +104,26 @@ type PasswordChange {
 }
 
 protocol Client@1 {
-    reserve @10
+    /// The founding administrative key signs a new user, its cluster
+    /// administrator grant and one permanent ES256 credential. No login.
+    operation AdmitAdmin@64 {
+        messages {
+            Request@1: AuthoredWrite
+            Result@2: Empty
+            Refused@3: Failure
+        }
+        transitions {
+            start on client.Request -> Processing
+            Processing on server.Result -> end
+            Processing on server.Refused -> end
+        }
+    }
+
     /// Begin unauthenticated. Accept a proof once for this unexpired challenge.
     /// Refuse concurrent login attempts, including while waiting for Proof.
     /// Bind the connection after session creation commits. A refusal leaves
     /// the connection unauthenticated.
-    operation PasskeyLogin@6 {
+    operation PasskeyLogin@5 {
         messages {
             Begin@1: Empty
             Challenge@2: PasskeyOptions
@@ -99,7 +143,7 @@ protocol Client@1 {
     }
 
     /// Public sign-in policy for this cluster.
-    operation AuthMethods@8 {
+    operation AuthMethods@7 {
         messages {
             Request@1: Empty
             Result@2: LoginMethods
@@ -121,7 +165,7 @@ protocol Client@1 {
 
     /// Authenticate this connection after session creation commits.
     /// Refuse while another operation that binds a session is pending.
-    operation PasswordLogin@9 {
+    operation PasswordLogin@8 {
         messages {
             Request@1: PasswordCredentials
             Authenticated@2: SignedIn
@@ -136,7 +180,7 @@ protocol Client@1 {
     }
 
     /// Revoke the named user session and terminate its connections.
-    operation RevokeSession@11 {
+    operation RevokeSession@9 {
         messages {
             Request@1: u64
             Result@2: Empty
@@ -156,7 +200,7 @@ protocol Client@1 {
         }
     }
 
-    operation Account@12 {
+    operation Account@10 {
         messages {
             Request@1: Empty
             Result@2: AccountView
@@ -177,7 +221,7 @@ protocol Client@1 {
     }
 
     /// Set the name of the bound user.
-    operation RenameAccount@13 {
+    operation RenameAccount@11 {
         messages {
             Request@1: string
             Result@2: wire.BlockFrame
@@ -197,7 +241,7 @@ protocol Client@1 {
         }
     }
 
-    operation ChangePassword@14 {
+    operation ChangePassword@12 {
         messages {
             Request@1: PasswordChange
             Result@2: Empty
@@ -219,7 +263,7 @@ protocol Client@1 {
 
     /// Bind the registration challenge to the signed-in user. Return the
     /// updated account after adding the credential.
-    operation PasskeyRegister@15 {
+    operation PasskeyRegister@13 {
         messages {
             Begin@1: Empty
             Challenge@2: RegistrationOptions
@@ -246,7 +290,7 @@ protocol Client@1 {
 
     /// Remove the credential by its WebAuthn ID subject to the active sign-in
     /// policy.
-    operation DeletePasskey@16 {
+    operation DeletePasskey@14 {
         messages {
             Request@1: bytes
             Result@2: Empty

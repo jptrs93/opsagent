@@ -1,6 +1,6 @@
 import "entities/core"
 
-type DeploymentMetricsChunk@R25 {
+type DeploymentMetricsChunk@R24 {
     id@1: u64 [key]
     deployment_id@2: u64
     node_id@3: core.Node.id
@@ -11,18 +11,18 @@ type DeploymentMetricsChunk@R25 {
     row_count@8: ChunkRows
     size_bytes@9: ChunkBytes
     sha256@10: [32]u8
-    location@11: ChunkLocation
+    location@11: ChunkLocation [redact]
     laws value {
         deployment_metrics_chunk_time_range@1 {
             assert min_time <= max_time
         }
         /// a node holds the id of a deployment in 31 bits
-        deployment_id_fits_31_bits@3 {
+        deployment_id_fits_31_bits@2 {
             assert deployment_id <= 2147483647
         }
     }
     laws entity {
-        deployment_metrics_chunk_file@2 {
+        deployment_metrics_chunk_file@3 {
             unique (node_id, deployment_id, day, seq)
         }
     }

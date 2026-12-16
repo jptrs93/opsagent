@@ -1,6 +1,9 @@
-# Logging
+# Reconciler logging conventions
 
-How backend code logs, and the conventions every new log line must follow.
+Use these conventions for Go code in the machine reconciler and shared
+libraries. [Workload logging](../../user-docs/src/routes/design/logging/+page.svelte)
+describes the separate path for container output.
+
 The transport is `log/slog` with the JSON handler from
 `github.com/jptrs93/goutil/logu` installed by `ainit`; contextual metadata
 rides on `context.Context` via `logu.AddTag` / `logu.AddKV` and is rendered

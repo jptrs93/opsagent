@@ -5,6 +5,7 @@ use datamodel::projections::*;
 use std::sync::Arc;
 
 mod topology;
+pub use topology::EntityReplay;
 use topology::Topology;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -12,6 +13,7 @@ pub enum NodeLeaf {
     Cluster(ClusterULA),
     Entity(Box<NodeEntityLeaf>),
     Profile(Box<NodeProfileLeaf>),
+    Ingress(Box<NodeIngress>),
     Local(SelfNode),
     Assignment(Box<Assignment>),
     Live(Vec<LiveDeployment>),
@@ -32,6 +34,7 @@ pub struct StoreReset {
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct NodeFrame {
+    pub control: Vec<datamodel::entities::core::ControlRecord>,
     pub block_seq: u64,
     pub snapshot: bool,
     pub entries: BTreeMap<Path, Option<Arc<NodeLeaf>>>,
@@ -80,17 +83,17 @@ impl NodeForest {
         if i.state != InstanceTarget::RunServing {
             return None;
         }
-        let NodeLeaf::Assignment(a) = self.leaves.get(&[3, i.node_id, 4, id][..])?.as_ref() else {
+        let NodeLeaf::Assignment(a) = self.leaves.get(&[2, i.node_id, 2, id][..])?.as_ref() else {
             unreachable!()
         };
-        let space = a.config.space_id.0;
-        let deployment = a.config.id;
+        let space = a.config.unredacted.space_id.0;
+        let deployment = a.config.unredacted.id;
         let ordinal = i.instance_ordinal;
-        let serving = vec![5, space, deployment, 5, ordinal.into(), i.node_id];
+        let serving = vec![4, space, deployment, 3, ordinal.into(), i.node_id];
         if !self.leaves.contains_key(&serving) {
             return None;
         }
-        let dns = vec![6, space, deployment];
+        let dns = vec![5, space, deployment];
         Some(Target {
             instance: id,
             serving,
@@ -101,7 +104,7 @@ impl NodeForest {
     }
 }
 
-fn peer(n: &Node) -> PeerNode {
+fn peer(n: &datamodel::partitions::unredacted::Node) -> PeerNode {
     let underlay_address = match &n.reported.underlay_address {
         NodeReportedUnderlayAddress::IPv4Address(a) => {
             PeerNodeUnderlayAddress::IPv4Address(a.clone())
@@ -114,22 +117,6 @@ fn peer(n: &Node) -> PeerNode {
         underlay_address: Some(underlay_address),
         wg_public_key: n.reported.wg_public_key.clone(),
         wg_listen_port: Port(51833),
-    }
-}
-
-fn dns_label(name: &str) -> String {
-    let mut label = String::new();
-    for c in name.chars() {
-        if c.is_ascii_alphanumeric() {
-            label.push(c.to_ascii_lowercase());
-        } else if matches!(c, '_' | '-') && !label.is_empty() && !label.ends_with('-') {
-            label.push('-');
-        }
-    }
-    if label.is_empty() {
-        "deployment".to_owned()
-    } else {
-        label.trim_end_matches('-').to_owned()
     }
 }
 
@@ -158,9 +145,10 @@ impl Forest {
 
 fn store_resets(f: &Forest) -> Arc<[StoreReset]> {
     f.branches
-        .range((NIX_STORE_RESET, 0)..=(NIX_STORE_RESET, u64::MAX))
+        .range((NIX_STORE_GENERATION, 0)..=(NIX_STORE_GENERATION, u64::MAX))
         .map(|(_, branch)| {
-            let C::NixStoreResetWrapper(w) = branch.core.values().next().unwrap().as_ref() else {
+            let C::NixStoreGenerationWrapper(w) = branch.core.values().next().unwrap().as_ref()
+            else {
                 unreachable!()
             };
             StoreReset {
@@ -185,6 +173,7 @@ impl NodeForest {
             DEPLOYMENT,
             INSTANCE,
             NETWORK_POLICY,
+            INGRESS,
             ACME_ISSUANCE,
             SYSTEM_CONFIG,
         ]
@@ -258,7 +247,7 @@ impl NodeForest {
         let changes = self.refresh(f, delta.before.iter().map(|(&key, b)| (key, b)));
         let resets_changed = delta
             .before
-            .range((NIX_STORE_RESET, 0)..=(NIX_STORE_RESET, u64::MAX))
+            .range((NIX_STORE_GENERATION, 0)..=(NIX_STORE_GENERATION, u64::MAX))
             .next()
             .is_some();
         if resets_changed {
@@ -340,13 +329,13 @@ fn includes(scope: &BTreeSet<Path>, path: &[u64]) -> bool {
 fn independent(leaf: &C) -> (Path, NodeLeaf) {
     match leaf {
         C::SystemConfigWrapper(c) => (
-            vec![2],
+            vec![1],
             NodeLeaf::Cluster(ClusterULA {
-                ula_prefix: c.value.network_ula_prefix,
+                ula_prefix: c.value.unredacted.network_ula_prefix,
             }),
         ),
         C::AcmeIssuanceAttemptWrapper(w) => (
-            vec![8, hostname_key(&w.value.hostname.0), 3, w.value.id],
+            vec![7, hostname_key(&w.value.hostname.0), 2, w.value.id],
             NodeLeaf::Acme(NodeAcmeAttempt {
                 attempt: w.value.clone(),
                 version: w.metadata.authorship.version.0,
@@ -371,6 +360,7 @@ impl From<NodeFrame> for datamodel::wire::ProjectionFrame {
                         NodeLeaf::Cluster(v) => v.encoded(),
                         NodeLeaf::Entity(v) => v.encoded(),
                         NodeLeaf::Profile(v) => v.encoded(),
+                        NodeLeaf::Ingress(v) => v.encoded(),
                         NodeLeaf::Local(v) => v.encoded(),
                         NodeLeaf::Assignment(v) => v.encode_leaf(),
                         NodeLeaf::Live(v) => v.encoded(),
@@ -391,6 +381,7 @@ impl From<NodeFrame> for datamodel::wire::ProjectionFrame {
             .collect();
         Self {
             block_seq: frame.block_seq,
+            control: frame.control,
             snapshot: frame.snapshot,
             entries,
         }

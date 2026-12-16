@@ -24,7 +24,7 @@ test("the editor round trips all grant scopes and template bindings through the 
         assert.deepEqual(decoded.bindings, g.bindings);
         assert.equal(decoded.template, g.template);
     }
-    assert.deepEqual(writeGrant(grants.at(-1), templates).grant.value.rules.rules[2].kind.value.secret.permissions, [4, 6]);
+    assert.deepEqual(writeGrant(grants.at(-1), templates).grant.value.rules.rules[2].kind.value.secret.permissions, [3, 4]);
 });
 
 test("a scope and the users of a grant are written as one case of a selection", () => {

@@ -18,6 +18,7 @@ import {profileState} from "../lib/nodeProfiles.js";
 import {nodeProfileEditor, nodeProfilesPage} from "./nodeProfiles.js";
 import {nvidiaLine, softwareLine} from "../lib/nodeSoftware.js";
 import {reservationLines, reservedOn} from "../lib/nodeCapacity.js";
+import {loginS} from "../state/login.js";
 import {accountS} from "../state/account.js";
 import {allowedSpaceNames, runsEverySpace} from "../lib/nodeSpaces.js";
 import {dataDiskUsage, extraDiskUsages, latestByNode, usageTone} from "../lib/nodeMetrics.js";
@@ -30,7 +31,7 @@ import {absoluteTime, asDate, formatDateTime, formatHistoryTime, relativeTime} f
 import {authorDisplayName} from "../lib/users.js";
 import {checkIcon, closeIcon, copyIcon, editIcon, plusIcon, searchIcon} from "../lib/icons.js";
 
-const MEMBER_NORMAL = 4, MEMBER_DRAINING = 6, MEMBER_EVICTED = 8;
+const MEMBER_ACTIVE = 3, MEMBER_DRAINING = 4, MEMBER_EVICTED = 5;
 
 const {button, col, colgroup, div, input, option, p, select, span, table, tbody, td, th, thead, tr} = van.tags;
 
@@ -97,8 +98,8 @@ const drainingTag = () => span(
     {class: "flex-none rounded bg-amber-500/15 px-1 py-px text-[10px] font-medium uppercase tracking-wide text-amber-300 graphite:bg-[#d8b36a]/10 graphite:text-[#d8b36a]", "data-testid": "node-draining-badge"},
     "draining");
 
-const roleTag = (machine) => machine.isPrimary
-    ? span({class: "flex-none rounded bg-blue-500/15 px-1 py-px text-[10px] font-medium uppercase tracking-wide text-blue-300 graphite:bg-white/[0.06] graphite:text-gray-400"}, "primary")
+const roleTag = (machine) => machine.isPrimary || machine.isStandby
+    ? span({class: "flex-none rounded bg-blue-500/15 px-1 py-px text-[10px] font-medium uppercase tracking-wide text-blue-300 graphite:bg-white/[0.06] graphite:text-gray-400"}, machine.isPrimary ? "primary" : "standby")
     : "";
 
 // --- page ---------------------------------------------------------------------
@@ -394,7 +395,7 @@ export function clusterPage() {
             busy.val = true;
             error.val = "";
             try {
-                await write(update(NODE, machine.id, node => { node.status = machine.draining ? MEMBER_NORMAL : MEMBER_DRAINING; }));
+                await write(update(NODE, machine.id, node => { node.status = machine.draining ? MEMBER_ACTIVE : MEMBER_DRAINING; }));
             } catch (e) {
                 error.val = e?.message || "Updating node failed.";
             } finally {
@@ -523,7 +524,7 @@ export function clusterPage() {
                 kvRow("Disk usage", div({"data-testid": "node-inspector-disk"}, () => diskField(machine)),
                     p({class: "pt-1 text-[11px] text-gray-500"}, "The filesystem that holds the OpenDeploy data, then any other filesystem an OpenDeploy directory sits on.")),
                 kvRow("Spaces", spacesField(machine))),
-            machine.isPrimary ? "" : actionsRow(machine)];
+            machine.isPrimary || machine.isStandby ? "" : actionsRow(machine)];
     };
 
     const startInspectorResize = (e) => {
@@ -703,6 +704,14 @@ export function clusterPage() {
             statusCell(status, span({"data-testid": `node-invite-status-${invite.id}`}, status.label)),
             tdCell("w-px",
                 status.open ? rowActions(
+                    loginS.val?.signedWrites ? rowAction({
+                        label: "New link",
+                        name: `Make another link for ${name}`,
+                        testid: `node-invite-new-link-${invite.id}`,
+                        onclick: () => {
+                            overlay.val = nodeInviteOverlay({existing: invite, clusterAddr: clusterDialAddress(), version: primaryAgentVersion(), onClose: closeOverlay});
+                        },
+                    }) : "",
                     rowAction({
                         label: "Revoke",
                         name: `Revoke the node invite ${name}`,
@@ -765,7 +774,7 @@ export function clusterPage() {
     const enrollmentsPanel = div(
         {class: "flex h-full min-h-0 flex-col", "data-testid": "enrollments-tab-panel"},
         sectionHead("Pending requests",
-            "A machine that followed a node invite waits here. Accepting a request names the node and makes it a member, and the machine then fetches its cluster certificate."),
+            "Compare the request identifier with the worker identity printed on the machine before accepting. Approval makes the machine a member and lets it fetch its certificate."),
         () => {
             const pending = pendingEnrollments();
             return div(
@@ -775,7 +784,7 @@ export function clusterPage() {
                     pending.length ? pending.map(enrollmentRow) : [emptyRow(6, "No pending requests")]));
         },
         sectionHead("Node invites",
-            "Give the install command of an invite to each machine that is to join, and accept its request above. You can reuse the same invite for many machines. Only revoke it if you worry it has leaked.",
+            "Share the install command privately. All links for an invite share its use limit. Revoking the invite stops new requests and leaves existing requests and members unchanged.",
             "mt-5 border-t border-gray-800",
             sectionButton("New node invite", openInvite, "node-invite-open", plusIcon({class: "w-3.5 h-3.5"}))),
         () => {

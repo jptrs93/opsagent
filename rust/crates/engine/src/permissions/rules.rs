@@ -132,6 +132,17 @@ impl Permissions {
                 }
             }
         }
+        Self::resolved(subject, delegated, rules, |id| {
+            Ok(state.require::<Deployment>(id)?.unredacted.space_id.0)
+        })
+    }
+
+    pub(crate) fn resolved(
+        subject: Subject,
+        delegated: bool,
+        rules: Vec<AuthzRule>,
+        space: impl Fn(u64) -> Result<u64>,
+    ) -> Result<Self> {
         let mut named = BTreeMap::new();
         for rule in &rules {
             if let Kind::AuthzDeploymentRule(AuthzDeploymentRule {
@@ -140,7 +151,7 @@ impl Permissions {
             }) = &rule.kind
             {
                 for &id in &d.values {
-                    named.insert(id, state.require::<Deployment>(id)?.space_id.0);
+                    named.insert(id, space(id)?);
                 }
             }
         }
@@ -341,12 +352,21 @@ impl Permissions {
         })
     }
 
+    pub fn views_deployments_in(&self, space: u64) -> bool {
+        use AuthzDeploymentPermission::View;
+        self.deployment(View, space, None)
+            || self
+                .named
+                .iter()
+                .any(|(&id, &owner)| owner == space && self.deployment(View, space, Some(id)))
+    }
+
     pub(super) fn node_visible(&self, view: &View<'_>, node: u64) -> Result<bool> {
         if self.node(AuthzNodePermission::View) {
             return Ok(true);
         }
         for id in view.open.space_ids() {
-            if self.space_visible(id) && view.can_run(node, SpaceNumber(id))? {
+            if self.views_deployments_in(id) && view.can_run(node, SpaceNumber(id))? {
                 return Ok(true);
             }
         }

@@ -1,15 +1,14 @@
 // @generated from datamodel/entities/reported/chunk_location.dm. Do not edit.
 
+use crate::generated::entities::core;
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ChunkLocation {
     pub local: bool,
-    pub archive: Option<ChunkLocationArchive>,
+    pub archive: Option<ChunkArchive>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum ChunkLocationArchive {
-    S3Archive(S3Archive),
+pub struct ChunkArchive {
+    pub settings_version: core::PositiveU32,
 }
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct S3Archive {}

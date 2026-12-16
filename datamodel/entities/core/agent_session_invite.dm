@@ -6,13 +6,8 @@
 /// agent session. Its author makes the key of the link and states it.
 /// One invite serves many requests, until it expires, it is revoked or it
 /// has made as many requests as it may.
-/// - link_key is the key of the link, in the clear. The token of the link
-/// is the kind, the id, a dot and the key, so whoever is sent the entity
-/// reads the link again. Stated by the user on 2026-12-07: a link is made
-/// to be shared, the log is held by the primary alone, and whoever made a
-/// link revokes it when they want another. Field 3 held the SHA-256 of the
-/// secret of the token up to v0.0.644. An entity of such a release holds
-/// no key, cannot be followed, and was revoked by v0.0.645.
+/// - An authorized viewer receives link_key and can reconstruct the link
+/// from its kind, ID and key.
 /// - A request for a session is the create of an agent session in the status
 /// pending, authored by the invite. The primary counts the use in its own
 /// event of the same block.
@@ -30,19 +25,19 @@
 /// in the write that replaces its credentials.
 /// - An invite is never deleted. A user that can be deleted, one that awaits
 /// its first approval, creates no invite.
-/// - The fields are choices made while building and are not confirmed.
-type AgentSessionInvite@R36 {
+type AgentSessionInvite@R35 {
     id@1: u64 [key]
-    label@2: string
+    label@2: ?Label [redact]
     /// absent on an invite of a release up to v0.0.644
-    max_uses@4: ?PositiveU32
+    max_uses@3: ?PositiveU32
     /// the requests made with the invite
-    uses@5: u32
-    expires_at@6: i64
-    revoked_at@7: ?i64
+    uses@4: u32
+    expires_at@5: i64
+    revoked_at@6: ?i64
     /// the user whose sessions the invite is for
-    user_id@8: User.id
-    link_key@9: string
+    user_id@7: User.id
+    /// Bearer credential presented when requesting admission.
+    link_key@8: string [redact]
     laws value {
         uses_within_limit@1 {
             assert max_uses is absent || uses <= max_uses ?? 0

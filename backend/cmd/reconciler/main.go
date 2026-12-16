@@ -182,7 +182,7 @@ func serve(ctx context.Context, in io.Reader, out io.Writer) error {
 				align = core.SessionSockets(ctx, cfg.InstanceSessionsDir, d.NodeID, b)
 			}
 			align(api, d.Instances)
-			r.Apply(d)
+			r.ApplySnapshot(d.DesiredState, d.Ingress)
 		case "resets":
 			var items []struct {
 				Repo string

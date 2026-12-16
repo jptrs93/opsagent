@@ -1,10 +1,9 @@
 type VaultDirectory@R10 {
     id@1: u64 [key]
     space_id@2: Space.id
-    key@3: FileName
+    key@3: FileName [redact]
     parent_id@4: ?VaultDirectory.id
     laws value {
-        reserve @5
         not_own_parent@1 {
             forbid parent_id == id
         }
@@ -21,12 +20,12 @@ type VaultDirectory@R10 {
         vault_directory_sibling_key@4 {
             unique (space_id, parent_id, key)
         }
-        no_parent_cycle@6 {
+        no_parent_cycle@5 {
             prose "Following parent_id from a directory never reaches the directory again."
         }
     }
     laws global {
-        delete_needs_empty@7 on delete {
+        delete_needs_empty@6 on delete {
             prose "Deleting a VaultDirectory requires it to be empty: no Secret, no PlainValue and no VaultDirectory is in it."
         }
     }
@@ -38,13 +37,13 @@ type VaultDirectory@R10 {
 }
 
 laws global filesystem_keys@G3 {
-    secret_plain_value_keys@1 (s: Secret, c: PlainValue, space: Space) where s.space_id == space.id && c.space_id == space.id && s.fs.directory_id == c.fs.directory_id {
-        assert s.fs.key != c.fs.key
+    secret_plain_value_keys@1 (s: Secret, c: PlainValue, space: Space) where s.space_id == space.id && c.space_id == space.id && s.directory_id == c.directory_id {
+        assert s.key != c.key
     }
-    secret_directory_keys@2 (s: Secret, d: VaultDirectory, space: Space) where s.space_id == space.id && d.space_id == space.id && s.fs.directory_id == d.parent_id {
-        assert s.fs.key != d.key
+    secret_directory_keys@2 (s: Secret, d: VaultDirectory, space: Space) where s.space_id == space.id && d.space_id == space.id && s.directory_id == d.parent_id {
+        assert s.key != d.key
     }
-    plain_value_directory_keys@3 (c: PlainValue, d: VaultDirectory, space: Space) where c.space_id == space.id && d.space_id == space.id && c.fs.directory_id == d.parent_id {
-        assert c.fs.key != d.key
+    plain_value_directory_keys@3 (c: PlainValue, d: VaultDirectory, space: Space) where c.space_id == space.id && d.space_id == space.id && c.directory_id == d.parent_id {
+        assert c.key != d.key
     }
 }

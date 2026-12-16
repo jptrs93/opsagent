@@ -1,4 +1,5 @@
-import {ASSET, DEPLOYMENT, NETWORK_POLICY, PLAIN_VALUE, SECRET, written} from "../state/tree.js";
+import {ASSET, DEPLOYMENT, INGRESS, NETWORK_POLICY, PLAIN_VALUE, SECRET, written} from "../state/tree.js";
+import {targetId, certificatePin} from "./ingress.js";
 import {describeGrantUsers} from "./authz.js";
 import {deploymentDeleted} from "./deployment.js";
 import {resolvePolicyPeer} from "./networkPolicies.js";
@@ -21,7 +22,7 @@ const kindOf = (kind) => {
 
 // Build a plan entirely from the signed-in admin's current view. The engine
 // checks the submitted rewrites and rejects stale or incomplete plans.
-export function planMove({kind, id}, target, {deployments, networkPolicies, grants, templates, clusterAdmin}, w) {
+export function planMove({kind, id}, target, {deployments, ingresses = [], networkPolicies, grants, templates, clusterAdmin}, w) {
     const source = w.held(kindOf(kind).entityType, id);
     if (!source) throw new Error("Reload to see the latest version before moving it.");
     const referencingDeployments = [], referencingNetworkPolicies = [], grantIds = [], refusals = [];
@@ -42,6 +43,16 @@ export function planMove({kind, id}, target, {deployments, networkPolicies, gran
         rewriteReferrer(kind, copy, id, w.PLACEHOLDER, target.spaceId, checkPin);
         if (JSON.stringify(copy) !== JSON.stringify(config.deployment)) {
             referencingDeployments.push({deploymentId, expectedBlockSeq: config.meta.blockSeq});
+        }
+    }
+    for (const i of ingresses) {
+        if (kind === "deployment" && targetId(i) === id) {
+            refusals.push({message: `Retarget or delete the ingress for ${i.hostname} before moving this deployment.`});
+        }
+        const pin = certificatePin(i);
+        if (kind === "secret" && pin?.secretId === id) {
+            if (pin.version !== source.version) refusals.push({message: `Update the certificate pin for ${i.hostname} to the latest version first.`});
+            (plan.referencingIngresses ??= []).push({ingressId: i.id, hostname: i.hostname, expectedBlockSeq: i.blockSeq});
         }
     }
     if (older.length) refusals.push({code: "move_pins_old_version", entities: older});
@@ -99,9 +110,6 @@ export function rewriteReferrer(kind, deployment, id, clone, spaceId, checkPin) 
             Object.assign(ref, {[field]: clone, version: 1});
         }
     };
-    if (kind === "secret") {
-        for (const route of deployment.spec?.networking?.ingress || []) repin(route?.config?.value?.https?.certSource?.value?.secret?.secret, "secretId");
-    }
     const runtime = deployment.spec?.workload?.value?.container?.runtime;
     if (!runtime) return;
     for (const env of Object.values(runtime.envVars || {})) {
@@ -141,6 +149,13 @@ export function moveMutations({kind, id, expectedBlockSeq = 0}, target, preview,
         out.push(w.update(DEPLOYMENT, item.deploymentId,
             (deployment) => rewriteReferrer(kind, deployment, id, w.PLACEHOLDER, target.spaceId), {blockSeq: item.expectedBlockSeq}));
     }
+    if (kind === "secret") {
+        for (const item of preview.referencingIngresses || []) {
+            out.push(w.update(INGRESS, item.ingressId, ingress => {
+                Object.assign(certificatePin(ingress), {secretId: w.PLACEHOLDER, version: 1});
+            }, {blockSeq: item.expectedBlockSeq}));
+        }
+    }
     if (kind === "deployment") {
         for (const item of policySeqs(preview)) {
             out.push(w.update(NETWORK_POLICY, item.networkPolicyId, (policy) => rewritePolicy(policy, id, w.PLACEHOLDER), {blockSeq: item.expectedBlockSeq}));
@@ -164,6 +179,7 @@ const sameSeqs = (a, b, idField) => {
 // same referrers at different blocks.
 export const referrersDiffer = (before, after) =>
     !sameSeqs(before?.referencingDeployments, after?.referencingDeployments, "deploymentId")
+    || !sameSeqs(before?.referencingIngresses, after?.referencingIngresses, "ingressId")
     || !sameSeqs(before?.referencingNetworkPolicies, after?.referencingNetworkPolicies, "networkPolicyId");
 
 // referrersChangedError recognises the answer of a move whose mutations no

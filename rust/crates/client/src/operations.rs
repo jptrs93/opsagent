@@ -60,6 +60,7 @@ impl Client {
 impl Client {
     /// Require deployment view access, including for deleted deployments.
     /// Return retained configurations and statuses newest block first.
+    /// Independent Ingress versions are outside deployment history.
     /// Within a block, list configurations then statuses, newest write first
     /// in each stream. Break status ties by instance ID then newest version.
     /// Include final instances. The node observation time does not order writes.
@@ -216,7 +217,14 @@ impl Client {
     }
 }
 impl Client {
-    /// Return the replacement key only to the authorized caller.
+    /// Authenticate the administrator's choice of key and strategy before
+    /// preparing recovery. Only Symmetric takes the Slots and Wrapped steps.
+    /// For Asymmetric the holders wrap their SMKs to the new public key.
+    /// The customer checks the proposed root and each recovery path
+    /// locally. Confirmation binds the exact prepared set to the
+    /// replacement root. Recheck the administrator, previous root
+    /// and coverage at commit. Cancellation leaves the active root unchanged
+    /// but cannot retract recovery material already delivered.
     pub async fn rotate_root_key(&self) -> Result<RootProof, Error> {
         match self
             .open(msg::RotateRootKey::Request(Empty {}))?
@@ -288,7 +296,10 @@ impl Client {
 }
 impl Client {
     /// Consume an agent invite and start a pending request.
-    pub async fn request_agent_session(&self, input: String) -> Result<AgentRequest, Error> {
+    pub async fn request_agent_session(
+        &self,
+        input: AgentAccessRequest,
+    ) -> Result<AgentRequest, Error> {
         match self
             .open(msg::RequestAgentSession::Request(input))?
             .next()
@@ -303,7 +314,10 @@ impl Client {
 impl Client {
     /// Present the opaque pickup secret returned by RequestAgentSession. Only
     /// the first successful collection may yield its credential.
-    pub async fn collect_agent_session(&self, input: Vec<u8>) -> Result<AgentPickup, Error> {
+    pub async fn collect_agent_session(
+        &self,
+        input: AgentCollection,
+    ) -> Result<AgentPickup, Error> {
         match self
             .open(msg::CollectAgentSession::Request(input))?
             .next()
@@ -345,6 +359,12 @@ impl Client {
 }
 impl Client {
     /// Create, update or delete eligible entities in one write.
+    /// Reference only entities live before this write. A pin may use a
+    /// version updated here. Neither placeholders nor guessed IDs may
+    /// refer to a create in this write.
+    /// On a Node update, retain reported.key_material if omitted.
+    /// An Ingress targets existing deployments. Its edit writes no
+    /// deployment version and requires no replacement instance.
     pub async fn entity_writes(&self, input: AuthoredWrite) -> Result<wire::BlockFrame, Error> {
         match self.open(msg::EntityWrites::Request(input))?.next().await? {
             msg::EntityWrites::Written(v) => Ok(v),
@@ -409,8 +429,8 @@ impl Client {
     }
 }
 impl Client {
-    /// Require cluster update access. Trim the repository and advance its reset
-    /// version once per accepted request. Return the scoped receipt on commit.
+    /// Trim the repository and create or advance its NixStoreGeneration
+    /// once per accepted request. Return the scoped receipt on commit.
     pub async fn reset_nix_store(&self, input: String) -> Result<wire::BlockFrame, Error> {
         match self
             .open(msg::ResetNixStore::Request(input))?
@@ -521,26 +541,13 @@ impl Client {
     }
 }
 impl Client {
-    /// Seal and commit the generated value. Return only the scoped receipt.
-    pub async fn generate_secret(
-        &self,
-        input: GeneratePassword,
-    ) -> Result<wire::BlockFrame, Error> {
+    /// Recheck the binding and reveal authorization for this exact version.
+    pub async fn reveal_secret_wire(&self, input: ReleaseRequest) -> Result<ReleasedValue, Error> {
         match self
-            .open(msg::GenerateSecret::Request(input))?
+            .open(msg::RevealSecret::Request(Box::new(input)))?
             .next()
             .await?
         {
-            msg::GenerateSecret::Result(v) => Ok(*v),
-            msg::GenerateSecret::Refused(e) => Err(e.into()),
-            _ => unreachable!("the graph permits only a result or refusal"),
-        }
-    }
-}
-impl Client {
-    /// Authorize reveal for the requested version before returning plaintext.
-    pub async fn reveal_secret(&self, input: core::SecretRef) -> Result<Vec<u8>, Error> {
-        match self.open(msg::RevealSecret::Request(input))?.next().await? {
             msg::RevealSecret::Result(v) => Ok(v),
             msg::RevealSecret::Refused(e) => Err(e.into()),
             _ => unreachable!("the graph permits only a result or refusal"),
@@ -548,8 +555,9 @@ impl Client {
     }
 }
 impl Client {
-    /// Return findings without exposing the certificate key.
-    pub async fn check_certificate(
+    /// Primary credentials only. For a custodial certificate the authorized
+    /// client opens the release and checks the key locally.
+    pub async fn check_certificate_wire(
         &self,
         input: CertificateQuery,
     ) -> Result<CertificateCheck, Error> {
@@ -565,6 +573,8 @@ impl Client {
     }
 }
 impl Client {
+    /// A root proof authorizes opening the local machine slots. If the
+    /// machine key is lost, the customer must restore the slots offline.
     pub async fn unlock_secrets(&self, input: RootProof) -> Result<SecretsStatus, Error> {
         match self
             .open(msg::UnlockSecrets::Request(input))?
@@ -618,7 +628,8 @@ impl Client {
     }
 }
 impl Client {
-    /// Move a deployment and update its references.
+    /// Move a deployment and update its references. Delete or retarget
+    /// every Ingress naming the deployment before moving it across spaces.
     pub async fn deployment_move(&self, input: AuthoredWrite) -> Result<wire::BlockFrame, Error> {
         match self
             .open(msg::DeploymentMove::Request(input))?
@@ -656,9 +667,16 @@ impl Client {
     }
 }
 impl Client {
-    /// Seal a new secret value and optionally update pinned deployments.
-    pub async fn secret_value(&self, input: AuthoredWrite) -> Result<wire::BlockFrame, Error> {
-        match self.open(msg::SecretValue::Request(input))?.next().await? {
+    /// Create one secret or update its value and optionally repin
+    /// deployments and ingress certificates. For custody, sign the
+    /// placement and encrypted parts as specified by CustodialWriteParts.
+    /// For primary credentials the leader replaces value with PrimarySealed.
+    pub async fn secret_value_wire(&self, input: SecretWrite) -> Result<wire::BlockFrame, Error> {
+        match self
+            .open(msg::SecretValue::Request(Box::new(input)))?
+            .next()
+            .await?
+        {
             msg::SecretValue::Written(v) => Ok(v),
             msg::SecretValue::Refused(e) => Err(e.into()),
             _ => unreachable!("the graph permits only a result or refusal"),
@@ -666,7 +684,8 @@ impl Client {
     }
 }
 impl Client {
-    /// Change a secret’s key or directory while retaining its value.
+    /// Sign the new placement with value and sealed absent. Copy the
+    /// entire seal from the preceding version, even after key rotation.
     pub async fn secret_placement(&self, input: AuthoredWrite) -> Result<wire::BlockFrame, Error> {
         match self
             .open(msg::SecretPlacement::Request(input))?
@@ -680,9 +699,17 @@ impl Client {
     }
 }
 impl Client {
-    /// Omit value and sealed. The primary reseals for the clone ID.
-    pub async fn secret_move(&self, input: AuthoredWrite) -> Result<wire::BlockFrame, Error> {
-        match self.open(msg::SecretMove::Request(input))?.next().await? {
+    /// The authorized client opens the pinned source and supplies fresh
+    /// encrypted parts for the destination. Omit value and sealed in the clone.
+    /// Use the custodial digest and seal the wrap against the clone's new ID.
+    /// Include each referring Ingress with only its certificate pin
+    /// changed to the clone and version 1.
+    pub async fn secret_move_wire(&self, input: SecretWrite) -> Result<wire::BlockFrame, Error> {
+        match self
+            .open(msg::SecretMove::Request(Box::new(input)))?
+            .next()
+            .await?
+        {
             msg::SecretMove::Written(v) => Ok(v),
             msg::SecretMove::Refused(e) => Err(e.into()),
             _ => unreachable!("the graph permits only a result or refusal"),
@@ -690,7 +717,8 @@ impl Client {
     }
 }
 impl Client {
-    /// Update viewer-visible fields while preserving hidden state.
+    /// Sign the visible update. Restore omitted credentials, token hashes
+    /// and link keys from the preceding version.
     pub async fn viewed_updates(&self, input: AuthoredWrite) -> Result<wire::BlockFrame, Error> {
         match self
             .open(msg::ViewedUpdates::Request(input))?
@@ -705,10 +733,162 @@ impl Client {
 }
 impl Client {
     /// Approve a user with grants or reject the pending account.
+    /// The approver signs the decision and all grant creates together.
+    /// Retain the user's preceding authentication data and password hash.
     pub async fn user_approval(&self, input: AuthoredWrite) -> Result<wire::BlockFrame, Error> {
         match self.open(msg::UserApproval::Request(input))?.next().await? {
             msg::UserApproval::Written(v) => Ok(v),
             msg::UserApproval::Refused(e) => Err(e.into()),
+            _ => unreachable!("the graph permits only a result or refusal"),
+        }
+    }
+}
+impl Client {
+    /// Return the established write key. A pending latest epoch returns
+    /// Unavailable until the custodian completes its exchange.
+    pub async fn custodial_key(&self, input: u64) -> Result<CustodyKeyContext, Error> {
+        match self.open(msg::CustodialKey::Request(input))?.next().await? {
+            msg::CustodialKey::Result(v) => Ok(v),
+            msg::CustodialKey::Refused(e) => Err(e.into()),
+            _ => unreachable!("the graph permits only a result or refusal"),
+        }
+    }
+}
+impl Client {
+    pub async fn prepare_reveal(&self, input: core::SecretRef) -> Result<ReleaseContext, Error> {
+        match self
+            .open(msg::PrepareReveal::Request(input))?
+            .next()
+            .await?
+        {
+            msg::PrepareReveal::Result(v) => Ok(v),
+            msg::PrepareReveal::Refused(e) => Err(e.into()),
+            _ => unreachable!("the graph permits only a result or refusal"),
+        }
+    }
+}
+impl Client {
+    /// Authorise one temporary public key using an existing permanent credential.
+    pub async fn enable_writes(&self, input: AuthoredWrite) -> Result<wire::BlockFrame, Error> {
+        match self.open(msg::EnableWrites::Request(input))?.next().await? {
+            msg::EnableWrites::Written(v) => Ok(v),
+            msg::EnableWrites::Refused(e) => Err(e.into()),
+            _ => unreachable!("the graph permits only a result or refusal"),
+        }
+    }
+}
+impl Client {
+    /// Sign all live key revocations of one session. Also close the reported bearer.
+    pub async fn revoke_signing_session(&self, input: AuthoredWrite) -> Result<Empty, Error> {
+        match self
+            .open(msg::RevokeSigningSession::Request(input))?
+            .next()
+            .await?
+        {
+            msg::RevokeSigningSession::Result(v) => Ok(v),
+            msg::RevokeSigningSession::Refused(e) => Err(e.into()),
+            _ => unreachable!("the graph permits only a result or refusal"),
+        }
+    }
+}
+impl Client {
+    /// Revoke one permanent key using a live permanent credential of its owner.
+    pub async fn revoke_user_key(&self, input: AuthoredWrite) -> Result<wire::BlockFrame, Error> {
+        match self
+            .open(msg::RevokeUserKey::Request(input))?
+            .next()
+            .await?
+        {
+            msg::RevokeUserKey::Written(v) => Ok(v),
+            msg::RevokeUserKey::Refused(e) => Err(e.into()),
+            _ => unreachable!("the graph permits only a result or refusal"),
+        }
+    }
+}
+impl Client {
+    /// Endorse a new permanent key with an existing credential of its owner.
+    pub async fn register_user_key(&self, input: AuthoredWrite) -> Result<wire::BlockFrame, Error> {
+        match self
+            .open(msg::RegisterUserKey::Request(input))?
+            .next()
+            .await?
+        {
+            msg::RegisterUserKey::Written(v) => Ok(v),
+            msg::RegisterUserKey::Refused(e) => Err(e.into()),
+            _ => unreachable!("the graph permits only a result or refusal"),
+        }
+    }
+}
+impl Client {
+    /// The founding administrative key signs a new user, its cluster
+    /// administrator grant and one permanent ES256 credential. No login.
+    pub async fn admit_admin(&self, input: AuthoredWrite) -> Result<Empty, Error> {
+        match self.open(msg::AdmitAdmin::Request(input))?.next().await? {
+            msg::AdmitAdmin::Result(v) => Ok(v),
+            msg::AdmitAdmin::Refused(e) => Err(e.into()),
+            _ => unreachable!("the graph permits only a result or refusal"),
+        }
+    }
+}
+impl Client {
+    /// Check the signed key create and return only public inputs for redemption.
+    pub async fn check_signed_link(
+        &self,
+        input: AuthoredWrite,
+    ) -> Result<RedemptionContext, Error> {
+        match self
+            .open(msg::CheckSignedLink::Request(input))?
+            .next()
+            .await?
+        {
+            msg::CheckSignedLink::Result(v) => Ok(v),
+            msg::CheckSignedLink::Refused(e) => Err(e.into()),
+            _ => unreachable!("the graph permits only a result or refusal"),
+        }
+    }
+}
+impl Client {
+    /// Submit a signed CreateInvite or CreateRecovery and return its allocated parent ID.
+    pub async fn create_signed_link(&self, input: AuthoredWrite) -> Result<u64, Error> {
+        match self
+            .open(msg::CreateSignedLink::Request(input))?
+            .next()
+            .await?
+        {
+            msg::CreateSignedLink::Result(v) => Ok(v),
+            msg::CreateSignedLink::Refused(e) => Err(e.into()),
+            _ => unreachable!("the graph permits only a result or refusal"),
+        }
+    }
+}
+impl Client {
+    /// Submit AcceptInvite or RedeemRecovery signed by the stored copy key.
+    /// Return the locked user ID.
+    pub async fn submit_signed_link(&self, input: AuthoredWrite) -> Result<u64, Error> {
+        match self
+            .open(msg::SubmitSignedLink::Request(input))?
+            .next()
+            .await?
+        {
+            msg::SubmitSignedLink::Result(v) => Ok(v),
+            msg::SubmitSignedLink::Refused(e) => Err(e.into()),
+            _ => unreachable!("the graph permits only a result or refusal"),
+        }
+    }
+}
+impl Client {
+    /// Submit a UserInviteKey, UserRecoveryKey or NodeInviteKey in the
+    /// issuer's signed EntityWrites create with ID zero. Return
+    /// its committed ID, reusing the same record for the same copy. This
+    /// neither consumes a use nor changes credentials.
+    pub async fn register_link_key(&self, input: AuthoredWrite) -> Result<u64, Error> {
+        match self
+            .open(msg::RegisterLinkKey::Request(input))?
+            .next()
+            .await?
+        {
+            msg::RegisterLinkKey::Result(v) => Ok(v),
+            msg::RegisterLinkKey::Refused(e) => Err(e.into()),
             _ => unreachable!("the graph permits only a result or refusal"),
         }
     }
@@ -737,10 +917,7 @@ impl ClusterClient {
 impl ClusterClient {
     /// Resolve the batch at one committed head. Refuse the entire batch
     /// if any requested version is outside the node's current inputs.
-    pub async fn runtime_inputs(
-        &self,
-        input: RuntimeInputRefs,
-    ) -> Result<RuntimeInputValues, Error> {
+    pub async fn runtime_inputs_wire(&self, input: InputRequest) -> Result<InputReleases, Error> {
         match self
             .open(msg::RuntimeInputs::Request(input))?
             .next()
@@ -810,21 +987,27 @@ impl ClusterClient {
     /// The node is the client. After Welcome, writes and reverse queries
     /// advance independently. Resets replaces the outstanding set. Eviction
     /// ends the node session.
+    ///
+    /// Projection starts with a snapshot at the published head H.
+    /// Redacted receives Replay after redacted_through through H, then
+    /// the snapshot at H. Each later Update combines both views.
+    /// Entities receives the same replay, then EntitySnapshot at H.
+    /// Each later EntityUpdate pairs the redacted block with the scope
+    /// changes at that block. No projection frames travel in this mode.
+    /// Full receives Replay after full_through through H, then CaughtUp(H)
+    /// and one Full per live block. Full consumers derive their own views.
+    /// A matching cursor at H skips replay. If the stored position is
+    /// outside the accepted prefix, return the succeeding control
+    /// evidence. Rebuild from a common prefix before resuming.
+    /// On a mode change the primary ends the connection. Negotiate again.
+    /// A downgrade suspends service but cannot authorize key destruction.
     pub fn connect(&self, input: NodeHello) -> Result<Exchange<msg::Connect>, Error> {
         self.open(msg::Connect::Hello(input))
     }
 }
 impl ClusterClient {
-    /// Follow the node projection from its distributor. Snapshot sets the
-    /// snapshot flag. Each Update clears it.
-    /// After Stop, accept updates already in flight until Stopped.
-    /// A Stop crossing Stopped has no further effect.
-    pub fn follow_projection(&self) -> Result<Exchange<msg::FollowProjection>, Error> {
-        self.open(msg::FollowProjection::Request(Empty {}))
-    }
-}
-impl ClusterClient {
     /// Submit one ordered batch of instance status versions.
+    /// A create uses the existing instance ID.
     pub async fn instance_statuses(&self, input: AuthoredWrite) -> Result<NodeReceipt, Error> {
         match self
             .open(msg::InstanceStatuses::Request(input))?
@@ -881,12 +1064,14 @@ impl ClusterClient {
 }
 impl ClusterClient {
     /// Submit an issued certificate and complete the issuance attempt.
+    /// Use the custodial digest for the private key and attempt update.
+    /// Pin a new secret by mutation 0 at version 1.
     pub async fn acme_attempt_certificate(
         &self,
-        input: AuthoredWrite,
+        input: CertificateWrite,
     ) -> Result<NodeReceipt, Error> {
         match self
-            .open(msg::AcmeAttemptCertificate::Request(input))?
+            .open(msg::AcmeAttemptCertificate::Request(Box::new(input)))?
             .next()
             .await?
         {
@@ -908,6 +1093,7 @@ impl ClusterClient {
 }
 impl ClusterClient {
     /// Record a version of the node’s reconciliation status.
+    /// A create uses the existing node ID.
     pub async fn node_status(&self, input: AuthoredWrite) -> Result<NodeReceipt, Error> {
         match self.open(msg::NodeStatus::Request(input))?.next().await? {
             msg::NodeStatus::Written(v) => Ok(v),
@@ -928,5 +1114,46 @@ impl ClusterClient {
             msg::InstanceSession::Refused(e) => Err(e.into()),
             _ => unreachable!("the graph permits only a result or refusal"),
         }
+    }
+}
+impl ClusterClient {
+    /// A holder reconciles one missing epoch. The leader admits a single
+    /// mint for a pending key. Established keys always require a donor.
+    /// For MintConfirmation sign SHA-256 of "OpenDeploy/node-write/v1",
+    /// tenant ID, big-endian u32 operation ID and canonical AuthoredWrite
+    /// with signature absent.
+    pub fn acquire_custody(
+        &self,
+        input: AcquireRequest,
+    ) -> Result<Exchange<msg::AcquireCustody>, Error> {
+        self.open(msg::AcquireCustody::Request(input))
+    }
+}
+impl ClusterClient {
+    /// The latest system epoch must be established. Return Unavailable
+    /// while a custodian is minting it.
+    pub async fn ingress_key(&self) -> Result<CustodyKeyContext, Error> {
+        match self
+            .open(msg::IngressKey::Request(Empty {}))?
+            .next()
+            .await?
+        {
+            msg::IngressKey::Result(v) => Ok(v),
+            msg::IngressKey::Refused(e) => Err(e.into()),
+            _ => unreachable!("the graph permits only a result or refusal"),
+        }
+    }
+}
+impl ClusterClient {
+    /// A full replica derives its required inventory from accepted history.
+    /// RetryAfter is in milliseconds. A new attempt uses a fresh recipient.
+    /// Persist each item before reporting it through Cluster.NodeReport.
+    /// InstallSlot signs one machine slot create using the node write
+    /// digest from AcquireCustody with this operation's ID.
+    pub fn acquire_primary_material(
+        &self,
+        input: PrimaryMaterialRequest,
+    ) -> Result<Exchange<msg::AcquirePrimaryMaterial>, Error> {
+        self.open(msg::AcquirePrimaryMaterial::Request(input))
     }
 }

@@ -8,7 +8,7 @@ const team = inputRef(1);
 function workload(scope, cluster, agent) {
     const common = {spaces: scope, delegated: agent};
     const deployment = ["View", "Write", "Delete"];
-    if (!agent) deployment.push("ViewLogs");
+    if (!agent) deployment.push("ViewLogs", "ManageIngress");
     if (cluster && !agent) deployment.push("UseHostMounts", "UseHostNetwork", "UsePrivilegedPorts");
     return [
         rule("deployment", deployment, common),

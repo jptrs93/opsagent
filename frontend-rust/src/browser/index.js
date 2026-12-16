@@ -1,3 +1,4 @@
+import {deploymentForm, instanceForm} from './model.js';
 // Browser entry point. All network operations and the canonical viewer
 // belong to one Rust client for the lifetime of this tunnel.
 import initialize, {connect, signed_out, has_session} from '../wasm/opendeploy_browser.js';
@@ -54,14 +55,14 @@ export function editLeaf(kind, id) {
 const idle = () => {};
 export async function request(op, args, interact = idle) {
     const client = await tunnel();
-    return client.request(op, args, interact);
+    return client.request(op, args, interact, assertPasskey);
 }
 
 function deploymentHistory({entries, instances}) {
-    return {instances, entries: entries.map(({value}) => {
+    return {instances: instances.map(instanceForm), entries: entries.map(({value}) => {
         const version = value.deploymentWrapper;
         return {value: version
-            ? {version: {deployment: version.value, metadata: version.metadata}}
+            ? {version: {deployment: deploymentForm(version.value), metadata: version.metadata}}
             : {status: value.instanceStatusWrapper.value}};
     })};
 }
@@ -74,6 +75,7 @@ export const api = {
         const methods = await request('authMethods');
         return {...methods, passkeyLoginEnabled: methods.passkeyEnabled, requirePasskey: methods.passkeyRequired};
     },
+    admitAdmin: args => request('admitAdmin', args, enrollPasskey),
     rootAdmins: async proof => ({items: await request('rootAdmins', proof)}),
     createRootAdmin: ({rootKey, ...args}) => request('createRootAdmin', {proof: {rootKey}, ...args}),
     recoverRootAdmin: ({rootKey, ...args}) => request('recoverRootAdmin', {proof: {rootKey}, ...args}),
@@ -87,15 +89,18 @@ export const api = {
     rotateRootKey: () => request('rotateRootKey'),
     revokeSession: ({sessionId}) => request('revokeSession', sessionId),
     revokeAgentSession: ({sessionId}) => request('revokeAgentSession', sessionId),
-    linkInfo: link => request('linkInfo', link),
+    copyNodeLink: args => request('copyNodeLink', args),
+    copySignedLink: args => request('copySignedLink', args),
+    linkInfo: link => link.token.startsWith('signed.') ? request('signedLinkInfo', link) : request('linkInfo', link),
     setCredentials: (recovery, {token, name, password, registerPasskey}) =>
+        token.startsWith('signed.') ? request('redeemSignedLink', {recovery, token, name}, enrollPasskey) :
         request(recovery ? 'redeemRecovery' : 'acceptInvite', {link: {token}, name, credentials: {password, registerPasskey}}, enrollPasskey),
-    createInvite: args => request('createInvite', args),
+    createInvite: args => request('createInvite', {...args, label: args.label || undefined}),
     createRecovery: ({userId}) => request('createRecovery', userId),
     archiveStatus: () => request('archiveStatus'),
     clusterCaFingerprint: async () => {
         const bytes = await request('clusterCaFingerprint');
-        return {fingerprint: 'sha256:' + Array.from(bytes, x => x.toString(16).padStart(2, '0')).join('')};
+        return {ca: bytes, fingerprint: 'sha256:' + Array.from(bytes, x => x.toString(16).padStart(2, '0')).join('')};
     },
     resetNixStore: ({repo}) => request('resetNixStore', repo),
     revealSecret: pin => request('revealSecret', pin).then(value => ({value})),
@@ -104,7 +109,7 @@ export const api = {
     releases: async () => ({releases: (await request('releases', '')).map(({version, binaries}) => ({version: version.id, label: version.label, time: new Date(version.time), binaries}))}),
     deploymentHistory: ({deploymentId}) => request('deploymentHistory', deploymentId).then(deploymentHistory),
     recentlyDeleted: args => request('recentlyDeleted', args).then(page => ({...page, items: page.items.map(item => ({
-        ...item, last: {deployment: item.last.value, metadata: item.last.metadata},
+        ...item, last: {deployment: deploymentForm(item.last.value), metadata: item.last.metadata},
     }))})),
     deploymentVersions: async args => versionView(args.deploymentId, await request('deploymentVersions', args)),
     validateRepository: async ({source}) => {

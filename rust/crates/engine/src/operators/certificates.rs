@@ -7,7 +7,7 @@ use datamodel::entities::{core::*, reported::NodeObservedStatus};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod reports;
-pub(crate) mod routes;
+mod routes;
 
 const TIMEOUT: i64 = 5 * 60_000;
 fn retry(attempt: PositiveU32) -> i64 {
@@ -19,15 +19,12 @@ pub(crate) struct CertificateManager {
     unlocked: bool,
     pub(super) connected: BTreeSet<u64>,
 
-    deployments: BTreeMap<u64, BTreeSet<Hostname>>,
     hosts: BTreeMap<Hostname, Host>,
     deadlines: BTreeSet<(i64, Hostname)>,
 }
 
 #[derive(Debug, Default)]
 struct Host {
-    // Current routes take precedence over routes pinned by older instances.
-    claims: BTreeMap<(bool, u32, u64), (AcmeChallenge, BTreeSet<u64>)>,
     attempts: BTreeSet<u64>,
     next: Option<i64>,
 }
@@ -92,7 +89,7 @@ impl WriteContext<'_> {
             if self
                 .view()
                 .latest::<NodeObservedStatus>(id)?
-                .is_some_and(|s| s.is_connected)
+                .is_some_and(|s| s.unredacted.is_connected)
             {
                 index.connected.insert(id);
             }
@@ -109,8 +106,10 @@ impl WriteContext<'_> {
                 .attempts
                 .insert(id);
         }
+        for name in self.engine.indexes().laws.names.ingresses.keys() {
+            index.hosts.entry(name.clone()).or_default();
+        }
         self.engine.certificates = index;
-        // schedule_all visits every current or pinned deployment next.
         self.reschedule_certificates()
     }
 
@@ -129,7 +128,7 @@ impl WriteContext<'_> {
         };
         self.engine.certificates.schedule(name, at);
         let host = &self.engine.certificates.hosts[name];
-        if host.attempts.is_empty() && host.claims.is_empty() {
+        if host.attempts.is_empty() && self.view().laws().names.ingress(name).is_none() {
             self.engine.certificates.hosts.remove(name);
         }
         Ok(())
@@ -138,12 +137,11 @@ impl WriteContext<'_> {
     fn certificate_decision(&self, name: &Hostname) -> Result<Decision> {
         let index = &self.engine.certificates;
         let host = &index.hosts[name];
-        let method = host.claims.last_key_value().map(|(_, (method, _))| *method);
-        let mut after = None;
-        let mut previous = None;
+        let publisher = self.current_publisher(name)?;
+        let method = publisher.map(|(method, _)| method);
         let mut attempt = 1;
         let mut due = None;
-        for &id in host.attempts.iter().rev() {
+        if let Some(&id) = host.attempts.last() {
             let row = self.latest::<AcmeIssuanceAttempt>(id)?.unwrap();
             let a = row.value.unwrap();
             match a.state {
@@ -156,10 +154,10 @@ impl WriteContext<'_> {
                             self.now,
                         )));
                     }
-                    if method != Some(a.method) {
+                    if publisher != Some((a.method, a.initiator)) {
                         return Ok(Decision::Fail(fail(
                             a,
-                            "the challenge method changed",
+                            "the challenge method or publisher changed",
                             self.now,
                         )));
                     }
@@ -174,22 +172,20 @@ impl WriteContext<'_> {
                     return Ok(Decision::Wait(Some(deadline)));
                 }
                 Failed => {
+                    // Only a failure using the same method advances its retry count.
                     due = Some(a.failure.unwrap().retry_after);
                     if method == Some(a.method) {
-                        after = Some(a.initiator);
                         attempt = a.attempt.0.saturating_add(1);
                     }
                 }
                 Issued => {
-                    previous = Some(a.initiator);
                     let cert = a.certificate.unwrap();
                     let renew = cert.not_after - cert.not_after.saturating_sub(cert.not_before) / 3;
-                    due = Some(due.map_or(renew, |at| at.max(renew)));
-                    break;
+                    due = Some(renew);
                 }
             }
         }
-        let Some(method) = method else {
+        let Some((method, initiator)) = publisher else {
             return Ok(Decision::Wait(None));
         };
         if !index.unlocked {
@@ -198,31 +194,15 @@ impl WriteContext<'_> {
         if due.is_some_and(|at| at > self.now) {
             return Ok(Decision::Wait(due));
         }
-        let publishers: BTreeSet<_> = host
-            .claims
-            .values()
-            .flat_map(|(_, publishers)| publishers.iter().copied())
-            .collect();
-        let mut candidates = publishers.intersection(&index.connected).copied();
-        let Some(first) = candidates.next() else {
+        if !index.connected.contains(&initiator) {
             return Ok(Decision::Wait(None));
-        };
-        let initiator = if let Some(failed) = after {
-            std::iter::once(first)
-                .chain(candidates)
-                .find(|&id| id > failed)
-                .unwrap_or(first)
-        } else {
-            previous
-                .filter(|id| publishers.contains(id) && index.connected.contains(id))
-                .unwrap_or(first)
-        };
+        }
         Ok(Decision::Request(AcmeIssuanceAttempt {
             id: self.next_id(ACME_ISSUANCE),
             hostname: name.clone(),
             attempt: PositiveU32(attempt),
             initiator,
-            answering_nodes: publishers.into_iter().collect(),
+            answering_nodes: vec![initiator],
             method,
             state: Requested,
             challenge: None,
@@ -344,47 +324,6 @@ impl WriteContext<'_> {
                 }
             }
         }
-        // A deleted deployment may still be published by a placed instance.
-        let view = self.view();
-        let placements = &view.laws().deployments;
-        let names: BTreeSet<_> = placements
-            .deployments_on(node)
-            .chain(placements.reservations(node).map(|(id, _)| id))
-            .filter_map(|id| self.engine.certificates.deployments.get(&id))
-            .flatten()
-            .cloned()
-            .collect();
-        for name in names {
-            self.reschedule(&name)?;
-        }
-        Ok(())
-    }
-}
-
-impl Engine {
-    /// A publisher needs the newest issued certificate even while its
-    /// replacement is being challenged.
-    pub(crate) fn published_certificates(
-        &self,
-        node: u64,
-        mut add: impl FnMut(SecretRef),
-    ) -> Result<()> {
-        for host in self.certificates.hosts.values() {
-            if !host.claims.values().any(|(_, nodes)| nodes.contains(&node)) {
-                continue;
-            }
-            for &id in host.attempts.iter().rev() {
-                let a = self
-                    .latest::<AcmeIssuanceAttempt>(id)?
-                    .unwrap()
-                    .value
-                    .unwrap();
-                if a.state == Issued {
-                    add(a.certificate.unwrap().secret);
-                    break;
-                }
-            }
-        }
-        Ok(())
+        self.refresh_node(node)
     }
 }

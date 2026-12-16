@@ -8,7 +8,10 @@ import "entities/core"
 /// or a distributor. It is a local concern of that node, which can rebuild
 /// it and keep a copy on disk.
 /// - The tree has no hashes and no root, and it is not under the seal of a
-/// block. A node checks nothing in what it receives.
+/// block. Projection and Redacted workers receive the derived leaves.
+/// An Entities worker builds its own leaves from core history and full
+/// records at the same head. It still trusts the authorship of inputs.
+/// Control records travel in core or alongside the projection.
 /// - The paths a node takes are held by the node that distributes. They are
 /// not in the tree.
 /// - The definition states the nesting and where a leaf is. A field marked
@@ -21,10 +24,11 @@ import "entities/core"
 /// - A path is a list of integers: the tag of each field and the id of each
 /// element on the way. The tag of a list that is the only content of its
 /// element is left out. The tags are those of the built paths.
-/// [3, 12, 4, 88]       node_exclusive, node 12, assigned, instance 88
-/// [4, 4, 3, 12]        peers, by_space, space 3, node 12
-/// [5, 3, 32, 4, 90]    routes, space 3, deployment 32, placements, instance 90
-/// [7, 2, 3]            rules, by_dest, space 3
+/// [2, 12, 2, 88]       node_exclusive, node 12, assigned, instance 88
+/// [2, 12, 7, 15]       node_exclusive, node 12, ingress 15
+/// [3, 1, 3, 12]        peers, by_space, space 3, node 12
+/// [4, 3, 32, 2, 90]    routes, space 3, deployment 32, placements, instance 90
+/// [6, 2, 3]            rules, by_dest, space 3
 type PeerNode {
     underlay_address@1: ?oneof { core.IPv4Address@1 | core.IPv6Address@2 }
     wg_public_key@2: string
@@ -46,23 +50,22 @@ type Rule {
 }
 
 type NodeProjectionTree@M {
-    cluster@2: leaf type ClusterULA {
+    cluster@1: leaf type ClusterULA {
         ula_prefix@1: [6]u8
     }
-    node_exclusive@3: []type NodeExclusive@C8 {
-        reserve @6
+    node_exclusive@2: []type NodeExclusive@C8 {
         node_id@1: leaf core.Node.id
-        assigned@4: []leaf type Assignment@C9 {
+        assigned@2: []leaf type Assignment@C9 {
             instance_id@1: core.Instance.id
             instance@2: core.Instance
             config@3: core.Deployment
         }
-        live@5: leaf []type LiveDeployment@C10 {
+        live@3: leaf []type LiveDeployment@C10 {
             deployment_id@1: core.Deployment.id
             volume_id@2: u64
         }
         /// the node's own entry, with what only the node reads
-        self@7: leaf type SelfNode {
+        self@4: leaf type SelfNode {
             peer_node@1: PeerNode
             ingress_publish@2: []type IngressPublish {
                 address@1: ?oneof { core.IPv4Address@1 | core.IPv6Address@2 }
@@ -71,38 +74,46 @@ type NodeProjectionTree@M {
         }
         /// Built on 2026-12-07. The node's own entity and the version the
         /// state holds it at: the report of the node is a write of the node
-        /// at the next version.
-        entity@8: leaf type NodeEntityLeaf {
+        /// at the next version. Only this node sees its last key material
+        /// report here. Peer paths carry network fields alone.
+        entity@5: leaf type NodeEntityLeaf {
             node@1: core.Node
             version@2: u32
         }
         /// Only the profile referenced by the node, at its current version.
-        profile@9: leaf type NodeProfileLeaf {
+        profile@6: leaf type NodeProfileLeaf {
             profile@1: core.NodeProfile
             version@2: u64
         }
+        /// Current publications for this worker, keyed by Ingress.id.
+        /// A route edit or withdrawal changes this leaf independently
+        /// of any assigned instance or pinned deployment version.
+        ingress@7: []leaf type NodeIngress {
+            ingress@1: core.Ingress
+            version@2: u32
+        }
     }
-    peers@4: type Peers {
-        by_space@4: []type SpacePeers@C11 {
+    peers@3: type Peers {
+        by_space@1: []type SpacePeers@C11 {
             space_id@1: leaf core.Space.id
             nodes@2: []leaf Peer
         }
         /// the hosts and the publishers of a deployment whose ingress another node publishes
-        by_ingress@5: []type IngressPeers@C12 {
+        by_ingress@2: []type IngressPeers@C12 {
             deployment_id@1: leaf core.Deployment.id
             nodes@2: []leaf Peer
         }
     }
-    routes@5: []type SpaceRoutes@C13 {
+    routes@4: []type SpaceRoutes@C13 {
         space_id@1: leaf core.Space.id
         deployments@2: []type DeploymentRoutes@C14 {
             deployment_id@1: leaf core.Deployment.id
-            placements@4: []leaf type Placement@C15 {
+            placements@2: []leaf type Placement@C15 {
                 instance_id@1: core.Instance.id
                 hosting_node_id@2: core.Node.id
                 ordinal@3: u32
             }
-            serving@5: []type ServingOrdinal {
+            serving@3: []type ServingOrdinal {
                 ordinal@1: leaf u32
                 nodes@2: []leaf type ServingNode@C16 {
                     node_id@1: core.Node.id
@@ -110,15 +121,15 @@ type NodeProjectionTree@M {
             }
         }
     }
-    dns@6: []type SpaceDns@C17 {
+    dns@5: []type SpaceDns@C17 {
         space_id@1: leaf core.Space.id
         services@2: []leaf type DnsService@C18 {
             deployment_id@1: core.Deployment.id
-            name@2: string
+            name@2: core.DeploymentName
             ordinals@3: []u32
         }
     }
-    rules@7: type Rules {
+    rules@6: type Rules {
         by_source@1: []type SpaceRules@C19 {
             space_id@1: leaf core.Space.id
             targets@2: []type TargetRules {
@@ -140,9 +151,9 @@ type NodeProjectionTree@M {
     /// Since 2026-12-06 an attempt is held with the version the state holds
     /// it at: a report of the node is a write of the attempt at the next
     /// version. Element 2 held the attempt alone, up to v0.0.643.
-    acme@8: []type AcmeHostname {
+    acme@7: []type AcmeHostname {
         hostname@1: leaf string
-        attempts@3: []leaf type NodeAcmeAttempt {
+        attempts@2: []leaf type NodeAcmeAttempt {
             attempt@1: core.AcmeIssuanceAttempt
             version@2: u32
         }

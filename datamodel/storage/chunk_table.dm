@@ -1,7 +1,7 @@
 import "entities/core"
 
 /// Proposed, and not built. See The layers of the storage in
-/// docs/future-work/refining-the-engine.md.
+/// docs/engineering/refining-the-engine.md.
 ///
 /// The records of a series and its chunks. Every chunk has a root, and the
 /// root of a chunk is how its blob is reached, what is known of it, and the

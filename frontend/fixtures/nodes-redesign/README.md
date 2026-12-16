@@ -2,8 +2,7 @@
 
 > The tabbed page with the inspector is what `src/pages/cluster.js` now
 > ships. This fixture mounts that page over an in-memory node API so it can
-> be exercised without a cluster. The design is described in
-> `docs/engineering/frontend.md` (Nodes).
+> be exercised without a cluster.
 
 Nothing of the page is forked. It reads the real stores (`machinesS`,
 `nodeAccessPoliciesS`, `enrollmentsS`, `nodeInvitesS`, `spacesS`,

@@ -22,13 +22,13 @@ pub fn encode_block(block: &Block, out: &mut Vec<u8>) {
             codec::put_len_field(out, tag, &body);
         }
     }
+    if block.time != 0 {
+        codec::put_varint_field(out, 5, codec::zigzag(block.time));
+    }
     let mut seal = Vec::new();
     block.seal.encode(&mut seal);
     if !seal.is_empty() {
         codec::put_len_field(out, 6, &seal);
-    }
-    if block.time != 0 {
-        codec::put_varint_field(out, 7, codec::zigzag(block.time));
     }
 }
 
@@ -52,7 +52,7 @@ fn encode_event(event: &WriteEvent, out: &mut Vec<u8>) {
         let mut body = Vec::new();
         let header = encoded_mutation_header(&mutation.header);
         codec::put_len_field(&mut body, 1, &header);
-        let payload = encoded_mutation_body(&mutation.body);
+        let payload = encoded_log_body(mutation);
         if !payload.is_empty() {
             codec::put_len_field(&mut body, 2, &payload);
         }
@@ -62,15 +62,15 @@ fn encode_event(event: &WriteEvent, out: &mut Vec<u8>) {
         codec::put_len_field(out, 2, &list);
     }
     if let Some(signature) = &event.signature {
-        codec::put_len_field(out, 4, &signature.0);
+        codec::put_len_field(out, 3, &signature.0);
     }
 }
 
 pub fn encoded_header(header: &EventHeader) -> Vec<u8> {
     let mut out = Vec::new();
-    codec::put_varint_field(&mut out, 2, header.author_kind as u64);
+    codec::put_varint_field(&mut out, 1, header.author_kind as u64);
     if header.author != 0 {
-        codec::put_varint_field(&mut out, 3, header.author);
+        codec::put_varint_field(&mut out, 2, header.author);
     }
     if let Some(session) = &header.session {
         let (alternative, id) = match session {
@@ -80,13 +80,13 @@ pub fn encoded_header(header: &EventHeader) -> Vec<u8> {
         };
         let mut union = Vec::new();
         codec::put_varint_field(&mut union, alternative, id);
-        codec::put_len_field(&mut out, 4, &union);
+        codec::put_len_field(&mut out, 3, &union);
     }
     if header.author_time != 0 {
-        codec::put_varint_field(&mut out, 6, codec::zigzag(header.author_time));
+        codec::put_varint_field(&mut out, 4, codec::zigzag(header.author_time));
     }
     if header.operation_id != 0 {
-        codec::put_varint_field(&mut out, 7, u64::from(header.operation_id));
+        codec::put_varint_field(&mut out, 5, u64::from(header.operation_id));
     }
     out
 }
@@ -107,6 +107,22 @@ pub fn encoded_mutation_header(header: &MutationHeader) -> Vec<u8> {
         codec::put_varint_field(&mut out, 5, header.source_id);
     }
     out
+}
+
+/// Native split records already have the exact stored mutation shape,
+/// including both tags when a partition is empty.
+fn encoded_log_body(m: &Mutation) -> std::borrow::Cow<'_, [u8]> {
+    let ty = m.header.entity_type;
+    if let Some(bytes) = m.body.payload.as_ref()
+        && crate::partitions::is_split(ty)
+        && crate::partitions::split(ty, bytes).is_ok()
+    {
+        return std::borrow::Cow::Borrowed(bytes);
+    }
+    // The low-level block simulator also writes opaque, synthetic
+    // payloads. They have no valid entity encoding and never appear
+    // in the common feed. Only the engine accepts real entity writes.
+    std::borrow::Cow::Owned(encoded_mutation_body(&m.body))
 }
 
 pub fn encoded_mutation_body(body: &MutationBody) -> Vec<u8> {
@@ -132,8 +148,8 @@ pub fn decode_block(bytes: &[u8]) -> Result<Block, Malformed> {
         Some(body) => Some(decode_stream_block(body)?),
         None => None,
     };
+    let time = codec::unzigzag(codec::nonzero(fields.varint_field(5)?)?);
     let seal = BlockSeal::decode(codec::nonempty(fields.len_field(6)?)?)?;
-    let time = codec::unzigzag(codec::nonzero(fields.varint_field(7)?)?);
     fields.finish()?;
     Ok(Block {
         block_seq,
@@ -165,7 +181,7 @@ fn decode_event(bytes: &[u8]) -> Result<WriteEvent, Malformed> {
         mutations.push(decode_mutation(items.len_prefixed()?)?);
     }
     let signature = fields
-        .len_field(4)?
+        .len_field(3)?
         .map(|bytes| NonEmptyBytes(bytes.to_vec()));
     fields.finish()?;
     Ok(WriteEvent {
@@ -177,9 +193,9 @@ fn decode_event(bytes: &[u8]) -> Result<WriteEvent, Malformed> {
 
 fn decode_header(bytes: &[u8]) -> Result<EventHeader, Malformed> {
     let mut fields = Fields::new(bytes);
-    let author_kind = author_kind_of(fields.varint_field(2)?.ok_or(Malformed)?)?;
-    let author = codec::nonzero(fields.varint_field(3)?)?;
-    let session = match fields.len_field(4)? {
+    let author_kind = author_kind_of(fields.varint_field(1)?.ok_or(Malformed)?)?;
+    let author = codec::nonzero(fields.varint_field(2)?)?;
+    let session = match fields.len_field(3)? {
         Some(union) => {
             let mut union = Fields::new(union);
             let user = union.varint_field(1)?;
@@ -195,8 +211,8 @@ fn decode_header(bytes: &[u8]) -> Result<EventHeader, Malformed> {
         }
         None => None,
     };
-    let author_time = codec::unzigzag(codec::nonzero(fields.varint_field(6)?)?);
-    let operation_id = codec::u32_of(codec::nonzero(fields.varint_field(7)?)?)?;
+    let author_time = codec::unzigzag(codec::nonzero(fields.varint_field(4)?)?);
+    let operation_id = codec::u32_of(codec::nonzero(fields.varint_field(5)?)?)?;
     fields.finish()?;
     Ok(EventHeader {
         author_kind,
@@ -226,7 +242,7 @@ fn mutation_kind_of(value: u64) -> Result<MutationKind, Malformed> {
         1 => MutationKind::Create,
         2 => MutationKind::Update,
         3 => MutationKind::Delete,
-        5 => MutationKind::Clone,
+        4 => MutationKind::Clone,
         _ => return Err(Malformed),
     })
 }
@@ -240,10 +256,32 @@ fn decode_mutation(bytes: &[u8]) -> Result<Mutation, Malformed> {
     let version = codec::u32_of(codec::nonzero(header.varint_field(4)?)?)?;
     let source_id = codec::nonzero(header.varint_field(5)?)?;
     header.finish()?;
-    let mut body = Fields::new(codec::nonempty(fields.len_field(2)?)?);
-    let payload = body.len_field(1)?.map(<[u8]>::to_vec);
-    body.finish()?;
+    let stored = codec::nonempty(fields.len_field(2)?)?;
+    let mut body = Fields::new(stored);
+    let payload = match body.len_field(1)? {
+        Some(bytes) => {
+            body.finish()?;
+            // Reject a second possible encoding of a valid split value.
+            if crate::partitions::is_split(entity_type)
+                && crate::partitions::split(entity_type, bytes).is_ok()
+            {
+                return Err(Malformed);
+            }
+            Some(bytes.to_vec())
+        }
+        None if body.is_empty() => None,
+        None => {
+            if !crate::partitions::is_split(entity_type) {
+                return Err(Malformed);
+            }
+            crate::operations::Entity::decode(entity_type, stored)?;
+            Some(stored.to_vec())
+        }
+    };
     fields.finish()?;
+    if (kind == MutationKind::Delete) != payload.is_none() {
+        return Err(Malformed);
+    }
     Ok(Mutation {
         header: MutationHeader {
             entity_type,
@@ -265,22 +303,42 @@ fn sha256(parts: &[&[u8]]) -> [u8; 32] {
 }
 
 pub fn mutation_hash(mutation: &Mutation) -> [u8; 32] {
-    let header = sha256(&[&encoded_mutation_header(&mutation.header)]);
-    let body = sha256(&[&encoded_mutation_body(&mutation.body)]);
+    committed_mutation(&mutation.header, crate::redacted::body_hash(mutation))
+}
+pub(crate) fn committed_mutation(header: &MutationHeader, body: [u8; 32]) -> [u8; 32] {
+    let header = sha256(&[&encoded_mutation_header(header)]);
     sha256(&[&header, &body])
 }
 
 pub fn event_hash(event: &WriteEvent) -> [u8; 32] {
-    let mut hasher = Sha256::new();
-    hasher.update(sha256(&[&encoded_header(&event.header)]));
-    for mutation in &event.mutations {
-        hasher.update(mutation_hash(mutation));
+    if event.header.operation_id == crate::operation_id::client::SECRET_MOVE {
+        let frame = crate::wire::CoreEvent::from_full(event);
+        return committed_event(
+            &frame.header,
+            frame
+                .mutations
+                .iter()
+                .map(crate::wire::CoreMutation::mutation_hash),
+            frame.signature.as_deref(),
+        );
     }
-    let signature = event
-        .signature
-        .as_ref()
-        .map_or(&[][..], |signature| &signature.0);
-    hasher.update(sha256(&[signature]));
+    committed_event(
+        &event.header,
+        event.mutations.iter().map(mutation_hash),
+        event.signature.as_ref().map(|s| s.0.as_slice()),
+    )
+}
+pub(crate) fn committed_event(
+    header: &EventHeader,
+    mutations: impl Iterator<Item = [u8; 32]>,
+    signature: Option<&[u8]>,
+) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(sha256(&[&encoded_header(header)]));
+    for mutation in mutations {
+        hasher.update(mutation);
+    }
+    hasher.update(sha256(&[signature.unwrap_or_default()]));
     hasher.finalize().into()
 }
 
@@ -291,13 +349,28 @@ pub fn stream_hash(
     time: i64,
     events: &[WriteEvent],
 ) -> [u8; 32] {
+    committed_stream(
+        before,
+        field,
+        block_seq,
+        time,
+        events.iter().map(event_hash),
+    )
+}
+pub(crate) fn committed_stream(
+    before: &[u8; 32],
+    field: u32,
+    block_seq: u64,
+    time: i64,
+    events: impl Iterator<Item = [u8; 32]>,
+) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(before);
     hasher.update(field.to_be_bytes());
     hasher.update(block_seq.to_be_bytes());
     hasher.update(time.to_be_bytes());
     for event in events {
-        hasher.update(event_hash(event));
+        hasher.update(event);
     }
     hasher.finalize().into()
 }
@@ -320,4 +393,43 @@ fn event_headers_preserve_the_full_operation_id() {
         };
         assert_eq!(decode_header(&encoded_header(&header)).unwrap(), header);
     }
+}
+
+#[test]
+fn stored_partitions_are_ordered_complete_and_distinct_from_an_authored_payload() {
+    use crate::{
+        entities::core::{FileName, PlainValue, SpaceNumber},
+        operations::Mutation as Change,
+    };
+    let m: Mutation = Change::Create(
+        PlainValue::from(crate::entities::core::LogicalPlainValue {
+            id: 9,
+            key: FileName("A".into()),
+            space_id: SpaceNumber(5),
+            value: "B".into(),
+            directory_id: None,
+        })
+        .into(),
+    )
+    .into();
+    let decode = |body: &[u8]| {
+        let mut bytes = Vec::new();
+        codec::put_len_field(&mut bytes, 1, &encoded_mutation_header(&m.header));
+        codec::put_len_field(&mut bytes, 2, body);
+        decode_mutation(&bytes)
+    };
+    let stored = encoded_log_body(&m);
+    assert_eq!(
+        stored.as_ref(),
+        [18, 6, 18, 1, b'A', 34, 1, b'B', 26, 4, 8, 9, 24, 5]
+    );
+    assert_eq!(decode(&stored), Ok(m.clone()));
+    assert_eq!(decode(&encoded_mutation_body(&m.body)), Err(Malformed));
+    assert_eq!(decode(&stored[..8]), Err(Malformed));
+    assert_eq!(decode(&stored[8..]), Err(Malformed));
+    assert_eq!(
+        decode(&[&stored[8..], &stored[..8]].concat()),
+        Err(Malformed)
+    );
+    assert_eq!(decode(&[]), Err(Malformed));
 }

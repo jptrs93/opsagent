@@ -3,10 +3,10 @@
 // no sentence: the sentences are made here.
 import {laws} from './lawTable.js';
 
-export const MALFORMED = 'malformed', GROUP = 'group', ACCESS = 'access', STALE = 'stale', LAWS = 'laws';
+export const MALFORMED = 'malformed', GROUP = 'group', ACCESS = 'access', STALE = 'stale', LAWS = 'laws', BUSY = 'busy';
 
 // The rules of GroupRule that a page reads.
-export const RULE_UNCHANGED = 4, RULE_MOVE_REFERRERS_DIFFER = 22, RULE_MOVE_MUTATIONS_DIFFER = 23;
+export const RULE_UNCHANGED = 4, RULE_MOVE_REFERRERS_DIFFER = 15, RULE_MOVE_MUTATIONS_DIFFER = 16;
 
 const MALFORMED_TEXT = {
     1: 'The write states no operation group that the primary takes.',
@@ -30,33 +30,34 @@ const RULE_TEXT = {
     10: 'Deployments are still placed on this node. Delete them or place them on another node before you evict it.',
     11: 'A worker release needs matching versions and both the worker and reconciler checksums.',
     12: 'An agent link is created with the hash of its token, no use, no revocation and an expiry within a year.',
-    20: 'The mutations are not those of a move.',
-    21: 'The destination is the space the object is in.',
-    22: 'What references the object changed. Review it and try again.',
-    23: 'The mutations of the write are not the move it states.',
-    24: 'Nothing moves to the system space.',
-    26: 'A deployment must be stopped before it is moved.',
-    27: 'A deployment pins a version that is not the current one. Roll it to the current version and repeat the move.',
-    28: 'A value named by a cluster setting cannot leave the global space.',
-    29: 'The content of the asset is not on the primary.',
-    42: 'Disable Backup and wait for large assets to migrate locally before changing the large asset S3 configuration.',
-    43: 'Secrets are locked.',
-    44: 'The certificate of the web listener must contain a PEM certificate chain and private key.',
-    45: 'A listener the settings name cannot be bound.',
-    130: 'The mutations are not updates the group of viewed updates takes.',
-    131: 'The update changes more than the one change its entity takes.',
-    132: 'A name has no space around it, and the time of a session is in whole seconds.',
-    133: 'The request of the agent is past its time limit. Ask the agent to request a session again.',
-    140: 'The mutations are not the approval or the rejection of a user.',
-    141: 'An approval makes a locked user active and gives grants to that user alone, and a user in recovery is given none. A rejection is of a user who was not approved, and gives no grant.',
-    150: 'The mutations are not the report of a node.',
-    151: 'A node reports its underlay address, its WireGuard key, its host addresses, its machine, the software it runs and the profile it applied, and changes nothing else.',
-    152: 'A node states its underlay address, its WireGuard key in its canonical form and its host addresses in order.',
-    153: 'The underlay address is of another address family than the other members.',
+    13: 'The mutations are not those of a move.',
+    14: 'The destination is the space the object is in.',
+    15: 'What references the object changed. Review it and try again.',
+    16: 'The mutations of the write are not the move it states.',
+    17: 'Nothing moves to the system space.',
+    18: 'A deployment must be stopped before it is moved.',
+    19: 'A deployment pins a version that is not the current one. Roll it to the current version and repeat the move.',
+    20: 'A value named by a cluster setting cannot leave the global space.',
+    21: 'The content of the asset is not on the primary.',
+    23: 'Disable Backup and wait for large assets to migrate locally before changing the large asset S3 configuration.',
+    24: 'Secrets are locked.',
+    25: 'The certificate of the web listener must contain a PEM certificate chain and private key.',
+    26: 'A listener the settings name cannot be bound.',
+    42: 'The mutations are not updates the group of viewed updates takes.',
+    43: 'The update changes more than the one change its entity takes.',
+    44: 'A name has no space around it, and the time of a session is in whole seconds.',
+    45: 'The request of the agent is past its time limit. Ask the agent to request a session again.',
+    46: 'The mutations are not the approval or the rejection of a user.',
+    47: 'An approval makes a locked user active and gives grants to that user alone, and a user in recovery is given none. A rejection is of a user who was not approved, and gives no grant.',
+    48: 'The mutations are not the report of a node.',
+    49: 'A node reports its underlay address, its WireGuard key, its host addresses, its machine, the software it runs and the profile it applied, and changes nothing else.',
+    50: 'A node states its underlay address, its WireGuard key in its canonical form and its host addresses in order.',
+    51: 'The underlay address is of another address family than the other members.',
 };
 
 const ACCESS_TEXT = 'Access denied: you do not have permission for this, or something it names does not exist.';
 const STALE_TEXT = 'It changed since this page read it. Review the current state and try again.';
+const BUSY_TEXT = 'The server is busy and did not apply this change. Try again in a moment.';
 
 const lawKey = (l) => [l.module, l.level, l.owner, l.ownerN, l.kind, l.n].map(Number).join('.');
 
@@ -90,6 +91,7 @@ export function refusalOf(operationError) {
     if (v.group) return {class: GROUP, rule: v.group.rule, entities: v.group.entities || [], mutations: v.group.mutations || [], text: RULE_TEXT[v.group.rule] || `The write is refused by rule ${v.group.rule} of its operation group.`};
     if (v.access) return {class: ACCESS, items: v.access.items || [], text: ACCESS_TEXT};
     if (v.stale) return {class: STALE, mutations: v.stale.mutations || [], text: STALE_TEXT};
+    if (v.busy) return {class: BUSY, text: BUSY_TEXT};
     const violations = (v.laws?.mutations || []).flatMap((m, mutation) => (m.violations || []).map((violation) => ({mutation, ...violation})));
     const names = [...new Set(violations.map(sentenceOfLaw))];
     const text = names.length ? `The write breaks ${names.length === 1 ? 'a rule' : 'these rules'}: ${names.join('; ')}.` : 'The write is refused. Check the values and referenced items.';

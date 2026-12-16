@@ -11,11 +11,11 @@ export const serviceEnvironment = `container {
 export const applicationDial = `const host = process.env.PAYMENTS_API_HOST;
 const res = await fetch(\`http://[\${host}]:8080/charges\`);`;
 
-export const dnsNames = `# every established instance of a deployment: one AAAA record per instance
-{name}.space-{spaceId}.internal
+export const dnsNames = `# one AAAA record per serving ordinal
+{dnsLabel}.space-{spaceId}.internal
 
 # one specific instance
-{ordinal}.{name}.space-{spaceId}.internal`;
+{ordinal}.{dnsLabel}.space-{spaceId}.internal`;
 
 export const ingressListener = `ingress {
   https {
