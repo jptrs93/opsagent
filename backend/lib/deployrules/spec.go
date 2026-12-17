@@ -230,8 +230,11 @@ func ValidateIngressListen(entries []apigen.IngressListen) error {
 		entry := &entries[i]
 		if entry.Node.Present {
 			node := entry.Node.Value.Value
-			if node.Any == nil && node.Specific == nil {
-				return InvalidConfigErrf("networking.ingress.listen.node: any or specific is required")
+			if node.Any != nil {
+				return InvalidConfigErrf("networking.ingress.listen.node: an ingress cannot listen on any node; name the node it listens on")
+			}
+			if node.Specific == nil {
+				return InvalidConfigErrf("networking.ingress.listen.node: a node is required")
 			}
 			if node.Specific != nil && node.Specific.NodeID == 0 {
 				return InvalidConfigErrf("networking.ingress.listen.node.nodeId must be positive")

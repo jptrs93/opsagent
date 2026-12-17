@@ -21,6 +21,7 @@ import (
 )
 
 type cluster struct {
+	dir     string
 	store   *state.Engine
 	secrets *secrets.Manager
 	cfg     *systemconfig.Service
@@ -39,10 +40,10 @@ func open(t *testing.T) cluster {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return cluster{store, mgr, cfg}
+	return cluster{dir, store, mgr, cfg}
 }
 
-func (c cluster) readiness() *apigen.MigrationReadiness { return Readiness(c.store, c.cfg) }
+func (c cluster) readiness() *apigen.MigrationReadiness { return Readiness(c.store, c.cfg, nil) }
 
 func TestAClusterIsReadyOnceTheRootAndEveryWorkerArePrepared(t *testing.T) {
 	c := open(t)
@@ -237,5 +238,39 @@ func TestAnIngressThatListensOnAnyNodeBlocks(t *testing.T) {
 	})
 	if got := blockers(got); got != "ANY_NODE_LISTENER 3 any; ANY_NODE_LISTENER 4 was-any; " {
 		t.Fatalf("blockers: %s", got)
+	}
+}
+
+func TestASettingThatPinsASecretOfASpaceIsListed(t *testing.T) {
+	c := open(t)
+	if got := c.readiness().SettingSecrets; len(got) != 0 {
+		t.Fatalf("the default settings pin %+v", got)
+	}
+	inSpace, err := c.secrets.SetByName("github.token", []byte("in a space"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	system, err := c.secrets.CreateInSystemSpace("backup.key", []byte("system"), c.store.Self())
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := c.cfg.Snapshot().Settings
+	settings.Repo.GithubToken = apigen.Some(inSpace.Ref().Secret())
+	settings.Backup.S3SecretAccessKey = apigen.Some(inSpace.Ref().Secret())
+	settings.LargeAssets.UseSeparateS3 = systemconfig.BoolLiteral(true)
+	settings.LargeAssets.S3SecretAccessKey = apigen.Some(system.Ref().Secret())
+	if err := c.cfg.UpdateSettingsInternal(settings); err != nil {
+		t.Fatal(err)
+	}
+	r := c.readiness()
+	if got := r.SettingSecrets; len(got) != 1 || got[0].Setting != "repo.github_token" || got[0].Secret != "github.token" || got[0].Space != "global" || len(r.Blockers) != 0 {
+		t.Fatalf("setting secrets %+v, blockers %s", got, blockers(r.Blockers))
+	}
+	settings.Backup.Enabled = systemconfig.BoolLiteral(true)
+	if err := c.cfg.UpdateSettingsInternal(settings); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.readiness().SettingSecrets; len(got) != 2 || got[1].Setting != "backup.s3_secret_access_key" {
+		t.Fatalf("with the backup on: %+v", got)
 	}
 }

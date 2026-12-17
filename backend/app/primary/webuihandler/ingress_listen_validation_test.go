@@ -123,7 +123,8 @@ func TestValidateIngressListenShape(t *testing.T) {
 		want    []string
 	}{
 		{name: "empty", entry: apigen.IngressListen{}},
-		{name: "node without a choice", entry: apigen.IngressListen{Node: apigen.Some(apigen.IngressNode{})}, wantErr: "any or specific is required"},
+		{name: "node without a choice", entry: apigen.IngressListen{Node: apigen.Some(apigen.IngressNode{})}, wantErr: "a node is required"},
+		{name: "any node", entry: apigen.IngressListen{Node: apigen.Some(apigen.IngressNode{Value: apigen.IngressNodeValueOneof{Any: &apigen.AnyNode{}}})}, wantErr: "cannot listen on any node"},
 		{name: "literal canonical", entry: listenAddresses("203.0.113.10", "2001:DB8::1/128", "198.51.100.7/24"), want: []string{"203.0.113.10/32", "2001:db8::1/128", "198.51.100.0/24"}},
 		{name: "garbage", entry: apigen.IngressListen{Addresses: []apigen.IpPrefix{{}}}, wantErr: "not an IP address or CIDR prefix"},
 		{name: "duplicate", entry: listenAddresses("203.0.113.10", "203.0.113.10/32"), wantErr: "duplicate entry"},

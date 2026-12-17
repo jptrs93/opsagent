@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
-import {blockerText, readinessSummary, waitingNodes} from "./migration.js";
+import {blockerText, readinessSummary, settingSecretText, sharedHostnameText, storageText, waitingNodes} from "./migration.js";
 
 const ready = {ready: true, rootPrepared: true, nodes: [{nodeId: 2, name: "worker", keyStated: true}], blockers: []};
 
@@ -25,4 +25,26 @@ test("each blocker says what to change", () => {
     assert.match(blockerText({kind: 3, id: 0, name: "cluster.listen"}), /^Cluster listen address names a host/);
     assert.match(blockerText({kind: 4, id: 12, name: "web"}), /^Deployment web has an ingress that listens on any node/);
     assert.throws(() => blockerText({kind: 9, id: 0, name: ""}));
+});
+
+test("the storage row says what the primary keeps of the next format", () => {
+    const storage = (stage, more = {}) => ({...ready, storage: {stage, reason: "", migrated: false, tenantId: "", cut: 0, through: 0, blocks: 0, ...more}});
+    assert.match(storageText(storage(1)).text, /at the next start of the primary/);
+    assert.match(storageText({...storage(1), ready: false}).text, /after the cluster is ready/);
+    assert.deepEqual(storageText(storage(2)), {text: "Waiting: the secrets store is locked. Unlock it, then restart the primary.", tone: "warn"});
+    assert.deepEqual(storageText(storage(3, {reason: "the log files differ"})), {text: "The migration stopped: the log files differ", tone: "warn"});
+    assert.deepEqual(storageText(storage(4, {migrated: true, cut: 90, through: 95, blocks: 80})),
+        {text: "Migrated at block 90. The next format holds the write log through block 95, in 80 blocks.", tone: "ok"});
+    assert.throws(() => storageText(storage(9)));
+});
+
+test("a shared hostname names its deployments and what is left out", () => {
+    assert.match(sharedHostnameText({hostname: "app.example.org", deployments: ["api", "web"]}),
+        /^Hostname app\.example\.org is published by deployments api and web\. .* the routes of the others are left out/);
+    assert.match(sharedHostnameText({hostname: "a.example", deployments: ["a", "b", "c"]}), /deployments a, b and c\./);
+});
+
+test("a setting that pins a secret of a space names the setting, the secret and the space", () => {
+    assert.match(settingSecretText({setting: "repo.github_token", secret: "github.token", space: "global"}),
+        /^Setting repo\.github_token pins the secret github\.token of the space global\. .* a system secret alone\./);
 });

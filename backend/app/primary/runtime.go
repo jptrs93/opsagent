@@ -9,6 +9,7 @@ import (
 	"github.com/jptrs93/goutil/erru"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/agentsessions"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/instances"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/migration"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nixstores"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 
@@ -42,6 +43,7 @@ type runtime struct {
 	gitVersions           *versionprovider.GitVersionProvider
 	githubReleaseVersions *versionprovider.GithubReleaseVersionProvider
 	secrets               *secrets.Manager
+	migration             *migration.Storage
 	nixStores             *nixstores.Service
 	chunks                *chunks.Service
 }
@@ -112,6 +114,7 @@ func newRuntime() (*runtime, error) {
 		gitVersions:           versionprovider.NewGitVersionProvider(gitManager),
 		githubReleaseVersions: versionprovider.NewGithubReleaseVersionProvider(githubClient),
 		secrets:               secretsMgr,
+		migration:             migration.Start(context.Background(), ainit.StaticConfig.DataDir, store, secretsMgr, configService),
 		nixStores:             nixStores,
 		chunks: &chunks.Service{
 			DB:      store,
@@ -136,6 +139,7 @@ func (r *runtime) webUIHandlerDependencies() webuihandler.Dependencies {
 		GithubReleaseVersions: r.githubReleaseVersions,
 		GithubCredentials:     r.github,
 		Secrets:               r.secrets,
+		Migration:             r.migration,
 		NixStores:             r.nixStores,
 		WebUI:                 webui.NewManager(r.configService, r.secrets),
 	}

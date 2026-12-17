@@ -55,7 +55,6 @@ export const deploymentHclCompletionOptions = [
     {label: "host_path", type: "function", info: "A host bind-mount path"},
     {label: "acme", type: "function", info: 'Obtain the route certificate via ACME: acme() answers HTTP-01, acme("tls-alpn-01") answers TLS-ALPN-01'},
     {label: "scheduled_node", type: "function", info: "listen node selector: the node the deployment is scheduled on (the default)"},
-    {label: "any_node", type: "function", info: "listen node selector: every node that can reach the backend"},
     {label: "any_address", type: "function", info: "listen address selector: every host address"},
     {label: "ipv4", type: "function", info: "listen address selector: every IPv4 host address (0.0.0.0/0)"},
     {label: "ipv6", type: "function", info: "listen address selector: every IPv6 host address (::/0)"},
@@ -1037,7 +1036,7 @@ function parseListenBlocks(text, diagnostics, parent, catalogs, nodeId) {
             if (value.kind === "call" && value.name === "scheduled_node" && value.args.length === 0) {
                 // The default: omitted from the stored selector.
             } else if (value.kind === "call" && value.name === "any_node" && value.args.length === 0) {
-                entry.node = {value: {any: {}}};
+                diagnostics.push(diagnostic(text, value, 'An ingress cannot listen on any node. Use scheduled_node() or node("name").'));
             } else if (value.kind === "call" && value.name === "node" && value.args.length === 1 && value.args[0].kind === "string" && value.args[0].value) {
                 const node = resolveNamed(text, diagnostics, value, "node", value.args[0].value, catalogs);
                 if (node && nodeId !== null && nodeId !== undefined && Number(node.id) !== Number(nodeId)) {
@@ -1046,7 +1045,7 @@ function parseListenBlocks(text, diagnostics, parent, catalogs, nodeId) {
                     entry.node = {value: {specific: {nodeId: Number(node.id)}}};
                 }
             } else {
-                diagnostics.push(diagnostic(text, value, 'listen node must be scheduled_node(), node("name"), or any_node().'));
+                diagnostics.push(diagnostic(text, value, 'listen node must be scheduled_node() or node("name").'));
             }
         }
         const addressAttr = firstAttribute(block, "address");

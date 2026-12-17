@@ -10,6 +10,7 @@ import (
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
 	"github.com/jptrs93/opsagent/backend/apigen"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/migration"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/users"
 )
 
@@ -29,6 +30,9 @@ type linkRegistration struct {
 }
 
 var invalidRegistration = apigen.NewApiErr("Passkey registration failed. Please try again.", "invalid_registration", http.StatusBadRequest)
+
+// PasskeyAlgorithmErr refuses a passkey the next storage format cannot hold.
+var PasskeyAlgorithmErr = apigen.NewApiErr("This passkey is not an ES256 key. Use an authenticator that makes one.", "passkey_algorithm", http.StatusBadRequest)
 var registrationRequired = apigen.NewApiErr("Register a passkey to continue", "registration_required", http.StatusBadRequest)
 
 func (h *Handler) PostV1AuthLinkPasskeyStart(ctx apigen.Context, req *apigen.LinkPasskeyStartRequest) (*apigen.WebAuthNOptionsResponse, error) {
@@ -116,6 +120,9 @@ func (h *Handler) linkCredentials(kind string, id uint64, name string, password 
 	credential, err := p.verifier.CreateCredential(user, *reg.session, parsed)
 	if err != nil {
 		return nil, invalidRegistration
+	}
+	if !migration.ES256(credential) {
+		return nil, PasskeyAlgorithmErr
 	}
 	data, err := json.Marshal(credential)
 	if err != nil {

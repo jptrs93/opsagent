@@ -9,6 +9,7 @@ import (
 	"net/http"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/migration"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/pki"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/secrets"
@@ -30,6 +31,7 @@ import (
 var (
 	NodeInviteInvalidErr              = apigen.NewApiErr("This node invite is not valid", "node_invite_invalid", http.StatusUnauthorized)
 	EnrollmentWriteGroupErr           = apigen.NewApiErr("The write is not a request for enrolment", "enrollment_write_group", http.StatusBadRequest)
+	EnrollmentAfterMigrationErr       = apigen.NewApiErr("This cluster has migrated its storage and this release enrols no node after that", "enrollment_after_migration", http.StatusConflict)
 	EnrollmentProtocolMismatchErr     = apigen.NewApiErr("Enrolling node runs a different OpenDeploy release than the primary", "enrollment_protocol_mismatch", http.StatusBadRequest)
 	EnrollmentInvalidCSRErr           = apigen.NewApiErr("The certificate request of the node is invalid", "enrollment_invalid_csr", http.StatusBadRequest)
 	EnrollmentSigningNotConfiguredErr = apigen.NewApiErr("Cluster CA signing key is not available", "enrollment_signing_not_configured", http.StatusServiceUnavailable)
@@ -103,6 +105,10 @@ func (h *Handler) PostV1NodesEnrollmentsRequest(ctx apigen.Context, req *apigen.
 	}
 	if req.Write.OperationGroupID != apigen.OperationGroup_OPERATION_GROUP_NODE_ENROLLMENT_REQUEST {
 		return nil, EnrollmentWriteGroupErr
+	}
+	if h.Migration.Progress().Stage == migration.Following {
+		slog.WarnContext(ctx, "refused an enrollment request: the storage is migrated and this release enrols no node after it", "invite", invite)
+		return nil, EnrollmentAfterMigrationErr
 	}
 	peer := clientaddr.From(ctx)
 	var identifier string

@@ -62,7 +62,7 @@ test("renders and parses every ingress block kind with listen selectors", () => 
                     containerPort: 5000, pathPrefix: "/api", stripPrefix: true, backendProtocol: 1,
                     maxRequestBodyBytes: 20000000, certSource: {value: {secret: {secret: {secretId: 2, version: 3}}}},
                 }}},
-                listen: [{addresses: [prefix("0.0.0.0/0")]}, {node: {value: {any: {}}}, addresses: [prefix("2001:db8::10"), prefix("203.0.113.0/24")]}],
+                listen: [{addresses: [prefix("0.0.0.0/0")]}, {addresses: [prefix("2001:db8::10"), prefix("203.0.113.0/24")]}],
             },
             {
                 hostname: "db.example.test",
@@ -76,13 +76,21 @@ test("renders and parses every ingress block kind with listen selectors", () => 
     assert.match(text, /ingress \{\n {6}port_forward \{\n {8}protocol = "tcp"\n {8}container_port = 5432\n {8}allow = \["198\.51\.100\.0\/24"\]\n {8}deny = \["198\.51\.100\.7"\]\n {6}\}/);
     assert.match(text, /https \{\n {8}hostname = "api\.example\.test"\n {8}container_port = 5001\n {8}flush_interval_ms = 1\n {8}cert = acme\(\)\n {8}listen \{\n {10}node = node\("worker-2"\)\n {10}address = "203\.0\.113\.10"\n {8}\}/);
     assert.match(text, /address = ipv4\(\)/);
-    assert.match(text, /node = any_node\(\)\n {10}address = \["2001:db8::10", "203\.0\.113\.0\/24"\]/);
+    assert.match(text, /address = \["2001:db8::10", "203\.0\.113\.0\/24"\]/);
     assert.match(text, /tls_passthrough \{\n {8}hostname = "db\.example\.test"\n {8}container_port = 5432\n {8}host_port = 5433\n {8}listen \{\n {10}address = ipv6\(\)/);
     assert.doesNotMatch(text, /host_port = 8443/, "the default passthrough host port is omitted");
     assert.doesNotMatch(text, /container_port = 5001\n {8}backend = /, "the http1 default is omitted");
     assert.match(text, /backend = "h2c"/);
     assert.doesNotMatch(text, /https\(|tls_passthrough\(|port_forward\(/, "the call form is gone");
     assert.deepEqual(parsed, networking);
+});
+
+test("a stored listener on any node renders and is refused when parsed", () => {
+    const listen = [{node: {value: {any: {}}}}];
+    const text = deploymentDocumentToHcl(document({mode: 1, ingress: [{hostname: "a.example.test", config: {value: {https: {containerPort: 80, backendProtocol: 1}}}, listen}]}), catalogs);
+    assert.match(text, /node = any_node\(\)/);
+    const {diagnostics} = parseDeploymentHcl(text, catalogs);
+    assert.deepEqual(diagnostics.map((d) => d.message), ['An ingress cannot listen on any node. Use scheduled_node() or node("name").']);
 });
 
 test("omits the network block for virtual mode with no routes and defaults host ports", () => {
@@ -103,13 +111,12 @@ test("listen block defaults to the scheduled node and any address", () => {
         container_port = 8080
         listen {}
         listen { node = scheduled_node() }
-        listen { node = any_node() }
         listen { address = any_address() }
       }
     }`);
     const {document: parsed, diagnostics} = parseDeploymentHcl(source, catalogs);
     assert.deepEqual(diagnostics, []);
-    assert.deepEqual(parsed.spec.networking.ingress[0].listen, [{}, {}, {node: {value: {any: {}}}}, {}]);
+    assert.deepEqual(parsed.spec.networking.ingress[0].listen, [{}, {}, {}]);
     assert.deepEqual(parsed.spec.networking.ingress[0].config, {value: {https: {containerPort: 8080, backendProtocol: 2}}});
 });
 
@@ -120,7 +127,9 @@ test("rejects host_port on https, the call form, and bad selectors", () => {
             /https is always published on 443; host_port is not configurable/],
         ['ingress = [https("a.example", 80)]', /Ingress routes are declared as blocks/],
         [`ingress {\n      https {\n        hostname = "a.example"\n        container_port = 80\n        listen { node = "primary" }\n      }\n    }`,
-            /listen node must be scheduled_node\(\), node\("name"\), or any_node\(\)/],
+            /listen node must be scheduled_node\(\) or node\("name"\)/],
+        [`ingress {\n      https {\n        hostname = "a.example"\n        container_port = 80\n        listen { node = any_node() }\n      }\n    }`,
+            /An ingress cannot listen on any node/],
         [`ingress {\n      https {\n        hostname = "a.example"\n        container_port = 80\n        listen { node = node("nope") }\n      }\n    }`,
             /No node named "nope" exists/],
         [`ingress {\n      https {\n        hostname = "a.example"\n        container_port = 80\n        listen { node = node("primary") }\n      }\n    }`,

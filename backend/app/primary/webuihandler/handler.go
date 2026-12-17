@@ -22,6 +22,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/assets"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/chunks"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/grants"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/migration"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nixstores"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/secrets"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/systemconfig"
@@ -67,6 +68,9 @@ type Handler struct {
 	// Secrets is the primary-only encrypted secrets store. Deployment preparation
 	// decrypts referenced secret IDs into the shared RuntimeInputs cache.
 	Secrets *secrets.Manager
+
+	// Migration is the storage of the next format this primary keeps.
+	Migration *migration.Storage
 
 	// Cluster reaches the nodes over their sessions: the logs and the metrics
 	// of a node are read from the node, the node of the primary included.
@@ -114,6 +118,7 @@ type Dependencies struct {
 	GithubReleaseVersions *versionprovider.GithubReleaseVersionProvider
 	GithubCredentials     githubcredentials.Provider
 	Secrets               *secrets.Manager
+	Migration             *migration.Storage
 	NixStores             *nixstores.Service
 	WebUI                 *webui.Manager
 }
@@ -184,6 +189,7 @@ func New(staticFS fs.FS, deps Dependencies) (*Handler, error) {
 		GithubReleaseVersions: deps.GithubReleaseVersions,
 		GithubCredentials:     deps.GithubCredentials,
 		Secrets:               deps.Secrets,
+		Migration:             deps.Migration,
 		NixStores:             deps.NixStores,
 	}
 	h.secretsUpdates.Notify(h.secretsStatus())

@@ -11,6 +11,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/migration"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/secrets"
 	"github.com/jptrs93/opsagent/backend/lib/clustersettings"
 	"github.com/jptrs93/opsagent/backend/lib/laws"
@@ -56,6 +57,9 @@ func (h *Handler) prepareSettingsWrite(ctx apigen.Context, op state.Operation) (
 			return refuse(apigen.GroupRule_GROUP_RULE_SECRETS_LOCKED, mapSecretErr(err))
 		}
 		return nil, mapSecretErr(err)
+	}
+	if err := migration.CheckSettings(resolved); err != nil {
+		return refuse(apigen.GroupRule_GROUP_RULE_SETTINGS_LISTENERS, clustersettings.InvalidErr(err))
 	}
 	resolved.HttpsWeb.TlsCertPem = settings.HttpsWeb.TlsCertPem
 	if err := h.validateWebTLSCert(resolved); err != nil {

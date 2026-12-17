@@ -30,6 +30,8 @@ topic slug, for example `/design/networking/`.
   risks and the mapping from legacy RPCs to the target contract.
   [Preparing a Go cluster](engineering/go-migration-preparation.md)
   covers the release that collects the founding key material.
+  [The storage migration of a Go cluster](engineering/go-storage-migration.md)
+  covers the release that rewrites the history and keeps it level.
 - [Severity guidance](engineering/security-severity.md), the [security
   report](security-reviews/opendeploy-security-report.html) and its
   [evidence](security-reviews/evidence/findings.py) describe the reviewed code.

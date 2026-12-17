@@ -48,9 +48,11 @@ func main() {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		if run, ok := map[string]func(context.Context) error{
-			ainit.SubcommandRebuildTables:    primary.RebuildTables,
-			ainit.SubcommandNewRootKey:       primary.NewRootKey,
-			ainit.SubcommandFoundingMaterial: primary.FoundingMaterial,
+			ainit.SubcommandRebuildTables:     primary.RebuildTables,
+			ainit.SubcommandNewRootKey:        primary.NewRootKey,
+			ainit.SubcommandFoundingMaterial:  primary.FoundingMaterial,
+			ainit.SubcommandRehearseMigration: primary.RehearseMigration,
+			ainit.SubcommandMigrationStatus:   primary.MigrationStatus,
 		}[ainit.Args.Subcommand]; ok {
 			if err := run(ctx); err != nil {
 				_, _ = fmt.Fprintf(os.Stderr, "\nerror: %v\n", err)

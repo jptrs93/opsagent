@@ -1,7 +1,7 @@
 import van from "vanjs-core";
 import {capi} from "../capi/index.js";
 import {accountS} from "../state/account.js";
-import {blockerText, readinessSummary} from "../lib/migration.js";
+import {blockerText, readinessSummary, settingSecretText, sharedHostnameText, storageText} from "../lib/migration.js";
 import {spinnerButton} from "./spinnerbutton.js";
 
 const {div, input, li, span, ul} = van.tags;
@@ -87,6 +87,26 @@ export function migrationReadiness() {
         : ul({class: "m-0 flex list-none flex-col gap-0.5 p-0", "data-testid": "migration-blockers"},
             r.blockers.map((blocker) => li({class: warnClass}, blockerText(blocker)))));
 
+    const sharedRow = waiting((r) => r.sharedHostnames.length === 0
+        ? span({class: mutedClass, "data-testid": "migration-no-shared"}, "No hostname is shared between deployments.")
+        : ul({class: "m-0 flex list-none flex-col gap-0.5 p-0", "data-testid": "migration-shared"},
+            r.sharedHostnames.map((shared) => li({class: warnClass}, sharedHostnameText(shared)))));
+
+    const settingSecretRow = waiting((r) => r.settingSecrets.length === 0
+        ? span({class: mutedClass, "data-testid": "migration-no-setting-secrets"}, "No setting pins a secret of a space.")
+        : ul({class: "m-0 flex list-none flex-col gap-0.5 p-0", "data-testid": "migration-setting-secrets"},
+            r.settingSecrets.map((pin) => li({class: warnClass}, settingSecretText(pin)))));
+
+    const toneClass = {ok: okClass, warn: warnClass, muted: mutedClass};
+    const storageRow = waiting((r) => {
+        const {text, tone} = storageText(r);
+        return div({class: "flex min-w-0 flex-col gap-0.5", "data-testid": "migration-storage", "data-stage": String(r.storage.stage)},
+            span({class: toneClass[tone]}, text),
+            r.storage.migrated
+                ? span({class: mutedClass}, "While migrated, this release enrols no node. A new root key migrates the history again.")
+                : "");
+    });
+
     return {
         isAdmin,
         reload: () => { if (isAdmin()) load(); },
@@ -95,6 +115,9 @@ export function migrationReadiness() {
             ["MIGRATION_ROOT_KEY", "Root key", rootRow, {}],
             ["MIGRATION_WORKERS", "Workers", workersRow, {top: true}],
             ["MIGRATION_BLOCKERS", "Blockers", blockersRow, {top: true}],
+            ["MIGRATION_SHARED", "Shared hostnames", sharedRow, {top: true}],
+            ["MIGRATION_SETTING_SECRETS", "Secrets of settings", settingSecretRow, {top: true}],
+            ["MIGRATION_STORAGE", "Storage", storageRow, {top: true}],
         ],
     };
 }

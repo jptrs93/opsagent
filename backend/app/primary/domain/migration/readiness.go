@@ -6,9 +6,13 @@ package migration
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
 	"net"
 	"net/netip"
 	"slices"
+	"strings"
 
 	"github.com/go-webauthn/webauthn/protocol/webauthncose"
 	"github.com/go-webauthn/webauthn/webauthn"
@@ -16,7 +20,9 @@ import (
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/secrets"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/systemconfig"
+	"github.com/jptrs93/opsagent/backend/lib/clustersettings"
 	"github.com/jptrs93/opsagent/backend/lib/founding"
+	"github.com/jptrs93/opsagent/backend/lib/laws"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 )
@@ -28,7 +34,15 @@ var memberStatuses = []int64{
 	int64(apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_MEMBER_MISSING),
 }
 
-func Readiness(store *state.Engine, cfg *systemconfig.Service) *apigen.MigrationReadiness {
+// Readiness is the preparation of the cluster and what storage keeps of the
+// next format.
+func Readiness(store *state.Engine, cfg *systemconfig.Service, storage *Storage) *apigen.MigrationReadiness {
+	out := readiness(store, cfg)
+	out.Storage = apigen.Some(storage.Progress().Wire())
+	return out
+}
+
+func readiness(store *state.Engine, cfg *systemconfig.Service) *apigen.MigrationReadiness {
 	ctx := context.Background()
 	q := store.Queries()
 	out := &apigen.MigrationReadiness{}
@@ -43,7 +57,10 @@ func Readiness(store *state.Engine, cfg *systemconfig.Service) *apigen.Migration
 		out.Nodes = append(out.Nodes, apigen.MigrationNode{NodeID: n.Event.NodeID, Name: n.Event.Value.Operator.Name, KeyStated: stated})
 		out.Ready = out.Ready && stated
 	}
-	out.Blockers = slices.Concat(passkeyBlockers(erru.Must(q.ListUsers(ctx))), settingBlockers(cfg), listenerBlockers(erru.Must(q.ListViewDeploymentVersions(ctx))))
+	versions := erru.Must(q.ListViewDeploymentVersions(ctx))
+	out.Blockers = slices.Concat(passkeyBlockers(erru.Must(q.ListUsers(ctx))), settingBlockers(cfg), listenerBlockers(versions))
+	out.SharedHostnames = sharedHostnames(erru.Must(q.ListActiveDeployments(ctx)))
+	out.SettingSecrets = settingSecrets(ctx, q, cfg)
 	out.Ready = out.Ready && len(out.Blockers) == 0
 	return out
 }
@@ -53,6 +70,11 @@ func es256(c apigen.WebAuthnCredential) bool {
 	if json.Unmarshal(c.Data, &credential) != nil {
 		return false
 	}
+	return ES256(&credential)
+}
+
+// ES256 reports whether the passkey is one the next storage format holds.
+func ES256(credential *webauthn.Credential) bool {
 	key, err := webauthncose.ParsePublicKey(credential.PublicKey)
 	if err != nil {
 		return false
@@ -82,6 +104,30 @@ func bindsAnAddress(listen string) bool {
 	}
 	_, err = netip.ParseAddr(host)
 	return err == nil
+}
+
+// ErrSettings refuses cluster settings the next storage format cannot hold.
+var ErrSettings = errors.New("the next storage format cannot hold these settings")
+
+// CheckSettings is the rule on a change of the cluster settings: resolved,
+// the settings a change leaves with each value in place of its reference,
+// must have a form in the next storage format.
+func CheckSettings(resolved *apigen.ClusterSettings) error {
+	https := clustersettings.LiteralBool(resolved.HttpsWeb.Enabled)
+	if https && clustersettings.LiteralBool(resolved.HttpWeb.Enabled) {
+		return fmt.Errorf("%w: the Web UI is served over HTTP or over HTTPS, and not over both", ErrSettings)
+	}
+	web, name := resolved.HttpWeb.Listen, "http_web.listen"
+	if https {
+		web, name = resolved.HttpsWeb.Listen, "https_web.listen"
+	}
+	if !bindsAnAddress(clustersettings.LiteralString(web)) {
+		return fmt.Errorf("%w: %s takes an IP address or a port alone, and not a host name", ErrSettings, name)
+	}
+	if !bindsAnAddress(clustersettings.LiteralString(resolved.Cluster.Listen)) {
+		return fmt.Errorf("%w: cluster.listen takes an IP address or a port alone, and not a host name", ErrSettings)
+	}
+	return nil
 }
 
 func settingBlockers(cfg *systemconfig.Service) []apigen.MigrationBlocker {
@@ -125,6 +171,59 @@ func listenerBlockers(versions []*apigen.DeploymentRecord) []apigen.MigrationBlo
 			continue
 		}
 		out = append(out, apigen.MigrationBlocker{Kind: apigen.MigrationBlockerKind_MIGRATION_BLOCKER_KIND_ANY_NODE_LISTENER, ID: d.ID, Name: d.Name})
+	}
+	return out
+}
+
+// settingSecrets lists the settings that pin a secret of a space. The
+// primary of the next format opens the secret of a setting with its master,
+// which seals a system secret alone.
+func settingSecrets(ctx context.Context, q *pq.Queries, cfg *systemconfig.Service) []apigen.MigrationSettingSecret {
+	s := cfg.Snapshot().Settings
+	pins := []struct {
+		setting string
+		ref     apigen.Maybe[apigen.SecretRef]
+		read    bool
+	}{
+		{"https_web.tls_cert_pem", s.HttpsWeb.TlsCertPem, cfg.MustLoadBoolSetting(s.HttpsWeb.Enabled)},
+		{"repo.github_token", s.Repo.GithubToken, true},
+		{"backup.s3_secret_access_key", s.Backup.S3SecretAccessKey, cfg.MustLoadBoolSetting(s.Backup.Enabled)},
+		{"large_assets.s3_secret_access_key", s.LargeAssets.S3SecretAccessKey, cfg.MustLoadBoolSetting(s.LargeAssets.UseSeparateS3)},
+	}
+	var out []apigen.MigrationSettingSecret
+	for _, p := range pins {
+		if !p.read || !p.ref.Present {
+			continue
+		}
+		secret := erru.Must(q.GetSecretRowByID(ctx, p.ref.Value.SecretID))
+		if secret.SpaceID == laws.SystemSpaceID {
+			continue
+		}
+		space := erru.Must(q.GetSpace(ctx, secret.SpaceID))
+		out = append(out, apigen.MigrationSettingSecret{Setting: p.setting, Secret: secret.Key, Space: space.Name})
+	}
+	return out
+}
+
+// sharedHostnames reads latest, the latest version of each deployment.
+func sharedHostnames(latest []*apigen.DeploymentRecord) []apigen.MigrationSharedHostname {
+	by := map[string][]string{}
+	for _, v := range latest {
+		seen := map[string]bool{}
+		for _, i := range v.Deployment.Spec.Networking.Ingress {
+			host := strings.ToLower(i.Hostname)
+			if !seen[host] {
+				seen[host] = true
+				by[host] = append(by[host], v.Deployment.Name)
+			}
+		}
+	}
+	var out []apigen.MigrationSharedHostname
+	for _, host := range slices.Sorted(maps.Keys(by)) {
+		if len(by[host]) > 1 {
+			slices.Sort(by[host])
+			out = append(out, apigen.MigrationSharedHostname{Hostname: host, Deployments: by[host]})
+		}
 	}
 	return out
 }

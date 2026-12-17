@@ -66,6 +66,9 @@ func (s *Engine) run() {
 		if ioErr == nil && !b.w.Empty() {
 			sealed, ioErr = b.w.Seal(ctx)
 		}
+		if ioErr == nil && sealed != nil && s.Follower != nil {
+			ioErr = s.Follower.Prepare(ctx, sealed)
+		}
 		if ioErr == nil {
 			ioErr = b.tx.Commit()
 		}
@@ -76,6 +79,11 @@ func (s *Engine) run() {
 			s.fatal(ctx, ioErr)
 		} else if sealed != nil {
 			s.head = Head{Block: sealed.Meta(), LogBytes: s.head.LogBytes + b.w.Bytes()}
+			if s.Follower != nil {
+				if err := s.Follower.Committed(ctx); err != nil {
+					s.fatal(ctx, err)
+				}
+			}
 			s.publishLocked(ctx, sealed)
 		}
 		s.Mu.Unlock()

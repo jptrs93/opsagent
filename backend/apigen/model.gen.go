@@ -190,6 +190,21 @@ const (
 	CertificateCheckResult_CERTIFICATE_CHECK_RESULT_EXPIRED                   CertificateCheckResult = 4
 )
 
+type MigrationStorageStage int32
+
+const (
+	MigrationStorageStage_MIGRATION_STORAGE_STAGE_UNSPECIFIED MigrationStorageStage = 0
+	// Nothing is migrated and the cluster is not ready.
+	MigrationStorageStage_MIGRATION_STORAGE_STAGE_NOT_READY MigrationStorageStage = 1
+	// The secrets store is locked, so the migration waits for an unlock and
+	// the start after it.
+	MigrationStorageStage_MIGRATION_STORAGE_STAGE_LOCKED MigrationStorageStage = 2
+	// The migration met an error, which reason states.
+	MigrationStorageStage_MIGRATION_STORAGE_STAGE_FAILED MigrationStorageStage = 3
+	// The history is rewritten and each block follows its commit.
+	MigrationStorageStage_MIGRATION_STORAGE_STAGE_FOLLOWING MigrationStorageStage = 4
+)
+
 type MigrationBlockerKind int32
 
 const (
@@ -2223,6 +2238,51 @@ type MigrationReadiness struct {
 	// Every member that is a worker.
 	Nodes    []MigrationNode    `json:"nodes,omitempty"`
 	Blockers []MigrationBlocker `json:"blockers,omitempty"`
+	// What this primary keeps of the next storage format.
+	Storage Maybe[MigrationStorage] `json:"storage,omitzero"`
+	// The hostnames more than one deployment publishes. They do not block.
+	SharedHostnames []MigrationSharedHostname `json:"shared_hostnames,omitempty"`
+	// The settings that pin a secret of a space. They do not block.
+	SettingSecrets []MigrationSettingSecret `json:"setting_secrets,omitempty"`
+}
+
+// MigrationSettingSecret is a setting that pins a secret the next storage
+// format does not let a setting pin: a secret of a space, where the primary
+// of the next format opens a system secret alone. setting is the path of
+// the setting, secret the name of the secret and space the name of its
+// space.
+type MigrationSettingSecret struct {
+	unknownFields []byte
+	Setting       string `json:"setting,omitempty"`
+	Secret        string `json:"secret,omitempty"`
+	Space         string `json:"space,omitempty"`
+}
+
+// MigrationSharedHostname is a hostname the ingresses of more than one
+// deployment publish, each under its own path prefix. The next storage
+// format publishes a hostname for one deployment: the deployment that
+// claimed it first keeps it, and the routes the others have for it are left
+// out until it lets the hostname go. deployments is their names.
+type MigrationSharedHostname struct {
+	unknownFields []byte
+	Hostname      string   `json:"hostname,omitempty"`
+	Deployments   []string `json:"deployments,omitempty"`
+}
+
+// MigrationStorage is the history in the next storage format as this
+// primary keeps it beside the write log. cut is the last block of the
+// write log the migration rewrote as history, through is the last block the
+// next format holds, and blocks is the number of blocks it holds them in.
+type MigrationStorage struct {
+	unknownFields []byte
+	Stage         MigrationStorageStage `json:"stage"`
+	Reason        string                `json:"reason,omitempty"`
+	// True once the history is rewritten, whatever the stage.
+	Migrated bool   `json:"migrated"`
+	TenantID string `json:"tenant_id,omitempty"`
+	Cut      int64  `json:"cut"`
+	Through  int64  `json:"through"`
+	Blocks   uint64 `json:"blocks"`
 }
 
 type MigrationNode struct {

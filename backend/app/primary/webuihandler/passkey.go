@@ -15,6 +15,7 @@ import (
 	"github.com/jptrs93/goutil/authu"
 	"github.com/jptrs93/opsagent/backend/ainit"
 	"github.com/jptrs93/opsagent/backend/apigen"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/migration"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/users"
 	"github.com/jptrs93/opsagent/backend/util/stringu"
 )
@@ -64,6 +65,9 @@ func (h *Handler) initPasskeyService() error {
 		},
 	}
 	service, err := authu.NewPasskeyService[*apigen.User](config, func(userID []byte, credential *webauthn.Credential) error {
+		if !migration.ES256(credential) {
+			return PasskeyAlgorithmErr
+		}
 		b, marshalErr := json.Marshal(credential)
 		if marshalErr != nil {
 			return marshalErr

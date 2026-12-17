@@ -18,6 +18,61 @@ message MigrationReadiness {
   // Every member that is a worker.
   repeated MigrationNode nodes = 3;
   repeated MigrationBlocker blockers = 4;
+  // What this primary keeps of the next storage format.
+  MigrationStorage storage = 5;
+  // The hostnames more than one deployment publishes. They do not block.
+  repeated MigrationSharedHostname shared_hostnames = 6;
+  // The settings that pin a secret of a space. They do not block.
+  repeated MigrationSettingSecret setting_secrets = 7;
+}
+
+// MigrationSettingSecret is a setting that pins a secret the next storage
+// format does not let a setting pin: a secret of a space, where the primary
+// of the next format opens a system secret alone. setting is the path of
+// the setting, secret the name of the secret and space the name of its
+// space.
+message MigrationSettingSecret {
+  string setting = 1;
+  string secret = 2;
+  string space = 3;
+}
+
+// MigrationSharedHostname is a hostname the ingresses of more than one
+// deployment publish, each under its own path prefix. The next storage
+// format publishes a hostname for one deployment: the deployment that
+// claimed it first keeps it, and the routes the others have for it are left
+// out until it lets the hostname go. deployments is their names.
+message MigrationSharedHostname {
+  string hostname = 1;
+  repeated string deployments = 2;
+}
+
+enum MigrationStorageStage {
+  MIGRATION_STORAGE_STAGE_UNSPECIFIED = 0;
+  // Nothing is migrated and the cluster is not ready.
+  MIGRATION_STORAGE_STAGE_NOT_READY = 1;
+  // The secrets store is locked, so the migration waits for an unlock and
+  // the start after it.
+  MIGRATION_STORAGE_STAGE_LOCKED = 2;
+  // The migration met an error, which reason states.
+  MIGRATION_STORAGE_STAGE_FAILED = 3;
+  // The history is rewritten and each block follows its commit.
+  MIGRATION_STORAGE_STAGE_FOLLOWING = 4;
+}
+
+// MigrationStorage is the history in the next storage format as this
+// primary keeps it beside the write log. cut is the last block of the
+// write log the migration rewrote as history, through is the last block the
+// next format holds, and blocks is the number of blocks it holds them in.
+message MigrationStorage {
+  MigrationStorageStage stage = 1;
+  string reason = 2;
+  // True once the history is rewritten, whatever the stage.
+  bool migrated = 3;
+  string tenant_id = 4;
+  int64 cut = 5 [(cp.js_type) = "number"];
+  int64 through = 6 [(cp.js_type) = "number"];
+  uint64 blocks = 7 [(cp.js_type) = "number"];
 }
 
 message MigrationNode {

@@ -205,6 +205,9 @@ func (h *Handler) PostV1RootKeyRotate(ctx apigen.Context) (*apigen.RootKeyRespon
 	status := h.secretsStatus()
 	h.secretsUpdates.Notify(status)
 	slog.InfoContext(ctx, "rotated the root key")
+	if h.Migration.Progress().Migrated {
+		h.Migration.Refound(ctx)
+	}
 	return &apigen.RootKeyResponse{RootKey: rootKey}, nil
 }
 

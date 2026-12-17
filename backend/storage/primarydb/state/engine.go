@@ -30,6 +30,8 @@ type Engine struct {
 	accessGen atomic.Uint64
 
 	OnFatal func(context.Context, error)
+	// Follower is set before the first write and not changed after.
+	Follower Follower
 
 	// sealSecret is the seal of the secrets store, which the pathway of a
 	// write that states the value of a secret calls.
@@ -65,6 +67,17 @@ type Engine struct {
 	ops       chan queued
 	closeOnce sync.Once
 	exited    chan struct{}
+}
+
+// Follower keeps a second log level with the write log. Prepare runs on the
+// engine's goroutine with a sealed block before its transaction commits, and
+// an error stops the process as a failure of the store does: the block is
+// not written. Committed runs once the transaction has committed, before a
+// subscriber or a caller hears of the block, and its error stops the process
+// too: the next start levels the second log.
+type Follower interface {
+	Prepare(context.Context, *apigen.Block) error
+	Committed(context.Context) error
 }
 
 // Open opens the database of a cluster as the node that has the identifier

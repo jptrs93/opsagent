@@ -4003,6 +4003,70 @@ func (m *MigrationReadiness) validate(seen map[any]bool) error {
 			return wrapValidationError(err, fmt.Sprintf("blockers[%d]", i))
 		}
 	}
+	{
+		v, present := m.Storage.Value, m.Storage.Present
+		var value *MigrationStorage
+		if present {
+			value = &v
+		}
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "storage")
+			}
+		}
+		_ = value
+	}
+	for i, item := range m.SharedHostnames {
+		_ = i
+		if err := item.validate(seen); err != nil {
+			return wrapValidationError(err, fmt.Sprintf("shared_hostnames[%d]", i))
+		}
+	}
+	for i, item := range m.SettingSecrets {
+		_ = i
+		if err := item.validate(seen); err != nil {
+			return wrapValidationError(err, fmt.Sprintf("setting_secrets[%d]", i))
+		}
+	}
+	return nil
+}
+
+func (m *MigrationSettingSecret) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *MigrationSettingSecret) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	return nil
+}
+
+func (m *MigrationSharedHostname) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *MigrationSharedHostname) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	return nil
+}
+
+func (m *MigrationStorage) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *MigrationStorage) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
 	return nil
 }
 

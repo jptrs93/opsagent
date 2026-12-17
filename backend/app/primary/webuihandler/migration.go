@@ -13,7 +13,7 @@ func (h *Handler) GetV1MigrationReadiness(ctx apigen.Context) (*apigen.Migration
 	if err := h.requireAdmin(ctx); err != nil {
 		return nil, err
 	}
-	return migration.Readiness(h.Store, h.SystemConfig), nil
+	return migration.Readiness(h.Store, h.SystemConfig, h.Migration), nil
 }
 
 func (h *Handler) PostV1MigrationPrepare(ctx apigen.Context, req *apigen.MigrationPrepareRequest) (*apigen.MigrationReadiness, error) {
@@ -34,5 +34,8 @@ func (h *Handler) PostV1MigrationPrepare(ctx apigen.Context, req *apigen.Migrati
 		}
 	}
 	slog.InfoContext(ctx, "prepared the founding material of the migration with the root key")
-	return migration.Readiness(h.Store, h.SystemConfig), nil
+	if h.Migration.Progress().Migrated {
+		h.Migration.Refound(ctx)
+	}
+	return migration.Readiness(h.Store, h.SystemConfig, h.Migration), nil
 }

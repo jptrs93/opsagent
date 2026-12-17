@@ -961,6 +961,30 @@
  * @property {boolean} rootPrepared
  * @property {MigrationNode[]} nodes
  * @property {MigrationBlocker[]} blockers
+ * @property {MigrationStorage} storage
+ * @property {MigrationSharedHostname[]} sharedHostnames
+ * @property {MigrationSettingSecret[]} settingSecrets
+ */
+/**
+ * @typedef {Object} MigrationSettingSecret
+ * @property {string} setting
+ * @property {string} secret
+ * @property {string} space
+ */
+/**
+ * @typedef {Object} MigrationSharedHostname
+ * @property {string} hostname
+ * @property {string[]} deployments
+ */
+/**
+ * @typedef {Object} MigrationStorage
+ * @property {number} stage
+ * @property {string} reason
+ * @property {boolean} migrated
+ * @property {string} tenantId
+ * @property {number} cut
+ * @property {number} through
+ * @property {number} blocks
  */
 /**
  * @typedef {Object} MigrationNode
@@ -13524,6 +13548,25 @@ export function writeMigrationReadiness(message, writer) {
             writer.ldelim();
         }
     }
+    if (message.storage !== undefined && message.storage !== null) {
+        writer.uint32(tag(5, WIRE.LDELIM)).fork();
+        writeMigrationStorage(message.storage, writer);
+        writer.ldelim();
+    }
+    if (message.sharedHostnames && message.sharedHostnames.length > 0) {
+        for (const item of message.sharedHostnames) {
+            writer.uint32(tag(6, WIRE.LDELIM)).fork();
+            writeMigrationSharedHostname(item, writer);
+            writer.ldelim();
+        }
+    }
+    if (message.settingSecrets && message.settingSecrets.length > 0) {
+        for (const item of message.settingSecrets) {
+            writer.uint32(tag(7, WIRE.LDELIM)).fork();
+            writeMigrationSettingSecret(item, writer);
+            writer.ldelim();
+        }
+    }
 }
 
 
@@ -13545,7 +13588,7 @@ export function encodeMigrationReadiness(message) {
  */
 function decodeMigrationReadinessMessage(reader, length) {
     const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {ready: false, rootPrepared: false, nodes: [], blockers: [] };
+    const message = {ready: false, rootPrepared: false, nodes: [], blockers: [], storage: undefined, sharedHostnames: [], settingSecrets: [] };
     while (reader.pos < end) {
         const tag = reader.uint32();
         switch (tag >>> 3) {
@@ -13565,6 +13608,18 @@ function decodeMigrationReadinessMessage(reader, length) {
                 message.blockers.push(decodeMigrationBlockerMessage(reader, reader.uint32()));
                 break;
             }
+            case 5: {
+                message.storage = decodeMigrationStorageMessage(reader, reader.uint32());
+                break;
+            }
+            case 6: {
+                message.sharedHostnames.push(decodeMigrationSharedHostnameMessage(reader, reader.uint32()));
+                break;
+            }
+            case 7: {
+                message.settingSecrets.push(decodeMigrationSettingSecretMessage(reader, reader.uint32()));
+                break;
+            }
             default:
                 reader.skipType(tag & 7);
         }
@@ -13580,6 +13635,239 @@ function decodeMigrationReadinessMessage(reader, length) {
 export function decodeMigrationReadiness(buffer) {
     const reader = Reader.create(new Uint8Array(buffer));
     return decodeMigrationReadinessMessage(reader);
+}
+
+
+
+/**
+ * @param {MigrationSettingSecret} message
+ * @param {Writer} writer
+ */
+export function writeMigrationSettingSecret(message, writer) {
+    if (message.setting !== undefined && message.setting !== null && message.setting !== "") {
+        writer.uint32(tag(1, WIRE.LDELIM)).string(message.setting);
+    }
+    if (message.secret !== undefined && message.secret !== null && message.secret !== "") {
+        writer.uint32(tag(2, WIRE.LDELIM)).string(message.secret);
+    }
+    if (message.space !== undefined && message.space !== null && message.space !== "") {
+        writer.uint32(tag(3, WIRE.LDELIM)).string(message.space);
+    }
+}
+
+
+/**
+ * @param {MigrationSettingSecret} message
+ * @returns {Uint8Array}
+ */
+export function encodeMigrationSettingSecret(message) {
+    const writer = Writer.create();
+    writeMigrationSettingSecret(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {MigrationSettingSecret}
+ */
+function decodeMigrationSettingSecretMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {setting: "", secret: "", space: "" };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                message.setting = reader.string();
+                break;
+            }
+            case 2: {
+                message.secret = reader.string();
+                break;
+            }
+            case 3: {
+                message.space = reader.string();
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {MigrationSettingSecret}
+ */
+export function decodeMigrationSettingSecret(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeMigrationSettingSecretMessage(reader);
+}
+
+
+
+/**
+ * @param {MigrationSharedHostname} message
+ * @param {Writer} writer
+ */
+export function writeMigrationSharedHostname(message, writer) {
+    if (message.hostname !== undefined && message.hostname !== null && message.hostname !== "") {
+        writer.uint32(tag(1, WIRE.LDELIM)).string(message.hostname);
+    }
+    if (message.deployments && message.deployments.length > 0) {
+        for (const item of message.deployments) {
+            writer.uint32(tag(2, WIRE.LDELIM)).string(item);
+        }
+    }
+}
+
+
+/**
+ * @param {MigrationSharedHostname} message
+ * @returns {Uint8Array}
+ */
+export function encodeMigrationSharedHostname(message) {
+    const writer = Writer.create();
+    writeMigrationSharedHostname(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {MigrationSharedHostname}
+ */
+function decodeMigrationSharedHostnameMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {hostname: "", deployments: [] };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                message.hostname = reader.string();
+                break;
+            }
+            case 2: {
+                message.deployments.push(reader.string());
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {MigrationSharedHostname}
+ */
+export function decodeMigrationSharedHostname(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeMigrationSharedHostnameMessage(reader);
+}
+
+
+
+/**
+ * @param {MigrationStorage} message
+ * @param {Writer} writer
+ */
+export function writeMigrationStorage(message, writer) {
+    if (message.stage !== undefined && message.stage !== null && message.stage !== 0) {
+        writer.uint32(tag(1, WIRE.VARINT)).int32(message.stage);
+    }
+    if (message.reason !== undefined && message.reason !== null && message.reason !== "") {
+        writer.uint32(tag(2, WIRE.LDELIM)).string(message.reason);
+    }
+    if (message.migrated === true) {
+        writer.uint32(tag(3, WIRE.VARINT)).bool(message.migrated);
+    }
+    if (message.tenantId !== undefined && message.tenantId !== null && message.tenantId !== "") {
+        writer.uint32(tag(4, WIRE.LDELIM)).string(message.tenantId);
+    }
+    if (message.cut !== undefined && message.cut !== null && message.cut !== 0) {
+        writer.uint32(tag(5, WIRE.VARINT)).int64(Math.trunc(message.cut));
+    }
+    if (message.through !== undefined && message.through !== null && message.through !== 0) {
+        writer.uint32(tag(6, WIRE.VARINT)).int64(Math.trunc(message.through));
+    }
+    if (message.blocks !== undefined && message.blocks !== null && message.blocks !== 0) {
+        writer.uint32(tag(7, WIRE.VARINT)).uint64(Math.trunc(message.blocks));
+    }
+}
+
+
+/**
+ * @param {MigrationStorage} message
+ * @returns {Uint8Array}
+ */
+export function encodeMigrationStorage(message) {
+    const writer = Writer.create();
+    writeMigrationStorage(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {MigrationStorage}
+ */
+function decodeMigrationStorageMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {stage: 0, reason: "", migrated: false, tenantId: "", cut: 0, through: 0, blocks: 0 };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                message.stage = reader.int32();
+                break;
+            }
+            case 2: {
+                message.reason = reader.string();
+                break;
+            }
+            case 3: {
+                message.migrated = reader.bool();
+                break;
+            }
+            case 4: {
+                message.tenantId = reader.string();
+                break;
+            }
+            case 5: {
+                message.cut = readInt64(reader, "int64");
+                break;
+            }
+            case 6: {
+                message.through = readInt64(reader, "int64");
+                break;
+            }
+            case 7: {
+                message.blocks = readInt64(reader, "uint64");
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {MigrationStorage}
+ */
+export function decodeMigrationStorage(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeMigrationStorageMessage(reader);
 }
 
 

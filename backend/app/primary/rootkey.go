@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 
 	"github.com/jptrs93/opsagent/backend/ainit"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/migration"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/secrets"
 	"github.com/jptrs93/opsagent/backend/app/primarybootstrap"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
@@ -29,6 +30,9 @@ func NewRootKey(_ context.Context) error {
 	rootKey, err := mgr.RotateRootKey(store.Self())
 	if err != nil {
 		return fmt.Errorf("making a root key: %w", err)
+	}
+	if err := migration.Discard(dataDir); err != nil {
+		return fmt.Errorf("dropping the migrated history, which the next start makes again under the new root key: %w", err)
 	}
 	fmt.Printf("Root key: %s\n", rootKey)
 	fmt.Print("It is shown once. It replaces the root key the cluster had. Rotate it under Settings after signing in.\n")

@@ -186,8 +186,13 @@ func runMain() error {
 		return c.backupRestore()
 	case "kernel-checks":
 		return c.kernelChecks()
+	case "migration-checks":
+		if err := c.migrationPreparationChecks(); err != nil {
+			return err
+		}
+		return c.storageMigrationChecks()
 	case "help", "-h", "--help":
-		fmt.Println("usage: test-orchestrator [run|run-playwright|kernel-checks|repo-mirror-up|repo-mirror-down|repo-mirror-status|prepare-mock-artifacts|cleanup|backup-restore]")
+		fmt.Println("usage: test-orchestrator [run|run-playwright|kernel-checks|migration-checks|repo-mirror-up|repo-mirror-down|repo-mirror-status|prepare-mock-artifacts|cleanup|backup-restore]")
 		return nil
 	default:
 		return fmt.Errorf("unknown command %q", cmd)
@@ -475,6 +480,9 @@ func (c *config) run() error {
 		return err
 	}
 	if err := c.migrationPreparationChecks(); err != nil {
+		return err
+	}
+	if err := c.storageMigrationChecks(); err != nil {
 		return err
 	}
 	if c.usesSelfBootstrap() {

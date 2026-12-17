@@ -12653,6 +12653,24 @@ func (m *MigrationReadiness) encodeUnchecked() []byte {
 		b = AppendTag(b, 4, BytesType)
 		b = AppendBytes(b, item.encodeUnchecked())
 	}
+	{
+		if m.Storage.Present {
+			v := m.Storage.Value
+			value := &v
+			if value != nil {
+				b = AppendTag(b, 5, BytesType)
+				b = AppendBytes(b, value.encodeUnchecked())
+			}
+		}
+	}
+	for _, item := range m.SharedHostnames {
+		b = AppendTag(b, 6, BytesType)
+		b = AppendBytes(b, item.encodeUnchecked())
+	}
+	for _, item := range m.SettingSecrets {
+		b = AppendTag(b, 7, BytesType)
+		b = AppendBytes(b, item.encodeUnchecked())
+	}
 	return append(b, m.unknownFields...)
 }
 
@@ -12699,6 +12717,251 @@ func mergeMigrationReadiness(b []byte, m *MigrationReadiness) (*MigrationReadine
 					m.Blockers = append(m.Blockers, *item)
 				}
 			}
+		case 5:
+			var value *MigrationStorage
+			if m.Storage.Present {
+				v := m.Storage.Value
+				value = &v
+			}
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *MigrationStorage
+				item, err = mergeMigrationStorage(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Storage = Maybe[MigrationStorage]{Value: *value, Present: true}
+			}
+		case 6:
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *MigrationSharedHostname
+				item, err = DecodeMigrationSharedHostname(msgBytes)
+				if err == nil {
+					m.SharedHostnames = append(m.SharedHostnames, *item)
+				}
+			}
+		case 7:
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *MigrationSettingSecret
+				item, err = DecodeMigrationSettingSecret(msgBytes)
+				if err == nil {
+					m.SettingSecrets = append(m.SettingSecrets, *item)
+				}
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *MigrationSettingSecret) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *MigrationSettingSecret) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *MigrationSettingSecret) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendStringField(b, m.Setting, 1)
+	b = AppendStringField(b, m.Secret, 2)
+	b = AppendStringField(b, m.Space, 3)
+	return append(b, m.unknownFields...)
+}
+
+func (m *MigrationSettingSecret) UnknownFields() []byte {
+	return append([]byte(nil), m.unknownFields...)
+}
+
+func DecodeMigrationSettingSecret(b []byte) (*MigrationSettingSecret, error) {
+	return mergeMigrationSettingSecret(b, nil)
+}
+
+func mergeMigrationSettingSecret(b []byte, m *MigrationSettingSecret) (*MigrationSettingSecret, error) {
+	if m == nil {
+		m = new(MigrationSettingSecret)
+	}
+	var num Number
+	var typ Type
+	var err error
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			b, m.Setting, err = ConsumeString(b, typ)
+		case 2:
+			b, m.Secret, err = ConsumeString(b, typ)
+		case 3:
+			b, m.Space, err = ConsumeString(b, typ)
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *MigrationSharedHostname) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *MigrationSharedHostname) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *MigrationSharedHostname) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendStringField(b, m.Hostname, 1)
+	b = AppendRepeated(b, m.Deployments, AppendFieldDecorator(AppendStringElem, 2))
+	return append(b, m.unknownFields...)
+}
+
+func (m *MigrationSharedHostname) UnknownFields() []byte {
+	return append([]byte(nil), m.unknownFields...)
+}
+
+func DecodeMigrationSharedHostname(b []byte) (*MigrationSharedHostname, error) {
+	return mergeMigrationSharedHostname(b, nil)
+}
+
+func mergeMigrationSharedHostname(b []byte, m *MigrationSharedHostname) (*MigrationSharedHostname, error) {
+	if m == nil {
+		m = new(MigrationSharedHostname)
+	}
+	var num Number
+	var typ Type
+	var err error
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			b, m.Hostname, err = ConsumeString(b, typ)
+		case 2:
+			var item string
+			b, item, err = ConsumeRepeatedElement(b, typ, ConsumeString)
+			if err == nil {
+				m.Deployments = append(m.Deployments, item)
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *MigrationStorage) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *MigrationStorage) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *MigrationStorage) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendInt32Field(b, int32(m.Stage), 1)
+	b = AppendStringField(b, m.Reason, 2)
+	b = AppendBoolField(b, m.Migrated, 3)
+	b = AppendStringField(b, m.TenantID, 4)
+	b = AppendInt64Field(b, m.Cut, 5)
+	b = AppendInt64Field(b, m.Through, 6)
+	b = AppendUint64Field(b, m.Blocks, 7)
+	return append(b, m.unknownFields...)
+}
+
+func (m *MigrationStorage) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeMigrationStorage(b []byte) (*MigrationStorage, error) {
+	return mergeMigrationStorage(b, nil)
+}
+
+func mergeMigrationStorage(b []byte, m *MigrationStorage) (*MigrationStorage, error) {
+	if m == nil {
+		m = new(MigrationStorage)
+	}
+	var num Number
+	var typ Type
+	var err error
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var raw int32
+			b, raw, err = ConsumeVarInt32(b, typ)
+			if err == nil {
+				m.Stage = MigrationStorageStage(raw)
+			}
+		case 2:
+			b, m.Reason, err = ConsumeString(b, typ)
+		case 3:
+			b, m.Migrated, err = ConsumeBool(b, typ)
+		case 4:
+			b, m.TenantID, err = ConsumeString(b, typ)
+		case 5:
+			b, m.Cut, err = ConsumeVarInt64(b, typ)
+		case 6:
+			b, m.Through, err = ConsumeVarInt64(b, typ)
+		case 7:
+			b, m.Blocks, err = ConsumeVarUint64(b, typ)
 		default:
 			b, err = SkipFieldValue(b, num, typ)
 			if err == nil {

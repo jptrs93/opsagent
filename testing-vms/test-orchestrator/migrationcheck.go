@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 )
 
 const workerSigningKeyScript = `set -eu
@@ -98,6 +99,94 @@ func (c *config) migrationPreparationChecks() error {
 			}
 		}
 		logf("migration preparation: tenant %x, %d node keys", material.TenantID[:6], len(material.NodeSigningPublicKeys))
+		return nil
+	})
+}
+
+type rehearsalReport struct {
+	Stage   string         `json:"stage"`
+	Reason  string         `json:"reason"`
+	Cut     int64          `json:"cut"`
+	Blocks  uint64         `json:"blocks"`
+	Secrets map[string]int `json:"secrets"`
+}
+
+type migrationStatus struct {
+	Migrated bool   `json:"migrated"`
+	TenantID string `json:"tenant_id"`
+	Cut      int64  `json:"cut"`
+	Through  int64  `json:"through"`
+	Blocks   uint64 `json:"blocks"`
+	Head     int64  `json:"head"`
+}
+
+func (c *config) migrationStatus() (migrationStatus, error) {
+	var status migrationStatus
+	out, err := c.vmOutput(c.PrimaryName, "sudo", "opendeploy", "primary", "migration-status")
+	if err != nil {
+		return status, fmt.Errorf("reading the migration status: %w\n%s", err, out)
+	}
+	if err := json.Unmarshal([]byte(out), &status); err != nil {
+		return status, fmt.Errorf("the migration status is not JSON: %w\n%s", err, out)
+	}
+	return status, nil
+}
+
+// level waits until the next format holds the write log to its head. The
+// two are read one after the other while the primary writes, so a block
+// can commit between the reads.
+func (c *config) migrationLevel(after int64) (migrationStatus, error) {
+	var status migrationStatus
+	var err error
+	for range 30 {
+		if status, err = c.migrationStatus(); err != nil {
+			return status, err
+		}
+		if status.Migrated && status.Through == status.Head && status.Head > after {
+			return status, nil
+		}
+		time.Sleep(time.Second)
+	}
+	return status, fmt.Errorf("the next format does not reach a head of the write log past block %d: %+v", after, status)
+}
+
+func (c *config) storageMigrationChecks() error {
+	return c.step("storage migration checks", "a rehearsal on the primary, the migration at a start and each block after it", func() error {
+		out, err := c.vmOutput(c.PrimaryName, "sudo", "opendeploy", "primary", "rehearse-migration")
+		if err != nil {
+			return fmt.Errorf("rehearsing the migration: %w\n%s", err, out)
+		}
+		var rehearsal rehearsalReport
+		if err := json.Unmarshal([]byte(out), &rehearsal); err != nil {
+			return fmt.Errorf("the rehearsal report is not JSON: %w\n%s", err, out)
+		}
+		if rehearsal.Stage != "following" || rehearsal.Secrets["custodial"] == 0 || rehearsal.Secrets["system"] == 0 {
+			return fmt.Errorf("the rehearsal reads %+v", rehearsal)
+		}
+		if out, err := c.vmOutput(c.PrimaryName, "sudo", "bash", "-c", "ls /var/lib/opendeploy | grep -c '^\\.rehearsal' || true"); err != nil || strings.TrimSpace(out) != "0" {
+			return fmt.Errorf("the rehearsal left its directory behind: %v\n%s", err, out)
+		}
+		if out, err := c.vmOutput(c.PrimaryName, "sudo", "systemctl", "restart", "opendeploy"); err != nil {
+			return fmt.Errorf("restarting the primary: %w\n%s", err, out)
+		}
+		if err := c.waitForHealthz(c.PrimaryName); err != nil {
+			return err
+		}
+		first, err := c.migrationLevel(0)
+		if err != nil {
+			return err
+		}
+		later, err := c.migrationLevel(first.Head)
+		if err != nil {
+			return err
+		}
+		if later.Cut != first.Cut || later.TenantID != first.TenantID || later.Blocks <= first.Blocks {
+			return fmt.Errorf("after more blocks the migration reads %+v, from %+v", later, first)
+		}
+		if out, err := c.vmOutput(c.PrimaryName, "sudo", "bash", "-c", "set -eu; cd /var/lib/opendeploy/next/data; test -s master.key; test -s log.id; ls custody | wc -l; ls *.log | wc -l"); err != nil {
+			return fmt.Errorf("the data directory of the next format is incomplete: %w\n%s", err, out)
+		}
+		logf("storage migration: tenant %s, cut %d, %d blocks through block %d", later.TenantID[:12], later.Cut, later.Blocks, later.Through)
 		return nil
 	})
 }

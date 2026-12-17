@@ -15,6 +15,7 @@ import (
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/backup"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/migration"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/secrets"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/systemconfig"
 	"github.com/jptrs93/opsagent/backend/app/primarybootstrap"
@@ -59,6 +60,9 @@ func restorePrimaryBackup(dir string, opts restoreOptions, install installOption
 
 	if err := ensureNoExistingPrimaryDB(dbPath); err != nil {
 		return err
+	}
+	if err := migration.Discard(dir); err != nil {
+		return fmt.Errorf("removing the storage of the next format, which followed the database this restore replaces: %w", err)
 	}
 	if st, err := os.Stat(opts.BlocksDir); err != nil || !st.IsDir() {
 		return fmt.Errorf("--restore-blocks %s is not a directory", opts.BlocksDir)
