@@ -1,6 +1,7 @@
 //! Accepted mutation shapes. Operations that write only to the reported
 //! stream never appear here. Actor permissions are a separate question.
 use super::*;
+use crate::Form;
 use MutationKind::*;
 
 pub(super) fn copy_create(event: &CoreEvent) -> bool {
@@ -13,7 +14,7 @@ pub(super) fn shape(event: &CoreEvent) -> Result<()> {
     let op = event.header.operation_id;
     let changes = &event.mutations;
     let Some((first, rest)) = changes.split_first() else {
-        return Err(Error::Invalid("empty core event"));
+        return Err(Error::Form(Form::NoMutations));
     };
     let kind = |m: &CoreMutation| (m.header.entity_type, m.header.kind);
     let one = |s, k| rest.is_empty() && kind(first) == (s, k);
@@ -93,7 +94,10 @@ pub(super) fn shape(event: &CoreEvent) -> Result<()> {
                 && kind(&rest[0]) == (GRANT, Create)
                 && rest[1..].iter().all(|m| kind(m) == (USER_KEY, Create))
         }
-        client::RECOVER_ROOT_ADMIN => kind(first) == (USER, Update) && rest.iter().all(user_keys),
+        client::RECOVER_ROOT_ADMIN => {
+            (kind(first) == (USER, Update) || kind(first) == (USER_KEY, Update))
+                && rest.iter().all(user_keys)
+        }
         client::ROTATE_ROOT_KEY => {
             changes
                 .iter()
@@ -127,9 +131,14 @@ pub(super) fn shape(event: &CoreEvent) -> Result<()> {
         }
         crate::control::APPLY_CONTROL => {
             kind(first) == (CONTROL_RECORD, Create)
-                && rest
-                    .iter()
-                    .all(|m| matches!(kind(m), (NODE, Create | Update) | (SECRET_KEYSLOT, Delete)))
+                && rest.iter().all(|m| {
+                    matches!(
+                        kind(m),
+                        (NODE, Create | Update)
+                            | (SECRET_KEYSLOT | INSTANCE_SESSION, Delete)
+                            | (USER_SIGNING_KEY | AGENT_SIGNING_KEY, Update)
+                    )
+                })
         }
         system::BOOTSTRAP_ACCESS => changes.iter().all(|m| {
             matches!(
@@ -190,12 +199,33 @@ pub(super) fn shape(event: &CoreEvent) -> Result<()> {
                     | (CUSTODIAN_PAIR, Create | Delete)
             )
         }),
-        _ => return Err(Error::Invalid("unknown core write operation")),
+        _ => return Err(Error::Form(Form::OperationUnknown)),
     };
-    if !valid {
-        return Err(Error::Invalid("mutations do not match core operation"));
+    if valid {
+        return Ok(());
     }
-    Ok(())
+    use crate::Rule::*;
+    Err(Error::Rule(match op {
+        client::ENTITY_WRITES => NotWritable,
+        client::DEPLOYMENT_MOVE
+        | client::ASSET_MOVE
+        | client::PLAIN_VALUE_MOVE
+        | client::SECRET_MOVE => MoveShape,
+        client::SECRET_PLACEMENT => SecretPlacementShape,
+        client::SECRET_VALUE => SecretValueShape,
+        client::VIEWED_UPDATES => ViewedUpdatesShape,
+        client::USER_APPROVAL => UserApprovalShape,
+        client::ENROLLMENT_REQUEST => NodeEnrollmentShape,
+        cluster::NODE_REPORT => NodeReportShape,
+        cluster::INSTANCE_SESSION => InstanceSessionShape,
+        cluster::ACME_ATTEMPT_FAILURE => AcmeFailureShape,
+        cluster::ACME_ATTEMPT_REPORT => AcmeReportShape,
+        cluster::ACME_ATTEMPT_CERTIFICATE => AcmeCertificateShape,
+        _ if op >> 16 == 3 || op == crate::control::APPLY_CONTROL => {
+            return Err(Error::Chain("mutations do not match core operation"));
+        }
+        _ => return Err(Error::Invalid("mutations do not match core operation")),
+    }))
 }
 
 fn move_shape(op: u32, changes: &[CoreMutation]) -> bool {

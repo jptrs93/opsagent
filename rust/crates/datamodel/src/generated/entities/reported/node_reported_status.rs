@@ -14,26 +14,20 @@ pub struct NodeReportedStatus {
 pub struct LogicalNodeReportedStatus {
     pub node_id: u64,
     pub node_version: core::PositiveU32,
-    pub profile: Option<AppliedProfile>,
+    pub missing_accounts: Vec<String>,
     pub failures: Vec<ReconcileFailure>,
     pub proxy: Option<ProxyStatus>,
     pub runtime_versions: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct AppliedProfile {
-    pub profile_id: u64,
-    pub version: u64,
-    pub missing_accounts: Vec<String>,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u32)]
 pub enum ReconcilePart {
-    Agent = 1,
+    Release = 1,
     Proxy = 2,
     ProfileSsh = 3,
     ProfileSudo = 4,
+    Dependencies = 5,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

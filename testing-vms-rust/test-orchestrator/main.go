@@ -181,12 +181,28 @@ func runMain() error {
 		return c.backupRestore()
 	case "kernel-checks":
 		return c.kernelChecks()
+	case "post-checks":
+		return c.postFlowChecks()
 	case "help", "-h", "--help":
-		fmt.Println("usage: test-orchestrator [run|run-playwright|kernel-checks|repo-mirror-up|repo-mirror-down|repo-mirror-status|prepare-mock-artifacts|cleanup|backup-restore]")
+		fmt.Println("usage: test-orchestrator [run|run-playwright|kernel-checks|post-checks|repo-mirror-up|repo-mirror-down|repo-mirror-status|prepare-mock-artifacts|cleanup|backup-restore]")
 		return nil
 	default:
 		return fmt.Errorf("unknown command %q", cmd)
 	}
+}
+
+// The Rust primary validates an image on Docker Hub or ghcr.io alone. In mock
+// mode the VMs resolve these names to the repo mirror, which answers for them
+// from its own registry.
+var publicRegistryHosts = []string{"registry-1.docker.io", "auth.docker.io", "ghcr.io"}
+
+// publicImage is the name a case gives an image the mirror holds.
+func (c *config) publicImage(registry, mirrored string) string {
+	if !c.repoMirrorEnabled() {
+		return mirrored
+	}
+	_, path, _ := strings.Cut(mirrored, "/")
+	return registry + "/" + path
 }
 
 func loadConfig() (*config, error) {
@@ -394,22 +410,7 @@ func (c *config) run() error {
 		logf("VM e2e run failed; results copied to %s", c.ResultsDir)
 		return err
 	}
-	if err := c.kernelChecks(); err != nil {
-		return err
-	}
-	if err := c.volumeOwnerChecks(); err != nil {
-		return err
-	}
-	if err := c.nodeProfileChecks(); err != nil {
-		return err
-	}
-	if err := c.containerResourceChecks(); err != nil {
-		return err
-	}
-	if err := c.archiveChecks(); err != nil {
-		return err
-	}
-	if err := c.step("upgrade restart", "restart a worker on the desired paired release", c.verifyUpgradeRestart); err != nil {
+	if err := c.postFlowChecks(); err != nil {
 		return err
 	}
 	if c.BackupRestore {
@@ -421,6 +422,23 @@ func (c *config) run() error {
 	c.Log.finishLine(0, "total", "total", totalStart, time.Now())
 	logf("VM e2e run complete")
 	return nil
+}
+
+// postFlowChecks runs the assertions that read the machines after the flows.
+// They need only what the flows left in the results dir and on the cluster,
+// so the post-checks subcommand reruns them on a live cluster.
+func (c *config) postFlowChecks() error {
+	// A worker installs the runtime once it is accepted with containers, so
+	// its pin and its containerd pid are read after the flows.
+	if err := c.expectPinnedRuntime(c.Secondary2Name); err != nil {
+		return err
+	}
+	for _, check := range []func() error{c.kernelChecks, c.volumeOwnerChecks, c.nodeProfileChecks, c.containerResourceChecks, c.archiveChecks, c.softwareReleaseChecks} {
+		if err := check(); err != nil {
+			return err
+		}
+	}
+	return c.step("upgrade restart", "restart a worker on the desired paired release", c.verifyUpgradeRestart)
 }
 
 func (c *config) timeStep(name string, fn func() error) error {
@@ -1166,7 +1184,7 @@ host_line() {
   done
   host_line "$OPD_PRIMARY_NAME" "$OPD_WEB_HOST"
   if [[ "$OPD_REPO_MIRROR_ENABLED" == "true" && "$OPD_THIS_VM" != "$OPD_REPO_MIRROR_NAME" ]]; then
-    host_line "$OPD_REPO_MIRROR_NAME" github.com api.github.com cache.nixos.org "$OPD_REPO_REGISTRY_HOST"
+    host_line "$OPD_REPO_MIRROR_NAME" github.com api.github.com cache.nixos.org "$OPD_REPO_REGISTRY_HOST" $OPD_PUBLIC_REGISTRY_HOSTS
   fi
   echo "# opendeploy-vm-hosts-end"
 } > "$tmp.block"
@@ -1182,6 +1200,7 @@ rm -f "$tmp" "$tmp.block"
 	args := []string{"shell", "--tty=false", vm, "sudo", "env",
 		"OPD_WEB_HOST=" + c.WebHost,
 		"OPD_PRIMARY_NAME=" + c.PrimaryName,
+		"OPD_PUBLIC_REGISTRY_HOSTS=" + strings.Join(publicRegistryHosts, " "),
 		"OPD_THIS_VM=" + vm,
 		"OPD_REPO_MIRROR_ENABLED=" + fmt.Sprint(c.repoMirrorEnabled()),
 		"OPD_REPO_MIRROR_NAME=" + c.RepoMirrorName,
@@ -1371,7 +1390,7 @@ func (c *config) ensureTestCerts() error {
 	}
 
 	serverReady := fileNonEmpty(c.ServerCert) && fileNonEmpty(c.ServerKey) && fileNonEmpty(c.ServerBundle) && certValidFor(c.ServerCert, 24*time.Hour) && certSignedBy(c.ServerCert, c.CACert)
-	for _, host := range []string{c.WebHost, "github.com", "api.github.com", "cache.nixos.org", c.RepoMirrorName, c.RepoRegistryHost, "localhost"} {
+	for _, host := range append([]string{c.WebHost, "github.com", "api.github.com", "cache.nixos.org", c.RepoMirrorName, c.RepoRegistryHost, "localhost"}, publicRegistryHosts...) {
 		serverReady = serverReady && certContainsDNS(c.ServerCert, host)
 	}
 	if !serverReady {
@@ -1400,8 +1419,11 @@ DNS.4 = cache.nixos.org
 DNS.5 = %s
 DNS.6 = %s
 DNS.7 = localhost
+DNS.8 = %s
+DNS.9 = %s
+DNS.10 = %s
 IP.1 = 127.0.0.1
-`, c.WebHost, c.WebHost, c.RepoMirrorName, c.RepoRegistryHost)
+`, c.WebHost, c.WebHost, c.RepoMirrorName, c.RepoRegistryHost, publicRegistryHosts[0], publicRegistryHosts[1], publicRegistryHosts[2])
 		cnfPath := filepath.Join(c.CertDir, "server.cnf")
 		if err := os.WriteFile(cnfPath, []byte(cnf), 0o644); err != nil {
 			return err
@@ -1551,10 +1573,16 @@ func (c *config) copyPrimary() error {
 			return err
 		}
 	}
+	// Two of the releases are published alone: the primary lists them from
+	// the mirror, and a node that is told one reads it from there.
+	published := ""
+	for _, version := range mockAdditionalReleaseVersions[:2] {
+		published += "rm /opt/stage/releases/opendeploy-*-" + version + "-linux-*\n"
+	}
 	return c.vmSudoScript(c.PrimaryName, `set -eu
 install -d -m 0755 /opt/stage /etc/opendeploy
 tar -xzf /tmp/stage.tar.gz -C /opt/stage
-install -m 0600 /tmp/web.key /etc/opendeploy/web.key
+`+published+`install -m 0600 /tmp/web.key /etc/opendeploy/web.key
 install -m 0644 /tmp/web.crt /etc/opendeploy/web.crt
 rm /tmp/web.key
 `)
@@ -1565,7 +1593,9 @@ func (c *config) primaryArgs() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return []string{"sudo", "/opt/stage/opendeploy-node", "install", "primary", "--origin", c.WebBaseURL,
+	// The agent of the hosting node and the clients of the checks sign no
+	// write, which a cluster takes under the trusted-primary policy alone.
+	return []string{"sudo", "/opt/stage/opendeploy-node", "install", "primary", "--write-trust", "trusted-primary", "--origin", c.WebBaseURL,
 		"--https", "0.0.0.0:443", "--cluster", "0.0.0.0:9443", "--underlay-address", address,
 		"--cert", "/etc/opendeploy/web.crt", "--key", "/etc/opendeploy/web.key",
 		"--web-ca", "/usr/local/share/ca-certificates/opendeploy-e2e-ca.crt"}, nil
@@ -1822,8 +1852,8 @@ func (c *config) materializeLocalGitSnapshot() (string, func(), error) {
 }
 
 func (c *config) publishMockReleasesToRepoMirror() error {
-	// The primary serves paired releases directly from its install bundle.
-	// The mirror still supplies the release list used by the GitHub fixture.
+	// The mirror stands in for the published releases. The install bundle of
+	// the primary holds some of them too.
 	for _, version := range words(c.RepoMirrorReleases) {
 		for _, binary := range []string{"opendeploy-node", "opendeploy-reconciler"} {
 			bin := filepath.Join(c.stage(), "releases", binary+"-"+version+"-linux-"+c.Goarch)
@@ -1929,8 +1959,8 @@ func (c *config) startAcmeTestCA() error {
 	if err := os.MkdirAll(filepath.Dir(c.AcmeTestBin), 0o755); err != nil {
 		return err
 	}
-	cmd := exec.Command("go", "build", "-trimpath", "-o", c.AcmeTestBin, "./lib/acmenode/acmetest/cmd/acmetestd")
-	cmd.Dir = filepath.Join(c.RepoRoot, "backend")
+	cmd := exec.Command("go", "build", "-trimpath", "-o", c.AcmeTestBin, "./acmetest/cmd/acmetestd")
+	cmd.Dir = c.ScriptDir
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+c.Goarch)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
@@ -2025,7 +2055,12 @@ func (c *config) handNodeInviteToWorkers(done <-chan struct{}) {
 			logf("node invite link of the flows is not a URL: %v", err)
 			return
 		}
-		workerLink := c.workerNodeInviteLink(path.Base(link.Path), link.Query().Get("ca"))
+		// A signed invite binds its origin and holds the signed create in
+		// the fragment, so a worker takes it as the UI shows it.
+		workerLink := values["OPD_NODE_INVITE_LINK"]
+		if path.Base(link.Path) != "signed" {
+			workerLink = c.workerNodeInviteLink(path.Base(link.Path), link.Query().Get("ca"))
+		}
 		script := `set -euo pipefail
 umask 077
 printf '%s' "$OPENDEPLOY_NODE_INVITE" > /var/lib/opendeploy/member/invite
@@ -2151,10 +2186,8 @@ func (c *config) installCluster() error {
 }
 
 func (c *config) verifyUpgradeNoop() error {
-	for _, name := range []string{c.PrimaryName, c.Secondary2Name} {
-		if err := c.expectPinnedRuntime(name); err != nil {
-			return err
-		}
+	if err := c.expectPinnedRuntime(c.PrimaryName); err != nil {
+		return err
 	}
 	return c.vmSudoScript(c.PrimaryName, `set -eu
 base=/usr/local/lib/opendeploy
@@ -2202,6 +2235,53 @@ func (c *config) expectContainerdUnrestarted(name string) error {
 }
 
 var containerdMainPIDs = map[string]string{}
+
+// softwareReleaseChecks reads the releases the browser flows left on the
+// workers. The first worker had its proxy and then its worker release
+// changed alone. A proxy that was replaced leaves no veth: one of the two
+// slots of the proxy is held.
+func (c *config) softwareReleaseChecks() error {
+	return c.step("software release checks", "worker and proxy releases, one proxy veth", func() error {
+		for _, node := range []struct{ name, worker, proxy string }{
+			{c.SecondaryName, mockAdditionalReleaseVersions[1], mockAdditionalReleaseVersions[0]},
+			{c.Secondary2Name, c.UpgradeVersion, c.UpgradeVersion},
+		} {
+			running, err := c.vmOutput(node.name, "sudo", "/usr/local/lib/opendeploy/current/opendeploy-node", "--version")
+			if err != nil {
+				return err
+			}
+			if strings.TrimSpace(running) != "opendeploy-node "+node.worker {
+				return fmt.Errorf("%s runs %q, want the worker release %s", node.name, strings.TrimSpace(running), node.worker)
+			}
+			held, err := c.vmOutput(node.name, "sudo", "readlink", "/var/lib/opendeploy/proxy/current")
+			if err != nil {
+				return err
+			}
+			if strings.TrimSpace(held) != node.proxy {
+				return fmt.Errorf("%s states the proxy release %q, want %s", node.name, strings.TrimSpace(held), node.proxy)
+			}
+			want, err := fileSHA256(filepath.Join(c.stage(), "releases", "opendeploy-reconciler-"+node.proxy+"-linux-"+c.Goarch))
+			if err != nil {
+				return err
+			}
+			got, err := c.vmOutput(node.name, "sudo", "sh", "-c", `sha256sum "/proc/$(pgrep -f '^/opendeploy dataplane')/exe"`)
+			if err != nil {
+				return err
+			}
+			if !strings.HasPrefix(got, want+" ") {
+				return fmt.Errorf("the proxy of %s does not run the reconciler binary of %s", node.name, node.proxy)
+			}
+			veths, err := c.vmOutput(node.name, "sh", "-c", `ip -o link show | grep -cE ': od1s[01][@:]'`)
+			if err != nil {
+				return err
+			}
+			if strings.TrimSpace(veths) != "1" {
+				return fmt.Errorf("the proxy of %s holds %s veths, want 1", node.name, strings.TrimSpace(veths))
+			}
+		}
+		return nil
+	})
+}
 
 func (c *config) verifyUpgradeRestart() error {
 	name := c.Secondary2Name
@@ -2647,15 +2727,15 @@ func (c *config) runPlaywrightFlows() error {
 		"OPD_NODE_PROFILE_USER":           nodeProfileUser,
 		"OPD_NODE_PROFILE_LIMA_KEY":       nodeProfileLimaKey,
 		"OPD_NODE_PROFILE_TEST_KEY":       nodeProfileTestKey,
-		"OPD_POSTGRES_IMAGE":              c.PostgresImage,
-		"OPD_DECLARATIVE_POSTGRES_IMAGE":  c.DeclarativePostgresImage,
-		"OPD_MINIO_IMAGE":                 c.MinioImage,
+		"OPD_POSTGRES_IMAGE":              c.publicImage("docker.io", c.PostgresImage),
+		"OPD_DECLARATIVE_POSTGRES_IMAGE":  c.publicImage("ghcr.io", c.DeclarativePostgresImage),
+		"OPD_MINIO_IMAGE":                 c.publicImage("docker.io", c.MinioImage),
 		"OPENDEPLOY_GITHUB_TOKEN":         c.OpenDeployGitHubToken,
 	}
 	for key, value := range tlsIngressEnv {
 		envPairs[key] = value
 	}
-	for _, key := range []string{"OPD_KEEP_GOING", "OPD_TEST_TIMEOUT_MINUTES"} {
+	for _, key := range []string{"OPD_KEEP_GOING", "OPD_TEST_TIMEOUT_MINUTES", "OPD_CASES"} {
 		if value := os.Getenv(key); value != "" {
 			envPairs[key] = value
 		}

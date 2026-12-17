@@ -135,7 +135,7 @@ pub struct Block {
 pub struct BlockSeal {
     pub core: StreamHead,
     pub reported: StreamHead,
-    pub signature: core::NonEmptyBytes,
+    pub signature: Vec<u8>,
 }
 
 impl BlockSeal {
@@ -150,8 +150,8 @@ impl BlockSeal {
             codec::put_len_tag(out, 2, body);
             self.reported.encode(out);
         }
-        if !self.signature.0.is_empty() {
-            codec::put_len_field(out, 3, &self.signature.0);
+        if !self.signature.is_empty() {
+            codec::put_len_field(out, 3, &self.signature);
         }
     }
 
@@ -165,8 +165,8 @@ impl BlockSeal {
         if body != 0 {
             len += codec::len_field_len(2, body);
         }
-        if !self.signature.0.is_empty() {
-            len += codec::len_field_len(3, self.signature.0.len());
+        if !self.signature.is_empty() {
+            len += codec::len_field_len(3, self.signature.len());
         }
         len
     }
@@ -175,7 +175,7 @@ impl BlockSeal {
         let mut fields = Reader::new(encoded);
         let core = StreamHead::decode(codec::nonempty(fields.len_field(1)?)?)?;
         let reported = StreamHead::decode(codec::nonempty(fields.len_field(2)?)?)?;
-        let signature = core::NonEmptyBytes(codec::nonempty(fields.len_field(3)?)?.to_vec());
+        let signature = fields.len_field(3)?.unwrap_or_default().to_vec();
         fields.finish()?;
         Ok(Self {
             core,

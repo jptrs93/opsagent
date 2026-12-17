@@ -1,0 +1,91 @@
+<!doctype html>
+<!-- Generated from spec.md and template.html by build.mjs. Edit those, not index.html. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{title}}</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="topbar">
+  <button class="menu" type="button" aria-controls="toc" aria-expanded="false">Contents</button>
+  <span class="topbar-title">{{title}}</span>
+</div>
+
+<nav class="sidebar" id="toc" aria-label="Contents">
+  <a class="brand" href="#top">
+    <span class="brand-kicker">OpenDeploy</span>
+    <span class="brand-title">Protocol Specification</span>
+  </a>
+  <div class="brand-meta"><span class="pill">{{status}}</span> Version {{version}}</div>
+  <ol class="toc">
+{{toc}}
+  </ol>
+</nav>
+
+<main>
+  <div class="content">
+    <header id="top">
+      <p class="kicker">OpenDeploy</p>
+      <h1>Protocol Specification</h1>
+      <p class="subtitle">{{status}}, {{date}}</p>
+      <dl class="meta">
+        <dt>Version</dt><dd>{{version}}</dd>
+        <dt>Status</dt><dd>{{status}}</dd>
+        <dt>Companion</dt><dd><a href="../datamodel/README.md">OpenDeploy data model</a></dd>
+        <dt>Source</dt><dd><a href="spec.md">spec.md</a></dd>
+      </dl>
+    </header>
+{{body}}
+    <footer>{{title}} · Version {{version}} · {{date}}</footer>
+  </div>
+</main>
+
+<script>
+(() => {
+  const links = [...document.querySelectorAll('.toc a')];
+  const linkById = new Map(links.map((a) => [a.hash.slice(1), a]));
+  const headings = [...document.querySelectorAll('main h2[id], main h3[id]')];
+  const sidebar = document.getElementById('toc');
+  const menu = document.querySelector('.menu');
+  let current = null;
+
+  function update() {
+    let active = headings[0];
+    for (const h of headings) {
+      if (h.getBoundingClientRect().top > 120) break;
+      active = h;
+    }
+    if (active === current) return;
+    current = active;
+    for (const a of links) a.classList.remove('active');
+    for (const li of document.querySelectorAll('.toc > li.open')) li.classList.remove('open');
+    const link = linkById.get(active.id);
+    link.classList.add('active');
+    link.closest('.toc > li').classList.add('open');
+    const top = link.offsetTop - sidebar.clientHeight / 3;
+    if (link.offsetTop < sidebar.scrollTop || link.offsetTop > sidebar.scrollTop + sidebar.clientHeight - 40) {
+      sidebar.scrollTo({ top, behavior: 'smooth' });
+    }
+  }
+
+  let queued = false;
+  addEventListener('scroll', () => {
+    if (queued) return;
+    queued = true;
+    requestAnimationFrame(() => { queued = false; update(); });
+  }, { passive: true });
+  addEventListener('hashchange', update);
+  update();
+
+  function setOpen(open) {
+    document.body.classList.toggle('toc-open', open);
+    menu.setAttribute('aria-expanded', String(open));
+  }
+  menu.addEventListener('click', () => setOpen(!document.body.classList.contains('toc-open')));
+  sidebar.addEventListener('click', (e) => { if (e.target.closest('a')) setOpen(false); });
+})();
+</script>
+</body>
+</html>

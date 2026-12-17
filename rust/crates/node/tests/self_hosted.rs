@@ -51,6 +51,8 @@ async fn exercise() -> Result<()> {
     let init = Command::new(PRIMARY)
         .args([
             "init",
+            "--write-trust",
+            "trusted-primary",
             "--http",
             &addresses[0],
             "--cluster",
@@ -75,7 +77,11 @@ async fn exercise() -> Result<()> {
         .strip_prefix("Root key: ")
         .context("missing root key")?
         .to_owned();
-    verify_genesis(&data, true)?;
+    verify_genesis(
+        &data,
+        true,
+        datamodel::entities::core::WriteTrust::TrustedPrimary,
+    )?;
     let mut child = Running(
         Command::new(PRIMARY)
             .args(["run", "--observe-only", "--data"])
@@ -133,7 +139,8 @@ async fn exercise() -> Result<()> {
             password: Some("green tree on a hill".into()),
         })
         .await?;
-    ensure!(session.releases(String::new()).await?.is_empty());
+    // The listing also holds what is published, which this check leaves aside.
+    ensure!(session.releases("1.2.3".into()).await?.is_empty());
     fs::write(releases.join(child_name), b"child")?;
     fs::write(
         releases.join(format!("{child_name}.sha256")),
@@ -213,7 +220,11 @@ async fn exercise() -> Result<()> {
     Ok(())
 }
 
-fn verify_genesis(data: &Path, worker: bool) -> Result<()> {
+fn verify_genesis(
+    data: &Path,
+    worker: bool,
+    mode: datamodel::entities::core::WriteTrust,
+) -> Result<()> {
     use datamodel::entities::core::*;
     let log = blocklog::Log::open(data, 128 << 20)?;
     let reader = log.reader();
@@ -228,7 +239,13 @@ fn verify_genesis(data: &Path, worker: bool) -> Result<()> {
         matstate::PageSize::new(16384).unwrap(),
     )?;
     engine.recover_controlled(&reader, id)?;
-    assert_eq!(engine.control()?.unwrap().statement.leader.node_id, 1);
+    let control = engine.control()?.unwrap().statement;
+    assert_eq!(control.leader.node_id, 1);
+    assert_eq!(control.policy.write_trust, mode);
+    assert_eq!(
+        engine.head().unwrap().seal.signature.is_empty(),
+        mode == WriteTrust::TrustedPrimary
+    );
     assert_eq!(
         engine
             .latest::<datamodel::entities::core::SystemConfig>(1)?
@@ -242,7 +259,7 @@ fn verify_genesis(data: &Path, worker: bool) -> Result<()> {
     );
     let node = engine.latest::<Node>(1)?.unwrap().value.unwrap();
     assert_eq!(node.unredacted.signing_public_key.0.len(), 32);
-    assert_eq!(node.unredacted.operator.worker, worker);
+    assert_eq!(node.unredacted.worker(), worker);
     assert_eq!(
         engine
             .latest::<AuthzGrantTemplate>(1)?
@@ -317,7 +334,7 @@ fn verify_genesis(data: &Path, worker: bool) -> Result<()> {
 }
 
 #[test]
-fn primary_only_has_no_worker_and_run_cannot_create_a_cluster() -> Result<()> {
+fn primary_only_has_no_containers_and_run_cannot_create_a_cluster() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let init = Command::new(PRIMARY)
         .args(["init", "--no-local-worker", "--data"])
@@ -328,8 +345,13 @@ fn primary_only_has_no_worker_and_run_cannot_create_a_cluster() -> Result<()> {
         "{}",
         String::from_utf8_lossy(&init.stderr)
     );
-    verify_genesis(dir.path(), false)?;
-    assert!(!dir.path().join("member/key.pem").exists());
+    verify_genesis(
+        dir.path(),
+        false,
+        datamodel::entities::core::WriteTrust::VerifiedWrites,
+    )?;
+    // The agent of a node with no capability is a member of the feed too.
+    assert!(dir.path().join("member/key.pem").exists());
     let empty = tempfile::tempdir()?;
     fs::copy(dir.path().join("run.json"), empty.path().join("run.json"))?;
     let missing = Command::new(PRIMARY)

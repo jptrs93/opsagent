@@ -85,7 +85,7 @@ impl Engine {
             };
             let current = w.view().laws().access.root_ids().collect::<Vec<_>>();
             if current != expected {
-                return Err(Error::Invalid("root keys changed"));
+                return Err(Error::Stale);
             }
             let mut changes = vec![];
             for id in current {
@@ -98,7 +98,7 @@ impl Engine {
                     .into_iter()
                     .ne(replacement.custody.iter().map(|r| r.unredacted.key_id))
             {
-                return Err(Error::Invalid("recovery inventory changed"));
+                return Err(Error::Law(&crate::law::ROOT_KEY_REPLACEMENT));
             }
             changes.push(w.put(replacement.root)?);
             for id in w.live_ids(series::SECRET_KEYSLOT) {
@@ -151,22 +151,16 @@ impl Engine {
             let mut changes = vec![];
             let (user, operation_id) = match target {
                 Target::Create { name, handle } => {
-                    if name.trim() != name || name.is_empty() {
-                        return Err(Error::Invalid("invalid name"));
-                    }
-                    let template = State::Writer(w).require::<AuthzGrantTemplate>(1)?;
-                    if !template.builtin || template.name.0 != "cluster_admin" {
-                        return Err(Error::Invalid("missing cluster admin template"));
+                    crate::hold(!name.is_empty(), &crate::law::NON_EMPTY_STRING_NOT_EMPTY)?;
+                    if name.trim() != name {
+                        return Err(Error::Invalid("name has space around it"));
                     }
                     let id = w.next_id(series::USER);
                     let user = User::from(datamodel::entities::core::LogicalUser {
                         id,
                         name: Some(NonEmptyString(name)),
                         email: None,
-                        authentication: UserAuthentication {
-                            web_authn_id: handle,
-                            credentials: vec![],
-                        },
+                        web_authn_id: handle,
                         password_hash: password.map(NonEmptyString),
                         status: UserStatus::Active,
                         invite: None,
@@ -194,12 +188,12 @@ impl Engine {
                         return Err(Error::Denied);
                     }
                     let previous = user.clone();
-                    user.redacted.authentication.credentials.clear();
                     user.redacted.password_hash = password.map(NonEmptyString);
                     user.unredacted.status = UserStatus::Active;
                     if user != previous {
                         changes.push(w.put(user)?);
                     }
+                    changes.extend(w.revoke_keys(id)?);
                     w.end_sessions(id)?;
                     (id, client::RECOVER_ROOT_ADMIN)
                 }
@@ -211,7 +205,7 @@ impl Engine {
                 author_time: now,
                 operation_id,
             };
-            w.start_user_session(user, handle, hash, header, changes)
+            w.start_user_session(user, handle, hash, None, header, changes)
         })
     }
 }

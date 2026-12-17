@@ -122,7 +122,7 @@ impl Nodes {
                 .latest::<datamodel::entities::core::Node>(node)?
                 .and_then(|v| v.value)
                 .ok_or(Error::Denied)?;
-            if !member.unredacted.operator.worker {
+            if !member.unredacted.worker() {
                 return Err(Error::Denied);
             }
             return Ok(SubscriptionMode::Entities);
@@ -167,7 +167,7 @@ impl Nodes {
         if hello.cluster_protocol_version != crate::enrollment::PROTOCOL_VERSION
             || self.streams.contains_key(&node)
         {
-            return Err(Error::Invalid("invalid member greeting"));
+            return Err(Error::Request("invalid member greeting"));
         }
         let opening = engine.member_opening(node)?;
         let mode = self.select(engine, node, hello.entities)?;

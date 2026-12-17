@@ -14,6 +14,11 @@ use std::collections::BTreeMap;
 
 pub use datamodel::operation_id::system::APPLY_CONTROL;
 
+pub(crate) fn upgrading(old: Option<&ControlStatement>, new: &ControlStatement) -> bool {
+    old.is_some_and(|c| c.policy.write_trust == WriteTrust::TrustedPrimary)
+        && new.policy.write_trust == WriteTrust::VerifiedWrites
+}
+
 pub fn reference(epoch: u64, block_seq: PositiveU64, seal: &BlockSeal) -> BlockReference {
     BlockReference {
         epoch: PositiveU64(epoch),
@@ -40,7 +45,21 @@ pub fn verify(key: &NonEmptyBytes, message: &[u8], signature: &NonEmptyBytes) ->
         .map_err(|_| Error::Denied)
 }
 
-pub use datamodel::control::members;
+pub use datamodel::control::{ControlVerification, members};
+
+pub fn verify_seal(
+    control: &ControlStatement,
+    tenant: &[u8; 32],
+    parent: &BlockReference,
+    signature: &[u8],
+) -> Result<()> {
+    match control.policy.write_trust {
+        WriteTrust::TrustedPrimary if signature.is_empty() => Ok(()),
+        _ => UnparsedPublicKey::new(&ED25519, &control.leader.signing_public_key.0)
+            .verify(&seal_digest(tenant, parent), signature)
+            .map_err(|_| Error::Denied),
+    }
+}
 
 pub fn verify_record(
     tenant: &[u8; 32],
@@ -53,8 +72,8 @@ pub fn verify_record(
     .map_err(Error::Chain)
 }
 
-/// A controller can check the previous leader's signature without a local
-/// copy of the tenant log. The controller still decides which head to accept.
+/// A VerifiedWrites parent carries detached evidence. In TrustedPrimary
+/// the controller must establish the accepted head independently.
 pub fn verify_proposal(
     tenant: &[u8; 32],
     current: &ControlStatement,
@@ -70,9 +89,10 @@ pub fn verify_proposal(
     {
         return Err(Error::Chain("invalid proposed handover"));
     }
-    verify(
-        &current.leader.signing_public_key,
-        &seal_digest(tenant, &parent.resume_from),
+    verify_seal(
+        current,
+        tenant,
+        &parent.resume_from,
         &proposal.resume_signature,
     )
 }
@@ -118,14 +138,27 @@ impl Engine {
         old: Option<&ControlStatement>,
         record: &ControlRecord,
     ) -> Result<()> {
-        verify_record(tenant, old, record)?;
+        self.check_history(tenant, old, record, ControlVerification::Required)
+    }
+    fn check_history(
+        &self,
+        tenant: &[u8; 32],
+        old: Option<&ControlStatement>,
+        record: &ControlRecord,
+        mode: ControlVerification,
+    ) -> Result<()> {
+        datamodel::control::verify_history(tenant, old, record, mode, |key, hash, sig| {
+            verify(key, hash, sig).is_ok()
+        })
+        .map_err(Error::Chain)?;
         if let ControlStatementParent::ControlSuccessor(parent) = &record.statement.parent {
             if Some(&parent.resume_from) != self.block_reference().as_ref() {
                 return Err(Error::Chain("control requires exact parent"));
             }
-            verify(
-                &old.unwrap().leader.signing_public_key,
-                &seal_digest(tenant, &parent.resume_from),
+            verify_seal(
+                old.unwrap(),
+                tenant,
+                &parent.resume_from,
                 &self.head().unwrap().seal.signature,
             )?;
         }
@@ -161,10 +194,10 @@ impl Engine {
         let mut admissions = BTreeMap::new();
         for node in admit {
             if old.is_some()
-                && (node.unredacted.operator.worker
+                && (node.unredacted.worker()
                     || node.unredacted.profile.is_some()
                     || node.unredacted.invite.is_some()
-                    || node.unredacted.software.is_some()
+                    || node.unredacted.release.is_some()
                     || node.redacted.reported.key_material.is_some())
             {
                 return Err(Error::Denied);
@@ -194,7 +227,7 @@ impl Engine {
         if let Some(old) = old.as_ref() {
             for m in members(old).filter(|m| !members(s).any(|v| v == *m)) {
                 let mut n = writer.view().require::<Node>(m.node_id)?;
-                if !n.unredacted.operator.worker {
+                if !n.unredacted.worker() {
                     n.unredacted.status = NodeLifecycleStatus::MemberEvicted;
                     n.redacted.reported.key_material = None;
                     node_changes.push(writer.put(n)?);
@@ -209,6 +242,9 @@ impl Engine {
                     }
                 }
             }
+        }
+        if upgrading(old.as_ref(), s) {
+            node_changes.extend(writer.engine.retire_write_authority(now)?);
         }
         let delta = writer.prepare_changes(
             std::iter::once(Mutation::Create(record.into())).chain(node_changes),
@@ -230,6 +266,42 @@ impl Engine {
         )?;
         writer.retain();
         Ok(())
+    }
+
+    // A control change starts a fresh block, so these are all committed versions.
+    fn retire_write_authority(&self, now: i64) -> Result<Vec<Mutation>> {
+        let mut changes = Vec::new();
+        let next = |series, id| {
+            self.indexes().entities.versions[&(series, id)]
+                .checked_add(1)
+                .ok_or(Error::Exhausted("version exhausted"))
+        };
+        for mut key in self.records::<UserSigningKey>()? {
+            if key.revoked_at.is_none() {
+                key.revoked_at = Some(now);
+                changes.push(Mutation::Update {
+                    version: next(USER_SIGNING_KEY, key.id)?,
+                    entity: key.into(),
+                });
+            }
+        }
+        for mut key in self.records::<AgentSigningKey>()? {
+            if key.revoked_at.is_none() {
+                key.revoked_at = Some(now);
+                changes.push(Mutation::Update {
+                    version: next(AGENT_SIGNING_KEY, key.id)?,
+                    entity: key.into(),
+                });
+            }
+        }
+        for id in self.live(INSTANCE_SESSION) {
+            changes.push(Mutation::Delete {
+                entity_type: crate::EntityType::InstanceSession,
+                id,
+                version: next(INSTANCE_SESSION, id)?,
+            });
+        }
+        Ok(changes)
     }
 
     /// Reconstruct the custodian's create before ID allocation. Its signature
@@ -307,6 +379,15 @@ impl Engine {
 
     /// Verify the proposed epoch and seal before replaying any of its events.
     pub fn authenticate(&self, tenant: &[u8; 32], b: &Block) -> Result<()> {
+        self.authenticate_history(tenant, b, ControlVerification::Required)
+    }
+
+    pub(crate) fn authenticate_history(
+        &self,
+        tenant: &[u8; 32],
+        b: &Block,
+        mode: ControlVerification,
+    ) -> Result<()> {
         let old = self.control()?.map(|r| r.statement);
         let mut next = None;
         for (i, e) in b.core.iter().flat_map(|stream| &stream.events).enumerate() {
@@ -342,17 +423,33 @@ impl Engine {
                             (AuthorKind::Node, r.statement.leader.node_id)
                         }
                     || e.header.session.is_some()
-                    || e.mutations.iter().skip(1).any(|v| {
-                        !matches!(
-                            (v.header.entity_type, v.header.kind),
-                            (NODE, MutationKind::Create | MutationKind::Update)
-                                | (SECRET_KEYSLOT, MutationKind::Delete)
-                        )
-                    })
                 {
                     return Err(Error::Denied);
                 }
-                self.check_successor(tenant, old.as_ref(), &r)?;
+                self.check_history(tenant, old.as_ref(), &r, mode)?;
+                let mut expected = BTreeMap::new();
+                if upgrading(old.as_ref(), &r.statement) {
+                    for change in self.retire_write_authority(b.time)? {
+                        let m: datamodel::block::Mutation = change.into();
+                        expected.insert((m.header.entity_type, m.header.entity_id), m);
+                    }
+                }
+                for change in &e.mutations[1..] {
+                    let h = &change.header;
+                    if matches!(
+                        (h.entity_type, h.kind),
+                        (NODE, MutationKind::Create | MutationKind::Update)
+                            | (SECRET_KEYSLOT, MutationKind::Delete)
+                    ) {
+                        continue;
+                    }
+                    if expected.remove(&(h.entity_type, h.entity_id)).as_ref() != Some(change) {
+                        return Err(Error::Denied);
+                    }
+                }
+                if !expected.is_empty() {
+                    return Err(Error::Denied);
+                }
                 for member in members(&r.statement) {
                     let node = if let Some(change) = e.mutations.iter().find(|v| {
                         v.header.entity_type == NODE && v.header.entity_id == member.node_id
@@ -378,9 +475,18 @@ impl Engine {
         if b.epoch != control.sequence.0 {
             return Err(Error::Chain("unexpected control epoch"));
         }
-        verify(
-            &control.leader.signing_public_key,
-            &seal_digest(tenant, &reference(b.epoch, b.block_seq, &b.seal)),
+        if control.policy.write_trust == WriteTrust::VerifiedWrites
+            && b.core.iter().flat_map(|stream| &stream.events).any(|e| {
+                e.header.operation_id >> 16 != datamodel::operation_id::SYSTEM >> 16
+                    && e.signature.is_none()
+            })
+        {
+            return Err(Error::Denied);
+        }
+        verify_seal(
+            &control,
+            tenant,
+            &reference(b.epoch, b.block_seq, &b.seal),
             &b.seal.signature,
         )
     }

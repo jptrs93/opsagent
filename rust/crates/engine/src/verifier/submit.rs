@@ -170,10 +170,7 @@ fn prepare(w: &mut WriteContext<'_>, event: WriteEvent) -> Result<()> {
             _ => return Err(Error::Denied),
         };
         match entity {
-            Entity::User(u) => require(
-                u.redacted.password_hash.is_none()
-                    && u.redacted.authentication.credentials.is_empty(),
-            )?,
+            Entity::User(u) => require(u.redacted.password_hash.is_none())?,
             Entity::AgentSessionInvite(v) => require(v.redacted.link_key.is_empty())?,
             Entity::UserInvite(v) => require(v.redacted.link_key.is_empty())?,
             Entity::UserRecovery(v) => require(v.redacted.link_key.is_empty())?,

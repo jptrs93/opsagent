@@ -209,8 +209,9 @@ switch release and none stops the Rust primary from starting.
 - A converted event carries operation 0 where the Go write had no
   operation of the next format. The verifier of a Rust worker refuses
   such an event, so a worker cannot yet verify the migrated history.
-- The store of a Go worker is not converted. The switch needs it to keep
-  the containers of a node running.
+- The Rust worker converts the store of a Go worker at its first start:
+  see [the worker migration of a Go node](go-worker-migration.md). The
+  installer that puts the Rust node on a Go host is not built.
 - The archive status of an asset is read at the first migration and at
   each start, and not from the block that changed it.
 

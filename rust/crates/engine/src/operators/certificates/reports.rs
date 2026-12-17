@@ -1,6 +1,7 @@
 //! Authored ACME writes. Each node may change only its part of an attempt.
 use super::*;
 use crate::{Entity, Error, Mutation, Operation, VaultEntry, submission::*};
+use crate::{Rule, law};
 use datamodel::block::{AuthorKind, MutationHeader};
 
 impl WriteContext<'_> {
@@ -16,11 +17,17 @@ impl WriteContext<'_> {
             },
         ] = op.changes.as_slice()
         else {
-            return Err(Error::Invalid("expected one attempt update"));
+            return Err(Error::Rule(
+                if op.header.operation_id == ACME_ATTEMPT_FAILURE {
+                    Rule::AcmeFailureShape
+                } else {
+                    Rule::AcmeReportShape
+                },
+            ));
         };
         let primary = op.header.operation_id == ACME_ATTEMPT_FAILURE;
         if primary && a.state != Failed {
-            return Err(Error::Invalid("expected a failed attempt"));
+            return Err(Error::Rule(Rule::AcmeFailureShape));
         }
         authorize(self, &op)?;
         let node = op.header.author;
@@ -46,12 +53,10 @@ impl WriteContext<'_> {
             (Requested, ChallengePosted) => expected.challenge.clone_from(&a.challenge),
             (ChallengePosted, ChallengePosted) => {
                 let Some(report) = a.ready_reports.last() else {
-                    return Err(Error::Invalid("missing ready report"));
+                    return Err(Error::Rule(Rule::AcmeReportChangesMore));
                 };
                 if report.node != node || expected.ready_reports.iter().any(|r| r.node == node) {
-                    return Err(Error::Invalid(
-                        "expected the answering node's first ready report",
-                    ));
+                    return Err(Error::Rule(Rule::AcmeReportChangesMore));
                 }
                 expected.ready_reports.push(report.clone());
             }
@@ -62,15 +67,20 @@ impl WriteContext<'_> {
                     .time
                     .saturating_add(TIMEOUT + retry(expected.attempt));
                 if !primary && a.failure.as_ref().is_some_and(|f| f.retry_after > latest) {
-                    return Err(Error::Invalid("retry exceeds attempt deadline and backoff"));
+                    return Err(Error::Rule(Rule::AcmeReportRetryTooLate));
                 }
                 expected.failure.clone_from(&a.failure);
             }
-            _ => return Err(Error::Invalid("invalid attempt report")),
+            _ if primary => return Err(Error::Law(&law::ACME_ISSUANCE_STATE_TRANSITIONS)),
+            _ => return Err(Error::Rule(Rule::AcmeReportChangesMore)),
         }
         expected.state = a.state;
         if expected != **a {
-            return Err(Error::Invalid("report changed unrelated attempt fields"));
+            return Err(Error::Rule(if primary {
+                Rule::AcmeFailureChangesMore
+            } else {
+                Rule::AcmeReportChangesMore
+            }));
         }
         let (name, id) = (a.hostname.clone(), a.id);
         let delta = self.prepare_changes(op.changes)?;
@@ -93,9 +103,7 @@ impl Engine {
         self.write(now, |w| {
             if op.header.operation_id != ACME_ATTEMPT_CERTIFICATE || !certificate_write(&op.changes)
             {
-                return Err(Error::Invalid(
-                    "expected a certificate secret and an issued attempt",
-                ));
+                return Err(Error::Rule(Rule::AcmeCertificateShape));
             }
             w.authorize(caller, &op)?;
             w.issue_certificate(op, verify_and_seal)
@@ -135,12 +143,12 @@ impl WriteContext<'_> {
             return Err(Error::Denied);
         }
         if !matches!(expected.state, Requested | ChallengeReady) {
-            return Err(Error::Invalid("attempt cannot issue a certificate"));
+            return Err(Error::Law(&law::ACME_ISSUANCE_STATE_TRANSITIONS));
         }
         expected.state = Issued;
         expected.certificate.clone_from(&a.certificate);
         if **a != expected {
-            return Err(Error::Invalid("issuance changed unrelated attempt fields"));
+            return Err(Error::Rule(Rule::AcmeCertificateChangesMore));
         }
         let key = FileName(format!("internal.acme.cert.{}", a.hostname.0));
         let existing = self.view().vault_entry(&(None, None, key.clone()));
@@ -157,19 +165,22 @@ impl WriteContext<'_> {
                 },
                 Some(VaultEntry::Secret(id)),
             ) if s.unredacted.id == id => (s, id, *version),
-            _ => return Err(Error::Invalid("expected the hostname's certificate secret")),
+            _ => return Err(Error::Rule(Rule::AcmeCertificateChangesMore)),
         };
         let cert = a.certificate.as_mut().unwrap();
+        if secret.redacted.sealed.is_some() || secret.redacted.value.is_some() {
+            return Err(Error::Rule(Rule::AcmeCertificateShape));
+        }
+        if cert.certificate_chain.is_empty() {
+            return Err(Error::Rule(Rule::AcmeCertificateInvalid));
+        }
         if secret.unredacted.space_id.is_some()
             || secret.unredacted.key != key
             || secret.unredacted.directory_id.is_some()
-            || secret.redacted.sealed.is_some()
-            || secret.redacted.value.is_some()
-            || cert.certificate_chain.is_empty()
             || cert.secret.secret_id != reference
             || cert.secret.version.0 != version
         {
-            return Err(Error::Invalid("invalid certificate secret or reference"));
+            return Err(Error::Rule(Rule::AcmeCertificateChangesMore));
         }
         cert.secret.secret_id = secret.unredacted.id;
         secret.redacted.sealed = Some(verify_and_seal(secret.unredacted.id, &a.hostname, cert)?);

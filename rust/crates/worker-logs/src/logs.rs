@@ -1,199 +1,88 @@
-//! Import the existing Go consumer's CRC32C-framed, half-hour WAL files.
+//! Scan the committed Parquet files and the uncommitted WAL suffix with
+//! the same typed predicate and ordering.
 use super::*;
 use crc_fast::{CrcAlgorithm, checksum};
-use rusqlite::{OptionalExtension, params};
-use std::{
-    collections::BTreeMap,
-    fs,
-    io::{BufReader, Read, Seek, SeekFrom},
-    time::Instant,
-};
+use std::{collections::BTreeMap, fs, time::Instant};
+pub(super) mod collector;
+mod parquet;
+mod shred;
 
-fn number(p: &[u8], offset: usize) -> u32 {
-    u32::from_be_bytes(p[offset..offset + 4].try_into().unwrap())
+fn matches_missing(f: &Filter) -> bool {
+    matches!(f.operator.as_str(), "not_exists" | "neq" | "not_contains")
+        || f.operator == "in" && f.values.iter().any(String::is_empty)
 }
 
-fn import_file(db: &mut Connection, path: &Path) -> io::Result<()> {
-    let mut file = BufReader::new(fs::File::open(path)?);
-    let name = path.to_string_lossy();
-    let mut offset: i64 = db
-        .query_row("SELECT offset FROM cursor WHERE path=?", [&*name], |row| {
-            row.get(0)
-        })
-        .optional()
-        .map_err(error)?
-        .unwrap_or(0);
-    if file.get_ref().metadata()?.len() == offset as u64 {
-        // The Go appenders rotate every half hour. Retire the spool
-        // only after a previous transaction imported the complete file
-        // and it has been idle for a full day.
-        if file
-            .get_ref()
-            .metadata()?
-            .modified()?
-            .elapsed()
-            .is_ok_and(|t| t.as_secs() >= 86_400)
-        {
-            fs::remove_file(path)?;
-            db.execute("DELETE FROM cursor WHERE path=?", [&*name])
-                .map_err(error)?;
-        }
-        return Ok(());
-    }
-    file.seek(SeekFrom::Start(offset as u64))?;
-    let tx = db.transaction().map_err(error)?;
-    let mut header = [0; 5];
-    let mut buf = Vec::new();
-    loop {
-        match file.read_exact(&mut header) {
-            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => break,
-            result => result?,
-        }
-        let length = number(&header, 1) as usize;
-        let mut valid = false;
-        if header[0] == 0xfd && (38..=38 + 65536).contains(&length) {
-            buf.resize(length + 8, 0);
-            match file.read_exact(&mut buf) {
-                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => break,
-                result => result?,
-            }
-            let p = &buf[..length];
-            valid = p[0] == 1
-                && number(&buf, length + 4) as usize == length
-                && checksum(CrcAlgorithm::Crc32Iscsi, p) as u32 == number(&buf, length);
-            if valid {
-                let time = i64::from_be_bytes(p[1..9].try_into().unwrap()) / 1_000_000;
-                tx.execute(
-                    "INSERT INTO observations(kind,deployment,time,data) VALUES(1,?,?,?)",
-                    params![number(p, 17), time, p],
-                )
-                .map_err(error)?;
-                offset += (length + 13) as i64;
-            }
-        }
-        if !valid {
-            // A torn writer can leave a partial record before another writer's frame.
-            offset += 1;
-            file.seek(SeekFrom::Start(offset as u64))?;
-        }
-    }
-    tx.execute(
-        "INSERT OR REPLACE INTO cursor VALUES(?,?)",
-        params![&*name, offset],
-    )
-    .map_err(error)?;
-    tx.commit().map_err(error)
-}
-
-pub(super) fn import(db: &mut Connection, root: &Path) -> io::Result<()> {
-    if !root.try_exists()? {
-        return Ok(());
-    }
-    for dir in fs::read_dir(root)? {
-        let dir = dir?;
-        if !dir.file_type()?.is_dir() {
-            continue;
-        }
-        for entry in fs::read_dir(dir.path())? {
-            let path = entry?.path();
-            if path.extension().is_some_and(|v| v == "wal") {
-                import_file(db, &path)?;
-            }
-        }
-    }
-    Ok(())
-}
-
-fn fields(out: &mut BTreeMap<String, String>, name: &str, value: &Value) {
-    match value {
-        Value::Object(map) => {
-            for (k, v) in map {
-                let path = if name.is_empty() {
-                    k.clone()
-                } else {
-                    format!("{name}.{k}")
-                };
-                fields(out, &path, v)
-            }
-        }
-        Value::String(v) => {
-            out.insert(name.into(), v.clone());
-        }
-        _ => {
-            out.insert(name.into(), value.to_string());
-        }
+fn stream_name(n: i32) -> String {
+    match n {
+        0 => "stdout".into(),
+        1 => "stderr".into(),
+        n => n.to_string(),
     }
 }
 
-fn record(p: &[u8], node_id: u64, time: i64, raw: bool) -> LogRecord {
-    let line = &p[38..];
-    let mut out = LogRecord {
-        node_id,
-        time,
-        version: number(p, 9),
-        run: number(p, 13),
-        ordinal: number(p, 25),
-        stream: p[29] as i32,
-        seq: u64::from_be_bytes(p[30..38].try_into().unwrap()),
-        raw: raw.then(|| line.to_vec()),
-        ..Default::default()
-    };
-    if let Ok(v @ Value::Object(_)) = serde_json::from_slice(line) {
-        fields(&mut out.fields, "", &v);
-        out.level = out
-            .fields
-            .remove("level")
-            .unwrap_or_default()
-            .trim()
-            .to_uppercase();
-        out.message = out
-            .fields
-            .remove("msg")
-            .or_else(|| out.fields.remove("message"))
-            .unwrap_or_default();
-    } else {
-        out.message = String::from_utf8_lossy(line).trim().to_owned();
-    }
-    out
-}
-
-fn accepts(row: &LogRecord, f: &Filter) -> bool {
+fn accepts(row: &LogRecord, line: &shred::Line, f: &Filter) -> bool {
+    use shred::*;
     let val = match f.field.as_str() {
-        "" | "msg" | "message" => Some(row.message.clone()),
-        "level" => Some(row.level.clone()),
-        "version" => Some(row.version.to_string()),
-        "node" => Some(row.node_id.to_string()),
-        "run" => Some(row.run.to_string()),
-        "instance_ordinal" => Some(row.ordinal.to_string()),
-        "stream" => Some(if row.stream == 0 { "stdout" } else { "stderr" }.into()),
-        name => row.fields.get(name).cloned(),
+        "" | "msg" | "message" => Some((STR, row.message.clone())),
+        "level" => (!row.level.is_empty()).then(|| (STR, row.level.clone())),
+        "version" => Some((INT, row.version.to_string())),
+        "node" => Some((INT, row.node_id.to_string())),
+        "run" => Some((INT, row.run.to_string())),
+        "instance_ordinal" => Some((INT, row.ordinal.to_string())),
+        "stream" => Some((STR, stream_name(row.stream))),
+        k => line.fields.get(k).cloned(),
     };
-    let value = val.as_deref().unwrap_or_default();
-    let numeric = |s: &str| s.parse::<f64>().ok();
-    let eq = |v: &String| {
-        value == v || !f.text && numeric(v).zip(numeric(value)).is_some_and(|(a, b)| a == b)
+    let op = f.operator.as_str();
+    let Some((kind, s)) = val else {
+        return matches_missing(f);
     };
-    let any = val.is_some() && f.values.iter().any(eq);
-    let contains = val.is_some() && f.values.iter().any(|v| value.contains(v));
-    match f.operator.as_str() {
-        "exists" => val.is_some(),
-        "not_exists" => val.is_none(),
-        "eq" | "in" => any,
-        "neq" => !any,
-        "contains" => contains,
-        "not_contains" => !contains,
-        op => numeric(value)
-            .zip(f.values.first().and_then(|v| numeric(v)))
-            .is_some_and(|(a, b)| match op {
-                "gt" => a > b,
-                "gte" => a >= b,
-                "lt" => a < b,
-                "lte" => a <= b,
-                _ => false,
-            }),
+    if op == "exists" || op == "not_exists" {
+        return op == "exists";
     }
+    let found = f.values.iter().any(|v| {
+        if matches!(op, "contains" | "not_contains") {
+            return s.to_lowercase().contains(&v.to_lowercase());
+        }
+        if kind == STR {
+            return matches!(op, "eq" | "neq" | "in")
+                && (s.to_lowercase() == v.to_lowercase()
+                    || s.starts_with('[')
+                        && serde_json::from_str::<Vec<Value>>(&s).is_ok_and(|a| {
+                            a.iter().any(|x| {
+                                x.as_str()
+                                    .map(str::to_owned)
+                                    .unwrap_or_else(|| x.to_string())
+                                    .to_lowercase()
+                                    == v.to_lowercase()
+                            })
+                        }));
+        }
+        if f.text {
+            return false;
+        }
+        if kind == BOOL {
+            return matches!(op, "eq" | "neq" | "in") && s.eq_ignore_ascii_case(v);
+        }
+        let cmp = if let (Ok(a), Ok(b)) = (s.parse::<i64>(), v.trim().parse::<i64>()) {
+            a.cmp(&b)
+        } else if let (Ok(a), Ok(b)) = (s.parse::<f64>(), v.trim().parse::<f64>()) {
+            let Some(c) = a.partial_cmp(&b) else {
+                return false;
+            };
+            c
+        } else {
+            return false;
+        };
+        match op {
+            "gt" => cmp.is_gt(),
+            "gte" => cmp.is_ge(),
+            "lt" => cmp.is_lt(),
+            "lte" => cmp.is_le(),
+            _ => cmp.is_eq(),
+        }
+    });
+    found != matches!(op, "neq" | "not_contains")
 }
-
 pub(super) fn deployment(scope: &WorkloadFilter) -> io::Result<u64> {
     match scope.component {
         Some(NodeComponent::Agent) => Ok(0),
@@ -204,18 +93,88 @@ pub(super) fn deployment(scope: &WorkloadFilter) -> io::Result<u64> {
     }
 }
 
-pub(super) fn query(db: &Connection, node: u64, q: LogQuery) -> io::Result<LogResults> {
+const SAMPLE: usize = 5000;
+
+fn histogram(start: i64, end: i64, requested: u32) -> (Histogram, usize) {
+    // Align to the same UTC boundaries on every worker as the window slides.
+    const STEPS: [u64; 21] = [
+        10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 30000, 60000, 120000, 300000, 600000,
+        1800000, 3600000, 10800000, 21600000, 43200000, 86400000,
+    ];
+    let ideal = end.abs_diff(start).div_ceil(requested.min(300) as u64);
+    let bucket_ms = STEPS
+        .into_iter()
+        .find(|&n| n >= ideal)
+        .unwrap_or_else(|| ideal.div_ceil(86400000) * 86400000);
+    let start = start - start.rem_euclid(bucket_ms as i64);
+    let n = end.abs_diff(start).div_ceil(bucket_ms) as usize;
+    let counts_by_level = ["ERROR", "WARN", "INFO", "DEBUG"]
+        .map(|l| (l.to_owned(), vec![0; n]))
+        .into();
+    (
+        Histogram {
+            start,
+            bucket_ms,
+            counts_by_level,
+        },
+        n,
+    )
+}
+
+#[derive(Default)]
+struct FieldCounts {
+    rows: u64,
+    values: BTreeMap<String, u64>,
+}
+fn sample(counts: &mut BTreeMap<String, FieldCounts>, row: &LogRecord) {
+    let mut record = |name: &str, value: &str| {
+        if counts.len() >= 200 && !counts.contains_key(name) {
+            return;
+        }
+        let field = counts.entry(name.to_owned()).or_default();
+        field.rows += 1;
+        if value.starts_with('[')
+            && let Ok(arr) = serde_json::from_str::<Vec<Value>>(value)
+        {
+            for v in arr {
+                let v = match v {
+                    Value::String(s) => s,
+                    v => v.to_string(),
+                };
+                *field.values.entry(v).or_default() += 1;
+            }
+        } else {
+            *field.values.entry(value.to_owned()).or_default() += 1;
+        }
+    };
+    if !row.level.is_empty() {
+        record("level", &row.level)
+    }
+    record("version", &row.version.to_string());
+    record("node", &row.node_id.to_string());
+    record("run", &row.run.to_string());
+    record("instance_ordinal", &row.ordinal.to_string());
+    record("stream", &stream_name(row.stream));
+    for (name, value) in &row.fields {
+        if !matches!(
+            name.as_str(),
+            "level" | "version" | "node" | "run" | "instance_ordinal" | "stream"
+        ) {
+            record(name, value);
+        }
+    }
+}
+
+pub(super) fn query(store: &Store, q: LogQuery) -> io::Result<LogResults> {
     let started = Instant::now();
     let deployment = deployment(&q.scope)?;
     let ordinal = if let Some(id) = q.scope.instance_id {
-        let mapped = db
-            .query_row(
-                "SELECT version,ordinal FROM instances WHERE id=? AND deployment=?",
-                params![id, deployment],
-                |r| Ok((r.get::<_, u32>(0)?, r.get::<_, u32>(1)?)),
-            )
-            .optional()
-            .map_err(error)?;
+        let mapped = store
+            .shared
+            .get(INSTANCES, &id.to_be_bytes())?
+            .map(|bytes| serde_json::from_slice::<(u64, u32, u32)>(&bytes))
+            .transpose()?
+            .and_then(|(dep, v, o)| (dep == deployment).then_some((v, o)));
         let Some(pair) = mapped else {
             return Ok(LogResults {
                 warnings: vec!["instance metadata unavailable".into()],
@@ -227,83 +186,113 @@ pub(super) fn query(db: &Connection, node: u64, q: LogQuery) -> io::Result<LogRe
         None
     };
     let limit = if q.limit == 0 {
-        200
+        SAMPLE
     } else {
-        q.limit.min(10000)
-    } as usize;
+        (q.limit as usize).min(SAMPLE)
+    };
     let end = q.time.end.unwrap_or_else(now_ms);
     let start = q
         .time
         .start
-        .unwrap_or_else(|| end.saturating_sub(86_400_000));
-    if start > end || q.histogram_buckets > 4096 {
+        .unwrap_or_else(|| end.saturating_sub(43_200_000));
+    if start >= end
+        || start.checked_mul(1_000_000).is_none()
+        || end.checked_mul(1_000_000).is_none()
+    {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let mut out = LogResults::default();
     out.stats.start = start;
     out.stats.end = end;
+    let mut buckets = 0;
     if q.histogram_buckets > 0 {
-        out.histogram = Some(Histogram {
-            start,
-            bucket_ms: end
-                .abs_diff(start)
-                .saturating_add(1)
-                .div_ceil(q.histogram_buckets as u64),
-            counts_by_level: BTreeMap::new(),
-        });
+        let (hist, n) = histogram(start, end, q.histogram_buckets);
+        out.histogram = Some(hist);
+        buckets = n;
     }
     let mut records = BTreeMap::new();
-    let mut counts: BTreeMap<String, BTreeMap<String, u64>> = BTreeMap::new();
-    let mut sizes = 0;
-    archive::scan(db, 1, deployment, start, end, |time, bytes| {
+    let mut counts = BTreeMap::new();
+    for f in &q.filters {
+        match f.operator.as_str() {
+            "gt" | "gte" | "lt" | "lte"
+                if !f.text
+                    && f.values
+                        .first()
+                        .is_some_and(|v| v.trim().parse::<f64>().is_ok_and(f64::is_finite)) => {}
+            "eq" | "neq" | "in" | "exists" | "not_exists" | "contains" | "not_contains" => {}
+            _ => return Err(io::ErrorKind::InvalidInput.into()),
+        }
+    }
+    collector::scan(store, deployment, start, end, &q.filters, |r| {
+        let time = r.key.time.div_euclid(1_000_000);
         out.stats.scanned += 1;
-        if q.scope.version.is_some_and(|v| number(bytes, 9) != v)
-            || q.scope.run.is_some_and(|v| number(bytes, 13) != v)
-            || ordinal.is_some_and(|(v, o)| number(bytes, 9) != v || number(bytes, 25) != o)
+        if q.scope.version.is_some_and(|v| r.version as u32 != v)
+            || q.scope.run.is_some_and(|v| r.key.run as u32 != v)
+            || ordinal.is_some_and(|(v, o)| r.version as u32 != v || r.key.ordinal as u32 != o)
         {
             return Ok(());
         }
-        let row = record(bytes, node, time, q.include_raw);
-        if !q.filters.iter().all(|f| accepts(&row, f)) {
+        let line = shred::parse(&r.raw);
+        let mut row = LogRecord {
+            time,
+            node_id: r.key.node as u64,
+            version: r.version as u32,
+            run: r.key.run as u32,
+            stream: r.key.stream,
+            ordinal: r.key.ordinal as u32,
+            seq: r.key.seq as u64,
+            level: line.level.clone(),
+            message: line.message.clone(),
+            ..Default::default()
+        };
+        if !q.filters.iter().all(|f| accepts(&row, &line, f)) {
             return Ok(());
         }
+        row.fields = line
+            .fields
+            .into_iter()
+            .map(|(name, (_, v))| (name, v))
+            .collect();
+        let size = (r.raw.len() + 38) * 2 + 96;
+        row.raw = q.include_raw.then_some(r.raw);
         out.stats.matched += 1;
         if let Some(hist) = &mut out.histogram {
             let values = hist
                 .counts_by_level
-                .entry(row.level.clone())
-                .or_insert_with(|| vec![0; q.histogram_buckets as usize]);
-            values[(time.abs_diff(start) / hist.bucket_ms) as usize] += 1;
+                .entry(match row.level.as_str() {
+                    "" | "INFO" | "DEBUG" | "ERROR" | "WARN" => row.level.clone(),
+                    _ => "OTHER".into(),
+                })
+                .or_insert_with(|| vec![0; buckets]);
+            values[(time.abs_diff(hist.start) / hist.bucket_ms) as usize] += 1;
         }
-        if out.stats.sampled < 10000 {
-            for (key, value) in &row.fields {
-                *counts
-                    .entry(key.clone())
-                    .or_default()
-                    .entry(value.clone())
-                    .or_default() += 1;
-            }
-            out.stats.sampled += 1;
-        }
-        let size = bytes.len() * 2 + 96;
-        sizes += size;
-        records.insert((time, row.seq, out.stats.scanned), (row, size));
-        while records.len() > limit || sizes > 4 << 20 {
-            let removed = if q.newest_first {
-                records.pop_first()
+        records.insert((r.key, out.stats.scanned), (row, size));
+        if records.len() > SAMPLE {
+            if q.newest_first {
+                records.pop_first();
             } else {
-                records.pop_last()
-            };
-            sizes -= removed.unwrap().1.1;
+                records.pop_last();
+            }
         }
         Ok(())
     })?;
-    out.records = records.into_values().map(|v| v.0).collect();
-    if q.newest_first {
-        out.records.reverse()
+    let mut records = records.into_values();
+    let mut sizes = 0;
+    while let Some((row, size)) = if q.newest_first {
+        records.next_back()
+    } else {
+        records.next()
+    } {
+        sample(&mut counts, &row);
+        out.stats.sampled += 1;
+        sizes += size;
+        if out.records.len() < limit && sizes <= 4 << 20 {
+            out.records.push(row)
+        }
     }
     out.stats.truncated = out.stats.matched > out.records.len() as u64;
-    for (name, vals) in counts {
+    for (name, field) in counts {
+        let vals = field.values;
         let total = vals.values().sum::<u64>();
         let distinct = vals.len() as u64;
         let mut sorted: Vec<_> = vals.into_iter().collect();
@@ -311,7 +300,7 @@ pub(super) fn query(db: &Connection, node: u64, q: LogQuery) -> io::Result<LogRe
         let top = sorted.into_iter().take(10).collect::<BTreeMap<_, _>>();
         out.fields.push(FieldStats {
             name,
-            coverage: total as f64 / out.stats.sampled as f64,
+            coverage: field.rows as f64 / out.stats.sampled as f64,
             distinct,
             other: total - top.values().sum::<u64>(),
             top,

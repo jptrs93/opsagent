@@ -78,6 +78,16 @@ impl View<'_> {
         self.open.exists(s, id)
     }
 
+    pub(crate) fn current_version<T: EntityRecord>(&self, id: u64) -> Result<Option<u32>> {
+        if let Some(&pos) = self.operation.last.get(&(T::TYPE as u32, id)) {
+            return Ok(Some(self.operation.items[pos].header.version));
+        }
+        Ok(self
+            .open
+            .latest::<T>(id)?
+            .map(|v| v.metadata.authorship.version.0))
+    }
+
     pub(crate) fn laws(&self) -> &LawIndexes {
         &self.open.engine.indexes().laws
     }

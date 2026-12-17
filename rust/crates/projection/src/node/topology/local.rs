@@ -27,6 +27,7 @@ pub struct EntityReplay {
     policies: BTreeMap<u64, NetworkPolicy>,
     attempts: BTreeMap<u64, (u32, AcmeIssuanceAttempt)>,
     ula: Option<[u8; 6]>,
+    // One derived body commitment per version, for checking full EntityEntry payloads.
     commitments: BTreeMap<Key, [u8; 32]>,
     full: BTreeMap<Key, Vec<u8>>,
     member: Option<u64>,
@@ -79,18 +80,19 @@ impl EntityReplay {
             }
             changed = true;
             let delete = h.kind == MutationKind::Delete;
-            if delete != m.payload.is_none() {
+            if delete != m.unredacted.is_none() {
                 return Err("missing or unexpected core body");
             }
-            let bytes = m.payload.as_deref().unwrap_or_default();
+            let bytes = m.unredacted.as_deref().unwrap_or_default();
             match h.entity_type {
                 NODE => {
                     if let Some((old, _)) = self.nodes.remove(&id) {
                         self.commitments.remove(&(NODE, id, old));
                     }
                     if !delete {
-                        // The only withheld field of a peer is its optional
-                        // key inventory. Never use this value as the full self.
+                        // The unredacted node omits key inventory and inline
+                        // SSH and sudo settings. Use the full local version
+                        // when projecting this worker's own node.
                         let n = read::<public::Node>(bytes)?;
                         if n.id != id {
                             return Err("invalid peer");
@@ -99,7 +101,7 @@ impl EntityReplay {
                             n.status,
                             NodeLifecycleStatus::MemberActive | NodeLifecycleStatus::MemberDraining
                         ) {
-                            self.commitments.insert((NODE, id, v), m.body_hash);
+                            self.commitments.insert((NODE, id, v), m.body_commitment());
                             self.nodes.insert(id, (v, n));
                         }
                     }
@@ -112,7 +114,8 @@ impl EntityReplay {
                         if read::<public::NodeProfile>(bytes)?.id != id {
                             return Err("invalid profile");
                         }
-                        self.commitments.insert((NODE_PROFILE, id, v), m.body_hash);
+                        self.commitments
+                            .insert((NODE_PROFILE, id, v), m.body_commitment());
                         self.profiles.insert(id, v);
                     }
                 }
@@ -125,7 +128,8 @@ impl EntityReplay {
                         if config.id != id {
                             return Err("invalid deployment");
                         }
-                        self.commitments.insert((DEPLOYMENT, id, v), m.body_hash);
+                        self.commitments
+                            .insert((DEPLOYMENT, id, v), m.body_commitment());
                         self.live.insert(id, v);
                         self.deployments.insert((id, v), config);
                     }
@@ -287,7 +291,7 @@ impl EntityReplay {
         }
         let mut leaves = Leaves::new();
         let mut required = BTreeSet::from([(NODE, n, *version)]);
-        if let Some(p) = own.unredacted.profile {
+        if let Some(p) = own.unredacted.profile_reference().map(|r| r.profile_id) {
             let &v = self.profiles.get(&p).ok_or("missing member profile")?;
             let profile: NodeProfile = self.full((NODE_PROFILE, p, v))?;
             if profile.unredacted.id != p {

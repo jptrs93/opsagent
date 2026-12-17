@@ -82,6 +82,21 @@ impl Master {
         })
     }
 
+    /// The master a Go primary made for its migration and sealed as one
+    /// value: the four secrets in the order of that value.
+    pub fn from_migration(suite: CustodySuite, sealed: &[u8; 128]) -> Self {
+        let part = |i: usize| Credential(sealed[32 * i..32 * (i + 1)].to_vec());
+        Self {
+            suite,
+            version: PositiveU32(1),
+            key: part(0),
+            keeper: part(1),
+            machine: part(2),
+            identity: part(3),
+            local: Mutex::default(),
+        }
+    }
+
     pub fn local_file(&self) -> Credential {
         Credential(self.machine.0.clone())
     }

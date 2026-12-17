@@ -4,11 +4,25 @@
 the installer and the offline restore command. The [primary installation guide](../primary)
 covers building a Linux bundle, TLS, root keys and disaster recovery.
 
-| Install command | Roles in the Rust process | Reconciler |
+## Linux host requirements
+
+The packaged node targets modern `amd64` and `arm64` Linux servers with
+systemd, **glibc 2.34 or newer** and `libgcc_s.so.1`. Ubuntu Server 24.04
+is the reference distribution for the [VM tests](../../../testing-vms-rust).
+Other distributions must provide the same runtime libraries. A musl-only
+host cannot run this build.
+
+The Rust node uses the host's glibc for name resolution and links OpenSSL
+statically. A node release supplies OpenSSL updates. The Go reconciler
+is fully static.
+
+## Installation
+
+| Install command | Feed of the cluster state | Containers capability |
 | --- | --- | --- |
-| `opendeploy-node install primary` | Primary and worker | Go child |
-| `opendeploy-node install primary --no-local-worker` | Primary | None |
-| `opendeploy-node install worker --cluster-addr HOST:PORT --invite LINK` | Worker | Go child |
+| `opendeploy-node install primary` | The node hosts it | Yes |
+| `opendeploy-node install primary --no-local-worker` | The node hosts it | No |
+| `opendeploy-node install worker --cluster-addr HOST:PORT --invite LINK` | The node subscribes to it | Yes |
 
 Run installation as root. The primary installer expects the extracted
 bundle. A remote worker can start from the node executable downloaded
@@ -16,53 +30,106 @@ from the primary. The [worker guide](../worker) covers enrollment. For a
 private web CA, configure trust for that first download and pass `--web-ca`
 to the installer.
 
+The installer provisions systemd alone. The node installs the container
+runtime itself, once the cluster state tells it that it holds the
+containers capability. A bundle with a `runtime` directory, or
+`OPENDEPLOY_RUNTIME_DIR` at installation, supplies the runtime archives
+for a host that cannot download them.
+
+`--no-local-worker` is read once, when the cluster is founded: it gives
+the first node no containers capability. The
+[capabilities of a node](../../../datamodel/entities/core/node.dm) are fixed
+for its life, so later starts read them from the node.
+
 ## Startup and shutdown
 
 The installer writes `run.json` in the node's data directory, normally
-`/var/lib/opendeploy`. It selects the roles and records the paths and
-addresses the host supplies. Cluster listener settings live in the log.
-The invite lives in a separate private file until enrollment succeeds.
-The installer prints a newly created root key to its caller once.
+`/var/lib/opendeploy`. It records whether the node hosts the feed of the
+cluster state or subscribes to it, with the paths and addresses the host
+supplies. Cluster listener settings live in the log. The invite lives in a
+separate private file until enrollment succeeds. The installer prints a
+newly created root key to its caller once.
 
 Systemd starts `/usr/local/lib/opendeploy/current/opendeploy-node run` with
-the installed data directory. A combined node starts both roles on one Tokio
-runtime. Once the primary binds its listeners, the worker dials the actual
-cluster port. A wildcard bind uses the corresponding loopback address.
-The worker uses its member certificate, the regular HTTP/2 client and the
-same mTLS protocol as any remote worker. It starts its sibling
-`opendeploy-reconciler` as a child. The installer also uses the reconciler's
-`provision` command to prepare the machine's container runtime.
+the installed data directory. One unit serves every node. Every node runs
+the [agent](../worker), which follows what the cluster states of the node.
+A node that hosts the feed also runs the engine and the public listener on
+the same Tokio runtime. Once it binds its listeners, its agent dials the
+actual cluster port. A wildcard bind uses the corresponding loopback
+address. The agent uses its member certificate, the regular HTTP/2 client
+and the same mTLS protocol as the agent of any other node.
 
-If either role exits, the node stops both roles and shuts down the engine
-and appender. Systemd restarts `opendeploy-node.service`. Containerd runs
-independently so running workloads can survive that restart.
+The agent starts its sibling `opendeploy-reconciler` as a child in `host`
+mode on every node, and a second child in `containers` mode on a node that
+holds the containers capability.
+
+If a part exits, the node stops and shuts down the engine and appender.
+Systemd restarts `opendeploy-node.service`. Containerd runs independently
+so running workloads can survive that restart.
 
 ## Releases
 
 A release contains `opendeploy-node-<version>-linux-<arch>` and
 `opendeploy-reconciler-<version>-linux-<arch>`, each with a `.sha256` file.
-Use `amd64` or `arm64`. A primary uses its local releases directory. A remote
-worker uses the release URL saved during installation.
+Use `amd64` or `arm64`. The node holds the browser code, so a release
+replaces the browser code with the node.
+
+The [release workflow](../../../.github/workflows/build.yml) builds both
+files for both architectures on a `v*` tag and publishes them on GitHub,
+with the install archive `opendeploy-<version>-linux-<arch>.tar.gz`.
+
+| Node | Reads a release from | A file that is not there |
+| --- | --- | --- |
+| The node that hosts the feed | Its releases directory | The published release. The file is kept in the directory once its hash is checked |
+| Any other node | `/releases/` of the primary, the URL saved during installation | The published release |
+
+The primary offers the published releases together with the releases its
+directory holds. A binary the directory holds stands in place of the
+published binary of the same version and architecture, since a node reads
+the directory first. When the publisher cannot be reached, the primary
+offers what the directory holds.
+
+A node that holds neither the directory nor a way to the published
+releases cannot be upgraded until one of them holds the files.
 
 The [installer crate](../installer) stages both files in a new directory,
 verifies both digests, then checks both `--version` results. A single rename
 changes the `current` symlink. The running process resolves its child relative
 to its own executable, so switching releases cannot mix binary versions.
 
-A worker follows the desired version and hashes on its node projection.
-On successful activation it exits, leaving restart to systemd. Upgrading
-a combined node briefly disconnects clients. The browser's worker rollout
-still excludes the primary. To upgrade a primary from the command line,
-run the following command as root.
+Every node follows the release its entity states, with the version and
+both hashes. On successful activation it exits, leaving restart to
+systemd. Upgrading the node that hosts the feed briefly disconnects
+clients, so the rollout in the browser takes that node last.
+
+To install a release on the machine, run the following command as root.
 
 ```sh
 /usr/local/lib/opendeploy/current/opendeploy-node upgrade --version 0.1.1
 ```
 
 This explicit command requests a service restart after activation. The
-executable upgrade leaves the web distribution, runtime and earlier release
-directories in place. Install the matching web distribution separately
-when it changes.
+upgrade leaves the runtime and the earlier release directories in place.
+
+### An install made on the machine
+
+`install` and `upgrade` write `external-install.json` in the data
+directory, with the version and the time of the install, and print the
+time. While the node runs that install it states the time as
+`reported.release.external_time`. A release the cluster states carries the
+time of its write, and the later time wins:
+
+- A stated release with a later time is installed, and the record is
+  removed.
+- A stated release with an earlier or equal time is left. The node keeps
+  the install and reports that version of its entity as reconciled. The
+  rest of the node is reconciled as usual.
+- A later statement of the release that already runs removes the record
+  and installs nothing.
+
+`--external-time MILLISECONDS` states another time than now. An install
+with a time far in the future holds until an install with a corrected time
+replaces it.
 
 ## Secret custody at initialization
 
@@ -74,8 +141,9 @@ implementation and the root recovery records.
 
 ## Scope
 
-Roles are static for now. Changing roles through a cluster write, evicting
-just the worker role of a combined node, and migrating a host from the
-previous two services are outside this installer. Use a fresh host or an
-offline restore. The foreground `init`, `run --observe-only` and `worker`
+Whether a node hosts the feed is fixed at installation, and its
+capabilities are fixed in the cluster state. Moving the feed through a
+cluster write, evicting the node that hosts it, and migrating a host from
+the previous two services are outside this installer. Use a fresh host or
+an offline restore. The foreground `init`, `run --observe-only` and `worker`
 commands support development and the [self-hosted tests](../../../testing-vms-rust).

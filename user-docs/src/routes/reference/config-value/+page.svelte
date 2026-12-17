@@ -51,6 +51,7 @@ type VaultDirectory root {
 <ul>
   <li>A deployment pins a version of the plain value that is not the current one. Save that deployment on the current version first.</li>
   <li>A deployment that references the plain value is not in the destination space, unless the destination is the global space.</li>
+  <li>An instance that has not ended runs a deployment version that pins the plain value. The move deletes the plain value it is made from, and a pinned plain value is not deleted. Stop those deployments first. To avoid the stop, create a new plain value in the destination, save each deployment on it and delete the old one.</li>
   <li>A <a href="{base}/reference/system-settings/">system setting</a> names the plain value.</li>
   <li>The destination folder already holds a secret, plain value, or folder with the same key.</li>
   <li>The caller is not a cluster administrator.</li>

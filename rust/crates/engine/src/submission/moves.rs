@@ -2,6 +2,8 @@
 //! its predecessor. The ordinary delete check on the staged indexes catches
 //! omitted referrers, including ones added earlier in this block.
 use super::*;
+use crate::Form;
+use crate::Rule;
 use crate::{EntityType, references};
 use datamodel::entities::reported::{InstanceStatus, RunningStatus};
 
@@ -29,7 +31,7 @@ impl WriteContext<'_> {
         entity.assign(assigned)?;
         let mut delta = self.prepare_changes(op.changes)?;
         if delta.items.len() != delta.last.len() {
-            return Err(Error::Invalid("entity named twice"));
+            return Err(Error::Form(Form::EntityTwice));
         }
         let (grants, changes) = delta.items.split_at_mut(pos);
         for grant in grants {
@@ -38,7 +40,7 @@ impl WriteContext<'_> {
                 refers |= target == (DEPLOYMENT, source);
             });
             if !refers {
-                return Err(Error::Invalid("unrelated grant in deployment move"));
+                return Err(Error::Rule(Rule::MoveReferrersDiffer));
             }
         }
 
@@ -60,7 +62,7 @@ impl WriteContext<'_> {
             let mut expected = old.clone();
             rewrite(&mut expected, series, source, version, placeholder, space)?;
             if expected != *stated {
-                return Err(Error::Invalid("move changes unrelated fields"));
+                return Err(Error::Rule(Rule::MoveMutationsDiffer));
             }
             rewrite(stated, series, placeholder, 1, assigned, space)?;
             if let Entity::Deployment(d) = stated {
@@ -87,7 +89,7 @@ impl WriteContext<'_> {
         let (old, new) = match (&mut expected, proposed) {
             (Entity::Deployment(d), Entity::Deployment(next)) => {
                 if d.unredacted.scheduling.running {
-                    return Err(Error::Invalid("deployment must be stopped"));
+                    return Err(Error::Rule(Rule::MoveNotStopped));
                 }
                 for id in self.view().laws().deployments.active_instances(source.id()) {
                     let runner = self
@@ -98,7 +100,7 @@ impl WriteContext<'_> {
                         runner.map(|r| r.status),
                         Some(RunningStatus::Stopped | RunningStatus::NoDeployment)
                     ) {
-                        return Err(Error::Invalid("deployment still has an active instance"));
+                        return Err(Error::Rule(Rule::MoveNotStopped));
                     }
                 }
                 d.unredacted.volume_id = Some(d.unredacted.volume_id.unwrap_or(source.id()));
@@ -115,20 +117,25 @@ impl WriteContext<'_> {
             (Entity::Secret(v), Entity::Secret(next)) => {
                 v.unredacted.directory_id = next.unredacted.directory_id;
                 v.redacted.sealed = None;
-                let (Some(old), Some(new)) = (&mut v.unredacted.space_id, next.unredacted.space_id)
-                else {
-                    return Err(Error::Invalid("a system secret does not move"));
-                };
+                let old = v
+                    .unredacted
+                    .space_id
+                    .as_mut()
+                    .ok_or(Error::Rule(Rule::MoveOfSystemSecret))?;
+                let new = next
+                    .unredacted
+                    .space_id
+                    .ok_or(Error::Rule(Rule::MoveToSystemSecret))?;
                 (old, new)
             }
             _ => unreachable!(),
         };
         if *old == new {
-            return Err(Error::Invalid("move requires two different spaces"));
+            return Err(Error::Rule(Rule::MoveSameSpace));
         }
         *old = new;
         if expected != *proposed {
-            return Err(Error::Invalid("move changes clone content"));
+            return Err(Error::Rule(Rule::MoveMutationsDiffer));
         }
         Ok(new)
     }
@@ -159,9 +166,7 @@ fn clone_position(op: &Operation, series: u32) -> Result<usize> {
         },
     ] = &op.changes[pos..]
     else {
-        return Err(Error::Invalid(
-            "expected clone, reference updates and delete",
-        ));
+        return Err(Error::Rule(Rule::MoveShape));
     };
     if (pos != 0 && series != DEPLOYMENT)
         || entity.series() != series
@@ -178,7 +183,7 @@ fn clone_position(op: &Operation, series: u32) -> Result<usize> {
             )
         })
     {
-        return Err(Error::Invalid("invalid move mutations"));
+        return Err(Error::Rule(Rule::MoveShape));
     }
     Ok(pos)
 }
@@ -223,7 +228,7 @@ pub(crate) fn rewrite_target(
         }
         if let Some(pin) = pin {
             if pin.0 != version {
-                return Err(Error::Invalid("deployment pins an older version"));
+                return Err(Error::Rule(Rule::MoveReferrerPinsOldVersion));
             }
             *pin = PositiveU32(1);
         }
@@ -267,7 +272,7 @@ pub(crate) fn rewrite_target(
         }
     }
     if !found {
-        return Err(Error::Invalid("unrelated update in move"));
+        return Err(Error::Rule(Rule::MoveReferrersDiffer));
     }
     Ok(())
 }

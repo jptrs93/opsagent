@@ -87,6 +87,7 @@ pub use control_record::{
     BlockReference, ControlAuthority, ControlAuthoritySigner, ControlGenesis, ControlMember,
     ControlPolicy, ControlRecord, ControlRootSigner, ControlSignature, ControlSignatureSigner,
     ControlStatement, ControlStatementParent, ControlSuccessor, PromotionQuorum, WeightedVoter,
+    WriteTrust,
 };
 pub use custodial_key::{CustodialKey, CustodialKeyState, Established, Pending};
 pub use custodial_key_recovery::{
@@ -122,9 +123,10 @@ pub use network_policy::{
 };
 pub use nix_store_generation::NixStoreGeneration;
 pub use node::{
-    CpuArchitecture, KeyMaterialStatus, LogicalNode, Node, NodeCapacity, NodeDevice,
-    NodeLifecycleStatus, NodeOperator, NodeReported, NodeReportedHostAddresses,
-    NodeReportedUnderlayAddress, NodeSoftware, RunningRelease, SoftwareRelease,
+    ContainerCapability, CpuArchitecture, InlineNodeProfile, KeyMaterialStatus, LogicalNode, Node,
+    NodeCapabilities, NodeCapacity, NodeDevice, NodeLifecycleStatus, NodeOperator,
+    NodeProfileChoice, NodeProfileReference, NodeRelease, NodeReported, NodeReportedHostAddresses,
+    NodeReportedUnderlayAddress, ProxyRelease, RunningRelease,
 };
 pub use node_access_policy::{
     AllNodePermissions, AllNodes, ExactNodePermissions, ExactNodes, NodeAccessBuiltin,
@@ -167,7 +169,7 @@ pub use system_config::{
     RetentionKeep, RetentionPolicy, S3Target, SelfHosted, SelfHostedBackup, StringSetting,
     StringSettingValue, SystemConfig,
 };
-pub use user::{LogicalUser, User, UserAuthentication, UserStatus, WebAuthnCredential};
+pub use user::{LogicalUser, User, UserStatus};
 pub use user_invite::{LogicalUserInvite, UserInvite, UserInviteGrants};
 pub use user_invite_key::UserInviteKey;
 pub use user_key::{ExternalSigningKey, UserKey, UserKeyMaterial, WebAuthnKey};

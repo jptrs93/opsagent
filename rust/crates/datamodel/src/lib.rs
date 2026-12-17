@@ -1,5 +1,5 @@
 /// Version of the cluster protocol shared by workers and primaries.
-pub const CLUSTER_PROTOCOL_VERSION: u32 = 27;
+pub const CLUSTER_PROTOCOL_VERSION: u32 = 29;
 
 pub mod authority;
 pub mod block_codec;
@@ -128,6 +128,52 @@ impl std::str::FromStr for entities::core::ListenAddress {
             address,
             port: Port(socket.port().into()),
         })
+    }
+}
+
+impl entities::core::NodeCapabilities {
+    /// The capabilities of a worker that states no proxy, or of a
+    /// control-only member.
+    pub fn of(worker: bool) -> Self {
+        Self {
+            containers: worker.then_some(entities::core::ContainerCapability { proxy: None }),
+        }
+    }
+}
+
+impl entities::core::Node {
+    pub fn set_profile(&mut self, profile: Option<entities::core::NodeProfileChoice>) {
+        let (redacted, unredacted) = profile.map(partitions::split_node_profile_choice).unzip();
+        self.redacted.profile = redacted;
+        self.unredacted.profile = unredacted;
+    }
+
+    /// Reference a shared profile at one version.
+    pub fn set_profile_reference(&mut self, profile_id: u64, version: u32) {
+        use entities::core::*;
+        self.set_profile(Some(NodeProfileChoice::NodeProfileReference(
+            NodeProfileReference {
+                profile_id,
+                version: PositiveU32(version),
+            },
+        )));
+    }
+}
+
+impl partitions::unredacted::Node {
+    pub fn worker(&self) -> bool {
+        self.capabilities.containers.is_some()
+    }
+
+    pub fn proxy(&self) -> Option<&entities::core::ProxyRelease> {
+        self.capabilities.containers.as_ref()?.proxy.as_ref()
+    }
+
+    pub fn profile_reference(&self) -> Option<&entities::core::NodeProfileReference> {
+        match self.profile.as_ref()? {
+            partitions::unredacted::NodeProfileChoice::NodeProfileReference(r) => Some(r),
+            partitions::unredacted::NodeProfileChoice::InlineNodeProfile(_) => None,
+        }
     }
 }
 

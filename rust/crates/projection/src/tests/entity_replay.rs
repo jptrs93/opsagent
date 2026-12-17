@@ -9,6 +9,7 @@ use datamodel::{
     protocols::{EntityFrame, EntityUpdate},
     wire::{CoreStreamFrame, ProjectionFrame, ProjectionNode},
 };
+use sha2::Digest;
 
 #[derive(Default)]
 struct Subscriber {
@@ -89,7 +90,7 @@ impl Paired {
             seal: BlockSeal {
                 core: head.clone(),
                 reported: head,
-                signature: NonEmptyBytes(vec![1]),
+                signature: vec![1],
             },
         };
         let roundtrip = Block::decode(&block.encoded()).unwrap();
@@ -155,9 +156,7 @@ impl Paired {
                                 && m.header.entity_id == config.unredacted.id
                         })
                         .unwrap();
-                    m.body_hash =
-                        datamodel::redacted::projection_hash(DEPLOYMENT, &config.encoded())
-                            .unwrap();
+                    m.commitments[0] = sha2::Sha256::digest(config.redacted.encoded()).into();
                     let mut invalid = EntityReplay::default();
                     invalid.core(&matches).unwrap();
                     assert_eq!(

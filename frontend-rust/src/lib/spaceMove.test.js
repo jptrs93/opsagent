@@ -148,6 +148,27 @@ test("a secret move states a clone with no value and pins version 1 of it in the
     assert.deepEqual(remove, {kind: "delete", type: SECRET, id: 2, blockSeq: 9});
 });
 
+test("a value that an instance runs with does not move", () => {
+    const version = (plainValueId) => ({deployment: {id: 10, spaceId: 2, spec: runtimeOf({
+        envVars: {MESSAGE: {value: {plainValue: {plainValue: {plainValueId, version: 1}}}}},
+    })}, meta: {blockSeq: 3}});
+    const state = (config, instances) => ({...stores, clusterAdmin: true, grants: [], templates: [], deployments: [{config, instances}]});
+    const w = writesOver({[`${PLAIN_VALUE}/7`]: {version: 1, entity: {id: 7, spaceId: 2}}});
+    const source = {id: 7, kind: "plainValue"};
+    const refused = [{code: "move_pinned_by_instance", entities: [{entityType: DEPLOYMENT, entityId: 10}]}];
+
+    assert.deepEqual(planMove(source, {spaceId: 1}, state(version(7), []), w).refusals, []);
+    assert.deepEqual(planMove(source, {spaceId: 1}, state(version(7), [{config: version(7)}]), w).refusals, refused);
+    // An instance of an earlier version holds the value after its deployment left it.
+    const left = planMove(source, {spaceId: 1}, state(version(8), [{config: version(8)}, {config: version(7)}]), w);
+    assert.deepEqual([left.refusals, left.referencingDeployments], [refused, []]);
+    assert.deepEqual(planMove(source, {spaceId: 1}, state(version(7), [{config: version(8)}, {}]), w).refusals, []);
+
+    const view = refusalView(refused[0], {kind: "plainValue", label: ref => `deployment ${ref.entityId}`});
+    assert.match(view.text, /^Instances of these deployments run with this plain value, and the move deletes it\. Stop these deployments .* first:$/);
+    assert.deepEqual(view.entities, ["deployment 10"]);
+});
+
 test("the clone is found by the create in the receipt", () => {
     const moved = (type, from, to, entity) => receipt(9, [goneElement(type, from, {space: 2}), goneElement(type, to, {space: 3}), idLeaf(type, to, {space: 3}), put(type, to, entity, {blockSeq: 9}, {space: 3})]);
     assert.equal(movedId(moved(DEPLOYMENT, 30, 31, {id: 31, name: "api", spaceId: 3}), "deployment"), 31);
@@ -246,4 +267,18 @@ test("any refusal blocks the move", () => {
     assert.equal(moveBlocked(preview), false);
     assert.equal(moveBlocked({refusals: [{code: "deployment_move_not_stopped"}]}), true);
     assert.equal(moveBlocked(null), false);
+});
+
+test("a value pinned from another space moves to the default space alone", () => {
+    const pinned = (id, spaceId) => ({config: {meta: {blockSeq: 3}, deployment: {id, spaceId, spec: runtimeOf({
+        envVars: {MESSAGE: {value: {plainValue: {plainValue: {plainValueId: 7, version: 2}}}}},
+    })}}});
+    const state = {...stores, clusterAdmin: true, grants: [], templates: [], deployments: [pinned(10, 2), pinned(11, 3)]};
+    const w = writesOver({[`${PLAIN_VALUE}/7`]: {version: 2, entity: {id: 7, spaceId: 2}}});
+    const source = {id: 7, kind: "plainValue"};
+    assert.deepEqual(planMove(source, {spaceId: 3}, state, w).refusals,
+        [{code: "move_references_outside_space", entities: [{entityType: DEPLOYMENT, entityId: 10}]}]);
+    const plan = planMove(source, {spaceId: 1}, state, w);
+    assert.deepEqual(plan.refusals, []);
+    assert.deepEqual(plan.referencingDeployments.map(d => d.deploymentId), [10, 11]);
 });

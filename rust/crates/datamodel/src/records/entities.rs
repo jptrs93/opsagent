@@ -113,7 +113,7 @@ union!(core::ControlStatementParent, ControlGenesis: 1, ControlSuccessor: 2);
 record!(core::ControlStatement, sequence: 1, parent: 2, leader: 3, standbys: 4, policy: 5);
 record!(core::BlockReference, epoch: 1, block_seq: 2, core_head_hash: 3, reported_head_hash: 4);
 record!(core::ControlMember, node_id: 1, signing_public_key: 2);
-record!(core::ControlPolicy, root_signing_public_key: 1, authorities: 2, promotion_quorum: 3);
+record!(core::ControlPolicy, root_signing_public_key: 1, authorities: 2, promotion_quorum: 3, write_trust: 4);
 union!(core::ControlSignatureSigner, ControlRootSigner: 1, ControlAuthoritySigner: 2, NodeId: 3);
 record!(core::ControlSignature, signer: 1, signature: 2);
 record!(core::ControlGenesis, nonce: 1, root_commitment: 2);
@@ -121,6 +121,7 @@ record!(core::ControlSuccessor, previous_hash: 1, resume_from: 2);
 record!(core::ControlAuthority, id: 1, signing_public_key: 2, promote: 3, manage_standbys: 4);
 record!(core::WeightedVoter, member: 1, weight: 2);
 record!(core::PromotionQuorum, voters: 1, required_weight: 2);
+enumeration!(core::WriteTrust, TrustedPrimary, VerifiedWrites);
 record!(core::ControlRootSigner,);
 record!(core::ControlAuthoritySigner, authority_id: 1);
 union!(core::CustodialKeyState, Pending: 1, Established: 2);
@@ -219,6 +220,7 @@ enumeration!(core::NetProtocol, Tcp, Udp);
 record!(core::PortRange, start: 1, end: 2);
 record!(core::NetPortMatch, protocol: 1, range: 2);
 record!(core::NixStoreGeneration, id: 1, repo: 2);
+union!(core::NodeProfileChoice, NodeProfileReference: 1, InlineNodeProfile: 2);
 enumeration!(
     core::NodeLifecycleStatus,
     EnrollmentRequested,
@@ -227,17 +229,21 @@ enumeration!(
     MemberDraining,
     MemberEvicted
 );
-record!(core::NodeOperator, name: 1, worker: 2, enrolled_time: 3);
+record!(core::NodeOperator, name: 1, enrolled_time: 2);
 enumeration!(core::CpuArchitecture, Amd64, Arm64);
 record!(core::NodeDevice, kind: 1, id: 2, model: 3, memory_bytes: 4);
 record!(core::NodeCapacity, cpu_count: 1, memory_bytes: 2, disk_bytes: 3, devices: 4);
-record!(core::RunningRelease, version: 1, sha256: 2);
+record!(core::RunningRelease, version: 1, sha256: 2, external_time: 3);
 record!(core::KeyMaterialStatus, machine_slots: 1, private_keys: 2, primary_shares: 3, custodian_shares: 4);
 union!(core::NodeReportedUnderlayAddress, IPv4Address: 1, IPv6Address: 2);
 union!(core::NodeReportedHostAddresses, IPv4Address: 1, IPv6Address: 2);
-record!(core::NodeReported, identifier: 1, underlay_address: 2, wg_public_key: 3, host_addresses: 4, architecture: 5, capacity: 6, agent: 7, key_material: 8);
-record!(core::SoftwareRelease, version: 1, sha256: 2);
-record!(core::NodeSoftware, agent: 1, reconciler: 2);
+record!(core::NodeReported, identifier: 1, underlay_address: 2, wg_public_key: 3, host_addresses: 4, architecture: 5, capacity: 6, release: 7, key_material: 8);
+record!(core::NodeRelease, version: 1, agent_sha256: 2, reconciler_sha256: 3, time: 4);
+record!(core::NodeProfileReference, profile_id: 1, version: 2);
+record!(core::InlineNodeProfile, ssh: 3, sudo: 4);
+record!(core::ProxyRelease, version: 1, sha256: 2);
+record!(core::ContainerCapability, proxy: 1);
+record!(core::NodeCapabilities, containers: 1);
 union!(core::NodeAccessPolicyNodes, ExactNodes: 1, AllNodes: 2);
 record!(core::NodeAccessPolicy, id: 1, name: 2, disabled: 3, builtin: 4, nodes: 5, rule: 6);
 enumeration!(core::NodeAccessBuiltin, Default, None);
@@ -346,8 +352,6 @@ record!(core::ClusterSettings, repo: 1, assets: 2, auth: 3, archive: 4, host: 5,
 record!(core::Forever,);
 record!(core::Days, days: 1);
 record!(core::AnyAddress,);
-record!(core::WebAuthnCredential, id: 1, data: 2, label: 3, created_at: 4, last_used_at: 5);
-record!(core::UserAuthentication, web_authn_id: 1, credentials: 2);
 enumeration!(
     core::UserStatus,
     Active,
@@ -358,7 +362,7 @@ enumeration!(
 union!(core::UserInviteGrants, AuthzRules: 1, AuthzTemplateGrant: 2);
 record!(core::UserInviteKey, id: 1, invite_id: 2, issuer_signing_key_id: 3, public_key: 4);
 union!(core::UserKeyMaterial, WebAuthnKey: 1, ExternalSigningKey: 2);
-record!(core::UserKey, id: 1, user_id: 2, material: 3, revoked_at: 4);
+record!(core::UserKey, id: 1, user_id: 2, material: 3, revoked_at: 4, label: 5);
 record!(core::WebAuthnKey, credential_id: 1, public_key: 2);
 record!(core::ExternalSigningKey, public_key: 1);
 record!(core::UserRecoveryKey, id: 1, recovery_id: 2, issuer_signing_key_id: 3, public_key: 4, target_user_id: 5);
@@ -403,13 +407,13 @@ enumeration!(
     DeviceUnavailable
 );
 record!(reported::RunnerStatus, running_pid: 1, running_artifact: 2, status: 3, number_of_restarts: 4, last_restart_at: 5, network_diagnostics: 6, exit_code: 7, crash_reason: 8, devices: 9);
-record!(reported::AppliedProfile, profile_id: 1, version: 2, missing_accounts: 3);
 enumeration!(
     reported::ReconcilePart,
-    Agent,
+    Release,
     Proxy,
     ProfileSsh,
-    ProfileSudo
+    ProfileSudo,
+    Dependencies
 );
 record!(reported::ReconcileFailure, part: 1, reason: 2);
 record!(reported::ProxyStatus, version: 1, preparer: 2, runner: 3);

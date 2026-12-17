@@ -56,7 +56,7 @@ openssl req -newkey rsa:2048 -nodes -subj /CN=127.0.0.1 -keyout "$work/web.key" 
 openssl x509 -req -in "$work/request.pem" -CA "$work/web-ca.pem" -CAkey "$work/ca.key" \
   -set_serial 1 -days 1 -extfile "$work/certs.cnf" -extensions server -out "$work/web.pem"
 (cd ../testexamples/loadgen && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -ldflags='-s -w' -o "$work/loadgen" .)
-(cd ../backend && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -ldflags='-s -w' -o "$work/session" ../testing-vms-rust/testdata/session.go)
+(cd ../rust/reconciler && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -ldflags='-s -w' -o "$work/session" ../../testing-vms-rust/testdata/session.go)
 cat >"$work/remote.yaml" <<EOF
 arch: $image_arch
 images:
@@ -86,23 +86,25 @@ fi
 (cd ../rust && cargo build --locked -p node)
 toolchain=$(cd ../rust && rustup show active-toolchain | cut -d ' ' -f 1)
 CARGO_TARGET_DIR=../rust/target cargo "+$toolchain" build --locked --example remote
-../rust/target/debug/opendeploy-node init --no-local-worker --data "$work/data" --http 127.0.0.1:0 --cluster 127.0.0.1:0 \
-  --https 127.0.0.1:0 --cert "$work/web.pem" --key "$work/web.key" --web-ca "$work/web-ca.pem" \
-  --web "$stage/web" --releases "$work/releases" >"$work/primary"
-../rust/target/debug/opendeploy-node run --data "$work/data" >>"$work/primary" &
+free_port(){ python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }
+# The client of this test signs no write, which a cluster takes under the
+# trusted-primary policy alone.
+../rust/target/debug/opendeploy-node init --no-local-worker --write-trust trusted-primary --data "$work/data" --cluster "127.0.0.1:$(free_port)" \
+  --https "127.0.0.1:$(free_port)" --cert "$work/web.pem" --key "$work/web.key" --web-ca "$work/web-ca.pem" \
+  --web "$PWD/../frontend-rust/dist" --releases "$work/releases" >"$work/primary"
+../rust/target/debug/opendeploy-node run --observe-only --data "$work/data" >>"$work/primary" &
 primary=$!
 for ((i=0;i<100;i++)); do
   if grep -q '^Listening on https' "$work/primary"; then break; fi
   sleep 0.1
 done
-web=$(sed -n 's|^Listening on http://||p' "$work/primary")
 secure=$(sed -n 's|^Listening on https://||p' "$work/primary")
 cluster=$(sed -n 's/^Cluster listening on //p' "$work/primary")
-[[ $web && $secure && $cluster ]]
+[[ $secure && $cluster ]]
 ssh -N -o ExitOnForwardFailure=yes -o ControlMaster=no -o ControlPath=none \
   -F "${LIMA_HOME:-$HOME/.lima}/$guest/ssh.config" -R "127.0.0.1:18008:$secure" -R "127.0.0.1:19443:$cluster" "lima-$guest" &
 tunnel=$!
-export OPD_REMOTE_WEB=$web OPD_REMOTE_SECRET
+export OPD_REMOTE_WEB=$secure OPD_REMOTE_WEB_CA=$work/web-ca.pem OPD_REMOTE_SECRET
 OPD_REMOTE_SECRET=$(openssl rand -hex 20)
 export OPD_REMOTE_INVITE
 OPD_REMOTE_INVITE=$(openssl rand -hex 16)
@@ -132,7 +134,7 @@ inside bash -ec '
     local pid
     for n in {1..60}; do
       pid=$(current)
-      if [[ $pid != 0 && $pid != "$1" ]] && pgrep -P "$pid" -f opendeploy-reconciler >/dev/null &&
+      if [[ $pid != 0 && $pid != "$1" ]] && pgrep -P "$pid" -f "opendeploy-reconciler containers" >/dev/null &&
         journalctl --no-pager -u "$worker" "_PID=$pid" | grep -q "Following node 2 at block "; then
         return 0
       fi
@@ -164,10 +166,20 @@ inside bash -ec '
   for n in {1..90}; do
     if [[ -f $dir/evicted && ! -f $dir/key.pem && ! -f $dir/inputs.key ]] && ! pgrep -x loadgen >/dev/null; then
       echo "Worker evicted offline discarded its local identity and removed the workload"
+      # The marker keeps the unit from starting the node again.
+      sleep 6
+      state=$(systemctl show opendeploy-node -p ActiveState --value)
+      if [[ $state == active || $state == activating ]]; then
+        echo "The evicted node is $state" >&2
+        journalctl --no-pager -u opendeploy-node -n 12
+        exit 1
+      fi
       exit 0
     fi
     sleep 1
   done
-  journalctl --no-pager -u opendeploy-node -n 30
+  ls -la $dir
+  pgrep -a loadgen || true
+  journalctl --no-pager -u opendeploy-node | grep -v "this node was evicted\|Scheduled restart job\|Started opendeploy-node\|Failed with result\|Main process exited" | tail -n 40
   exit 1
 '

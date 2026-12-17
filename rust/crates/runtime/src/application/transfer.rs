@@ -108,7 +108,7 @@ impl Transfers {
 impl ApplicationThread {
     pub(super) fn offer(&mut self, c: ConnectionId, id: RequestId, plan: Plan) -> io::Result<()> {
         if matches!(plan, Plan::Upload(n) if n > MAX_UPLOAD) {
-            return self.step(c, id, Err(Error::Invalid("asset exceeds upload limit")));
+            return self.step(c, id, Err(Error::Request("asset exceeds upload limit")));
         }
         let Ok(secret) = Credential::generate() else {
             return self.step(c, id, Err(Error::Unavailable));

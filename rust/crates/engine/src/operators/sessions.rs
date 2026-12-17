@@ -1,4 +1,5 @@
 //! Session consequences run against all writes accepted so far in the block.
+use crate::Rule;
 use crate::operations::system;
 use crate::{Error, Result, WriteContext, series::*};
 use datamodel::entities::core::*;
@@ -25,7 +26,7 @@ impl WriteContext<'_> {
     pub(crate) fn check_pending_requests(&self, user: u64) -> Result<()> {
         for id in self.view().laws().access.pending_requests(user) {
             if !self.request_expired(id)? {
-                return Err(Error::Invalid("agent session request already pending"));
+                return Err(Error::Rule(Rule::AgentSessionRequestPending));
             }
         }
         Ok(())

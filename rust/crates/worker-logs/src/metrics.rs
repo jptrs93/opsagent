@@ -1,7 +1,8 @@
-//! The child sends Go sampler records. Convert once on ingestion so a
-//! query only needs the sample, its source, and the requested time grid.
+mod files;
+mod format;
 use super::*;
-use rusqlite::params;
+use format::Metric;
+pub(crate) use format::Table;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, time::Instant};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -14,7 +15,7 @@ struct Key {
     run: u32,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default)]
 struct Point {
     key: Key,
     terminal: bool,
@@ -59,7 +60,7 @@ fn kind(name: &str) -> i32 {
     }
 }
 
-impl Point {
+impl Metric {
     fn read(v: &Value, node: bool) -> io::Result<Self> {
         let mut p = Self::default();
         let c = if node { v } else { &v["Cgroup"] };
@@ -68,9 +69,9 @@ impl Point {
             let id = |name: &str| key[name].as_u64().ok_or_else(invalid);
             p.key = Key {
                 id: id("InstanceID")?,
-                ordinal: id("Ordinal")? as u32,
-                version: id("DeploymentVersion")? as u32,
-                run: id("Run")? as u32,
+                ordinal: id("Ordinal")?.try_into().map_err(error)?,
+                version: id("DeploymentVersion")?.try_into().map_err(error)?,
+                run: id("Run")?.try_into().map_err(error)?,
             };
             p.terminal = v["Terminal"].as_bool().unwrap_or(false);
         }
@@ -92,12 +93,8 @@ impl Point {
                     } else {
                         format!("{label}_{suffix}")
                     };
-                    if kind(&name) == 0 {
-                        if let Some(i) = x.as_i64() {
-                            p.counters.insert(name, i);
-                        }
-                    } else if let Some(n) = x.as_f64() {
-                        p.gauges.insert(name, n);
+                    if let Value::Number(n) = x {
+                        p.values.insert(name, n.clone());
                     }
                 }
             }
@@ -111,18 +108,37 @@ impl Point {
                 let line = &c[object][typ];
                 let base = format!("psi_{prefix}_{}", typ.to_lowercase());
                 for avg in ["Avg10", "Avg60", "Avg300"] {
-                    if let Some(n) = line[avg].as_f64() {
-                        p.gauges.insert(format!("{base}_{}", avg.to_lowercase()), n);
+                    if let Value::Number(n) = &line[avg] {
+                        p.values
+                            .insert(format!("{base}_{}", avg.to_lowercase()), n.clone());
                     }
                 }
                 if let Some(n) = line["TotalUsec"].as_i64() {
-                    p.counters.insert(format!("{base}_total_usec"), n);
+                    p.values.insert(format!("{base}_total_usec"), n.into());
                 }
             }
         }
         for (key, val) in [("pids", &c["Pids"]), ("open_fds", &v["OpenFDs"])] {
-            if let Some(n) = val.as_f64() {
-                p.gauges.insert(key.into(), n);
+            if let Value::Number(n) = val {
+                p.values.insert(key.into(), n.clone());
+            }
+        }
+        if node && !v["ExtraFS"].is_null() {
+            p.mounts = serde_json::from_value(v["ExtraFS"].clone())?;
+        }
+        Ok(p)
+    }
+    fn point(self) -> io::Result<Point> {
+        let mut p = Point {
+            key: self.key,
+            terminal: self.terminal,
+            ..Default::default()
+        };
+        for (name, n) in self.values {
+            if kind(&name) == 0 {
+                p.counters.insert(name, n.as_i64().ok_or_else(invalid)?);
+            } else {
+                p.gauges.insert(name, n.as_f64().ok_or_else(invalid)?);
             }
         }
         for (name, total, free) in [
@@ -147,15 +163,16 @@ impl Point {
     }
 }
 
-pub(super) fn insert(db: &mut Connection, kind: i32, data: Value) -> io::Result<()> {
-    let values = if kind == 2 {
+pub(super) fn insert(store: &Store, table: Table, data: Value) -> io::Result<()> {
+    let values = if table == Table::Run {
         data.as_array().ok_or_else(invalid)?.as_slice()
     } else {
         std::slice::from_ref(&data)
     };
-    let tx = db.transaction().map_err(error)?;
+    let mut tx = Batch::default();
+    let mut samples = vec![];
     for value in values {
-        let dep = if kind == 2 {
+        let dep = if table == Table::Run {
             value["Key"]["DeploymentID"].as_u64().ok_or_else(invalid)?
         } else {
             0
@@ -165,21 +182,17 @@ pub(super) fn insert(db: &mut Connection, kind: i32, data: Value) -> io::Result<
             .map_err(error)?
             .unix_timestamp_nanos()
             / 1_000_000) as i64;
-        let p = Point::read(value, kind == 3)?;
-        if kind == 2 {
-            tx.execute(
-                "INSERT OR IGNORE INTO instances VALUES(?,?,?,?)",
-                params![p.key.id, dep, p.key.version, p.key.ordinal],
-            )
-            .map_err(error)?;
+        let mut p = Metric::read(value, table == Table::Node)?;
+        p.time = time;
+        p.deployment = dep.try_into().map_err(error)?;
+        p.node = store.node.try_into().map_err(error)?;
+        if table == Table::Run {
+            store.remember(&mut tx, p.key.id, dep, p.key.version, p.key.ordinal)?;
         }
-        tx.execute(
-            "INSERT INTO observations(kind,deployment,time,data) VALUES(?,?,?,?)",
-            params![kind, dep, time, serde_json::to_vec(&p)?],
-        )
-        .map_err(error)?;
+        samples.push(p);
     }
-    tx.commit().map_err(error)
+    store.shared.commit(tx)?;
+    table.append(store, &samples)
 }
 
 #[derive(Debug)]
@@ -228,7 +241,12 @@ impl Grid {
     }
 }
 
-type History = BTreeMap<i64, Point>;
+#[derive(Default)]
+struct History {
+    previous: Option<(i64, Point)>,
+    latest: Option<(i64, Point)>,
+    bins: BTreeMap<String, Vec<Average>>,
+}
 
 fn rates(prev_t: i64, prev: &Point, t: i64, point: &Point) -> BTreeMap<String, f64> {
     let dt = t - prev_t;
@@ -258,26 +276,36 @@ impl Average {
     }
 }
 
-fn rollup(history: &History, source: MetricSource, g: &Grid) -> Vec<Series> {
-    let mut by_field: BTreeMap<&str, Vec<Average>> = BTreeMap::new();
-    let mut previous = None;
-    for (&t, p) in history {
+impl History {
+    fn observe(&mut self, t: i64, p: Point, grid: Option<&Grid>) {
+        // Files are ordered by run and time. A re-compacted WAL may
+        // repeat the end of an earlier file of the same day.
+        if self.latest.as_ref().is_some_and(|(last, _)| *last >= t) {
+            return;
+        }
+        if let Some(g) = grid {
+            self.accumulate(t, &p, g)
+        }
+        self.previous = self.latest.replace((t, p));
+    }
+    fn accumulate(&mut self, t: i64, p: &Point, g: &Grid) {
+        let by_field = &mut self.bins;
         let i = g.index(t);
         if t >= g.start && i < g.buckets {
             for (name, &v) in &p.gauges {
                 let bins = by_field
-                    .entry(name)
+                    .entry(name.clone())
                     .or_insert_with(|| vec![Average::default(); g.buckets]);
                 bins[i].add(v, 1.);
             }
         }
-        if let Some((last, prev)) = previous
+        if let Some((last, prev)) = &self.latest
             && t > g.start
         {
+            let last = *last;
             for (name, rate) in rates(last, prev, t, p) {
-                let field = p.counters.get_key_value(&name).unwrap().0;
                 let bins = by_field
-                    .entry(field)
+                    .entry(name)
                     .or_insert_with(|| vec![Average::default(); g.buckets]);
                 for (index, avg) in bins.iter_mut().enumerate().take(i + 1).skip(g.index(last)) {
                     let start = g.start + index as i64 * g.step;
@@ -288,25 +316,25 @@ fn rollup(history: &History, source: MetricSource, g: &Grid) -> Vec<Series> {
                 }
             }
         }
-        previous = Some((t, p));
     }
-    by_field
-        .into_iter()
-        .map(|(field, bins)| {
-            let values = bins
-                .into_iter()
-                .map(|a| (a.weight > 0.).then(|| a.sum / a.weight))
-                .collect();
-            Series {
-                source: source.clone(),
-                field: field.to_owned(),
-                kind: kind(field),
-                values,
-            }
-        })
-        .collect()
+    fn series(self, source: MetricSource) -> Vec<Series> {
+        self.bins
+            .into_iter()
+            .map(|(field, bins)| {
+                let values = bins
+                    .into_iter()
+                    .map(|a| (a.weight > 0.).then(|| a.sum / a.weight))
+                    .collect();
+                Series {
+                    source: source.clone(),
+                    kind: kind(&field),
+                    field,
+                    values,
+                }
+            })
+            .collect()
+    }
 }
-
 // Volume sampling runs every 30 minutes and survives container restarts.
 // Carry a reading for up to two intervals plus the sampler's walk allowance.
 const HOLD: i64 = 75 * 60_000;
@@ -358,11 +386,12 @@ impl Volumes {
     }
 }
 
-pub(super) fn query(db: &Connection, node: u64, q: MetricsQuery) -> io::Result<MetricResults> {
+pub(super) fn query(store: &Store, q: MetricsQuery) -> io::Result<MetricResults> {
     let started = Instant::now();
+    let node = store.node;
     let (table, dep, scope) = match &q.scope {
-        MetricsQueryScope::Nodes(_) => (3, 0, None),
-        MetricsQueryScope::WorkloadFilter(s) => (2, logs::deployment(s)?, Some(s)),
+        MetricsQueryScope::Nodes(_) => (Table::Node, 0, None),
+        MetricsQueryScope::WorkloadFilter(s) => (Table::Run, logs::deployment(s)?, Some(s)),
     };
     let grid = match q.mode {
         MetricsQueryMode::Latest(_) => None,
@@ -379,9 +408,10 @@ pub(super) fn query(db: &Connection, node: u64, q: MetricsQuery) -> io::Result<M
     let mut volumes = Volumes::default();
     let mut groups: BTreeMap<Key, History> = BTreeMap::new();
     let mut scanned_rows = 0;
-    archive::scan(db, table, dep, scan_start, end, |time, bytes| {
+    table.scan(store, dep, scan_start, end.saturating_add(1), |sample| {
+        let time = sample.time;
         scanned_rows += 1;
-        let mut p: Point = serde_json::from_slice(bytes)?;
+        let mut p = sample.point()?;
         if with_volume {
             volumes.observe(time, &mut p);
         }
@@ -399,7 +429,10 @@ pub(super) fn query(db: &Connection, node: u64, q: MetricsQuery) -> io::Result<M
             p.counters.retain(|k, _| q.fields.contains(k));
             p.gauges.retain(|k, _| q.fields.contains(k));
         }
-        groups.entry(p.key).or_default().insert(time, p);
+        groups
+            .entry(p.key)
+            .or_default()
+            .observe(time, p, grid.as_ref());
         Ok(())
     })?;
     let source = |key: Key| MetricSource {
@@ -417,7 +450,7 @@ pub(super) fn query(db: &Connection, node: u64, q: MetricsQuery) -> io::Result<M
     let data = if let Some(grid) = grid {
         let mut series = vec![];
         for (key, history) in groups {
-            series.extend(rollup(&history, source(key), &grid));
+            series.extend(history.series(source(key)));
         }
         if !volumes.samples.is_empty() {
             volumes.series(source(Key::default()), &grid, &q.fields, &mut series);
@@ -442,11 +475,11 @@ pub(super) fn query(db: &Connection, node: u64, q: MetricsQuery) -> io::Result<M
                 walk_ms: 0,
             });
         }
-        for (key, mut history) in groups {
-            let (time, p) = history.pop_last().unwrap();
+        for (key, history) in groups {
+            let (time, p) = history.latest.unwrap();
             let rates_per_second = history
-                .last_key_value()
-                .map(|(&t, prev)| rates(t, prev, time, &p))
+                .previous
+                .map(|(t, prev)| rates(t, &prev, time, &p))
                 .unwrap_or_default();
             latest.samples.push(Sample {
                 source: source(key),

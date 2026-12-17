@@ -9,7 +9,7 @@ incoming queues and the signing keys. See the
 ## Two independent decisions
 
 A tenant owns a numbered chain. The [self-hosted primary](../../rust/crates/primary/README.md)
-signs each seal with the leader’s Ed25519 key. One engine thread processes a
+signs seals in VerifiedWrites and keeps unsigned heads in TrustedPrimary. One engine thread processes a
 bounded batch of work already waiting for that tenant. It seals at the
 end of the batch if at least one operation wrote. It sends a complete
 record to the appender. There is no cross-tenant request to seal.
@@ -54,8 +54,9 @@ authoritative.
 redacted and unredacted records for each split type on disk. The
 [codec](../../rust/crates/datamodel/src/block_codec.rs) joins them for
 full replay. A [redacted reader](../../rust/crates/datamodel/src/redacted.rs)
-receives the visible record, the hidden digest and any acceptance
-evidence. Both readers derive the same event hash. The state root
+receives the unredacted partition in `unredacted` and the digest of the
+redacted partition followed by any custody digests in `commitments`.
+Both readers derive the same body commitment and event hash. The state root
 still uses the complete logical values.
 
 Protocol 27 changes the split commitments to `OpenDeploy/parts/v2`.
@@ -85,10 +86,11 @@ synced before the log becomes available. The tests truncate a group at
 every byte and check damage before a second group.
 
 A `Reader` looks up a durable record by tenant ID and block sequence.
-Tenant record version 3 adds the partitioned body encoding to the signed
-control history and retention settings. Earlier formats are rejected before decoding. During controlled
+Tenant record version 4 records the write trust policy and supports
+unsigned seals. Earlier formats are rejected before decoding. During controlled
 recovery the engine checks the materialised anchor and authenticates
-each subsequent seal against the authorised leader before replay. A MatDB head
+each subsequent VerifiedWrites seal against the authorised leader before
+replay. Both modes reproduce the stream hashes and state roots. A MatDB head
 ahead of the log or a mismatched anchor stops startup for that tenant.
 
 The physical reader indexes complete outer block boundaries and exposes

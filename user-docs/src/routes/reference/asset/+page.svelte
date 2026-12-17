@@ -53,6 +53,7 @@ type AssetDirectory root {
 <ul>
   <li>A deployment pins a version of the asset that is not the current one. Save that deployment on the current version first.</li>
   <li>A deployment that references the asset is not in the destination space, unless the destination is the global space.</li>
+  <li>An instance that has not ended runs a deployment version that pins the asset. The move deletes the asset it is made from, and a pinned asset is not deleted. Stop those deployments first. To avoid the stop, create a new asset in the destination, save each deployment on it and delete the old one.</li>
   <li>The destination folder already holds an asset or folder with the same key.</li>
   <li>The content of the current version is not stored yet.</li>
   <li>The caller is not a cluster administrator.</li>

@@ -14,12 +14,16 @@ commits independently. The holder signs redemption with its assigned ID.
 the same pattern with separate worker and TLS possession proofs.
 Complete machine client coverage and independent freshness remain open.
 
+The following author and seal signature requirements apply in
+[VerifiedWrites](../engineering/signed-core.md#trust-by-epoch).
+Control successors require signatures in both modes.
+
 ## Control signatures
 
 Verify the [control chain](../../datamodel/entities/core/control_record.dm)
-from pinned genesis. Each decision has its own signatures over one
+from pinned genesis. Each successor has its own signatures over one
 canonical statement. Verify them under the preceding policy before
-accepting the first block signed by the incoming leader. The leader's
+accepting the first block of the new epoch. The leader's
 event and block signatures are distinct from permission to change
 control. See the [exact handover rule](primary-replication-and-acceptance-rule.md#acceptance-rule).
 
@@ -67,11 +71,12 @@ accepted deployment pins secret 12. The signature binds the reference to
 mutation 0. The leader cannot redirect it to an existing secret.
 
 For a custodial secret move, the [Rust implementation](../../rust/crates/datamodel/src/signing.rs)
-restores the placeholder in the visible deployment dependency table and
-any ingress certificate pins. ID assignment leaves the slot order and the
-private environment indexes intact. The same hidden digest binds both the
-authored and accepted version. Checking the move against its predecessor
-also requires checking that only the permitted public pins changed.
+restores the placeholder in the unredacted deployment dependency table
+and any ingress certificate pins. ID assignment leaves the slot order and
+the private environment indexes intact. The digest of the redacted
+partition is the same in the authored and accepted versions. Checking
+the move also requires comparing the unredacted pins with the predecessor
+to ensure that only the permitted pins changed.
 
 The [draft](entity-partitions-and-write-acceptance.md#assignment-and-preservation)
 keeps resolved references in the log. Both the logical entity and full
@@ -87,13 +92,13 @@ inner wrap or plaintext as evidence of authorship. The seal alone cannot
 prove that the right wrap will be recovered. This pattern also applies
 to [ACME issuance](../../rust/crates/engine/src/operators/certificates/reports.rs).
 
-### Carrying forward hidden fields
+### Carrying forward redacted fields
 
 Prefer operation-specific rules. For a secret rename, the client signs
 `SecretPlacement`, the target, the version precondition and the new
 metadata. The operation requires the leader to copy the predecessor's
 seal. The client needs no seal hash or list of retained paths. A verifier
-can compare the seal commitments across versions. The log can encode the
+can compare the `commitments` lists across versions. The log can encode the
 result in full or as a delta independently of the request.
 
 Defer a general `Retain` instruction unless an operation needs a choice
@@ -103,12 +108,12 @@ never leave it ambiguous whether the author meant to keep or clear a field.
 Keep viewer permissions independent of the partition. The [Rust viewer](../../rust/crates/projection/src/render.rs)
 can show a user's name and email while withholding credentials.
 [Redacted replay](../../rust/crates/datamodel/src/redacted.rs) also hides
-the name and email. A rename then changes part of a hidden partition.
+the name and email. A rename then changes part of the redacted partition.
 Once credentials are separate, the [draft](entity-partitions-and-write-acceptance.md#ordinary-operations-and-moves)
 has the owner sign the complete resulting profile. A full verifier
 checks that only the name changed.
-A redacted verifier cannot infer which hidden fields changed from two
-different commitments. Require further evidence if its guarantee depends
+A change in the redacted partition digest cannot tell a verifier
+which fields changed. Require further evidence if its guarantee depends
 on that distinction.
 
 ### Primary-authored events
@@ -182,7 +187,8 @@ authority in order. A verifier with complete inputs can derive the state
 and a [local projection](node-projection-tree.md#the-projection-tree-as-a-local-concern).
 A worker receiving projection leaves trusts its distributor. An
 [Entities worker](../../rust/crates/projection/README.md#local-worker-projection)
-derives those leaves and checks full versions against core commitments.
+derives those leaves and checks full versions against the body commitments
+it derives from core history.
 It trusts the supplied history unless authenticated replay is configured. The main
 use of [redacted verification](../ubiquitous-language.md#redacted-verification)
 is to let the worker verify its own projection. It checks the authority
@@ -198,7 +204,8 @@ to the peer's environment. The [entity inventory](redacted-verification-inputs.m
 distinguishes local checks from checking every deployment in the cluster.
 
 A redacted verifier needs every fact used in its decision. Specify which
-omitted bodies can be replaced by commitments. Include grants, templates,
+facts it reads from `unredacted` and which require a full version checked
+against the derived body commitment. Include grants, templates,
 denies, identity changes, revocations, signing delegations, assignments and
 relevant pins and policies. The target verifier needs no reported read
 sessions. A digest alone cannot evaluate a hidden rule. Refuse

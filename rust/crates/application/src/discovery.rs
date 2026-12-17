@@ -36,10 +36,12 @@ impl Network {
         })
     }
 
+    /// `held` is the directory of releases of a primary that has one.
     fn submit(
         &self,
         runtime: &Handle,
         query: Lookup,
+        held: Option<std::path::PathBuf>,
         done: Completion<Response>,
     ) -> Result<(), Busy> {
         let slot = self.slots.clone().try_acquire_owned().map_err(|_| Busy)?;
@@ -47,6 +49,20 @@ impl Network {
         runtime.spawn(async move {
             let lookup = async {
                 match query {
+                    Lookup::Releases(tag) if held.is_some() => {
+                        let dir = held.unwrap();
+                        let published = client.releases(&tag).await;
+                        let local =
+                            tokio::task::spawn_blocking(move || github::installed(&dir, &tag))
+                                .await
+                                .map_err(|_| Error::Unavailable)??;
+                        // Without the publisher the directory still offers
+                        // what it holds.
+                        Ok(Found::Releases(github::offered(
+                            published.unwrap_or_default(),
+                            local,
+                        )))
+                    }
                     Lookup::Git(check, token) => client
                         .inspect(&check, token.as_ref().map(|t| t.0.as_slice()))
                         .await
@@ -73,17 +89,21 @@ impl crate::Services {
         query: Lookup,
         done: Completion<Response>,
     ) -> Result<Option<Response>, Busy> {
-        if let (Some(dir), Lookup::Releases(tag)) = (&self.releases, &query) {
-            let (dir, tag) = (dir.clone(), tag.clone());
-            executor.provider(done, move || {
-                github::installed(&dir, &tag).map(Found::Releases)
-            })?;
-            return Ok(None);
-        }
+        let held = match &query {
+            Lookup::Releases(_) => self.releases.clone(),
+            _ => None,
+        };
         if let Some(network) = &self.network
             && !matches!(&query, Lookup::Git(c, _) if github::repository(&c.url).is_none())
         {
-            network.submit(&executor.runtime, query, done)?;
+            network.submit(&executor.runtime, query, held, done)?;
+            return Ok(None);
+        }
+        if let (Some(dir), Lookup::Releases(tag)) = (held, &query) {
+            let tag = tag.clone();
+            executor.provider(done, move || {
+                github::installed(&dir, &tag).map(Found::Releases)
+            })?;
             return Ok(None);
         }
         let Lookup::Git(check, token) = query else {
@@ -128,11 +148,13 @@ mod tests {
             Completion::new(move |result| tx.send(result).unwrap())
         };
         assert_eq!(
-            network.submit(runtime.handle(), lookup(), reply()),
+            network.submit(runtime.handle(), lookup(), None, reply()),
             Err(Busy)
         );
         drop(occupied);
-        network.submit(runtime.handle(), lookup(), reply()).unwrap();
+        network
+            .submit(runtime.handle(), lookup(), None, reply())
+            .unwrap();
         let Found::Source(result) = rx.recv_timeout(Duration::from_secs(3)).unwrap().unwrap()
         else {
             panic!()

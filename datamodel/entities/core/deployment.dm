@@ -293,7 +293,7 @@ type Deployment@R1 {
     }
     laws global {
         placement_nodes_are_members@19 where scheduling.placement is DedicatedNodesScheduling p {
-            assert all n in p.nodes : n->operator.worker && n->status in [MemberActive, MemberDraining]
+            assert all n in p.nodes : n->capabilities.containers is present && n->status in [MemberActive, MemberDraining]
         }
         stopped_after_write_on_draining_node@20 on change {
             prose "Creating or updating a Deployment whose node is draining requires the written deployment to be stopped."

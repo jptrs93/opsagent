@@ -66,12 +66,7 @@ impl Action {
                         size: c.size(),
                         sha256: c.digest(),
                     };
-                    let key = format!(
-                        "{}/{}/{}",
-                        hex::encode(tenant),
-                        node,
-                        hex::encode(expected.sha256)
-                    );
+                    let key = object_key(&c)?;
                     if c.location().archive.is_some()
                         || store
                             .head(&key)
@@ -101,5 +96,120 @@ impl Action {
             })
             .map_err(|_| Error::Busy)?;
         Ok(Step::Submitted)
+    }
+}
+
+// The configured archive prefix belongs to one cluster. Keep the suffix
+// identical to the worker's relative path, including log times in ms.
+fn object_key(chunk: &Chunk) -> Result<String> {
+    let date = |day: u32| -> Result<String> {
+        let t = time::OffsetDateTime::from_unix_timestamp(i64::from(day) * 86400)
+            .map_err(|_| Error::Request("invalid chunk day"))?;
+        Ok(format!(
+            "{:04}{:02}{:02}",
+            t.year(),
+            t.month() as u8,
+            t.day()
+        ))
+    };
+    Ok(match chunk {
+        Chunk::Log(c) => {
+            let r = &c.unredacted;
+            format!(
+                "logs/{}/{}/L{}_{}-{}_n{}_{}.parquet",
+                r.deployment_id,
+                date(r.day)?,
+                r.level,
+                r.min_time / 1_000_000,
+                r.max_time / 1_000_000,
+                r.node_id,
+                r.seq
+            )
+        }
+        Chunk::Deployment(c) => {
+            let r = &c.unredacted;
+            format!(
+                "metrics/{}/d{}_n{}_{}.parquet",
+                date(r.day)?,
+                r.deployment_id,
+                r.node_id,
+                r.seq.0
+            )
+        }
+        Chunk::Node(c) => {
+            let r = &c.unredacted;
+            format!(
+                "metrics/node/{}/n{}_{}.parquet",
+                date(r.day)?,
+                r.node_id,
+                r.seq.0
+            )
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use datamodel::entities::{core::PositiveU32, reported::*};
+
+    #[test]
+    fn keys_use_utc_days_and_log_bounds_in_milliseconds() -> Result<()> {
+        let location = ChunkLocation {
+            local: true,
+            archive: None,
+        };
+        let log = LogicalLogChunk {
+            id: 0,
+            node_id: 7,
+            deployment_id: 42,
+            day: 1,
+            level: 2,
+            seq: 4,
+            min_time: 86_400_123_000_001,
+            max_time: 86_400_124_999_999,
+            row_count: ChunkRows(2),
+            size_bytes: ChunkBytes(1),
+            sha256: [1; 32],
+            location: location.clone(),
+        };
+        let run = LogicalDeploymentMetricsChunk {
+            id: 0,
+            node_id: 7,
+            deployment_id: 42,
+            day: 1,
+            seq: PositiveU32(3),
+            min_time: 86_400_123,
+            max_time: 86_400_124,
+            row_count: ChunkRows(2),
+            size_bytes: ChunkBytes(1),
+            sha256: [2; 32],
+            location: location.clone(),
+        };
+        let node = LogicalNodeMetricsChunk {
+            id: 0,
+            node_id: 7,
+            day: 1,
+            seq: PositiveU32(5),
+            min_time: 86_400_123,
+            max_time: 86_400_124,
+            row_count: ChunkRows(2),
+            size_bytes: ChunkBytes(1),
+            sha256: [3; 32],
+            location,
+        };
+        assert_eq!(
+            object_key(&Chunk::Log(log.into()))?,
+            "logs/42/19700102/L2_86400123-86400124_n7_4.parquet"
+        );
+        assert_eq!(
+            object_key(&Chunk::Deployment(run.into()))?,
+            "metrics/19700102/d42_n7_3.parquet"
+        );
+        assert_eq!(
+            object_key(&Chunk::Node(node.into()))?,
+            "metrics/node/19700102/n7_5.parquet"
+        );
+        Ok(())
     }
 }

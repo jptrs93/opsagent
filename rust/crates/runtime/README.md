@@ -360,8 +360,11 @@ checks its exact head and local material in `Inventory::promote`, which
 commits the control block before returning an engine ready for attachment.
 See [deployment responsibilities](../../../docs/future-work/primary-replication-and-acceptance-rule.md#rust-implementation).
 
-Both redacted modes receive one core frame for every block. Reported-only
-blocks have no core events and disclose no reported events.
+Redacted and Entities subscribers receive the same core frame for each
+block. Each [core mutation](../../../datamodel/wire/core_stream.dm)
+carries a header, optional `unredacted` bytes and an ordered `commitments`
+list. Reported-only blocks have no core events and disclose no reported
+events.
 
 Both histories use `Connect.Replay(ReplayBatch)`. The inclusive range
 `first..=through` starts immediately after the previous cursor. In the

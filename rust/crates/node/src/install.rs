@@ -1,8 +1,9 @@
-//! Linux host installation. Only this command provisions systemd and containerd.
-use crate::{DATA, Roles, VERSION, initialize};
+//! Linux host installation. Only this command provisions systemd. The node
+//! installs what its capabilities run on once it is told them.
+use crate::{DATA, Feed, VERSION, initialize};
 use anyhow::{Context, Result, ensure};
 use application::local::persist;
-use installer::{BASE, Source};
+use installer::{BASE, External, Source};
 use std::{
     env, fs,
     net::IpAddr,
@@ -14,9 +15,20 @@ use std::{
 const UNIT: &str = "opendeploy-node.service";
 const CONFIG: &str = "/etc/opendeploy";
 
+#[derive(clap::Args)]
+pub(super) struct Install {
+    /// The time of this install, in milliseconds since the Unix epoch. The
+    /// node keeps the install until the cluster states a release at a later
+    /// time. Defaults to now.
+    #[arg(long, global = true)]
+    external_time: Option<i64>,
+    #[command(subcommand)]
+    node: Node,
+}
+
 #[derive(clap::Subcommand)]
-pub(super) enum Install {
-    /// Install a bundled primary and, by default, a local worker.
+enum Node {
+    /// Install a bundled primary whose node, by default, runs containers.
     Primary(primary::Options),
     /// Install a worker from a primary's release directory.
     Worker {
@@ -47,10 +59,32 @@ pub(super) struct Upgrade {
     sha256: Option<String>,
     #[arg(long, requires = "sha256")]
     reconciler_sha256: Option<String>,
+    /// The time of this install, in milliseconds since the Unix epoch.
+    /// Defaults to now.
+    #[arg(long)]
+    external_time: Option<i64>,
+}
+
+// The node states the time of an install made on the machine, and keeps the
+// install until the cluster states a release at a later time.
+fn external(data: &Path, version: &str, time: Option<i64>) -> Result<()> {
+    let time = match time {
+        Some(time) => time,
+        None => std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_millis() as i64,
+    };
+    External {
+        version: version.into(),
+        time,
+    }
+    .write(data)?;
+    println!("Installed release {version} with the external time {time}");
+    Ok(())
 }
 
 pub(super) async fn upgrade(cmd: Upgrade) -> Result<()> {
-    let source = Roles::load(&cmd.data)?
+    let source = Feed::load(&cmd.data)?
         .source()
         .context("no release source")?;
     let hashes = if let Some(hash) = cmd.sha256 {
@@ -65,6 +99,7 @@ pub(super) async fn upgrade(cmd: Upgrade) -> Result<()> {
         .prepare(Path::new(BASE), &cmd.version, hashes)
         .await?
         .activate()?;
+    external(&cmd.data, &cmd.version, cmd.external_time)?;
     systemctl(&["restart", UNIT])
 }
 
@@ -99,7 +134,12 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-fn service(data: &Path, worker: bool) -> Result<String> {
+/// The exit status of a node that was evicted. systemd tests the condition
+/// of the unit at a start it was asked for and not at a restart of its own,
+/// so the unit names the status as one it does not restart after.
+pub(crate) const EVICTED: i32 = 3;
+
+fn service(data: &Path) -> Result<String> {
     let data = data.to_str().context("invalid data path")?;
     ensure!(
         data.starts_with('/')
@@ -108,27 +148,18 @@ fn service(data: &Path, worker: bool) -> Result<String> {
                 .all(|c| c.is_ascii_alphanumeric() || b"._/-".contains(&c)),
         "use an absolute data directory without spaces"
     );
-    let runtime = if worker {
-        " opendeploy-containerd.service"
-    } else {
-        ""
-    };
-    let condition = if worker {
-        format!("ConditionPathExists=!{data}/member/evicted")
-    } else {
-        String::new()
-    };
     Ok(format!(
         "[Unit]
 Description=OpenDeploy node
-{condition}
-Wants=network-online.target{runtime}
-After=network-online.target{runtime}
+ConditionPathExists=!{data}/member/evicted
+Wants=network-online.target
+After=network-online.target
 
 [Service]
 EnvironmentFile=-{CONFIG}/node.env
 ExecStart={BASE}/current/opendeploy-node run --data {data}
 Restart=always
+RestartPreventExitStatus={EVICTED}
 RestartSec=2
 KillMode=control-group
 OOMScoreAdjust=-999
@@ -144,41 +175,38 @@ WantedBy=multi-user.target
 pub(super) async fn install(cmd: Install) -> Result<()> {
     let base = Path::new(BASE);
     let bundle = env::current_exe()?.parent().unwrap().to_owned();
-    let (data, worker) = match &cmd {
-        Install::Primary(opts) => (opts.data.clone(), opts.local_worker),
-        Install::Worker { data, .. } => (data.clone(), true),
+    let Install {
+        external_time,
+        node: cmd,
+    } = cmd;
+    let data = match &cmd {
+        Node::Primary(opts) => opts.data.clone(),
+        Node::Worker { data, .. } => data.clone(),
     };
-    let unit = service(&data, worker)?;
+    let unit = service(&data)?;
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(&data)?;
     fs::create_dir_all(CONFIG)?;
-    let (prepared, roles) = match cmd {
-        Install::Primary(mut opts) => {
-            let web = opts.web.unwrap_or_else(|| bundle.join("web"));
-            ensure!(
-                web.join("index.html").is_file(),
-                "missing frontend in {}",
-                web.display()
-            );
+    let (prepared, feed, version) = match cmd {
+        Node::Primary(mut opts) => {
             let releases = opts.releases.unwrap_or_else(|| bundle.join("releases"));
             let prepared = Source::Directory(releases.clone())
                 .prepare(base, VERSION, None)
                 .await?;
-            copy_tree(&web, &base.join("web"))?;
             copy_tree(&releases, &base.join("releases"))?;
-            opts.web = Some(base.join("web"));
             opts.releases = Some(base.join("releases"));
             opts.cluster.get_or_insert_with(|| "0.0.0.0:9443".into());
             (
                 prepared,
-                Roles::Primary {
+                Feed::Host {
                     options: Box::new(opts),
                 },
+                VERSION.to_owned(),
             )
         }
-        Install::Worker {
+        Node::Worker {
             data,
             cluster_addr,
             invite,
@@ -207,23 +235,19 @@ pub(super) async fn install(cmd: Install) -> Result<()> {
             } else {
                 None
             };
-            let roles = Roles::Worker {
+            let feed = Feed::Subscribe {
                 cluster: cluster_addr,
                 release_url: url,
                 underlay_address,
                 web_ca,
             };
-            let prepared = roles
-                .source()
-                .unwrap()
-                .prepare(base, &version, None)
-                .await?;
+            let prepared = feed.source().unwrap().prepare(base, &version, None).await?;
             worker::initialize_identity(&data).map_err(anyhow::Error::from_boxed)?;
             if let Some(link) = invite {
                 let member = data.join("member");
                 persist(&member.join("invite"), link.as_bytes())?;
             }
-            (prepared, roles)
+            (prepared, feed, version)
         }
     };
     if Command::new("systemctl")
@@ -233,22 +257,20 @@ pub(super) async fn install(cmd: Install) -> Result<()> {
     {
         systemctl(&["stop", UNIT])?;
     }
-    if worker {
-        let mut provision = Command::new(prepared.reconciler());
-        provision
-            .arg("provision")
-            .env_remove("OPENDEPLOY_NODE_INVITE")
-            .env("OPENDEPLOY_DATA_DIR", &data);
-        if matches!(&roles, Roles::Primary { .. }) && bundle.join("runtime").is_dir() {
-            provision.env("OPENDEPLOY_RUNTIME_DIR", bundle.join("runtime"));
-        }
-        checked(&mut provision)?;
+    // The archives of the container runtime, for a node that installs it
+    // without reaching the network.
+    let runtime = env::var_os("OPENDEPLOY_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| bundle.join("runtime"));
+    if runtime.is_dir() {
+        copy_tree(&runtime, &base.join("runtime"))?;
     }
-    match roles {
-        Roles::Primary { options } => initialize(*options)?,
-        _ => roles.save(&data)?,
+    match feed {
+        Feed::Host { options } => initialize(*options)?,
+        _ => feed.save(&data)?,
     }
     prepared.activate()?;
+    external(&data, &version, external_time)?;
     fs::write(Path::new("/etc/systemd/system").join(UNIT), unit)?;
     systemctl(&["daemon-reload"])?;
     systemctl(&["enable", "--now", UNIT])
@@ -259,20 +281,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn one_unit_starts_the_configured_roles() -> Result<()> {
-        for worker in [true, false] {
-            let unit = service(Path::new("/srv/cluster"), worker)?;
-            assert_eq!(unit.matches("ExecStart=").count(), 1);
-            assert!(unit.contains("current/opendeploy-node run --data /srv/cluster"));
-            assert!(unit.contains("Restart=always"));
-            assert_eq!(unit.contains("opendeploy-containerd.service"), worker);
-            assert_eq!(
-                unit.contains("ConditionPathExists=!/srv/cluster/member/evicted"),
-                worker
-            );
-        }
-        assert!(service(Path::new("relative"), true).is_err());
-        assert!(service(Path::new("/srv/data\nRestart=no"), true).is_err());
+    fn one_unit_starts_any_node() -> Result<()> {
+        let unit = service(Path::new("/srv/cluster"))?;
+        assert_eq!(unit.matches("ExecStart=").count(), 1);
+        assert!(unit.contains("current/opendeploy-node run --data /srv/cluster"));
+        assert!(unit.contains("Restart=always"));
+        assert!(unit.contains("ConditionPathExists=!/srv/cluster/member/evicted"));
+        assert!(unit.contains("RestartPreventExitStatus=3\n"));
+        assert!(service(Path::new("relative")).is_err());
+        assert!(service(Path::new("/srv/data\nRestart=no")).is_err());
         Ok(())
     }
 }

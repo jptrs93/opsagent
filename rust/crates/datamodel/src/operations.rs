@@ -134,6 +134,60 @@ impl EntityType {
         Self::UserRecoveryKey,
         Self::NodeInviteKey,
     ];
+    pub fn from_tag(tag: u32) -> Option<Self> {
+        match tag {
+            1 => Some(Self::Deployment),
+            2 => Some(Self::Instance),
+            3 => Some(Self::Node),
+            4 => Some(Self::Secret),
+            5 => Some(Self::PlainValue),
+            6 => Some(Self::Asset),
+            7 => Some(Self::NetworkPolicy),
+            8 => Some(Self::Space),
+            9 => Some(Self::User),
+            10 => Some(Self::VaultDirectory),
+            11 => Some(Self::AssetDirectory),
+            12 => Some(Self::AuthzGrantTemplate),
+            13 => Some(Self::AuthzGrant),
+            14 => Some(Self::SystemConfig),
+            15 => Some(Self::InstanceStatus),
+            16 => Some(Self::NodeObservedStatus),
+            17 => Some(Self::AgentSession),
+            18 => Some(Self::UserSession),
+            19 => Some(Self::NixStoreGeneration),
+            20 => Some(Self::SecretKeyslot),
+            21 => Some(Self::SpaceDomainPolicy),
+            22 => Some(Self::NodeAccessPolicy),
+            23 => Some(Self::LogChunk),
+            24 => Some(Self::DeploymentMetricsChunk),
+            25 => Some(Self::NodeMetricsChunk),
+            26 => Some(Self::AcmeIssuanceAttempt),
+            27 => Some(Self::UserInvite),
+            28 => Some(Self::UserRecovery),
+            29 => Some(Self::NodeInvite),
+            30 => Some(Self::NodeProfile),
+            31 => Some(Self::NodeReportedStatus),
+            32 => Some(Self::ServiceAccount),
+            33 => Some(Self::InstanceSession),
+            34 => Some(Self::RootKey),
+            35 => Some(Self::AgentSessionInvite),
+            36 => Some(Self::AssetContent),
+            37 => Some(Self::CustodialKey),
+            38 => Some(Self::CustodialKeyRecovery),
+            39 => Some(Self::CustodyAssignment),
+            40 => Some(Self::CustodianPair),
+            41 => Some(Self::CustodianContribution),
+            42 => Some(Self::ControlRecord),
+            43 => Some(Self::Ingress),
+            44 => Some(Self::UserKey),
+            45 => Some(Self::UserSigningKey),
+            46 => Some(Self::AgentSigningKey),
+            47 => Some(Self::UserInviteKey),
+            48 => Some(Self::UserRecoveryKey),
+            49 => Some(Self::NodeInviteKey),
+            _ => None,
+        }
+    }
     pub fn is_reported(tag: u32) -> bool {
         matches!(tag, 15 | 16 | 17 | 18 | 23 | 24 | 25 | 31)
     }
@@ -1229,7 +1283,7 @@ impl EntityRecord for NodeInviteKey {
     }
 }
 
-/// The disclosed value of a core mutation. Never synthesize withheld fields.
+/// The value decoded from `CoreMutation.unredacted`. Never synthesize redacted fields.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CoreValue {
     Whole(Entity),

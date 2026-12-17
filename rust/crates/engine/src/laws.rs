@@ -4,6 +4,7 @@ use crate::{
     references::References,
     staging::{Staged, Staging, update},
 };
+use crate::{Error, law};
 use datamodel::entities::core::*;
 use std::collections::{BTreeSet, HashMap};
 
@@ -220,15 +221,28 @@ impl Names {
     }
 
     pub(crate) fn check_unique(&self) -> Result<()> {
-        self.staged.check_unique(|key| match key {
-            NameKey::Space(k) => self.spaces.contains_key(k),
-            NameKey::Node(k) => self.nodes.contains_key(k),
-            NameKey::Identifier(k) => self.node_identifiers.contains_key(k),
-            NameKey::Profile(k) => self.profiles.contains_key(k),
-            NameKey::Reset(k) => self.resets.contains_key(k),
-            NameKey::Ingress(k) => self.ingresses.contains_key(k),
-            NameKey::Issuance(k) => self.issuances.contains_key(k),
-        })
+        self.staged.check_unique(
+            |key| match key {
+                NameKey::Space(k) => self.spaces.get(k).copied(),
+                NameKey::Node(k) => self.nodes.get(k).copied(),
+                NameKey::Identifier(k) => self.node_identifiers.get(k).copied(),
+                NameKey::Profile(k) => self.profiles.get(k).copied(),
+                NameKey::Reset(k) => self.resets.get(k).copied(),
+                NameKey::Ingress(k) => self.ingresses.get(k).copied(),
+                NameKey::Issuance(k) => self.issuances.get(k).copied(),
+            },
+            |key, _, _| {
+                Error::Law(match key {
+                    NameKey::Space(_) => &law::SPACE_SPACE_NAME,
+                    NameKey::Node(_) => &law::NODE_NODE_NAME,
+                    NameKey::Identifier(_) => &law::NODE_NODE_IDENTIFIER,
+                    NameKey::Profile(_) => &law::NODE_PROFILE_NODE_PROFILE_NAME,
+                    NameKey::Reset(_) => &law::NIX_STORE_GENERATION_NIX_STORE_GENERATION_REPO,
+                    NameKey::Ingress(_) => &law::INGRESS_HOSTNAME_UNIQUE,
+                    NameKey::Issuance(_) => &law::ACME_ISSUANCE_ATTEMPT_ONE_OPEN_ATTEMPT,
+                })
+            },
+        )
     }
 
     fn apply(&mut self) {

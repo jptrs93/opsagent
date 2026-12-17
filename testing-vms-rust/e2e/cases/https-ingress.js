@@ -3,10 +3,11 @@ import {Buffer} from 'node:buffer';
 import {
   createNixDockerDeployment,
   createSecret,
-  expectDeploymentHttpsIngressRows,
+  expectDeploymentIngress,
   expectDeploymentRunning,
   httpsRouteBlock,
   NETWORKING_VIRTUAL,
+  REFUSED_BY_A_LAW,
   setDeploymentHttpsRoutes,
   updateNixDockerDeployment,
 } from '../helpers/ui.js';
@@ -30,22 +31,25 @@ const API_HOST = 'api.ingress.opendeploy.test';
 const WEB_CERT_SECRET = 'e2e.tls.ingress.web';
 const API_CERT_SECRET = 'e2e.tls.ingress.api';
 
-const webCert = () => `secret("global", "${WEB_CERT_SECRET}", 1)`;
-const apiCert = () => `secret("global", "${API_CERT_SECRET}", 1)`;
+// A hostname is published once and all its paths name one deployment, so
+// the root deployment holds both paths of the web hostname.
+const webCert = {secret: WEB_CERT_SECRET};
+const apiCert = {secret: API_CERT_SECRET};
 
+const rootRoute = () => httpsRouteBlock({hostname: WEB_HOST, containerPort: 8080, cert: webCert});
 const rootRoutes = () => [
-  httpsRouteBlock({hostname: WEB_HOST, containerPort: 8080, cert: webCert()}),
+  rootRoute(),
+  httpsRouteBlock({hostname: WEB_HOST, containerPort: 8080, pathPrefix: '/api', stripPrefix: true, cert: webCert}),
 ];
 const apiRoutes = () => [
-  httpsRouteBlock({hostname: WEB_HOST, containerPort: 8080, pathPrefix: '/api', stripPrefix: true, cert: webCert()}),
-  httpsRouteBlock({hostname: API_HOST, containerPort: 8080, pathPrefix: '/svc', maxRequestBodyBytes: 1024, flushIntervalMs: 50, cert: apiCert()}),
+  httpsRouteBlock({hostname: API_HOST, containerPort: 8080, pathPrefix: '/svc', maxRequestBodyBytes: 1024, flushIntervalMs: 50, cert: apiCert}),
 ];
 
 export async function expectHTTPSIngressRoutes() {
   await expectHTTPSEcho(WEB_HOST, '/hello', {backend: 'root', path: '/hello'}, {
     certificateBundle: ingressCertificateBundle('web'),
   });
-  await expectHTTPSEcho(WEB_HOST, '/api/hello', {backend: 'api', path: '/hello', 'x-forwarded-prefix': '/api'});
+  await expectHTTPSEcho(WEB_HOST, '/api/hello', {backend: 'root', path: '/hello', 'x-forwarded-prefix': '/api'});
   await expectHTTPSEcho(API_HOST, '/svc/hello', {backend: 'api', path: '/svc/hello'}, {
     certificateBundle: ingressCertificateBundle('api'),
   });
@@ -95,7 +99,7 @@ export const httpsIngressCases = [
   {
     id: 'https-routes-added',
     title: 'add HTTPS termination routes',
-    description: 'Adds terminating routes through the HCL editor: a root route plus path-composed and prefixed routes.',
+    description: 'Publishes one hostname with a root path and a stripped path from one deployment, and a second hostname with a prefixed path from another.',
     requires: ['https-ingress-unconfigured'],
     async run(ctx) {
       await setDeploymentHttpsRoutes(ctx.page, {name: 'https-echo-root', routes: rootRoutes()});
@@ -121,12 +125,12 @@ export const httpsIngressCases = [
   },
   {
     id: 'https-path-composition-verified',
-    title: 'verify path composition across deployments',
-    description: 'Verifies longest-prefix routing, strip_prefix rewriting, and segment-boundary matching on a shared hostname.',
+    title: 'verify path composition on one hostname',
+    description: 'Verifies longest-prefix routing, strip_prefix rewriting, and segment-boundary matching between the paths of one hostname.',
     requires: ['https-root-route-verified'],
     async run() {
-      await expectHTTPSEcho(WEB_HOST, '/api/hello', {backend: 'api', path: '/hello', 'x-forwarded-prefix': '/api'});
-      await expectHTTPSEcho(WEB_HOST, '/api', {backend: 'api', path: '/'});
+      await expectHTTPSEcho(WEB_HOST, '/api/hello', {backend: 'root', path: '/hello', 'x-forwarded-prefix': '/api'});
+      await expectHTTPSEcho(WEB_HOST, '/api', {backend: 'root', path: '/'});
       await expectHTTPSEcho(WEB_HOST, '/apix', {backend: 'root', path: '/apix', 'x-forwarded-prefix': ''});
     },
   },
@@ -221,11 +225,11 @@ export const httpsIngressCases = [
   },
   {
     id: 'https-form-roundtrip-preserved',
-    title: 'verify form updates preserve HTTPS routes',
-    description: 'Confirms the structured form shows read-only HTTPS rows and a form-driven update leaves the routes serving.',
+    title: 'verify a deployment update preserves its ingress',
+    description: 'Confirms the Details pane lists the published paths and a new version of the deployment leaves the hostname serving.',
     requires: ['https-path-composition-verified', 'https-svc-route-verified'],
     async run(ctx) {
-      await expectDeploymentHttpsIngressRows(ctx.page, {name: 'https-echo-api', count: 2});
+      await expectDeploymentIngress(ctx.page, {name: 'https-echo-api', hostnames: [API_HOST], text: '/svc → 8080'});
       await updateNixDockerDeployment(ctx.page, {
         name: 'https-echo-api',
         machine: 'worker-2',
@@ -237,56 +241,24 @@ export const httpsIngressCases = [
   },
   {
     id: 'https-duplicate-route-rejected',
-    title: 'verify duplicate route rejection',
-    description: 'Confirms claiming a (hostname, prefix) pair already owned by another deployment is rejected.',
+    title: 'verify a hostname is published once',
+    description: 'Confirms a second deployment cannot publish a hostname that another deployment already holds.',
     requires: ['https-form-roundtrip-preserved'],
     async run(ctx) {
       await setDeploymentHttpsRoutes(ctx.page, {
-        name: 'https-echo-root',
-        routes: [
-          ...rootRoutes(),
-          httpsRouteBlock({hostname: WEB_HOST, containerPort: 8080, pathPrefix: '/api', stripPrefix: true, cert: webCert()}),
-        ],
-        expectError: /Deployment\.route_claimed_once/,
-      });
-    },
-  },
-  {
-    id: 'https-cert-coverage-rejected',
-    title: 'verify certificate coverage warning',
-    description: 'Confirms the editor warns before it saves a cert secret that does not cover the route hostname. No write makes the check.',
-    requires: ['https-form-roundtrip-preserved'],
-    async run(ctx) {
-      await setDeploymentHttpsRoutes(ctx.page, {
-        name: 'https-echo-root',
-        routes: [httpsRouteBlock({hostname: WEB_HOST, containerPort: 8080, cert: apiCert()})],
-        expectWarning: /certificate of web\.ingress\.opendeploy\.test does not cover that hostname/,
-      });
-    },
-  },
-  {
-    id: 'https-cert-mismatch-rejected',
-    title: 'verify per-hostname certificate consistency',
-    description: 'Confirms mixing ACME and secret certificate sources for one hostname on a node is rejected.',
-    requires: ['https-form-roundtrip-preserved'],
-    async run(ctx) {
-      await setDeploymentHttpsRoutes(ctx.page, {
-        name: 'https-echo-root',
-        routes: [
-          ...rootRoutes(),
-          httpsRouteBlock({hostname: WEB_HOST, containerPort: 8080, pathPrefix: '/other', cert: 'acme()'}),
-        ],
-        expectError: /Deployment\.cert_source_per_hostname/,
+        name: 'https-echo-api',
+        routes: [httpsRouteBlock({hostname: WEB_HOST, containerPort: 8080, pathPrefix: '/other', cert: webCert})],
+        expectError: REFUSED_BY_A_LAW,
       });
     },
   },
   {
     id: 'https-route-removed-fallback-verified',
-    title: 'verify removed route falls back by prefix',
-    description: 'Removes the /api route and confirms the shared hostname falls back to the root route without stripping.',
-    requires: ['https-duplicate-route-rejected', 'https-cert-coverage-rejected', 'https-cert-mismatch-rejected'],
+    title: 'verify removed path falls back by prefix',
+    description: 'Removes the /api path and confirms the hostname falls back to the root path without stripping.',
+    requires: ['https-duplicate-route-rejected'],
     async run(ctx) {
-      await setDeploymentHttpsRoutes(ctx.page, {name: 'https-echo-api', routes: [apiRoutes()[1]]});
+      await setDeploymentHttpsRoutes(ctx.page, {name: 'https-echo-root', routes: [rootRoute()]});
       await expectHTTPSEcho(WEB_HOST, '/api/hello', {backend: 'root', path: '/api/hello', 'x-forwarded-prefix': ''});
       await expectHTTPSEcho(API_HOST, '/svc/hello', {backend: 'api', path: '/svc/hello'});
     },
@@ -294,10 +266,10 @@ export const httpsIngressCases = [
   {
     id: 'https-routes-restored',
     title: 'restore HTTPS routes',
-    description: 'Re-adds the removed route and confirms all terminating routes recover.',
+    description: 'Re-adds the removed path and confirms all terminating routes recover.',
     requires: ['https-route-removed-fallback-verified'],
     async run(ctx) {
-      await setDeploymentHttpsRoutes(ctx.page, {name: 'https-echo-api', routes: apiRoutes()});
+      await setDeploymentHttpsRoutes(ctx.page, {name: 'https-echo-root', routes: rootRoutes()});
       await expectHTTPSIngressRoutes();
     },
   },

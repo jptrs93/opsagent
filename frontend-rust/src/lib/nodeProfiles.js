@@ -24,25 +24,22 @@ export function profileSummary(profile) {
 export const PROFILE_REFERENCED = "NodeProfile.delete_needs_unused";
 export const PROFILE_NAME_TAKEN = "NodeProfile.node_profile_name";
 
-// profileState is how a node stands against the profile it references,
-// beside the version the state holds: state is none, applied, missing
-// (applied, and accounts it lists are not on the machine), applying, failed
-// or removing. The latest status of the node names the profile and the
-// version it is of, and the failure of each section.
+// profileState is how a node stands against the profile it states, a
+// shared profile at a version or a profile of its own: state is none,
+// applied, missing (applied, and accounts it lists are not on the machine),
+// applying or failed. A version of the node states its profile, so the
+// outcome is read from the status the node stated of that version: the
+// failure of each section and the accounts the machine lacks.
 export function profileState(machine, profiles) {
-    const wanted = machine.profileId ? (profiles || []).find((p) => Number(p.id) === Number(machine.profileId)) : undefined;
-    const applied = machine.appliedProfile;
     const failure = [machine.sshFailure && `SSH: ${machine.sshFailure}`, machine.sudoFailure && `sudo: ${machine.sudoFailure}`].filter(Boolean).join("; ");
-    if (!machine.profileId) {
-        if (applied) return {state: "removing", text: "removing the profile"};
+    if (!machine.profileId && !machine.inlineProfile) {
         return failure ? {state: "failed", text: `removing the profile: ${failure}`} : {state: "none", text: "none"};
     }
-    const name = wanted?.name || `profile #${machine.profileId}`;
-    const version = Number(wanted?.version || 0);
-    const same = applied && Number(applied.profileId) === Number(machine.profileId) && (!version || Number(applied.version) === version);
-    if (same && failure) return {state: "failed", text: `${name} v${applied.version}: ${failure}`};
-    const missing = same ? applied.missingAccounts || [] : [];
-    if (missing.length) return {state: "missing", text: `${name} v${applied.version}: the machine has no account ${missing.join(", ")}`};
-    if (same) return {state: "applied", text: `${name} v${applied.version}`};
-    return {state: "applying", text: version ? `${name} v${version}, applying` : `${name}, applying`};
+    const shared = (profiles || []).find((p) => Number(p.id) === Number(machine.profileId));
+    const name = machine.inlineProfile ? "its own profile" : `${shared?.name || `profile #${machine.profileId}`} v${machine.profileVersion}`;
+    if (!machine.settled) return {state: "applying", text: `${name}, applying`};
+    if (failure) return {state: "failed", text: `${name}: ${failure}`};
+    const missing = machine.missingAccounts || [];
+    if (missing.length) return {state: "missing", text: `${name}: the machine has no account ${missing.join(", ")}`};
+    return {state: "applied", text: name};
 }

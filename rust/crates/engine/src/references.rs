@@ -26,8 +26,8 @@ pub(crate) fn references(value: &Entity, mut add: impl FnMut((u32, u64))) {
             add((DEPLOYMENT, i.deployment.deployment_id));
         }
         Entity::Node(n) => {
-            if let Some(id) = n.unredacted.profile {
-                add((NODE_PROFILE, id));
+            if let Some(r) = n.unredacted.profile_reference() {
+                add((NODE_PROFILE, r.profile_id));
             }
             if let Some(id) = n.unredacted.invite {
                 add((NODE_INVITE, id));

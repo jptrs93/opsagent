@@ -1,6 +1,9 @@
 //! Typed projection leaves. The runtime stores paths, never nested snapshots.
-// The profile leaf uses the same fields and encoding as the reconciler.
-pub use crate::reconciliator_contract::DesiredProfile as NodeProfileLeaf;
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct NodeProfileLeaf {
+    pub profile: crate::generated::entities::core::NodeProfile,
+    pub version: u64,
+}
 mod node_projection_tree;
 mod viewer_core;
 mod viewer_reported;

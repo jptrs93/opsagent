@@ -81,7 +81,7 @@ export const websocketCases = [
     async run(ctx) {
       await setDeploymentHttpsRoutes(ctx.page, {
         name: 'wsecho',
-        routes: [httpsRouteBlock({hostname: WS_HOST, containerPort: 8080, cert: `secret("global", "${WS_CERT_SECRET}", 1)`})],
+        routes: [httpsRouteBlock({hostname: WS_HOST, containerPort: 8080, cert: {secret: WS_CERT_SECRET}})],
       });
       await expectWebSocketRoute();
     },

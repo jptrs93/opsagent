@@ -21,11 +21,17 @@ futures-util = { version = "0.3", features = ["sink"] }
 bytes = "1"
 
 [features]
+workload = ["dep:reqwest", "dep:hex", "dep:ring"]
 websocket = ["dep:tokio-tungstenite", "dep:gloo-net", "dep:tokio-rustls"]
 http2 = [
     "dep:tokio-rustls", "tokio/io-util", "tokio/time", "tokio/rt",
     "dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:futures-channel",
 ]
+
+[target.'cfg(unix)'.dependencies]
+reqwest = { version = "0.12", default-features = false, optional = true }
+hex = { version = "0.4", optional = true }
+ring = { version = "0.17", optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"], optional = true }

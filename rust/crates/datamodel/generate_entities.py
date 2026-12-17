@@ -8,7 +8,8 @@ from pathlib import Path
 from generate_partitions import Schema, generate
 
 docs = json.load(sys.stdin)
-split = {s.name for _, s in Schema(docs).roots if s.side == "both"}
+schema = Schema(docs)
+split = {s.name for _, s in schema.roots if s.side == "both"}
 src = Path(__file__).resolve().parent / 'src'
 base = src.parents[3] / 'datamodel'
 keys = {f['id']: f['ty'] for doc in docs for m in doc['definitions']
@@ -78,7 +79,10 @@ for module in ('core', 'reported'):
                 unions, lines, tags = [], [], []
                 for f in members:
                     name = f['name']
-                    ty = rust(f['ty'], n + ''.join(w.capitalize() for w in name.split('_')))
+                    union = n + ''.join(w.capitalize() for w in name.split('_'))
+                    if union in schema.declared:
+                        union += 'Choice'
+                    ty = rust(f['ty'], union)
                     lines.append(f'pub {name}: {ty},')
                     tags.append(f"{name}: {f['tag']}")
                 if m["root"] and n in split:

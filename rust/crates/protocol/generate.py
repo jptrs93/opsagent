@@ -134,8 +134,8 @@ for doc in docs:
             continue
         if module == "block" and name not in ("Mutation", "MutationKind", "MutationHeader", "MutationBody"):
             continue
-        if module == "wire" and name in ("OperationPartition", "WriteProof", "WebAuthnAssertion", "InstanceSessionRequest",
-                "InstanceSessionReply", "InstanceSessionGranted", "InstanceSessionError",
+        if module == "wire" and name in ("OperationPartition", "WriteProof", "WebAuthnAssertion",
+                "InstanceSessionReply", "InstanceSessionError",
                 "InstanceSessionTemporary", "InstanceSessionRefused", "ProjectionNode"):
             continue
         body = m["body"]

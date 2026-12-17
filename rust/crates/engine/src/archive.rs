@@ -4,6 +4,7 @@ use crate::{
     Caller, Engine, Entity, EntityType, Error, Mutation, Result, operations::system, resources,
     series::*,
 };
+use crate::{hold, law};
 use datamodel::entities::{core::*, reported::*};
 use datamodel::partitions::redacted as private;
 use std::collections::{BTreeMap, BTreeSet};
@@ -110,22 +111,40 @@ impl Chunk {
     }
     fn validate(&self, first: u32, last: u32) -> Result<()> {
         let (kind, deployment, day, seq) = self.identity();
-        if day < first
-            || day > last
-            || deployment > i32::MAX as u64
-            || (kind != Kind::Log && seq == 0)
-            || matches!(self,Self::Log(c) if !(1..=2).contains(&c.unredacted.level))
-            || with_chunk!(
-                self,
-                c,
-                c.unredacted.min_time > c.unredacted.max_time
-                    || c.unredacted.row_count.0 > 1 << 40
-                    || c.unredacted.size_bytes.0 > 1 << 40
-            )
-        {
-            return Err(Error::Invalid("invalid chunk inventory"));
+        if day < first || day > last {
+            return Err(Error::Request("chunk outside the days of its inventory"));
         }
-        Ok(())
+        let (fits, time_range) = match kind {
+            Kind::Log => (
+                &law::REPORTED_LOG_CHUNK_DEPLOYMENT_ID_FITS_31_BITS,
+                &law::REPORTED_LOG_CHUNK_LOG_CHUNK_TIME_RANGE,
+            ),
+            Kind::DeploymentMetrics => (
+                &law::REPORTED_DEPLOYMENT_METRICS_CHUNK_DEPLOYMENT_ID_FITS_31_BITS,
+                &law::REPORTED_DEPLOYMENT_METRICS_CHUNK_DEPLOYMENT_METRICS_CHUNK_TIME_RANGE,
+            ),
+            Kind::NodeMetrics => (
+                &law::REPORTED_DEPLOYMENT_METRICS_CHUNK_DEPLOYMENT_ID_FITS_31_BITS,
+                &law::REPORTED_NODE_METRICS_CHUNK_NODE_METRICS_CHUNK_TIME_RANGE,
+            ),
+        };
+        hold(deployment <= i32::MAX as u64, fits)?;
+        hold(kind == Kind::Log || seq != 0, &law::POSITIVE_U32_POSITIVE)?;
+        hold(
+            !matches!(self, Self::Log(c) if !(1..=2).contains(&c.unredacted.level)),
+            &law::REPORTED_LOG_CHUNK_LEVEL_RANGE,
+        )?;
+        with_chunk!(self, c, {
+            hold(c.unredacted.min_time <= c.unredacted.max_time, time_range)?;
+            hold(
+                c.unredacted.row_count.0 <= 1 << 40,
+                &law::REPORTED_CHUNK_ROWS_AT_MOST_TWO_TO_THE_40,
+            )?;
+            hold(
+                c.unredacted.size_bytes.0 <= 1 << 40,
+                &law::REPORTED_CHUNK_BYTES_AT_MOST_ONE_TEBIBYTE,
+            )
+        })
     }
     fn assign(&mut self, id: u64, node: u64) {
         with_chunk!(self, c, {
@@ -211,7 +230,7 @@ impl Engine {
                 + inv.node_metrics.as_ref().map_or(0, Vec::len)
                 > 10_000
         {
-            return Err(Error::Invalid("invalid inventory range or count"));
+            return Err(Error::Request("invalid inventory range or count"));
         }
         let covers = |s| match s {
             LOG_CHUNK => inv.logs.is_some(),
@@ -238,9 +257,17 @@ impl Engine {
             .chain(inv.node_metrics.into_iter().flatten().map(Chunk::Node))
         {
             chunk.validate(first, last)?;
-            if listed.insert(chunk.identity(), chunk).is_some() {
-                return Err(Error::Invalid("duplicate chunk"));
-            }
+            let identity = chunk.identity();
+            hold(
+                listed.insert(identity, chunk).is_none(),
+                match identity.0 {
+                    Kind::Log => &law::REPORTED_LOG_CHUNK_LOG_CHUNK_FILE,
+                    Kind::DeploymentMetrics => {
+                        &law::REPORTED_DEPLOYMENT_METRICS_CHUNK_DEPLOYMENT_METRICS_CHUNK_FILE
+                    }
+                    Kind::NodeMetrics => &law::REPORTED_NODE_METRICS_CHUNK_NODE_METRICS_CHUNK_FILE,
+                },
+            )?;
         }
         self.write(now, |w| {
             resources::member(&w.view().require::<Node>(node)?)?;
@@ -286,7 +313,7 @@ impl Engine {
                 chunk.assign(*next, node);
                 *next = next
                     .checked_add(1)
-                    .ok_or(Error::Invalid("chunk id exhausted"))?;
+                    .ok_or(Error::Exhausted("chunk id exhausted"))?;
                 changes.push(Mutation::Create(chunk.into_entity()));
                 counts.created += 1;
             }

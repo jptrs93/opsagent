@@ -188,7 +188,7 @@ fn a_challenge_answer_states_its_token_and_its_key_authorization() -> Result<()>
     for (token, key_authorization) in [("", "token.thumbprint"), ("token", "")] {
         assert!(matches!(
             e.submit_fixture(30, answered(token, key_authorization), |_, _| Ok(())),
-            Err(Error::Invalid("invalid issuance attempt"))
+            Err(Error::Law(&law::NON_EMPTY_STRING_NOT_EMPTY))
         ));
     }
     e.submit_fixture(30, answered("token", "token.thumbprint"), |_, _| Ok(()))?;
@@ -351,7 +351,8 @@ fn stopping_retains_publication_but_deleting_ingress_withdraws_it_immediately() 
         ),
         Err(Error::Referenced {
             series: DEPLOYMENT,
-            id: 2
+            id: 2,
+            ..
         })
     ));
     e.submit_fixture(

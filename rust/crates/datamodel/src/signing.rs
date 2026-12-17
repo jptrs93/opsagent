@@ -88,13 +88,13 @@ impl WriteEvent {
 impl CoreEvent {
     pub fn custodial_digest(&self) -> Option<[u8; 32]> {
         let (first, rest) = self.mutations.split_first()?;
-        let &[_private, key, value, wrap] = first.parts.as_slice() else {
+        let &[_private, key, value, wrap] = first.commitments.as_slice() else {
             return None;
         };
         intent(
             &self.header,
             &first.header,
-            first.payload.as_deref()?,
+            first.unredacted.as_deref()?,
             [key, value, wrap],
             rest.iter().cloned(),
         )
@@ -124,15 +124,12 @@ fn intent(
         secret.id = 0;
         h.entity_id = 0;
     }
-    let body = MutationBody {
-        payload: Some(secret.encoded()),
-    };
     let mut digest = Sha256::new();
     digest.update(b"OpenDeploy/custodial-write/v1");
     digest.update(Sha256::digest(block_codec::encoded_header(header)));
     digest.update(block_codec::committed_mutation(
         &h,
-        crate::redacted::commitment(&body, &parts),
+        crate::redacted::commitment(Some(&secret.encoded()), &parts),
     ));
     for mut change in rest {
         if let Some(id) = assigned.filter(|id| *id != 0)
@@ -151,7 +148,7 @@ fn restore_placeholder(m: &mut CoreMutation, id: u64) -> Option<()> {
             pin.secret_id = 1 << 52
         }
     };
-    let bytes = m.payload.as_mut()?;
+    let bytes = m.unredacted.as_mut()?;
     if m.header.entity_type == T::AcmeIssuanceAttempt as u32 {
         let mut a = AcmeIssuanceAttempt::decode(bytes).ok()?;
         replace(&mut a.certificate.as_mut()?.secret);
@@ -166,7 +163,7 @@ fn restore_placeholder(m: &mut CoreMutation, id: u64) -> Option<()> {
         *bytes = i.encoded();
     } else if m.header.entity_type == T::Deployment as u32 {
         // The signed private indexes do not change during ID assignment.
-        if m.parts.len() != 1 {
+        if m.commitments.len() != 1 {
             return None;
         }
         let mut d = crate::partitions::unredacted::Deployment::decode(bytes).ok()?;

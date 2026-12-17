@@ -147,19 +147,18 @@ names the clone, not that nothing drops.
 ## Authorization
 
 The [VM case](../../testing-vms-rust/e2e/cases/access-enforcement.js)
-`access-restricted-network-policy-consent` still expects visibility through
-either peer and deletion by the destination space administrator. Those
-expectations conflict with the [policy access law](../../datamodel/entities/core/network_policy.dm).
-Exclude this case from claims about coverage until it exercises cluster
-permissions.
+`access-restricted-network-policy-hidden` follows the
+[policy access law](../../datamodel/entities/core/network_policy.dm). A
+space administrator holds no network policy permission, so a rule that
+names its space stays hidden from it.
 
 The [Rust permission test](../../rust/crates/engine/src/integration/permissions.rs)
 `network_policies_are_held_for_the_cluster_with_view_and_manage` checks
-creation and editing with separate grants. A replacement VM case should
-compare the [viewer](../../rust/crates/projection/src/viewer.rs) and
-[write checks](../../rust/crates/engine/src/permissions/writes.rs) for
-a space administrator and for users with view alone, manage alone and
-both. Include deletion and a grant revoked while the page is open.
+creation and editing with separate grants. The VM suite has no case for a
+user with view alone, manage alone or both, and none for a grant revoked
+while the page is open. Compare the [viewer](../../rust/crates/projection/src/viewer.rs)
+and the [write checks](../../rust/crates/engine/src/permissions/writes.rs)
+when adding them.
 
 ## Not covered
 

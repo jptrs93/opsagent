@@ -5,6 +5,38 @@ share a connection. The [generated operations](src/operations.rs) use the
 shared [protocol](../protocol) and data model. Neither handle needs an
 engine, a projection renderer or MatDB.
 
+## Service account writes
+
+Enable the `workload` feature on Unix. Inside a container, request a session
+on the socket supplied by the node. The client generates a new Ed25519 key
+and a separate bearer secret. The node signs the session creation and returns
+the tenant digest used in write proofs. The private key stays in the client.
+
+With a connected client and its driver running, a workload with permission
+to manage spaces can submit a signed create.
+
+```rust
+#[cfg(all(feature = "workload", unix))]
+async fn create(client: &client::Client, now_ms: i64) -> Result<(), Box<dyn std::error::Error>> {
+    use client::workload::Session;
+    use datamodel::{entities::core::{Label, Space, SpaceNumber}, operation_id::client::ENTITY_WRITES, operations::Mutation};
+
+    let socket = std::env::var("OPENDEPLOY_SESSION_SOCK_PATH")?;
+    let session = Session::request(socket).await?;
+    let info = client.resume_session(session.credential()).await?;
+    let space = Space { id: SpaceNumber(0), name: Label("garden".into()) };
+    let proposal = session.write(&info, ENTITY_WRITES, now_ms, [Mutation::Create(space.into())])?;
+    client.entity_writes(proposal).await?;
+    Ok(())
+}
+```
+
+Use the operation ID of the method that will receive the write. For prepared
+secret writes, call `Session::sign` with the prepared write and its custody
+parts. Each proof uses a fresh nonce. Renew by requesting a fresh session
+after `session.grant().renew_after_seconds` and resuming with the new bearer.
+Keep the session object for as long as the workload signs with that key.
+
 ## WebSocket
 
 With the `websocket` feature, call `websocket::connect(url).await` with

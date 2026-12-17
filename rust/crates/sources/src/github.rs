@@ -185,6 +185,30 @@ pub fn installed(dir: &std::path::Path, tag: &str) -> Result<Vec<Release>> {
     Ok(releases)
 }
 
+/// The releases a primary offers: the published ones, with the binaries its
+/// own directory holds in place of the published binary of the same
+/// architecture, and the releases only the directory holds. A node reads
+/// the directory first, so its hashes are the ones that match.
+pub fn offered(mut published: Vec<Release>, held: Vec<Release>) -> Vec<Release> {
+    for local in held {
+        let Some(release) = published
+            .iter_mut()
+            .find(|r| r.version.id == local.version.id)
+        else {
+            published.push(local);
+            continue;
+        };
+        for binary in local.binaries {
+            release
+                .binaries
+                .retain(|b| b.architecture != binary.architecture);
+            release.binaries.push(binary);
+        }
+    }
+    published.sort_by_key(|r| std::cmp::Reverse(r.version.time));
+    published
+}
+
 impl Published {
     fn release(self) -> Result<Release> {
         let binaries = binaries(&self.tag_name, |name| {
@@ -432,5 +456,44 @@ mod http_tests {
         assert_eq!(releases[0].binaries[0].sha256, [0xaa; 32]);
         assert_eq!(releases[0].binaries[0].reconciler_sha256, [0xbb; 32]);
         worker.join().unwrap();
+    }
+    #[test]
+    fn a_held_binary_replaces_the_published_one_of_its_architecture() {
+        use datamodel::entities::core::CpuArchitecture::{Amd64, Arm64};
+        let release = |id: &str, time, binaries: &[(_, u8)]| Release {
+            version: Version {
+                id: id.into(),
+                label: id.into(),
+                author: "a".into(),
+                time,
+            },
+            binaries: binaries
+                .iter()
+                .map(|&(architecture, sum)| Binary {
+                    architecture,
+                    sha256: [sum; 32],
+                    reconciler_sha256: [sum; 32],
+                })
+                .collect(),
+        };
+        let offered = offered(
+            vec![
+                release("v2", 20, &[(Amd64, 1), (Arm64, 1)]),
+                release("v1", 10, &[(Amd64, 1)]),
+            ],
+            vec![
+                release("v2", 5, &[(Arm64, 9)]),
+                release("dev", 30, &[(Arm64, 9)]),
+            ],
+        );
+        let ids: Vec<_> = offered.iter().map(|r| r.version.id.as_str()).collect();
+        assert_eq!(ids, ["dev", "v2", "v1"]);
+        assert_eq!(offered[1].version.time, 20);
+        let sums: Vec<_> = offered[1]
+            .binaries
+            .iter()
+            .map(|b| (b.architecture, b.sha256[0]))
+            .collect();
+        assert_eq!(sums, [(Amd64, 1), (Arm64, 9)]);
     }
 }

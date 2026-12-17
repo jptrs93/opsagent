@@ -9,6 +9,7 @@ when adding, moving or retiring a topic.
 | --- | --- |
 | How does the system work? | [User docs](../user-docs/README.md). Design articles explain the system, guides give procedures and references explain settings and fields. |
 | What does a shared term mean? | [Project Ubiquitous Language Definitions](ubiquitous-language.md) |
+| Which rules span entities or participants, and which procedures must every implementation follow? | [Protocol specification](../spec/spec.md) (draft) |
 | Which fields, laws, encodings, transitions and effects are required? | [System specification](../datamodel/README.md), including the prose requirements |
 | What guides a design choice across topics? | [Design principles](design-principles.md) |
 | Where is it implemented, and how can I test it? | [Implementation map](architecture.md), engineering notes and component READMEs |

@@ -12,7 +12,9 @@ are still open for discussion.
 (configuration, instances, statuses, logs and metrics). Rust genesis stores
 these in `SystemConfig.settings.retention`. Settings validation rejects
 finite periods. No prune operation runs. The engine keeps every version
-and workers keep every chunk. Plan storage capacity for continued growth.
+in primary state. Worker files have separate local retention of
+[30 days for logs](../engineering/log-storage.md) and
+[90 days for metrics](../engineering/metrics.md#storage).
 
 **After launch.** Roll out [configurable retention](../../datamodel/entities/core/system_config.dm)
 and [System.Prune](../../datamodel/block/block.dm). Keep `Forever` as the
@@ -135,13 +137,57 @@ are implemented. Next, exercise the [draft write acceptance rules](entity-partit
 in the primary and clients and check releases against the public dependency
 list of the exact version assigned to the recipient.
 
+## Confirmed small pieces of work
+
+- **Completed.** [`CoreMutation`](../../datamodel/wire/core_stream.dm)
+  carries `header`, `unredacted` and `commitments` in cluster protocol 29.
+  Readers derive the body commitment. Workers can still read protocol 28
+  frames from their local cache.
+- **Completed.** The [Rust workload client](../../rust/crates/client/README.md#service-account-writes)
+  generates an Ed25519 key per session. The node signs the binding to the
+  instance and service account. The workload signs its own writes. Primary
+  admission and independent replay check both signatures in `VerifiedWrites`.
+- **To do. Signed secret releases.** Make each [release](../../datamodel/protocols/client/secrets.dm)
+  a transient request with no log entry. In `VerifiedWrites`, require the
+  end requester to sign. Prompt a bearer-only user to establish a signing
+  key on first reveal. Never fall back to an unsigned request in this mode.
+  Keep bearer-only reveals available in `TrustedPrimary`.
+  - Sign the signer type and ID (`UserSigningKey`, `AgentSigningKey`,
+    `InstanceSession` or `Node`), exact `SecretRef` (ID and version), fresh
+    single-use recipient public key, observed block sequence and short
+    expiry. Bind the signature to the cluster and operation. Use the
+    signed request digest to identify the exchange. The client can sign
+    directly without `PrepareReveal`.
+  - The primary checks permissions and forwards the unchanged signed
+    request with the encrypted material and custody source. The custodian
+    must catch up through the observed block or refuse. Using its latest
+    [verified core history](../engineering/signed-core.md), it checks the
+    signer's authority, expiry and revocation, verifies the signature and
+    request lifetime, and checks the supplied material against the exact
+    version's commitments and its own custody assignment or pair. Encrypt
+    the response to the signed recipient key.
+  - Defer [independent permission checks](secret-keys-shares-and-keeper.md#what-a-custodian-verifies)
+    and [detection of withheld or conflicting history](signed-writes-and-verification.md#freshness).
+    The observed block sets a minimum replay position.
+- **To do. Intermediate trust mode.** Design `VerifiedProvenance` (working
+  name) between `TrustedPrimary` and `VerifiedWrites`. Use one cluster
+  mode for workers and custodians. Verify signing key chains and signed
+  secret requests without requiring every ordinary write to be signed.
+  - **Worker verification remains open.** Weigh the guarantees of checking
+    signed deployments, revocations and freshness against implementation
+    complexity and how much changing state each worker must receive.
+  - **Controlled sources** are another option to explore. An administrator
+    could sign a rarely changing cluster-wide policy listing approved
+    repositories and trusted image signing keys. Workers could verify the
+    executable independently of the primary. Container configuration
+    would still need separate consideration.
+
 ## Proposed areas
 
 The following areas are candidates.
 
 - **[User keys, sessions, invites and recovery](user-invite-links.md).**
-  Finish workload client signatures and the
-  transition away from unsigned bootstrap. Decide root rotation policy.
+  Finish the transition away from unsigned bootstrap. Decide root rotation policy.
 - [Migration of existing clusters](../go-divergences.md#cutover-checklist).
 - **Access for agents and service-account workloads.**
   [Survey](rust-primary-remaining-work.md#access-for-agents-and-service-account-workloads).

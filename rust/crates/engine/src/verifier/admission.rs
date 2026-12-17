@@ -135,6 +135,13 @@ impl WriteContext<'_> {
         if h.author_kind == AuthorKind::Node && h.operation_id == cluster::ACQUIRE_CUSTODY {
             return Ok(());
         }
+        if sig.is_none()
+            && h.operation_id >> 16 != datamodel::operation_id::SYSTEM >> 16
+            && delta.items.iter().any(|i| !reported(i.header.entity_type))
+            && let Some(c) = self.view().latest::<ControlRecord>(self.epoch)?
+        {
+            return require(c.statement.policy.write_trust == WriteTrust::TrustedPrimary);
+        }
         let machine = matches!(h.author_kind, AuthorKind::Node | AuthorKind::ServiceAccount);
         if h.author_kind != AuthorKind::User && !machine {
             return Ok(());
@@ -183,8 +190,7 @@ impl WriteContext<'_> {
             return Ok(());
         }
         if sig.is_none() {
-            // Only accounts still using the original browser credential
-            // representation may submit unsigned author operations.
+            // Fixtures without a control chain still enforce credential bindings.
             if op == client::USER_APPROVAL {
                 let candidate = core.peek().unwrap().header.entity_id;
                 require(
@@ -387,11 +393,17 @@ impl Engine {
         let user_version = row.metadata.authorship.version.0;
         let user = row.value.ok_or(Error::Denied)?;
         Ok(Some(SigningContext {
+            write_trust: self
+                .control()?
+                .ok_or(Error::Denied)?
+                .statement
+                .policy
+                .write_trust,
             tenant,
             nonce,
             user_version,
             invite: user.unredacted.invite,
-            user_handle: user.redacted.authentication.web_authn_id,
+            user_handle: user.redacted.web_authn_id,
             credentials,
             signing_keys,
             agent_keys,
@@ -689,7 +701,7 @@ impl Engine {
             let UserKeyMaterial::WebAuthnKey(material) = &k.material else {
                 return Err(Error::Denied);
             };
-            let handle = &u.redacted.authentication.web_authn_id;
+            let handle = &u.redacted.web_authn_id;
             require(!name.is_empty() && name.trim() == name && (1..=64).contains(&handle.len()))?;
             let proposal = datamodel::authority::admin_proposal(
                 h.author_time,

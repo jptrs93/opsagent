@@ -2,7 +2,7 @@
 //! the log. Signature verification belongs to the owner of the tenant log.
 use crate::{Engine, Entity, Error, Result, delta::Delta, series};
 use datamodel::{
-    block::{Block, Mutation, MutationKind},
+    block::{Block, Mutation, MutationKind, WriteEvent},
     block_codec::decode_block,
     entities::core::SchedulingPlacement,
 };
@@ -55,16 +55,45 @@ impl Engine {
         Ok(count)
     }
 
-    fn reproduce(&mut self, block: &Block, apply: bool) -> Result<()> {
-        if self.has_pending_writes() {
-            return Err(Error::Invalid("cannot replay over pending writes"));
+    /// Seal events as the next block of this materialisation, as the
+    /// converter of another history states them. The authors and the laws
+    /// of the events are not checked, and the block has no signature.
+    pub fn restate(
+        &mut self,
+        epoch: u64,
+        time: i64,
+        core: &[WriteEvent],
+        reported: &[WriteEvent],
+    ) -> Result<Block> {
+        assert!(
+            !self.has_pending_writes(),
+            "restate a block between blocks of this writer"
+        );
+        let mut open = self.open_block(epoch, time)?;
+        for (stream, events) in [(false, core), (true, reported)] {
+            for event in events {
+                if event.mutations.is_empty() {
+                    return Err(Error::Malformed);
+                }
+                let mut delta = Delta::default();
+                for m in &event.mutations {
+                    let value = decode(m, stream)?;
+                    open.push(&mut delta, m.header.clone(), value)?;
+                }
+                open.replay_event(event, stream, delta);
+            }
         }
+        open.finish_restated()
+    }
+
+    fn reproduce(&mut self, block: &Block, apply: bool) -> Result<()> {
+        assert!(
+            !self.has_pending_writes(),
+            "replay a block between blocks of this writer"
+        );
         let mut open = self.open_block(block.epoch, block.time)?;
         if open.seq != block.block_seq.0 {
             return Err(Error::Chain("unexpected block sequence"));
-        }
-        if block.seal.signature.0.is_empty() {
-            return Err(Error::Malformed);
         }
         for (reported, stream) in [(false, &block.core), (true, &block.reported)] {
             let Some(stream) = stream else { continue };

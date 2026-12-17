@@ -14,13 +14,14 @@ record ordered instance transitions. If any check fails, the verifier
 restores all rows and indexes touched by the frame.
 
 - [Mutation checks](src/verifier/change.rs) share the writer's version
-  rules. Fully disclosed entities use the same value validators and
-  reference walk as the primary. Split entities use their generated
-  public types and the rules that can run on those fields alone.
+  rules. For unsplit entities, `unredacted` carries the whole record, so
+  the verifier uses the primary's value validators and reference walk.
+  For split entities, it checks the unredacted fields and compares the
+  ordered `commitments` list where an operation must preserve it.
 - [Operation shapes](src/verifier/operation.rs) constrain mutation kinds
   and order. The verifier checks visible move substitutions, immutable
   fields and [session transitions](src/verifier/sessions.rs).
-- [Proposal checks](src/verifier/proposal.rs) use current public rows,
+- [Proposal checks](src/verifier/proposal.rs) use current unredacted rows,
   tombstone versions, reverse references and claims. An instance retains
   its original file pins and service account binding until finalization.
   A deployment edit cannot change those inputs retroactively.
@@ -272,14 +273,75 @@ reverse references, pin indexes and worker input grants use the same
 declaration. An environment variable and a mount can share an asset pin.
 Changing a target during a move preserves the private indexes.
 
+## Refusals
+
+A check that refuses a write names what the write breaks. `Error` has one
+variant for each class:
+
+- `Law` names a state law of the data model by its constant in
+  [`datamodel::laws`](../datamodel/src/generated/laws.rs).
+  [generate_laws.py](../datamodel/generate_laws.py) writes one constant for
+  each law of the core and reported modules, and the table the browser names
+  a law from. Run it after a law is added, removed or renumbered.
+- `Rule` names a rule of the operation of the write.
+- `Form` states why a write is not in the form of a write.
+- `Denied`, `Version`, `Stale`, `Missing`, `Referenced`, `Unavailable` and
+  `Busy` state access, a version or a read that is out of date, a reference
+  and the state of the primary.
+- `Request` is a request that is not a write of entities and is out of form
+  or out of place, such as a second subscription.
+- `Exhausted` is a counter of ids or of versions that is spent.
+- `Invalid` remains at the checks the data model has no law or rule for.
+  [Remaining work](../../../docs/future-work/rust-primary-remaining-work.md#refusal-detail)
+  lists them. A check leaves this class when its law is written.
+
+Each check holds one law. A condition that covers two laws is written as
+two checks, in the order the data model lists them. A helper that several
+entity types share takes the law from its caller. `hold(condition, &law::X)`
+is the short form of a check.
+
+The engine stops at the first law a write breaks. A refusal names no
+mutation and no field path.
+
+Three kinds of condition are not refusals:
+
+- **The host calls the engine out of order.** Attaching a tenant twice,
+  starting the primary during a block or bootstrapping a tenant that is not
+  empty is a fault of the host code. The engine asserts.
+- **A block is not one a primary forms.** The verifier reads blocks that
+  another process wrote. It answers `Chain`, which ends the replay.
+- **What the host configured or restored does not fit the state.** A
+  restored custody inventory that differs from the keys of the tenant, or a
+  control statement that removes the configured durability peer, answers
+  `Host`. It ends the start or the turn.
+
+An entry point that serves one operation does not test the operation again.
+The dispatcher chooses the entry point from the operation of the request,
+and `WriteContext::submit` checks that the mutations fit that operation.
+
+The [runtime](../runtime/src/tunnel.rs) sends each class as the refusal of
+the [write contract](../../../datamodel/wire/write.dm). The
+[dispatcher](../runtime/src/dispatch.rs) prints one line for each refused
+write: the tenant, the author, the operation by its name in the data model,
+the header of each mutation and the refusal. It prints no body, and no line
+for `Busy`.
+
+```text
+Refused write: tenant 8b92…4505, UserSession(4), Client.EntityWrites, create Ingress: Ingress.hostname_unique (core.entity.Ingress@R43.3)
+Refused write: tenant 8b92…4505, UserSession(4), Client.EntityWrites, delete Deployment 31 at v3: Deployment 31 is still referenced by Ingress 12
+```
+
+A create states no id, because the engine assigns it after the checks. A
+referenced entity names the first entity found that holds the reference.
+
 ## Authorization
 
 The host authenticates the credential and supplies a tenant-local `Caller`
 independently of the request. A connection binds one user, agent or
 instance session. The engine resolves the owner and expiry, checks the
 session on every write and requires the header to match. Node and invite
-callers can only use their specific operations. Verification of
-individual operation signatures remains future work.
+callers can only use their specific operations. The control policy selects trusted primary admission or verified core writes.
+Control successors always require signatures from the preceding policy.
 
 The [grant index](src/permissions/index.rs) stores enabled grant IDs by
 user, service account and the all-users selector. The evaluator loads the

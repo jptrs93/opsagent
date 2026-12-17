@@ -80,6 +80,7 @@ type SigningContext {
     user_version@9: u32
     invite@10: ?u64
     user_handle@11: bytes
+    write_trust@12: core.ControlPolicy.WriteTrust
 }
 
 type AccountView {
@@ -87,10 +88,14 @@ type AccountView {
     name@2: ?string
     email@3: ?string
     has_password@4: bool
+    /// One for each live WebAuthn UserKey of the user.
     passkeys@5: []type AccountPasskey {
+        /// The WebAuthn credential ID.
         id@1: bytes
         label@2: string
+        /// The time of the block that created the key.
         created_at@3: i64
+        /// The time of the newest UserSession that names the key.
         last_used_at@4: ?i64
     }
     status@6: core.User.UserStatus
@@ -261,8 +266,8 @@ protocol Client@1 {
         }
     }
 
-    /// Bind the registration challenge to the signed-in user. Return the
-    /// updated account after adding the credential.
+    /// Bind the registration challenge to the signed-in user. Create the
+    /// UserKey of the passkey and return the updated account.
     operation PasskeyRegister@13 {
         messages {
             Begin@1: Empty
@@ -288,8 +293,8 @@ protocol Client@1 {
         }
     }
 
-    /// Remove the credential by its WebAuthn ID subject to the active sign-in
-    /// policy.
+    /// Revoke the UserKey of the WebAuthn credential ID, subject to the
+    /// active sign-in policy.
     operation DeletePasskey@14 {
         messages {
             Request@1: bytes

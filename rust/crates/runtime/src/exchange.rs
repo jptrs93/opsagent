@@ -206,7 +206,7 @@ impl Exchanges {
                 | Exchange::PasskeyLogin
         ) {
             if self.logins.contains_key(&connection) {
-                return Err(Error::Invalid("login already in progress"));
+                return Err(Error::Request("login already in progress"));
             }
             self.logins.insert(connection, id);
         }
@@ -388,7 +388,7 @@ impl Exchanges {
             Exchange::NetworkStatus(progress) => Request::NetworkStatus(progress),
             Exchange::Subscribe { .. } | Exchange::SubscribeState => {
                 if self.subscriptions.contains_key(&connection) {
-                    return Err(Error::Invalid("subscription already open"));
+                    return Err(Error::Request("subscription already open"));
                 }
                 self.subscriptions.insert(
                     connection,
@@ -561,7 +561,7 @@ mod tests {
         let (a, _) = calls.open(A, ExchangeId(41), resume()).unwrap();
         assert!(matches!(
             calls.open(A, ExchangeId(43), resume()),
-            Err(Error::Invalid(_))
+            Err(Error::Request(_))
         ));
         let (b, _) = calls.open(B, ExchangeId(41), resume()).unwrap();
         let (head, _) = calls.open(A, ExchangeId(45), Exchange::Head).unwrap();

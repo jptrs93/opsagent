@@ -21,7 +21,7 @@ export const nixBuildContainerCases = [
       for (const text of [
         'pulled build image',
         'seeding store template for build image',
-        'creating store for repository github.com/jptrs93/opsagent',
+        'creating store for repository https://github.com/jptrs93/opsagent',
         'running Nix build in container',
         'image import complete',
       ]) {
@@ -69,7 +69,7 @@ export const nixBuildContainerCases = [
     requires: ['nix-build-not-image'],
     async run(ctx) {
       await createNixDockerDeployment(ctx.page, {name: 'hostile-membomb', flake: HOSTILE_FLAKE, target: '.#membomb', env: {}, expectedEnv: {}, verifyLogs: false});
-      await expectPrepareOutput(ctx.page, 'hostile-membomb', 'build exceeded its memory limit');
+      await expectPrepareOutput(ctx.page, 'hostile-membomb', 'build exceeded its memory limit', {buildStep: true});
     },
   },
   {

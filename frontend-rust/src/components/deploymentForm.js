@@ -2430,7 +2430,7 @@ function repoField(form, sourceController) {
             type: "text",
             "data-testid": "deployment-repo-input",
             value: repoState.rawVal,
-            placeholder: "github.com/org/repo",
+            placeholder: "https://github.com/org/repo",
             class: repoInputClass(),
             oninput: e => { repoState.val = e.target.value; },
         }),

@@ -180,10 +180,17 @@ pub(crate) fn binary_hash(path: &Path) -> Result<[u8; 32]> {
     Ok(hash.finalize().into())
 }
 
-pub(crate) fn release() -> Result<RunningRelease> {
+/// What the node runs, as it states it before any state reaches it.
+pub(crate) fn release(data: &Path) -> Result<RunningRelease> {
+    let external_time = match fs::read(data.join(installer::EXTERNAL)) {
+        Ok(bytes) => Some(serde_json::from_slice::<installer::External>(&bytes)?.time),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.into()),
+    };
     Ok(RunningRelease {
         version: NonEmptyString(VERSION.to_string()),
         sha256: binary_hash(&env::current_exe()?)?,
+        external_time,
     })
 }
 
@@ -254,7 +261,6 @@ async fn node(cfg: &Config, identifier: String, id: u64, seed: &Credential) -> R
         status: NodeLifecycleStatus::EnrollmentRequested,
         operator: NodeOperator {
             name: Label(identifier.clone()),
-            worker: true,
             enrolled_time: None,
         },
         reported: NodeReported {
@@ -269,11 +275,14 @@ async fn node(cfg: &Config, identifier: String, id: u64, seed: &Credential) -> R
                 _ => return Err("unsupported architecture".into()),
             }),
             capacity: Some(capacity(&cfg.data)?),
-            agent: Some(release()?),
+            release: Some(release(&cfg.data)?),
         },
         invite: Some(id),
-        software: None,
+        release: None,
         profile: None,
+        capabilities: NodeCapabilities {
+            containers: Some(ContainerCapability { proxy: None }),
+        },
     }))
 }
 
@@ -382,7 +391,7 @@ async fn enroll(cfg: &Config, link: &Invite, key: &Secondary) -> Result<p::NodeC
                 Unknown(_) => {
                     let request = enrollment_request(cfg, link, key, &client).await?;
                     client.enrollment_request(request).await?;
-                    println!("Enrollment requested");
+                    log::info!(target: "opendeploy", "Enrollment requested");
                 }
                 Request(_) => unreachable!(),
             }
@@ -400,7 +409,7 @@ pub(crate) async fn acquire(cfg: &Config) -> Result<Identity> {
     let key_path = dir.join("key.pem");
     let key = Secondary::from_key(Credential(fs::read(&key_path)?))
         .ok_or("invalid existing worker key")?;
-    println!("Worker identity {}", key.identifier);
+    log::info!(target: "opendeploy", "Worker identity {}", key.identifier);
     let id_path = dir.join("node.id");
     if id_path.try_exists()? {
         let cert = Certificate {
@@ -433,7 +442,7 @@ pub(crate) async fn acquire(cfg: &Config) -> Result<Identity> {
     persist(&dir.join("ca.pem"), &cert.ca_pem)?;
     persist(&dir.join("cert.pem"), &cert.certificate_pem)?;
     persist(&id_path, accepted.node_id.to_string().as_bytes())?;
-    println!("Enrolled node {}", accepted.node_id);
+    log::info!(target: "opendeploy", "Enrolled node {}", accepted.node_id);
     Ok(Identity {
         id: accepted.node_id,
         identifier: key.identifier,

@@ -377,7 +377,7 @@ fn a_self_hosted_primary_restarts_for_its_listeners_and_a_managed_host_fixes_the
     ] {
         assert!(matches!(
             change(app, alice, fixed, 4),
-            Err(Error::Invalid("setting is fixed by the host"))
+            Err(Error::Law(&engine::law::SYSTEM_CONFIG_HOST_KIND_FIXED))
         ));
     }
     change(app, alice, settings(":9444", true, false), 4)?;

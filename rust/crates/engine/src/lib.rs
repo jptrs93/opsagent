@@ -32,13 +32,16 @@ mod validation;
 pub mod verifier;
 mod writer;
 
-pub use commit::{Committed, Committer, EntityChange, EntityChanges};
+pub use commit::{Committed, Committer, EntityChange, EntityChanges, record};
 pub use datamodel::operations::{Entity, EntityRecord, EntityType, Mutation};
+pub(crate) use datamodel::wire::MalformedReason as Form;
+pub use datamodel::{laws as law, wire::OperationRule as Rule};
 pub use delta::View;
 pub use deployments::node as placement_node;
 pub use deployments::pins as deployment_pins;
 pub use deployments::{DeploymentNames, Deployments};
 pub use entity_index::EntityIndex;
+pub(crate) use error::hold;
 pub use error::{Error, Result};
 pub use history::{
     DeletedDeployment, DeletedFilter, DeletedPage, DeploymentChange, DeploymentChanges,

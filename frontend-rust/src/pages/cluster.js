@@ -7,7 +7,7 @@
 import van from "vanjs-core";
 import {api} from "../browser/index.js";
 import {NODE, NODE_INVITE} from "../state/tree.js";
-import {acceptEnrollment, rejectEnrollment, revokeLink, update, write} from "../state/write.js";
+import {acceptEnrollment, rejectEnrollment, revokeLink, setNodeProfile, update, write} from "../state/write.js";
 import {inlineEditableInput} from "../components/inlineEditableInput.js";
 import {evictNodeOverlay, pinnedUserDeployments} from "../components/evictNodeOverlay.js";
 import {nodeSoftwareOverlay} from "../components/nodeSoftwareOverlay.js";
@@ -16,7 +16,7 @@ import {tabButton, tabPanel, tabStrip} from "../components/tabs.js";
 import {deploymentsS, deploymentsStreamS, enrollmentsS, machinesS, nodeAccessPoliciesS, nodeInvitesS, nodeProfilesS, systemConfigS, spacesS, plainValueRefsS} from "../state/deployments.js";
 import {profileState} from "../lib/nodeProfiles.js";
 import {nodeProfileEditor, nodeProfilesPage} from "./nodeProfiles.js";
-import {nvidiaLine, softwareLine} from "../lib/nodeSoftware.js";
+import {nvidiaLine, proxyLine, releaseLine} from "../lib/nodeSoftware.js";
 import {reservationLines, reservedOn} from "../lib/nodeCapacity.js";
 import {loginS} from "../state/login.js";
 import {accountS} from "../state/account.js";
@@ -251,8 +251,8 @@ export function clusterPage() {
             cell("font-mono text-gray-300", span({title: (machine.addresses || []).join("\n")}, listSummary(machine.addresses, "addresses"))),
             cell("font-mono text-gray-300", div({"data-testid": "node-host-addresses"}, hostAddressesSummary(machine))),
             cell("text-gray-300", span({title: allowedSpaceNames(machine, spacesS.val).join(", ")}, machine.evicted ? "-" : spacesSummary(machine))),
-            versionCell("Agent", softwareLine(machine.agentVersion, machine.agentWanted), agentFailureLine(machine), "node-version"),
-            versionCell("Proxy", softwareLine(machine.netVersion), proxyFailureLine(machine), "node-proxy-version"),
+            versionCell("Agent", releaseLine(machine), agentFailureLine(machine), "node-version"),
+            versionCell("Proxy", proxyLine(machine), proxyFailureLine(machine), "node-proxy-version"),
             cell("font-mono text-gray-400", span({title: machine.runtimeVersions || "", "data-testid": "node-runtime-versions"}, runtimeSummary(machine.runtimeVersions))),
             cell("text-gray-300", () => diskCell(machine)),
             cell("text-gray-400 tabular-nums", span({title: machine.evicted ? absoluteTime(machine.eventTime) : absoluteTime(machine.connectedAt)},
@@ -437,10 +437,7 @@ export function clusterPage() {
             busy.val = true;
             error.val = "";
             try {
-                await write(update(NODE, machine.id, node => {
-                    if (value) node.profile = value;
-                    else delete node.profile;
-                }));
+                await setNodeProfile(machine.id, (nodeProfilesS.val || []).find((profile) => Number(profile.id) === value));
             } catch (e) {
                 error.val = e?.message || "Updating node failed.";
             } finally {
@@ -448,7 +445,7 @@ export function clusterPage() {
             }
         };
         const current = profileState(machine, nodeProfilesS.val);
-        const tone = {applied: "ok", failed: "error", missing: "warn", applying: "warn", removing: "warn"}[current.state] || "off";
+        const tone = {applied: "ok", failed: "error", missing: "warn", applying: "warn"}[current.state] || "off";
         const profiles = nodeProfilesS.val || [];
         return div({class: "flex flex-col gap-1"},
             profiles.length ? select({
@@ -457,7 +454,8 @@ export function clusterPage() {
                 disabled: busy,
                 onchange: (e) => choose(Number(e.target.value)),
             },
-                option({value: "0", selected: !machine.profileId}, "No profile"),
+                option({value: "0", selected: !machine.profileId && !machine.inlineProfile}, "No profile"),
+                machine.inlineProfile ? option({value: "-1", selected: true, disabled: true}, "Its own profile") : "",
                 ...profiles.map((profile) => option({value: String(profile.id), selected: Number(profile.id) === Number(machine.profileId)}, profile.name))) : "",
             span({class: "cluster-tone whitespace-normal break-words text-xs", "data-tone": tone, "data-testid": "node-inspector-profile-state"}, current.text),
             () => error.val ? p({class: "text-[11px] text-red-400"}, error.val) : "");
@@ -505,19 +503,22 @@ export function clusterPage() {
                 kvRow("Reserved", machine.capacity
                     ? div(() => reservedField(machine))
                     : span({class: "text-gray-500", "data-testid": "node-inspector-reserved"}, "Not reported")),
-                kvRow("Agent", span({class: "font-mono", "data-testid": "node-inspector-agent"}, softwareLine(machine.agentVersion, machine.agentWanted)),
+                kvRow("Agent", span({class: "font-mono", "data-testid": "node-inspector-agent"}, releaseLine(machine)),
                     machine.agentFailure != null
                         ? p({class: "pt-1 text-[11px] text-red-400", "data-testid": "node-inspector-agent-failure"},
                             `Failed to install ${machine.agentWanted}: ${machine.agentFailure}`)
                         : ""),
-                kvRow("Proxy", span({class: "font-mono", "data-testid": "node-inspector-proxy"}, softwareLine(machine.netVersion)),
+                kvRow("Proxy", span({class: "font-mono", "data-testid": "node-inspector-proxy"}, proxyLine(machine)),
                     machine.proxyFailure != null
                         ? p({class: "pt-1 text-[11px] text-red-400", "data-testid": "node-inspector-proxy-failure"}, machine.proxyFailure)
                         : ""),
                 kvRow("Profile", profileField(machine)),
                 kvRow("Runtime", machine.runtimeVersions
                     ? span({class: "font-mono"}, machine.runtimeVersions)
-                    : span({class: "text-gray-500"}, "Not reported")),
+                    : span({class: "text-gray-500"}, machine.containers ? "Not reported" : "Runs no containers"),
+                    machine.dependenciesFailure != null
+                        ? p({class: "pt-1 text-[11px] text-red-400", "data-testid": "node-inspector-dependencies-failure"}, machine.dependenciesFailure)
+                        : ""),
                 nvidiaLine(machine.nvidiaDriverVersion, machine.nvidiaToolkitVersion)
                     ? kvRow("NVIDIA", span({class: "font-mono", "data-testid": "node-inspector-nvidia"}, nvidiaLine(machine.nvidiaDriverVersion, machine.nvidiaToolkitVersion)))
                     : "",
@@ -577,7 +578,7 @@ export function clusterPage() {
             button({
                 type: "button", "data-testid": "node-software-open",
                 class: "toolbar-button",
-                title: "Upgrade the worker and reconciler together",
+                title: "Change the release and the proxy release of nodes",
                 onclick: () => { overlay.val = nodeSoftwareOverlay(closeOverlay); },
             }, "Upgrade"),
             () => evictedNodes().length
@@ -836,7 +837,7 @@ export function clusterPage() {
 
 function primaryAgentVersion() {
     const primary = machinesS.val.find((machine) => machine.isPrimary);
-    return primary?.agentWanted || primary?.agentVersion || "";
+    return (!primary?.held && primary?.agentWanted) || primary?.agentVersion || "";
 }
 
 function resolveStringSetting(setting) {

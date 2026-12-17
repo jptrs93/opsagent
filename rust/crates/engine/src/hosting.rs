@@ -49,19 +49,13 @@ impl Engine {
     /// Committed member status by the hash of the public key.
     pub fn members(&self) -> Result<HashMap<String, Membership>> {
         let mut members = HashMap::new();
-        // Member transport includes the worker on the primary. Enrollment
+        // Member transport includes the node of the primary. Enrollment
         // collection is only available to remote secondaries.
-        let control = self.control()?;
         for id in self.live(NODE) {
             let node = self.latest::<Node>(id)?.unwrap().value.unwrap();
             if node.unredacted.status == NodeLifecycleStatus::MemberEvicted {
                 members.insert(node.unredacted.reported.identifier, Membership::Evicted);
-            } else if (node.unredacted.operator.worker
-                || control
-                    .as_ref()
-                    .is_some_and(|r| r.statement.standbys.iter().any(|m| m.node_id == id)))
-                && resources::member(&node).is_ok()
-            {
+            } else if resources::member(&node).is_ok() {
                 members.insert(node.unredacted.reported.identifier, Membership::Active(id));
             }
         }

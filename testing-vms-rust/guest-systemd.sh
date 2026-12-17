@@ -6,9 +6,9 @@ worker=opendeploy-node.service
 pid() { systemctl show "$1" -p MainPID --value; }
 connected() {
   local current
-  for _ in {1..40}; do
+  for _ in {1..90}; do
     current=$(pid "$worker")
-    if [[ $current != 0 && $current != "$1" ]] && pgrep -P "$current" -f 'opendeploy-reconciler' >/dev/null &&
+    if [[ $current != 0 && $current != "$1" ]] && pgrep -P "$current" -f 'opendeploy-reconciler containers' >/dev/null &&
       journalctl --no-pager -u "$worker" "_PID=$current" | grep -q 'Following node 1 at block '; then
       return
     fi
@@ -25,21 +25,33 @@ if [[ $1 == install ]]; then
   umask 077
   # Verify a fresh primary-only install before installing the combined node
   # in its own data directory on this disposable guest.
-  /opt/stage/opendeploy-node install primary --no-local-worker --data /srv/primary-only \
-    --http 127.0.0.1:8081 --cluster 127.0.0.1:0 >/root/primary-only.log
+  # The client of this test and the agent of the node sign no write, which
+  # a cluster takes under the trusted-primary policy alone.
+  /opt/stage/opendeploy-node install primary --no-local-worker --write-trust trusted-primary --data /srv/primary-only \
+    --http 127.0.0.1:8081 --cluster 127.0.0.1:9444 >/root/primary-only.log
   curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8081/health
   grep -q '^Root key: ' /root/primary-only.log
-  test ! -d /srv/primary-only/member
+  # A node with no containers capability runs the agent and the host half
+  # of the reconciler, and installs no container runtime.
+  test -f /srv/primary-only/member/node.id
+  test -f /srv/primary-only/external-install.json
+  for _ in {1..40}; do
+    if journalctl --no-pager -u "$worker" | grep -q 'Following node 1 at block '; then break; fi
+    sleep 1
+  done
+  pgrep -P "$(pid "$worker")" -f 'opendeploy-reconciler host' >/dev/null
+  if pgrep -P "$(pid "$worker")" -f 'opendeploy-reconciler containers' >/dev/null; then exit 1; fi
   test ! -e /etc/systemd/system/opendeploy-containerd.service
-  if pgrep -P "$(pid "$worker")" -f 'opendeploy-reconciler' >/dev/null; then exit 1; fi
   systemctl stop "$worker"
   echo 'Primary-only installation passed'
-  /opt/stage/opendeploy-node install primary --origin http://localhost:8080 \
+  /opt/stage/opendeploy-node install primary --write-trust trusted-primary --origin http://localhost:8080 \
     --http 127.0.0.1:8080 --cluster 127.0.0.1:9443 \
     --underlay-address 127.0.0.1 >/root/installation.log
   curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8080/health
-  systemctl is-active opendeploy-node opendeploy-containerd
+  # The node installs the container runtime once it is told that it holds
+  # the containers capability.
   connected 0
+  systemctl is-active opendeploy-node opendeploy-containerd
   main=$(pid "$worker")
   [[ $(cat "/proc/$main/oom_score_adj") == -999 ]]
   journalctl --no-pager -u "$worker" "_PID=$main" | grep -F 'Cluster listening on '
@@ -47,7 +59,7 @@ if [[ $1 == install ]]; then
   # Reopen the existing cluster with a new host address. The worker must
   # report it even though the local member connection still uses loopback.
   systemctl stop "$worker"
-  "$base/current/opendeploy-node" init --web "$base/web" --releases "$base/releases" \
+  "$base/current/opendeploy-node" init --releases "$base/releases" \
     --origin http://localhost:8080 --underlay-address "$(hostname -I | awk '{print $1}')" >/root/reopen.log
   test ! -s /root/reopen.log
   systemctl start "$worker"
@@ -60,7 +72,14 @@ elif [[ $1 == session ]]; then
   ctr=(/var/lib/opendeploy/runtime/bin/ctr --address /run/opendeploy/containerd.sock --namespace opendeploy)
   task=$("${ctr[@]}" tasks list | awk -v pid="$(pgrep -x loadgen)" '$2==pid{print $1}')
   [[ -n $task ]]
-  "${ctr[@]}" tasks exec --exec-id test-session "$task" /session
+  # The containers half serves the socket once it holds the state of the
+  # node again, which is a moment after the agent follows the feed.
+  for attempt in {1..30}; do
+    if "${ctr[@]}" tasks exec --exec-id "test-session-$attempt" "$task" /session 2>/tmp/session.err; then exit 0; fi
+    sleep 1
+  done
+  cat /tmp/session.err >&2
+  exit 1
 elif [[ $1 == verify ]]; then
   [[ $(curl -fsS http://127.0.0.1:18080/ | wc -c) == 65536 ]]
   process=$(pgrep -x loadgen)
@@ -82,10 +101,10 @@ elif [[ $1 == reject-upgrade ]]; then
   fi
   grep -F 'checksum mismatch for opendeploy-reconciler' /tmp/rejected
   [[ $original == "$(readlink "$base/current")" && $previous == "$(pid "$worker")" ]]
-  printf '%s %s %s %s\n' "$original" "$previous" "$daemon" "$(pgrep -x loadgen)" >/root/before-upgrade
+  printf '%s %s %s %s %s\n' "$original" "$previous" "$daemon" "$(pgrep -x loadgen)" "$(pgrep -f '^/opendeploy dataplane')" >/root/before-upgrade
 elif [[ $1 == check-upgrade ]]; then
   version=$2
-  read -r original previous daemon running </root/before-upgrade
+  read -r original previous daemon running proxy </root/before-upgrade
   connected "$previous"
   [[ $running == "$(pgrep -x loadgen)" ]]
   [[ $original != "$(readlink "$base/current")" && $daemon == "$(pid opendeploy-containerd)" ]]
@@ -98,7 +117,30 @@ elif [[ $1 == check-upgrade ]]; then
   done
   "$base/current/opendeploy-node" --version | grep -F "$version"
   "$base/current/opendeploy-reconciler" --version | grep -F "$version"
+  # The worker release moved alone: the proxy runs on from the release the
+  # node was installed with, in the container it had.
+  held=$(readlink /var/lib/opendeploy/proxy/current)
+  [[ $held != "$version" && $proxy == "$(pgrep -f '^/opendeploy dataplane')" ]]
+  cmp "/var/lib/opendeploy/proxy/$held" "/opt/stage/releases/opendeploy-reconciler-$held-linux-$arch"
+  printf '%s %s\n' "$(pid "$worker")" "$proxy" >/root/before-proxy
   echo 'Paired upgrade passed'
+elif [[ $1 == check-proxy ]]; then
+  version=$2
+  read -r agent proxy </root/before-proxy
+  case $(uname -m) in
+    aarch64) arch=arm64 ;;
+    x86_64) arch=amd64 ;;
+  esac
+  [[ $agent == "$(pid "$worker")" ]]
+  [[ $(readlink /var/lib/opendeploy/proxy/current) == "$version" ]]
+  [[ $(find /var/lib/opendeploy/proxy -mindepth 1 -maxdepth 1 | wc -l) == 2 ]]
+  cmp "/var/lib/opendeploy/proxy/$version" "/opt/stage/releases/opendeploy-reconciler-$version-linux-$arch"
+  running=$(pgrep -f '^/opendeploy dataplane')
+  [[ -n $running && $running != "$proxy" ]]
+  cmp "/proc/$running/exe" "/opt/stage/releases/opendeploy-reconciler-$version-linux-$arch"
+  # The proxy that was replaced left no veth: one of the two slots is held.
+  [[ $(ip -o link show | grep -cE ': od1s[01][@:]') == 1 ]]
+  echo 'Proxy release changed apart from the worker'
 else
   exit 2
 fi

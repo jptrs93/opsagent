@@ -46,9 +46,19 @@ conflicting flags, an `unredact` without a redacted ancestor, and splits
 within lists, arrays or maps. Both records keep the original field tags
 and nesting. When an optional record or union spans both sides they
 carry matching presence or variant. [StoredMutationBody](block/block.dm)
-specifies the order on disk. [CoreMutation](wire/core_stream.dm) replaces
-the redacted record with its digest. This partition does not grant viewer
-access. Review every new field for disclosure since it inherits its parent.
+specifies the order on disk. In protocol 29, [CoreMutation](wire/core_stream.dm)
+leaves tag 2 unused. Readers derive the body commitment from two fields.
+
+| Mutation | `unredacted` (tag 3) | `commitments` (tag 4) |
+| --- | --- | --- |
+| Unsplit | Complete encoded record | Empty list |
+| Split | Encoded unredacted partition, even if empty | SHA-256 of the redacted partition, even if empty, followed by any custody digests in order |
+| Delete | Absent | Empty list |
+
+Full and redacted readers derive the same body commitment. The block
+encoding and signed digests are unchanged. This partition does not grant
+viewer access. Review every new field for disclosure since it inherits
+its parent.
 
 The Rust engine works directly on the two fields of a split root, for
 example `Deployment.unredacted.dependencies`. Unsplit roots keep their
@@ -113,8 +123,8 @@ control root can replace the policy. The [failover design](../docs/future-work/p
 separates these permissions from future election and fencing work.
 
 The current statement selects all primary members. Each hosts the keeper.
-The [node](entities/core/node.dm) retains only `operator.worker` for workload
-participation. A control-only admission creates no custody assignment.
+The [node](entities/core/node.dm) states workload participation as
+`capabilities.containers` alone. A control-only admission creates no custody assignment.
 Names and addresses do not identify signers.
 
 Rust reads primary roles from signed control records. Named standbys
@@ -189,7 +199,8 @@ assigned Deployment versions. Each subsequent `EntityUpdate` pairs the
 core frame with the versions entering or leaving scope at that block.
 The worker applies both parts atomically, even for an empty delta, and
 [derives its projection locally](../rust/crates/projection/README.md#local-worker-projection).
-The builder checks each supplied version against its core commitment.
+The builder checks each supplied version against the body commitment
+derived from the corresponding core mutation.
 With [authenticated replay](../docs/engineering/signed-core.md) enabled,
 the worker also checks supported signatures and visible permissions.
 The checks do not establish freshness or cover every input to execution.

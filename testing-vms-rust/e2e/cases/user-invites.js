@@ -54,11 +54,33 @@ async function readLink(overlay, segment) {
   return url;
 }
 
-// The token in a link is <kind>_<entity id>.<link key>; the Invites tab keys
-// its rows by that id.
-function linkEntityId(url, segment) {
+// The Invites tab keys its rows by the id of the link. The token of a link
+// a session without a key made is <kind>_<entity id>.<link key>. A signed
+// link holds its id inside the signed create, so the id of a link just made
+// is read from the tab, where it is the newest row of its kind.
+const linkIds = new Map();
+
+async function noteLinkId(page, url, segment) {
   const token = decodeURIComponent(url.split(`/${segment}/`)[1] || '');
-  return token.slice(2).split('.')[0];
+  if (!token.startsWith('signed')) {
+    linkIds.set(url, token.slice(2).split('.')[0]);
+    return;
+  }
+  const prefix = segment === 'invite' ? 'invite-status-' : 'recovery-status-';
+  const known = new Set([...linkIds.entries()].filter(([held]) => held.includes(`/${segment}/`)).map(([, id]) => id));
+  await openInvites(page);
+  let newest = '';
+  await expect.poll(async () => {
+    const ids = await page.locator(`[data-testid^="${prefix}"]`)
+      .evaluateAll((cells, p) => cells.map(cell => Number(cell.dataset.testid.slice(p.length))), prefix);
+    newest = ids.length ? String(Math.max(...ids)) : '';
+    return newest !== '' && !known.has(newest);
+  }, {message: `expected the row of the new ${segment} link`, timeout: LONG_UI_TIMEOUT}).toBe(true);
+  linkIds.set(url, newest);
+}
+
+function linkEntityId(url) {
+  return linkIds.get(url);
 }
 
 async function createInvite(page, {maxUses, offer} = {}) {
@@ -78,7 +100,9 @@ async function createInvite(page, {maxUses, offer} = {}) {
     await expect(overlay).toContainText('Direct grant');
   }
   await overlay.getByTestId('invite-create').click();
-  return readLink(overlay, 'invite');
+  const url = await readLink(overlay, 'invite');
+  await noteLinkId(page, url, 'invite');
+  return url;
 }
 
 async function createRecoveryLink(page, userName) {
@@ -89,7 +113,9 @@ async function createRecoveryLink(page, userName) {
   const overlay = page.getByTestId('recovery-overlay');
   await expect(overlay).toBeVisible({timeout: LONG_UI_TIMEOUT});
   await overlay.getByTestId('recovery-create').click();
-  return readLink(overlay, 'recover');
+  const url = await readLink(overlay, 'recover');
+  await noteLinkId(page, url, 'recover');
+  return url;
 }
 
 // The invitee waits for approval in a signed-out browser.
@@ -136,13 +162,15 @@ export const userInviteCases = [
     requires: ['password-login'],
     async run(ctx) {
       ctx.inviteLink = await createInvite(ctx.page, {maxUses: 1, offer: 'cluster.view'});
-      const id = linkEntityId(ctx.inviteLink, 'invite');
+      const id = linkEntityId(ctx.inviteLink);
       await openInvites(ctx.page);
       const row = ctx.page.getByTestId(`invite-row-${id}`);
       await expect(row).toContainText(INVITE_LABEL);
       await expect(ctx.page.getByTestId(`invite-status-${id}`)).toHaveText('Open');
       await expect(ctx.page.getByTestId(`invite-uses-${id}`)).toHaveText('0 of 1');
-      await expect(ctx.page.getByTestId(`invite-copy-${id}`)).toHaveCount(0);
+      // The browser that signed a link keeps it. A link the primary made is
+      // never returned again.
+      if (!ctx.inviteLink.includes('/invite/signed')) await expect(ctx.page.getByTestId(`invite-copy-${id}`)).toHaveCount(0);
     },
   },
   {
@@ -165,7 +193,7 @@ export const userInviteCases = [
         await expect(row.getByText('awaiting approval', {exact: true})).toBeVisible();
       });
       await test.step('the invite has made its one user', async () => {
-        const id = linkEntityId(ctx.inviteLink, 'invite');
+        const id = linkEntityId(ctx.inviteLink);
         await openInvites(ctx.page);
         await expect(ctx.page.getByTestId(`invite-uses-${id}`)).toHaveText('1 of 1', {timeout: LONG_UI_TIMEOUT});
         await expect(ctx.page.getByTestId(`invite-status-${id}`)).toHaveText('Used up');
@@ -236,12 +264,12 @@ export const userInviteCases = [
     requires: ['invitee-password-login'],
     async run(ctx) {
       const url = await createRecoveryLink(ctx.page, INVITEE);
-      const id = linkEntityId(url, 'recover');
+      const id = linkEntityId(url);
       await openInvites(ctx.page);
       const row = ctx.page.getByTestId(`recovery-row-${id}`);
       await expect(row).toContainText(INVITEE);
       await expect(ctx.page.getByTestId(`recovery-status-${id}`)).toHaveText('Unused');
-      await expect(ctx.page.getByTestId(`recovery-copy-${id}`)).toHaveCount(0);
+      if (!url.includes('/recover/signed')) await expect(ctx.page.getByTestId(`recovery-copy-${id}`)).toHaveCount(0);
       await ctx.page.getByTestId(`recovery-revoke-${id}`).click();
       const confirm = confirmDialog(ctx.page, 'Revoke the recovery link');
       await expect(confirm).toBeVisible();
@@ -285,7 +313,7 @@ export const userInviteCases = [
         await openUsers(ctx.page);
         await expect(userRow(ctx.page, INVITEE).getByText('recovering', {exact: true})).toBeVisible({timeout: LONG_UI_TIMEOUT});
         await openInvites(ctx.page);
-        await expect(ctx.page.getByTestId(`recovery-status-${linkEntityId(ctx.recoveryLink, 'recover')}`)).toHaveText('Used');
+        await expect(ctx.page.getByTestId(`recovery-status-${linkEntityId(ctx.recoveryLink)}`)).toHaveText('Used');
       });
       await expectLinkRefused(ctx, ctx.recoveryLink);
     },
@@ -331,7 +359,7 @@ export const userInviteCases = [
       }
 
       await test.step('the admin revokes the open invite', async () => {
-        const id = linkEntityId(url, 'invite');
+        const id = linkEntityId(url);
         await openInvites(ctx.page);
         await ctx.page.getByTestId(`invite-revoke-${id}`).click();
         const confirm = confirmDialog(ctx.page, 'Revoke the invite');

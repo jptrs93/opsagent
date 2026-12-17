@@ -24,7 +24,7 @@ fn frame(seq: u64, changes: Vec<wire::CoreStateChange>) -> wire::BlockFrame {
             seal: BlockSeal {
                 core: head.clone(),
                 reported: head,
-                signature: NonEmptyBytes(vec![1]),
+                signature: vec![1],
             },
         },
         core: Some(wire::CoreFrame { changes }),

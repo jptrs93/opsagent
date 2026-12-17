@@ -6,9 +6,16 @@ use datamodel::{
     wire::{CoreStateLeafValue as Leaf, ReportedStateLeafValue as Report},
 };
 use std::{
-    env,
+    env, fs,
+    sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+use tokio::net::TcpStream;
+use tokio_rustls::rustls::{
+    ClientConfig, RootCertStore,
+    pki_types::{CertificateDer, pem::PemObject},
+};
+use tokio_tungstenite::{Connector, client_async_tls_with_config};
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -19,9 +26,25 @@ async fn main() -> Result {
 
 async fn test() -> Result {
     let web = env::var("OPD_REMOTE_WEB")?;
-    let (client, driver) = websocket::connect(&format!("ws://{web}/tunnel"))
-        .await
-        .map_err(|e| format!("{e:?}"))?;
+    let mut roots = RootCertStore::empty();
+    for cert in CertificateDer::pem_slice_iter(&fs::read(env::var("OPD_REMOTE_WEB_CA")?)?) {
+        roots.add(cert?)?;
+    }
+    #[expect(deprecated, reason = "the test uses the client's ring provider")]
+    let config = ClientConfig::builder_with_provider(Arc::new(
+        tokio_rustls::rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()?
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    let (socket, _) = client_async_tls_with_config(
+        format!("wss://{web}/tunnel"),
+        TcpStream::connect(&web).await?,
+        None,
+        Some(Connector::Rustls(Arc::new(config))),
+    )
+    .await?;
+    let (client, driver) = websocket::attach(socket);
     tokio::spawn(driver);
     let password = env::var("OPD_REMOTE_SECRET")?;
     let name = "Remote administrator".to_owned();
@@ -93,12 +116,25 @@ async fn test() -> Result {
         };
         let mut node = node.value.clone();
         node.unredacted.status = NodeLifecycleStatus::MemberEvicted;
-        // The dedicated placement holds a reference to this worker. Retire
-        // the deployment and evict its node in the same committed write.
-        let (deployment, _) = live
-            .viewer
-            .edit_base(EntityType::Deployment, 2)
-            .ok_or("missing remote deployment")?;
+        // The dedicated placement holds a reference to this worker. Stop
+        // the deployment, then retire it and evict its node in one
+        // committed write: the stopped worker never reports the stop.
+        let Some((deployment, Leaf::OptionalDeploymentWrapper(stopped))) =
+            live.viewer.edit_base(EntityType::Deployment, 2)
+        else {
+            return Err("missing remote deployment".into());
+        };
+        let mut stopped = stopped.value.clone().ok_or("missing remote deployment")?;
+        stopped.unredacted.scheduling.running = false;
+        client
+            .entity_writes(login.session.write(
+                now(),
+                [Mutation::Update {
+                    entity: stopped.into(),
+                    version: deployment + 1,
+                }],
+            ))
+            .await?;
         client
             .entity_writes(login.session.write(
                 now(),
@@ -106,7 +142,7 @@ async fn test() -> Result {
                     Mutation::Delete {
                         entity_type: EntityType::Deployment,
                         id: 2,
-                        version: deployment + 1,
+                        version: deployment + 2,
                     },
                     Mutation::Update {
                         entity: node.into(),

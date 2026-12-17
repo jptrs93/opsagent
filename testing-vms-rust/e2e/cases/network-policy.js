@@ -10,6 +10,7 @@ import {
   stopDeployment,
   updateNetworkPolicy,
   NETWORKING_VIRTUAL,
+  REFUSED_BY_A_LAW,
 } from '../helpers/ui.js';
 import {
   expectProbeAllowed,
@@ -313,7 +314,7 @@ export const networkPolicyCases = [
       });
       // The inspector only offers Delete once the deployment is stopped.
       await stopDeployment(ctx.page, {name: GHOST, machine: WORKER});
-      await deleteDeployment(ctx.page, {name: GHOST, machine: WORKER, expectError: /DeploymentPeer@C24\.deployment_id@1\.exists/});
+      await deleteDeployment(ctx.page, {name: GHOST, machine: WORKER, expectError: REFUSED_BY_A_LAW});
       await deleteNetworkPolicy(ctx.page, policyId);
       await deleteDeployment(ctx.page, {name: GHOST, machine: WORKER});
       await expectProbeDenied(ctx.page, {deployment: PROBE, label: 'p8080'});
@@ -331,7 +332,7 @@ export const networkPolicyCases = [
         destinationKind: 'deployment',
         destination: SERVER,
         ports: `tcp/${SERVER_PORT}`,
-        expectError: /NetworkPolicy\.peers_in_different_spaces/,
+        expectError: REFUSED_BY_A_LAW,
       });
     },
   },

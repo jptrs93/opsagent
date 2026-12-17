@@ -228,7 +228,7 @@ fn inventory_and_verified_upload_are_primary_authored_and_replayable() -> Result
     let send = |req| app_request(app, c, 1, Exchange::Node(req));
     let mut n = primary();
     n.unredacted.reported.architecture = Some(CpuArchitecture::Arm64);
-    n.unredacted.reported.agent.as_mut().unwrap().version = NonEmptyString("2".into());
+    n.unredacted.reported.release.as_mut().unwrap().version = NonEmptyString("2".into());
     let report = |author| {
         NodeRequest::Write(Operation {
             header: EventHeader {
@@ -291,6 +291,7 @@ fn inventory_and_verified_upload_are_primary_authored_and_replayable() -> Result
     let [a, b] = w.uploads.as_slice() else {
         panic!("{w:?}")
     };
+    assert_eq!(a.destination.url, "memory://logs/0/19700109/L1_0-0_n1_1.parquet");
     assert_eq!(a.chunk.node(), 1);
     assert_eq!(a.chunk.reference().id, 1);
     let confirmed = || send(NodeRequest::ChunksUploaded(vec![a.chunk.reference()]));

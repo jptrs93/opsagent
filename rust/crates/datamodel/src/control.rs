@@ -42,11 +42,36 @@ fn shape(s: &ControlStatement) -> Result<(), &'static str> {
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ControlVerification {
+    #[default]
+    Required,
+    Warn,
+    Disabled,
+}
+
 /// The caller pins the founding digest. No tenant log is needed for this check.
 pub fn verify_record(
     tenant: &[u8; 32],
     previous: Option<&ControlStatement>,
     record: &ControlRecord,
+    verify: impl Fn(&NonEmptyBytes, &[u8; 32], &NonEmptyBytes) -> bool,
+) -> Result<(), &'static str> {
+    verify_history(
+        tenant,
+        previous,
+        record,
+        ControlVerification::Required,
+        verify,
+    )
+}
+
+/// Only historical signatures are configurable. Always check the chain and membership.
+pub fn verify_history(
+    tenant: &[u8; 32],
+    previous: Option<&ControlStatement>,
+    record: &ControlRecord,
+    mode: ControlVerification,
     verify: impl Fn(&NonEmptyBytes, &[u8; 32], &NonEmptyBytes) -> bool,
 ) -> Result<(), &'static str> {
     let s = &record.statement;
@@ -84,39 +109,55 @@ pub fn verify_record(
         }
         _ => return Err("invalid control predecessor"),
     };
-    let mut seen = BTreeSet::new();
-    let mut authorized = false;
-    for sig in &record.signatures {
-        let (id, key, allowed) = match &sig.signer {
-            ControlSignatureSigner::ControlRootSigner(_) => {
-                (0, &policy.root_signing_public_key, true)
+    if mode == ControlVerification::Disabled
+        || (previous.is_none()
+            && s.policy.write_trust == WriteTrust::TrustedPrimary
+            && record.signatures.is_empty())
+    {
+        return Ok(());
+    }
+    let signatures = || {
+        let mut seen = BTreeSet::new();
+        let mut authorized = false;
+        for sig in &record.signatures {
+            let (id, key, allowed) = match &sig.signer {
+                ControlSignatureSigner::ControlRootSigner(_) => {
+                    (0, &policy.root_signing_public_key, true)
+                }
+                ControlSignatureSigner::ControlAuthoritySigner(a) => {
+                    let auth = policy
+                        .authorities
+                        .iter()
+                        .find(|x| x.id == a.authority_id)
+                        .ok_or("unauthorised control signature")?;
+                    (
+                        a.authority_id.0,
+                        &auth.signing_public_key,
+                        !policy_change
+                            && (!promotion || auth.promote)
+                            && (!membership || auth.manage_standbys),
+                    )
+                }
+                ControlSignatureSigner::NodeId(_) => return Err("unauthorised control signature"),
+            };
+            if !seen.insert(id) {
+                return Err("unauthorised control signature");
             }
-            ControlSignatureSigner::ControlAuthoritySigner(a) => {
-                let auth = policy
-                    .authorities
-                    .iter()
-                    .find(|x| x.id == a.authority_id)
-                    .ok_or("unauthorised control signature")?;
-                (
-                    a.authority_id.0,
-                    &auth.signing_public_key,
-                    !policy_change
-                        && (!promotion || auth.promote)
-                        && (!membership || auth.manage_standbys),
-                )
+            if !verify(key, &hash, &sig.signature) {
+                return Err("invalid control signature");
             }
-            ControlSignatureSigner::NodeId(_) => return Err("unauthorised control signature"),
-        };
-        if !seen.insert(id) {
+            authorized |= allowed;
+        }
+        if !authorized {
             return Err("unauthorised control signature");
         }
-        if !verify(key, &hash, &sig.signature) {
-            return Err("invalid control signature");
+        Ok(())
+    };
+    match signatures() {
+        Err(error) if mode == ControlVerification::Warn => {
+            eprintln!("warning: control epoch {}: {error}", s.sequence.0);
+            Ok(())
         }
-        authorized |= allowed;
+        result => result,
     }
-    if !authorized {
-        return Err("unauthorised control signature");
-    }
-    Ok(())
 }

@@ -112,8 +112,8 @@ contains the redacted and unredacted records directly. See the
 | Unredacted partition | The branches of the entity that remain visible in its redacted form. |
 | Redacted partition | The branches that can be withheld together and replaced by their commitment. This partition can be empty. |
 | Deployment dependencies | The authoritative typed lists of versioned input pins, peer addresses and volume targets for one deployment version. Its private environment and mounts refer to these lists by index. |
-| Entity commitment | The digest binding both partitions of the complete value. Full and redacted readers compute the same commitment. The block binds the accepted result. The author's signature covers what the author specified. |
-| Redacted log entity | The unredacted partition and the commitment to the withheld partition. A holder can check a separately supplied payload against that commitment. |
+| Body commitment | The single digest that binds a mutation's complete value or deletion. Full and redacted readers derive the same digest. The block binds the accepted result. The author's signature covers what the author specified. |
+| Redacted log entity | For a split entity, `unredacted` carries the unredacted partition. The ordered `commitments` list starts with the digest of the redacted partition and includes any additional custody digests. A holder can check a separately supplied full version against the derived body commitment. |
 | Log encoding | The physical representation of a log entity. The current encoding stores the full result. A future delta could encode it relative to a specified version. |
 
 For each entity type and protocol version there is one partitioning.
@@ -121,7 +121,7 @@ It assigns whole branches at any depth and preserves their structure.
 Splitting a logical value and joining both partitions recovers the exact
 original value. Splitting that result reproduces the same partitions.
 Reversibility requires the full log entity. A commitment alone cannot
-restore withheld fields.
+restore redacted fields.
 
 ### Minimum materialised state
 
@@ -225,12 +225,12 @@ relevant to its security guarantees. It needs authenticated evidence for
 every dependency of those checks, including applicable denials and
 revocations. Missing evidence prevents the affected decision.
 
-**Redacted replay** delivers a mixture of full and redacted log entities.
-In the [Entities mode](../datamodel/protocols/cluster/connection.dm),
-a worker receives the common history and a separate, scoped set of
-complete versions. Subscribers share the
-same [partitioning](#entity-representations) and commitments even when
-they receive different disclosures.
+**Redacted replay** sends the same [core mutations](../datamodel/wire/core_stream.dm)
+to every subscriber. Split records follow the [partition rules](#entity-representations).
+For unsplit records, `unredacted` carries the complete value. Deletes
+omit `unredacted`. Both cases have an empty `commitments` list.
+In [Entities mode](../datamodel/protocols/cluster/connection.dm),
+a worker also receives a separate, scoped set of complete versions.
 
 Workers in Redacted and Entities modes check the state transitions they
 can see. Redacted trusts the supplied projection. In Entities mode the

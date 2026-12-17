@@ -39,7 +39,7 @@ opendeploy-node init --data /srv/restored --root-key-file /run/private/root-key`
 <p>Without a configured archive destination, logs and metrics stay on the node that produced them. The primary does not collect them for storage.</p>
 
 <p>Choose the host store or a separate archive bucket in <a href="{base}/reference/system-settings/">system settings</a>. Workers upload completed chunks directly using per-object authorisation from the primary. The primary verifies each upload. Workers need connectivity to the storage endpoint.</p>
-<p>Queries use local history. The current worker retains its local chunks after upload. The archive cannot serve as a replacement worker for a query.</p>
+<p>Use a separate bucket or prefix for each cluster. Queries use local history. Workers keep 30 days of logs and 90 days of metrics locally, even after upload. Set a separate lifecycle policy for the bucket.</p>
 </section>
 
 <!-- ============================================================ -->

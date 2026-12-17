@@ -24,7 +24,7 @@ fn host() -> Node {
 fn worker() -> Node {
     let mut worker = host();
     worker.unredacted.id = 7;
-    worker.unredacted.operator.worker = true;
+    worker.unredacted.capabilities = NodeCapabilities::of(true);
     worker.unredacted.operator.name = Label("worker".into());
     worker.unredacted.reported.identifier = "worker".into();
     worker
@@ -49,10 +49,10 @@ fn write(b: &mut WriteContext<'_>, change: Mutation) -> Result<u64> {
     Ok(b.submit(op(vec![change]), |_, _| Ok(()))?[0].entity_id)
 }
 
-fn refused(b: &mut WriteContext<'_>, change: Mutation, reason: &str) {
+fn refused(b: &mut WriteContext<'_>, change: Mutation, law: &Law) {
     match b.submit(op(vec![change]), |_, _| Ok(())) {
-        Err(Error::Invalid(found)) if found == reason => {}
-        other => panic!("expected the refusal {reason:?}, found {other:?}"),
+        Err(Error::Law(found)) if found == law => {}
+        other => panic!("expected the refusal {law:?}, found {other:?}"),
     }
 }
 
@@ -196,61 +196,61 @@ fn a_deployment_states_a_valid_source_runtime_and_network() -> Result<()> {
     let (_file, mut e) = File::create("laws-deployment");
     let mut b = e.open_block(1, 10)?;
     seed(&mut b)?;
-    let cases: Vec<(&str, fn(&mut LogicalDeployment))> = vec![
-        ("invalid Nix source", |d| nix(d).repo.0.clear()),
-        ("invalid Nix source", |d| nix(d).flake.clear()),
-        ("invalid Nix source", |d| {
+    let cases: Vec<(&Law, fn(&mut LogicalDeployment))> = vec![
+        (&law::NON_EMPTY_STRING_NOT_EMPTY, |d| nix(d).repo.0.clear()),
+        (&law::NIX_IMAGE_BUILD_FLAKE_PATH, |d| nix(d).flake.clear()),
+        (&law::NIX_IMAGE_BUILD_FLAKE_PATH, |d| {
             nix(d).flake = "../flake.nix".into()
         }),
-        ("invalid Nix source", |d| {
+        (&law::NIX_IMAGE_BUILD_FLAKE_PATH, |d| {
             nix(d).flake = "/srv/flake.nix".into()
         }),
-        ("invalid Nix source", |d| {
+        (&law::NIX_IMAGE_BUILD_FLAKE_PATH, |d| {
             nix(d).flake = "services//flake.nix".into()
         }),
-        ("invalid Nix source", |d| {
+        (&law::NIX_IMAGE_BUILD_FLAKE_PATH, |d| {
             nix(d).flake = "./flake.nix".into()
         }),
-        ("invalid Nix source", |d| {
+        (&law::NIX_IMAGE_BUILD_FLAKE_PATH, |d| {
             nix(d).flake = "services/flake.lock".into()
         }),
-        ("invalid Nix source", |d| {
+        (&law::NIX_IMAGE_BUILD_FLAKE_PATH, |d| {
             nix(d).flake = "a\nb/flake.nix".into()
         }),
-        ("invalid Nix source", |d| {
+        (&law::NIX_TARGET_LOCAL_SELECTOR, |d| {
             nix(d).target = Some(NixTarget("image".into()))
         }),
-        ("invalid Nix source", |d| {
+        (&law::NIX_TARGET_LOCAL_SELECTOR, |d| {
             nix(d).target = Some(NixTarget(".#image ".into()))
         }),
-        ("Nix version is not a commit", |d| {
+        (&law::NIX_COMMIT_FULL_HASH, |d| {
             nix(d).version = Some(NixCommit("1".into()))
         }),
-        ("Nix version is not a commit", |d| {
+        (&law::NIX_COMMIT_FULL_HASH, |d| {
             nix(d).version = Some(NixCommit("g".repeat(40)))
         }),
-        ("Nix version is not a commit", |d| {
+        (&law::NIX_COMMIT_FULL_HASH, |d| {
             nix(d).version = Some(NixCommit("a".repeat(41)))
         }),
-        ("empty image or version", |d| {
+        (&law::NON_EMPTY_STRING_NOT_EMPTY, |d| {
             container(d).container.source = ContainerSource::RemoteImage(RemoteImage {
                 image: NonEmptyString(String::new()),
                 version: Some(NonEmptyString("1".into())),
             })
         }),
-        ("empty image or version", |d| {
+        (&law::NON_EMPTY_STRING_NOT_EMPTY, |d| {
             container(d).container.source = ContainerSource::RemoteImage(RemoteImage {
                 image: NonEmptyString("nginx".into()),
                 version: Some(NonEmptyString(String::new())),
             })
         }),
-        ("empty user or working directory", |d| {
+        (&law::NON_EMPTY_STRING_NOT_EMPTY, |d| {
             runtime(d).user = Some(NonEmptyString(String::new()))
         }),
-        ("empty user or working directory", |d| {
+        (&law::NON_EMPTY_STRING_NOT_EMPTY, |d| {
             runtime(d).override_working_dir = Some(NonEmptyString(String::new()))
         }),
-        ("invalid upgrade strategy", |d| {
+        (&law::CONTAINER_SPEC_READINESS_ENV_KEY_RESERVED, |d| {
             runtime(d).env_vars.insert(
                 EnvKey("OPENDEPLOY_READINESS_SOCK_PATH".into()),
                 ContainerRuntimeEnvVars::LiteralEnv(LiteralEnv {
@@ -258,81 +258,81 @@ fn a_deployment_states_a_valid_source_runtime_and_network() -> Result<()> {
                 }),
             );
         }),
-        ("invalid upgrade strategy", |d| {
+        (&law::CONTAINER_SPEC_DEVICES_NEED_RECREATE, |d| {
             resources(d).devices.push(DeviceRequest {
                 kind: DeviceKind::NvidiaGpu,
                 count: PositiveU32(1),
             })
         }),
-        ("expected a positive number", |d| {
+        (&law::POSITIVE_U32_POSITIVE, |d| {
             container(d).upgrade_strategy = ContainerSpecUpgradeStrategy::Rollover(Rollover {
                 readiness_signal: Some(ContainerReadinessSignal {
                     timeout_seconds: Some(PositiveU32(0)),
                 }),
             })
         }),
-        ("expected a positive number", |d| {
+        (&law::POSITIVE_U64_POSITIVE, |d| {
             runtime(d).dev_shm_size_bytes = Some(PositiveU64(0))
         }),
-        ("expected a positive number", |d| {
+        (&law::POSITIVE_U32_POSITIVE, |d| {
             runtime(d).file_descriptor_limit = Some(PositiveU32(0))
         }),
-        ("expected a positive number", |d| {
+        (&law::POSITIVE_U32_POSITIVE, |d| {
             resources(d).cpu_millis = Some(PositiveU32(0))
         }),
-        ("expected a positive number", |d| {
+        (&law::POSITIVE_U32_POSITIVE, |d| {
             resources(d).cpu_limit_millis = Some(PositiveU32(0))
         }),
-        ("expected a positive number", |d| {
+        (&law::POSITIVE_U32_POSITIVE, |d| {
             recreated(d);
             resources(d).devices.push(DeviceRequest {
                 kind: DeviceKind::NvidiaGpu,
                 count: PositiveU32(0),
             })
         }),
-        ("invalid environment key", |d| {
+        (&law::ENV_KEY_NOT_EMPTY, |d| {
             let value = runtime(d).env_vars.pop_first().unwrap().1;
             runtime(d).env_vars.insert(EnvKey(String::new()), value);
         }),
-        ("invalid environment key", |d| {
+        (&law::ENV_KEY_TRIMMED, |d| {
             let value = runtime(d).env_vars.pop_first().unwrap().1;
             runtime(d).env_vars.insert(EnvKey(" MODE".into()), value);
         }),
-        ("invalid environment key", |d| {
+        (&law::ENV_KEY_TRIMMED, |d| {
             let value = runtime(d).env_vars.pop_first().unwrap().1;
             runtime(d).env_vars.insert(EnvKey("MODE\t".into()), value);
         }),
-        ("mount path is not a clean absolute path", |d| {
+        (&law::CONTAINER_PATH_CLEAN_ABSOLUTE, |d| {
             runtime(d).default_volume = ContainerRuntimeDefaultVolume::AtPath(AtPath {
                 container_path: ContainerPath("relative".into()),
             })
         }),
-        ("mount path is not a clean absolute path", |d| {
+        (&law::CONTAINER_PATH_CLEAN_ABSOLUTE, |d| {
             runtime(d).default_volume = ContainerRuntimeDefaultVolume::AtPath(AtPath {
                 container_path: ContainerPath("/".into()),
             })
         }),
-        ("mount path is not a clean absolute path", |d| {
+        (&law::CONTAINER_PATH_CLEAN_ABSOLUTE, |d| {
             runtime(d).default_volume = ContainerRuntimeDefaultVolume::AtPath(AtPath {
                 container_path: ContainerPath("/data/".into()),
             })
         }),
-        ("mount path is not a clean absolute path", |d| {
+        (&law::CONTAINER_PATH_CLEAN_ABSOLUTE, |d| {
             runtime(d).host_mounts[0].container_path = ContainerPath("/a/../b".into())
         }),
-        ("mount path is not a clean absolute path", |d| {
+        (&law::CONTAINER_PATH_CLEAN_ABSOLUTE, |d| {
             runtime(d).host_mounts[0].container_path = ContainerPath("/a//b".into())
         }),
-        ("mount path is not a clean absolute path", |d| {
+        (&law::CONTAINER_PATH_CLEAN_ABSOLUTE, |d| {
             runtime(d).host_mounts[0].container_path = ContainerPath(" /a".into())
         }),
-        ("mount path is not a clean absolute path", |d| {
+        (&law::HOST_PATH_CLEAN_ABSOLUTE, |d| {
             runtime(d).host_mounts[0].host_path = HostPath("srv/data".into())
         }),
-        ("mount path is not a clean absolute path", |d| {
+        (&law::HOST_PATH_CLEAN_ABSOLUTE, |d| {
             runtime(d).host_mounts[0].host_path = HostPath("/".into())
         }),
-        ("mount path is not a clean absolute path", |d| {
+        (&law::CONTAINER_PATH_CLEAN_ABSOLUTE, |d| {
             d.dependencies
                 .volumes
                 .push(DeploymentVolume { deployment_id: 9 });
@@ -344,7 +344,7 @@ fn a_deployment_states_a_valid_source_runtime_and_network() -> Result<()> {
                     permission: FilePermission::ReadOnly,
                 })
         }),
-        ("mount path is not a clean absolute path", |d| {
+        (&law::CONTAINER_PATH_CLEAN_ABSOLUTE, |d| {
             d.dependencies.assets.push(AssetRef {
                 asset_id: 9,
                 version: PositiveU32(1),
@@ -355,40 +355,43 @@ fn a_deployment_states_a_valid_source_runtime_and_network() -> Result<()> {
                 permission: FilePermission::ReadOnly,
             })
         }),
-        ("host mount of a protected path", |d| {
+        (&law::DEPLOYMENT_PROTECTED_HOST_PATHS_RESERVED, |d| {
             runtime(d).host_mounts[0].host_path = HostPath("/etc".into())
         }),
-        ("host mount of a protected path", |d| {
+        (&law::DEPLOYMENT_PROTECTED_HOST_PATHS_RESERVED, |d| {
             runtime(d).host_mounts[0].host_path = HostPath("/etc/ssl".into())
         }),
-        ("host mount of a protected path", |d| {
+        (&law::DEPLOYMENT_PROTECTED_HOST_PATHS_RESERVED, |d| {
             runtime(d).host_mounts[0].host_path = HostPath("/var".into())
         }),
-        ("host mount of a protected path", |d| {
+        (&law::DEPLOYMENT_PROTECTED_HOST_PATHS_RESERVED, |d| {
             runtime(d).host_mounts[0].host_path = HostPath("/var/lib".into())
         }),
-        ("host mount of a protected path", |d| {
+        (&law::DEPLOYMENT_PROTECTED_HOST_PATHS_RESERVED, |d| {
             runtime(d).host_mounts[0].host_path = HostPath("/var/lib/opendeploy/state".into())
         }),
-        ("host mount of a protected path", |d| {
+        (&law::DEPLOYMENT_PROTECTED_HOST_PATHS_RESERVED, |d| {
             runtime(d).host_mounts[0].host_path = HostPath("/dev/shm".into())
         }),
-        ("invalid mount permission", |d| {
+        (&law::HOST_MOUNT_PERMISSION_READ_WRITE_OR_READ_ONLY, |d| {
             runtime(d).host_mounts[0].permission = FilePermission::ReadExecute
         }),
-        ("invalid mount permission", |d| {
-            d.dependencies
-                .volumes
-                .push(DeploymentVolume { deployment_id: 9 });
-            runtime(d)
-                .cross_deployment_mounts
-                .push(CrossDeploymentMount {
-                    volume_index: 0,
-                    container_path: ContainerPath("/shared".into()),
-                    permission: FilePermission::ReadExecute,
-                })
-        }),
-        ("invalid mount permission", |d| {
+        (
+            &law::CROSS_DEPLOYMENT_MOUNT_PERMISSION_READ_WRITE_OR_READ_ONLY,
+            |d| {
+                d.dependencies
+                    .volumes
+                    .push(DeploymentVolume { deployment_id: 9 });
+                runtime(d)
+                    .cross_deployment_mounts
+                    .push(CrossDeploymentMount {
+                        volume_index: 0,
+                        container_path: ContainerPath("/shared".into()),
+                        permission: FilePermission::ReadExecute,
+                    })
+            },
+        ),
+        (&law::ASSET_MOUNT_PERMISSION_READ_ONLY_OR_EXECUTE, |d| {
             d.dependencies.assets.push(AssetRef {
                 asset_id: 9,
                 version: PositiveU32(1),
@@ -399,7 +402,7 @@ fn a_deployment_states_a_valid_source_runtime_and_network() -> Result<()> {
                 permission: FilePermission::ReadWrite,
             })
         }),
-        ("invalid container resources", |d| {
+        (&law::CONTAINER_RESOURCES_STATES_A_RESOURCE, |d| {
             *resources(d) = ContainerResources {
                 memory_bytes: None,
                 cpu_millis: None,
@@ -407,16 +410,17 @@ fn a_deployment_states_a_valid_source_runtime_and_network() -> Result<()> {
                 devices: vec![],
             }
         }),
-        ("invalid container resources", |d| {
+        (&law::CONTAINER_RESOURCES_MEMORY_AT_LEAST_4_MIB, |d| {
             resources(d).memory_bytes = Some(PositiveU64((4 << 20) - 1))
         }),
-        ("invalid container resources", |d| {
+        (&law::CONTAINER_RESOURCES_MEMORY_AT_LEAST_4_MIB, |d| {
             resources(d).memory_bytes = Some(PositiveU64(0))
         }),
-        ("invalid container resources", |d| {
-            resources(d).cpu_limit_millis = Some(PositiveU32(499))
-        }),
-        ("invalid container resources", |d| {
+        (
+            &law::CONTAINER_RESOURCES_CPU_LIMIT_AT_LEAST_RESERVATION,
+            |d| resources(d).cpu_limit_millis = Some(PositiveU32(499)),
+        ),
+        (&law::CONTAINER_RESOURCES_DEVICES_SORTED_UNIQUE, |d| {
             recreated(d);
             let request = DeviceRequest {
                 kind: DeviceKind::NvidiaGpu,
@@ -424,39 +428,39 @@ fn a_deployment_states_a_valid_source_runtime_and_network() -> Result<()> {
             };
             resources(d).devices = vec![request.clone(), request];
         }),
-        ("port forwards need virtual networking", |d| {
+        (&law::NETWORKING_CONFIG_PORT_FORWARDING_NEEDS_VIRTUAL, |d| {
             d.spec.as_container_mut().networking.mode = NetworkingMode::Host;
         }),
-        ("port out of range", |d| forward(d).host_port = Port(0)),
-        ("port out of range", |d| forward(d).host_port = Port(65536)),
-        ("port out of range", |d| forward(d).container_port = Port(0)),
-        ("invalid port forward filter", |d| {
+        (&law::PORT_IN_RANGE, |d| forward(d).host_port = Port(0)),
+        (&law::PORT_IN_RANGE, |d| forward(d).host_port = Port(65536)),
+        (&law::PORT_IN_RANGE, |d| forward(d).container_port = Port(0)),
+        (&law::IP_FILTER_DENY_NOT_SUPPORTED, |d| {
             forward(d).ip_filter[1].mode = IpFilterMode::Deny
         }),
-        ("invalid port forward filter", |d| {
+        (&law::PORT_FORWARD_IP_FILTER_DISTINCT, |d| {
             let repeated = forward(d).ip_filter[1].clone();
             forward(d).ip_filter.push(repeated);
         }),
-        ("invalid port forward filter", |d| {
+        (&law::I_PV4_PREFIX_PREFIX_LENGTH_MAX, |d| {
             forward(d).ip_filter[1].prefix = IpFilterPrefix::IPv4Prefix(v4([10, 0, 0, 0], 33))
         }),
-        ("invalid port forward filter", |d| {
+        (&law::I_PV4_PREFIX_NO_HOST_BITS, |d| {
             forward(d).ip_filter[1].prefix = IpFilterPrefix::IPv4Prefix(v4([10, 0, 0, 1], 8))
         }),
-        ("invalid port forward filter", |d| {
+        (&law::I_PV6_PREFIX_PREFIX_LENGTH_MAX, |d| {
             forward(d).ip_filter[4].prefix = IpFilterPrefix::IPv6Prefix(v6([0xfd, 0], 0, 129))
         }),
-        ("invalid port forward filter", |d| {
+        (&law::I_PV6_PREFIX_NO_HOST_BITS, |d| {
             forward(d).ip_filter[4].prefix = IpFilterPrefix::IPv6Prefix(v6([0xfd, 0], 1, 8))
         }),
-        ("invalid port forward filter", |d| {
+        (&law::I_PV6_PREFIX_NOT_IPV4_MAPPED, |d| {
             forward(d).ip_filter[4].prefix = IpFilterPrefix::IPv6Prefix(mapped())
         }),
     ];
-    for (reason, change) in cases {
+    for (law, change) in cases {
         let mut d = full();
         change(&mut d);
-        refused(&mut b, Mutation::Create(Deployment::from(d).into()), reason);
+        refused(&mut b, Mutation::Create(Deployment::from(d).into()), law);
     }
     assert_eq!(
         write(&mut b, Mutation::Create(Deployment::from(full()).into()))?,
@@ -531,107 +535,111 @@ fn ingress_checks_routes_listeners_and_targets() -> Result<()> {
         .is_err()
     );
     write(&mut b, Mutation::Create(deployment(0, 1, 1).into()))?;
-    type InvalidIngress = (&'static str, fn(&mut Ingress));
+    type InvalidIngress = (&'static Law, fn(&mut Ingress));
     let cases: Vec<InvalidIngress> = vec![
-        ("expected a positive number", |d| {
+        (&law::POSITIVE_U64_POSITIVE, |d| {
             web(d).max_request_body_bytes = Some(PositiveU64(0))
         }),
-        ("expected a positive number", |d| {
+        (&law::POSITIVE_U32_POSITIVE, |d| {
             web(d).flush_interval_ms = Some(PositiveU32(0))
         }),
-        ("port out of range", |d| {
+        (&law::PORT_IN_RANGE, |d| {
             web(d).target.container_port = Port(0)
         }),
-        ("ingress must listen on the placement node", |d| {
+        (&law::INGRESS_LOCAL_LISTENER, |d| {
             d.listen[0].node = Some(IngressListenNode::SpecificNode(SpecificNode {
                 node_id: 99,
             }))
         }),
-        ("ingress must listen on the placement node", |d| {
+        (&law::INGRESS_LOCAL_LISTENER, |d| {
             d.listen[0].node = Some(IngressListenNode::SpecificNode(SpecificNode { node_id: 7 }))
         }),
-        ("ingress must listen on the placement node", |d| {
+        (&law::INGRESS_LOCAL_LISTENER, |d| {
             d.listen[0].node = Some(IngressListenNode::SpecificNode(SpecificNode { node_id: 0 }))
         }),
-        ("invalid ingress listen addresses", |d| {
+        (&law::INGRESS_LISTEN_ADDRESSES_DISTINCT, |d| {
             let repeated = d.listen[0].addresses[0].clone();
             d.listen[0].addresses.push(repeated);
         }),
-        ("invalid ingress listen addresses", |d| {
+        (&law::I_PV4_PREFIX_NO_HOST_BITS, |d| {
             d.listen[0].addresses[0] = IngressListenAddresses::IPv4Prefix(v4([192, 0, 2, 1], 24))
         }),
-        ("invalid ingress listen addresses", |d| {
+        (&law::I_PV6_PREFIX_NOT_IPV4_MAPPED, |d| {
             d.listen[0].addresses[1] = IngressListenAddresses::IPv6Prefix(mapped())
         }),
-        ("invalid or duplicate HTTPS path prefix", |d| {
+        (&law::HTTPS_ROUTE_PATH_PREFIX_NORMAL, |d| {
             web(d).path_prefix = "relative".into()
         }),
-        ("invalid or duplicate HTTPS path prefix", |d| {
+        (&law::HTTPS_ROUTE_PATH_PREFIX_NORMAL, |d| {
             web(d).path_prefix.clear()
         }),
-        ("invalid or duplicate HTTPS path prefix", |d| {
+        (&law::HTTPS_ROUTE_PATH_PREFIX_NORMAL, |d| {
             web(d).path_prefix = "/api/".into()
         }),
-        ("invalid or duplicate HTTPS path prefix", |d| {
+        (&law::HTTPS_ROUTE_PATH_PREFIX_NORMAL, |d| {
             web(d).path_prefix = "/a b".into()
         }),
-        ("invalid or duplicate HTTPS path prefix", |d| {
+        (&law::HTTPS_ROUTE_PATH_PREFIX_NORMAL, |d| {
             web(d).path_prefix = "/a?b".into()
         }),
-        ("invalid or duplicate HTTPS path prefix", |d| {
+        (&law::HTTPS_ROUTE_PATH_PREFIX_NORMAL, |d| {
             web(d).path_prefix = "/a#b".into()
         }),
-        ("invalid or duplicate HTTPS path prefix", |d| {
+        (&law::HTTPS_ROUTE_PATH_PREFIX_NORMAL, |d| {
             web(d).path_prefix = "/a\\b".into()
         }),
-        ("invalid or duplicate HTTPS path prefix", |d| {
+        (&law::HTTPS_ROUTE_PATH_PREFIX_NORMAL, |d| {
             web(d).path_prefix = "/a//b".into()
         }),
-        ("invalid or duplicate HTTPS path prefix", |d| {
+        (&law::HTTPS_ROUTE_PATH_PREFIX_NORMAL, |d| {
             web(d).path_prefix = "/a/./b".into()
         }),
-        ("invalid or duplicate HTTPS path prefix", |d| {
+        (&law::HTTPS_ROUTE_PATH_PREFIX_NORMAL, |d| {
             web(d).path_prefix = "/a\u{7f}".into()
         }),
-        ("invalid hostname", |i| i.hostname.0 = "Example.org".into()),
-        ("ingress must listen on the placement node", |i| {
+        (&law::HOSTNAME_CANONICAL, |i| {
+            i.hostname.0 = "Example.org".into()
+        }),
+        (&law::INGRESS_LISTEN_PLACEMENT_ONLY, |i| {
             i.listen[0].node = Some(IngressListenNode::AnyNode(AnyNode {}))
         }),
-        ("missing ingress target", |i| config_https(i).routes.clear()),
-        ("invalid or duplicate HTTPS path prefix", |i| {
+        (&law::HTTPS_CONFIG_ROUTES_REQUIRED, |i| {
+            config_https(i).routes.clear()
+        }),
+        (&law::HTTPS_CONFIG_DISTINCT_PREFIXES, |i| {
             let extra = web(i).clone();
             config_https(i).routes.push(extra);
         }),
-        ("multiple ingress deployments are unsupported", |i| {
+        (&law::HTTPS_CONFIG_SINGLE_DEPLOYMENT, |i| {
             let mut extra = web(i).clone();
             extra.path_prefix = "/login".into();
             extra.target.deployment_id = 3;
             config_https(i).routes.push(extra);
         }),
     ];
-    for (reason, change) in cases {
+    for (law, change) in cases {
         let mut i = site();
         change(&mut i);
-        refused(&mut b, Mutation::Create(i.into()), reason);
+        refused(&mut b, Mutation::Create(i.into()), law);
     }
     for p in [53, 80] {
         refused(
             &mut b,
             Mutation::Create(passthrough(Some(p)).into()),
-            "reserved passthrough host port",
+            &law::TLS_PASSTHROUGH_CONFIG_HOST_PORT_NOT_RESERVED,
         );
     }
     refused(
         &mut b,
         Mutation::Create(passthrough(Some(0)).into()),
-        "port out of range",
+        &law::PORT_IN_RANGE,
     );
     let mut tls = passthrough(None);
     let IngressConfig::TlsPassthroughConfig(t) = &mut tls.config else {
         unreachable!()
     };
     t.target.container_port = Port(65536);
-    refused(&mut b, Mutation::Create(tls.into()), "port out of range");
+    refused(&mut b, Mutation::Create(tls.into()), &law::PORT_IN_RANGE);
     let mut i = site();
     let mut extra = web(&mut i).clone();
     extra.path_prefix = "/".into();
@@ -642,7 +650,7 @@ fn ingress_checks_routes_listeners_and_targets() -> Result<()> {
         refused(
             &mut b,
             Mutation::Create(passthrough(port).into()),
-            "duplicate key",
+            &law::INGRESS_HOSTNAME_UNIQUE,
         );
     }
     b.commit(&mut Log::default())?;
@@ -660,7 +668,7 @@ fn a_deployment_is_deleted_only_when_it_is_set_to_stop() -> Result<()> {
         id,
         version,
     };
-    refused(&mut b, delete(2), "deployment must be stopped");
+    refused(&mut b, delete(2), &law::DEPLOYMENT_DELETE_NEEDS_STOPPED);
     let mut stopped = deployment(id, 1, 1);
     stopped.unredacted.scheduling.running = false;
     write(
@@ -681,7 +689,6 @@ fn a_deployment_is_deleted_only_when_it_is_set_to_stop() -> Result<()> {
 
 #[test]
 fn a_deployment_claims_no_listener_the_settings_hold_on_the_primary_node() -> Result<()> {
-    const HELD: &str = "listener is held by the cluster settings";
     let (_file, mut e) = File::create("laws-listeners");
     let mut b = e.open_block(1, 10)?;
     seed(&mut b)?;
@@ -712,9 +719,21 @@ fn a_deployment_claims_no_listener_the_settings_hold_on_the_primary_node() -> Re
         }
     };
     use PortForwardProtocol::*;
-    refused(&mut b, forwarding("cluster", 1, Tcp, 9443), HELD);
-    refused(&mut b, forwarding("public", 1, Tcp, 8080), HELD);
-    refused(&mut b, routed(passthrough(Some(9443))), HELD);
+    refused(
+        &mut b,
+        forwarding("cluster", 1, Tcp, 9443),
+        &law::DEPLOYMENT_AND_SCHEDULING_LISTENERS_NOT_RESERVED,
+    );
+    refused(
+        &mut b,
+        forwarding("public", 1, Tcp, 8080),
+        &law::DEPLOYMENT_AND_SCHEDULING_LISTENERS_NOT_RESERVED,
+    );
+    refused(
+        &mut b,
+        routed(passthrough(Some(9443))),
+        &law::DEPLOYMENT_AND_SCHEDULING_LISTENERS_NOT_RESERVED,
+    );
     write(&mut b, forwarding("datagrams", 1, Udp, 9443))?;
     write(&mut b, forwarding("elsewhere", 7, Tcp, 9443))?;
     write(&mut b, forwarding("free", 1, Tcp, 9000))?;
@@ -722,7 +741,7 @@ fn a_deployment_claims_no_listener_the_settings_hold_on_the_primary_node() -> Re
     refused(
         &mut b,
         settings(|s| hosted(s).cluster.listen = super::listen(":9000"), 2),
-        HELD,
+        &law::DEPLOYMENT_AND_SCHEDULING_LISTENERS_NOT_RESERVED,
     );
     refused(
         &mut b,
@@ -730,7 +749,7 @@ fn a_deployment_claims_no_listener_the_settings_hold_on_the_primary_node() -> Re
             |s| hosted(s).public.listen = super::listen("0.0.0.0:9000"),
             2,
         ),
-        HELD,
+        &law::DEPLOYMENT_AND_SCHEDULING_LISTENERS_NOT_RESERVED,
     );
     write(
         &mut b,
@@ -748,8 +767,16 @@ fn a_deployment_claims_no_listener_the_settings_hold_on_the_primary_node() -> Re
         });
         route
     };
-    refused(&mut b, routed(https(2, "/")), HELD);
-    refused(&mut b, routed(listening(v4([192, 0, 2, 0], 24))), HELD);
+    refused(
+        &mut b,
+        routed(https(2, "/")),
+        &law::DEPLOYMENT_AND_SCHEDULING_LISTENERS_NOT_RESERVED,
+    );
+    refused(
+        &mut b,
+        routed(listening(v4([192, 0, 2, 0], 24))),
+        &law::DEPLOYMENT_AND_SCHEDULING_LISTENERS_NOT_RESERVED,
+    );
     write(&mut b, routed(listening(v4([198, 51, 100, 0], 24))))?;
     refused(
         &mut b,
@@ -757,18 +784,27 @@ fn a_deployment_claims_no_listener_the_settings_hold_on_the_primary_node() -> Re
             |s| hosted(s).public.listen = super::listen("198.51.100.7:80"),
             3,
         ),
-        HELD,
+        &law::DEPLOYMENT_AND_SCHEDULING_LISTENERS_NOT_RESERVED,
     );
     refused(
         &mut b,
         settings(|s| hosted(s).public.listen = super::listen(":443"), 3),
-        HELD,
+        &law::DEPLOYMENT_AND_SCHEDULING_LISTENERS_NOT_RESERVED,
     );
+    refused(
+        &mut b,
+        settings(|s| hosted(s).public.listen = super::listen("0.0.0.0:80"), 3),
+        &law::DEPLOYMENT_AND_SCHEDULING_LISTENERS_NOT_RESERVED,
+    );
+    write(
+        &mut b,
+        settings(|s| hosted(s).public.listen = super::listen("[::]:80"), 3),
+    )?;
     write(
         &mut b,
         settings(
             |s| hosted(s).public.listen = super::listen("[2001:db8::1]:80"),
-            3,
+            4,
         ),
     )?;
     Ok(())
@@ -811,15 +847,17 @@ fn settings_enable_a_web_listener_on_valid_and_distinct_addresses() -> Result<()
         refused(
             &mut b,
             changed(":80", ":443", v, 2),
-            "setting names a value that is not true or false",
+            &law::BOOL_SETTING_REFERENCED_VALUE_IS_BOOL,
         );
     }
-    for addr in ["[::ffff:192.0.2.1]:80", "[fe80::1]:80"] {
-        refused(
-            &mut b,
-            changed(addr, ":443", on.clone(), 2),
-            "invalid listen address",
-        );
+    for (addr, law) in [
+        (
+            "[::ffff:192.0.2.1]:80",
+            &law::LISTEN_ADDRESS_NOT_IPV4_MAPPED,
+        ),
+        ("[fe80::1]:80", &law::LISTEN_ADDRESS_NOT_LINK_LOCAL),
+    ] {
+        refused(&mut b, changed(addr, ":443", on.clone(), 2), law);
     }
     for (public, cluster) in [
         (":80", "[::1]:80"),
@@ -830,7 +868,7 @@ fn settings_enable_a_web_listener_on_valid_and_distinct_addresses() -> Result<()
         refused(
             &mut b,
             changed(public, cluster, on.clone(), 2),
-            "public and cluster listeners overlap",
+            &law::SYSTEM_CONFIG_LISTENERS_DISJOINT,
         );
     }
     write(&mut b, changed("127.0.0.1:80", "127.0.0.2:80", on, 2))?;
@@ -866,9 +904,9 @@ fn a_network_policy_states_ordered_port_ranges() -> Result<()> {
             .into(),
         )
     };
-    refused(&mut b, policy(90, 80), "port range is not ordered");
-    refused(&mut b, policy(0, 80), "port out of range");
-    refused(&mut b, policy(80, 65536), "port out of range");
+    refused(&mut b, policy(90, 80), &law::PORT_RANGE_ORDERED);
+    refused(&mut b, policy(0, 80), &law::PORT_IN_RANGE);
+    refused(&mut b, policy(80, 65536), &law::PORT_IN_RANGE);
     write(&mut b, policy(80, 80))?;
     write(&mut b, policy(1, 65535))?;
     Ok(())
@@ -914,24 +952,20 @@ fn a_node_profile_lists_account_names_and_one_line_keys_once() -> Result<()> {
         })
     };
     let one = || key("ssh-ed25519 AAAA", "laptop");
-    const NAME: &str = "invalid or repeated account name";
-    const KEY: &str = "SSH key is empty or not one line";
-    const GROUP: &str = "SSH access needs a user and a key";
-
     refused(
         &mut b,
         profile("p", exact(false, vec![]), None),
-        "exact SSH keys leave no way in",
+        &law::SSH_SERVER_EXACT_NEEDS_A_WAY_IN,
     );
     refused(
         &mut b,
         profile("p", exact(true, vec![access(&[], vec![one()])]), None),
-        GROUP,
+        &law::SSH_ACCESS_HAS_A_USER,
     );
     refused(
         &mut b,
         profile("p", exact(true, vec![access(&["deploy"], vec![])]), None),
-        GROUP,
+        &law::SSH_ACCESS_HAS_A_KEY,
     );
     let long = "a".repeat(33);
     for name in [
@@ -940,9 +974,13 @@ fn a_node_profile_lists_account_names_and_one_line_keys_once() -> Result<()> {
         refused(
             &mut b,
             profile("p", exact(true, vec![access(&[name], vec![one()])]), None),
-            NAME,
+            &law::SSH_ACCESS_USER_IS_AN_ACCOUNT_NAME,
         );
-        refused(&mut b, profile("p", None, Some(&[name])), NAME);
+        refused(
+            &mut b,
+            profile("p", None, Some(&[name])),
+            &law::SUDO_USER_IS_AN_ACCOUNT_NAME,
+        );
     }
     refused(
         &mut b,
@@ -951,13 +989,23 @@ fn a_node_profile_lists_account_names_and_one_line_keys_once() -> Result<()> {
             exact(true, vec![access(&["deploy", "deploy"], vec![one()])]),
             None,
         ),
-        NAME,
+        &law::SSH_ACCESS_USERS_UNIQUE,
     );
-    refused(&mut b, profile("p", None, Some(&["ops", "ops"])), NAME);
-    for broken in [
-        key("", ""),
-        key("ssh-ed25519 AAAA\nssh-ed25519 BBBB", ""),
-        key("ssh-ed25519 AAAA", "lap\ttop"),
+    refused(
+        &mut b,
+        profile("p", None, Some(&["ops", "ops"])),
+        &law::SUDO_USERS_UNIQUE,
+    );
+    for (broken, law) in [
+        (key("", ""), &law::NON_EMPTY_STRING_NOT_EMPTY),
+        (
+            key("ssh-ed25519 AAAA\nssh-ed25519 BBBB", ""),
+            &law::SSH_ACCESS_KEYS_ONE_LINE,
+        ),
+        (
+            key("ssh-ed25519 AAAA", "lap\ttop"),
+            &law::SSH_ACCESS_KEYS_ONE_LINE,
+        ),
     ] {
         refused(
             &mut b,
@@ -966,7 +1014,7 @@ fn a_node_profile_lists_account_names_and_one_line_keys_once() -> Result<()> {
                 exact(true, vec![access(&["deploy"], vec![broken])]),
                 None,
             ),
-            KEY,
+            law,
         );
     }
     refused(
@@ -982,7 +1030,7 @@ fn a_node_profile_lists_account_names_and_one_line_keys_once() -> Result<()> {
             ),
             None,
         ),
-        "SSH key listed twice",
+        &law::SSH_ACCESS_KEYS_UNIQUE,
     );
 
     let longest = "a".repeat(32);
@@ -1021,7 +1069,6 @@ fn a_node_profile_lists_account_names_and_one_line_keys_once() -> Result<()> {
 
 #[test]
 fn a_built_in_node_access_policy_keeps_its_definition_and_its_marker() -> Result<()> {
-    const FIXED: &str = "built-in node access policy is fixed";
     let (_file, mut e) = File::create("laws-node-policy");
     let mut b = e.open_block(1, 10)?;
     seed(&mut b)?;
@@ -1037,16 +1084,28 @@ fn a_built_in_node_access_policy_keeps_its_definition_and_its_marker() -> Result
         id,
         version,
     };
-    let changes: [fn(&mut NodeAccessPolicy); 4] = [
-        |p| p.name = Name("renamed".into()),
-        |p| p.nodes = NodeAccessPolicyNodes::ExactNodes(ExactNodes { nodes: vec![1] }),
-        |p| p.rule.effect = NodeAccessEffect::Deny,
-        |p| p.builtin = NodeAccessBuiltin::None,
+    let changes: [(&Law, fn(&mut NodeAccessPolicy)); 4] = [
+        (&law::NODE_ACCESS_POLICY_BUILTIN_READ_ONLY, |p| {
+            p.name = Name("renamed".into())
+        }),
+        (&law::NODE_ACCESS_POLICY_BUILTIN_READ_ONLY, |p| {
+            p.nodes = NodeAccessPolicyNodes::ExactNodes(ExactNodes { nodes: vec![1] })
+        }),
+        (&law::NODE_ACCESS_POLICY_BUILTIN_READ_ONLY, |p| {
+            p.rule.effect = NodeAccessEffect::Deny
+        }),
+        (&law::NODE_ACCESS_POLICY_FIXED_AFTER_CREATION, |p| {
+            p.builtin = NodeAccessBuiltin::None
+        }),
     ];
-    for change in changes {
-        refused(&mut b, update(allow_nodes(), change, 2), FIXED);
+    for (law, change) in changes {
+        refused(&mut b, update(allow_nodes(), change, 2), law);
     }
-    refused(&mut b, delete(1, 2), FIXED);
+    refused(
+        &mut b,
+        delete(1, 2),
+        &law::NODE_ACCESS_POLICY_BUILTIN_UNDELETABLE,
+    );
     write(&mut b, update(allow_nodes(), |p| p.disabled = true, 2))?;
     write(&mut b, update(allow_nodes(), |p| p.disabled = false, 3))?;
 
@@ -1062,27 +1121,25 @@ fn a_built_in_node_access_policy_keeps_its_definition_and_its_marker() -> Result
             |p| p.builtin = NodeAccessBuiltin::Default,
             2,
         ),
-        FIXED,
+        &law::NODE_ACCESS_POLICY_FIXED_AFTER_CREATION,
     );
-    let empty: [fn(&mut NodeAccessPolicy); 3] = [
-        |p| {
+    let empty: [(&Law, fn(&mut NodeAccessPolicy)); 3] = [
+        (&law::AUTHZ_SPACE_VALUES_VALUES_NOT_EMPTY, |p| {
             p.rule.selector.spaces =
                 NodeAccessSelectorSpaces::AuthzSpaceValues(AuthzSpaceValues { values: vec![] })
-        },
-        |p| p.nodes = NodeAccessPolicyNodes::ExactNodes(ExactNodes { nodes: vec![] }),
-        |p| {
+        }),
+        (&law::EXACT_NODES_NOT_EMPTY, |p| {
+            p.nodes = NodeAccessPolicyNodes::ExactNodes(ExactNodes { nodes: vec![] })
+        }),
+        (&law::EXACT_NODE_PERMISSIONS_NOT_EMPTY, |p| {
             p.rule.selector.permissions =
                 NodeAccessSelectorPermissions::ExactNodePermissions(ExactNodePermissions {
                     permissions: vec![],
                 })
-        },
+        }),
     ];
-    for change in empty {
-        refused(
-            &mut b,
-            update(custom.clone(), change, 2),
-            "expected at least one value",
-        );
+    for (law, change) in empty {
+        refused(&mut b, update(custom.clone(), change, 2), law);
     }
     write(
         &mut b,
@@ -1125,43 +1182,53 @@ fn a_node_reports_positive_capacity_and_devices_in_order() -> Result<()> {
     fn capacity(r: &mut NodeReported) -> &mut NodeCapacity {
         r.capacity.as_mut().unwrap()
     }
-    const POSITIVE: &str = "expected a positive number";
-    const DEVICES: &str = "invalid node devices";
-    let cases: [(&str, fn(&mut NodeReported)); 9] = [
-        (POSITIVE, |r| capacity(r).cpu_count = PositiveU32(0)),
-        (POSITIVE, |r| capacity(r).memory_bytes = PositiveU64(0)),
-        (POSITIVE, |r| capacity(r).disk_bytes = PositiveU64(0)),
-        (POSITIVE, |r| {
+    let cases: [(&Law, fn(&mut NodeReported)); 9] = [
+        (&law::POSITIVE_U32_POSITIVE, |r| {
+            capacity(r).cpu_count = PositiveU32(0)
+        }),
+        (&law::POSITIVE_U64_POSITIVE, |r| {
+            capacity(r).memory_bytes = PositiveU64(0)
+        }),
+        (&law::POSITIVE_U64_POSITIVE, |r| {
+            capacity(r).disk_bytes = PositiveU64(0)
+        }),
+        (&law::POSITIVE_U64_POSITIVE, |r| {
             capacity(r).devices[0].memory_bytes = Some(PositiveU64(0))
         }),
-        (DEVICES, |r| capacity(r).devices[0].id.0.clear()),
-        (DEVICES, |r| capacity(r).devices[0].model.0.clear()),
-        (DEVICES, |r| {
+        (&law::NON_EMPTY_STRING_NOT_EMPTY, |r| {
+            capacity(r).devices[0].id.0.clear()
+        }),
+        (&law::NON_EMPTY_STRING_NOT_EMPTY, |r| {
+            capacity(r).devices[0].model.0.clear()
+        }),
+        (&law::NODE_CAPACITY_DEVICES_SORTED_UNIQUE, |r| {
             capacity(r).devices = vec![device("GPU-b"), device("GPU-a")]
         }),
-        (DEVICES, |r| {
+        (&law::NODE_CAPACITY_DEVICES_SORTED_UNIQUE, |r| {
             capacity(r).devices = vec![device("GPU-a"), device("GPU-a")]
         }),
-        ("empty agent version", |r| {
-            r.agent = Some(RunningRelease {
+        (&law::NON_EMPTY_STRING_NOT_EMPTY, |r| {
+            r.release = Some(RunningRelease {
                 version: NonEmptyString(String::new()),
                 sha256: [1; 32],
+                external_time: None,
             })
         }),
     ];
-    for (reason, change) in cases {
+    for (law, change) in cases {
         match b.submit(reported(change), |_, _| Ok(())) {
-            Err(Error::Invalid(found)) if found == reason => {}
-            other => panic!("expected the refusal {reason:?}, found {other:?}"),
+            Err(Error::Law(found)) if found == law => {}
+            other => panic!("expected the refusal {law:?}, found {other:?}"),
         }
     }
     b.submit(
         reported(|r| {
             capacity(r).devices = vec![device("GPU-a"), device("GPU-b")];
             capacity(r).devices[1].memory_bytes = Some(PositiveU64(1));
-            r.agent = Some(RunningRelease {
+            r.release = Some(RunningRelease {
                 version: NonEmptyString("1.2.3".into()),
                 sha256: [1; 32],
+                external_time: Some(5),
             });
         }),
         |_, _| Ok(()),
@@ -1189,7 +1256,7 @@ fn a_node_reports_a_positive_process_id() -> Result<()> {
     };
     assert!(matches!(
         b.submit(running(0), |_, _| Ok(())),
-        Err(Error::Invalid("expected a positive number"))
+        Err(Error::Law(&law::POSITIVE_U32_POSITIVE))
     ));
     b.submit(running(1), |_, _| Ok(()))?;
     Ok(())
@@ -1206,7 +1273,7 @@ fn a_signature_of_an_operation_is_not_empty() -> Result<()> {
     };
     assert!(matches!(
         b.submit(signed("default", Some(vec![])), |_, _| Ok(())),
-        Err(Error::Invalid("empty signature"))
+        Err(Error::Law(&law::NON_EMPTY_BYTES_NOT_EMPTY))
     ));
     assert!(
         b.submit(signed("default", Some(vec![1])), |_, _| Ok(()))
@@ -1217,59 +1284,47 @@ fn a_signature_of_an_operation_is_not_empty() -> Result<()> {
 }
 
 #[test]
-fn a_credential_of_a_user_keeps_its_creation_time() -> Result<()> {
+fn the_handle_of_a_user_and_the_label_of_a_key_are_fixed() -> Result<()> {
     let (_file, mut e) = File::create("laws-credential");
     let mut b = e.open_block(1, 10)?;
-    let credential = |id: &[u8], created_at| WebAuthnCredential {
-        id: NonEmptyBytes(id.to_vec()),
-        data: NonEmptyBytes(vec![1]),
-        label: String::new(),
-        created_at,
-        last_used_at: None,
-    };
-    let user = |credentials| {
+    let user = |handle: u8| {
         User::from(LogicalUser {
             id: 1,
             name: Some(NonEmptyString("lee".into())),
             email: None,
-            authentication: UserAuthentication {
-                web_authn_id: vec![1],
-                credentials,
-            },
+            web_authn_id: vec![handle],
             password_hash: None,
             status: UserStatus::Active,
             invite: None,
         })
     };
-    let update = |credentials, version| {
-        vec![Mutation::Update {
-            entity: user(credentials).into(),
-            version,
-        }]
+    let key = |label: &str, revoked_at| UserKey {
+        id: 1,
+        user_id: 1,
+        material: UserKeyMaterial::WebAuthnKey(WebAuthnKey {
+            credential_id: NonEmptyBytes(vec![1]),
+            public_key: NonEmptyBytes([vec![4], vec![1; 64]].concat()),
+        }),
+        revoked_at,
+        label: label.into(),
     };
-    assert!(matches!(
-        fixture(
-            &mut b,
-            vec![Mutation::Create(user(vec![credential(b"", 5)]).into())]
-        ),
-        Err(Error::Invalid("empty credential"))
-    ));
+    let update = |entity: Entity| vec![Mutation::Update { entity, version: 2 }];
     fixture(
         &mut b,
-        vec![Mutation::Create(user(vec![credential(b"a", 5)]).into())],
+        vec![
+            Mutation::Create(user(1).into()),
+            Mutation::Create(key("first", None).into()),
+        ],
     )?;
     assert!(matches!(
-        fixture(
-            &mut b,
-            update(vec![credential(b"b", 6), credential(b"a", 6)], 2)
-        ),
-        Err(Error::Invalid("credential creation time is fixed"))
+        fixture(&mut b, update(user(2).into())),
+        Err(Error::Law(&law::USER_FIXED_AFTER_CREATION))
     ));
-    let mut used = credential(b"a", 5);
-    used.data = NonEmptyBytes(vec![2]);
-    used.last_used_at = Some(6);
-    fixture(&mut b, update(vec![used, credential(b"b", 6)], 2))?;
-    fixture(&mut b, update(vec![credential(b"c", 7)], 3))?;
+    assert!(matches!(
+        fixture(&mut b, update(key("other", Some(6)).into())),
+        Err(Error::Law(&law::USER_KEY_BINDING))
+    ));
+    fixture(&mut b, update(key("first", Some(6)).into()))?;
     Ok(())
 }
 
@@ -1302,7 +1357,7 @@ fn only_current_ingress_owns_a_hostname_and_its_shared_ports() -> Result<()> {
     refused(
         &mut b,
         Mutation::Create(https(3, "/api").into()),
-        "duplicate key",
+        &law::INGRESS_HOSTNAME_UNIQUE,
     );
     let edit = |mut i: Ingress| {
         i.id = 1;
@@ -1311,14 +1366,14 @@ fn only_current_ingress_owns_a_hostname_and_its_shared_ports() -> Result<()> {
             version: 2,
         }
     };
-    refused(&mut b, edit(https(4, "/")), "ingress space is fixed");
+    refused(&mut b, edit(https(4, "/")), &law::INGRESS_SPACE_FIXED);
     let mut named = https(2, "/");
     named.hostname = Hostname("second.org".into());
-    refused(&mut b, edit(named.clone()), "ingress hostname is fixed");
+    refused(&mut b, edit(named.clone()), &law::INGRESS_HOSTNAME_FIXED);
     refused(
         &mut b,
         Mutation::Create(named.clone().into()),
-        "incompatible ingress address selectors on a shared port",
+        &law::INGRESS_SHARED_PORT_SELECTORS,
     );
     let mut alternate = site().listen;
     alternate[0].addresses.reverse();
@@ -1333,7 +1388,7 @@ fn only_current_ingress_owns_a_hostname_and_its_shared_ports() -> Result<()> {
             entity: host_mode.into(),
             version: 2,
         },
-        "ingress needs virtual networking",
+        &law::INGRESS_TARGET_VIRTUAL_TARGET,
     );
     let mut forwards = deployment(2, 1, 1);
     forwards
@@ -1354,7 +1409,7 @@ fn only_current_ingress_owns_a_hostname_and_its_shared_ports() -> Result<()> {
             entity: forwards.clone().into(),
             version: 2,
         },
-        "port already claimed",
+        &law::DEPLOYMENT_AND_SCHEDULING_LISTENERS_NOT_RESERVED,
     );
     // Releasing the last listener and claiming its port in the same write
     // is legal. A plain forward blocks the opposite change too.
@@ -1375,7 +1430,11 @@ fn only_current_ingress_owns_a_hostname_and_its_shared_ports() -> Result<()> {
     )?;
     let mut tls = passthrough(None);
     tls.hostname = Hostname("second.org".into());
-    refused(&mut b, Mutation::Create(tls.into()), "port already claimed");
+    refused(
+        &mut b,
+        Mutation::Create(tls.into()),
+        &law::DEPLOYMENT_AND_SCHEDULING_LISTENERS_NOT_RESERVED,
+    );
     assert_eq!(b.view().laws().ingresses_on(1).next(), None);
     assert_eq!(b.view().laws().ingresses_on(7).collect::<Vec<_>>(), [1]);
     Ok(())
@@ -1416,8 +1475,12 @@ fn dependency_slots_are_exact_typed_and_in_first_use_order() -> Result<()> {
     });
     assert_eq!(pins, [(SECRET, 9, 7), (SECRET, 9, 2)]);
     d.unredacted.spec.as_container_mut().uses_host_mounts = true;
+    refused(
+        &mut b,
+        Mutation::Create(d.into()),
+        &law::CONTAINER_SPEC_HOST_MOUNTS_DISCLOSED,
+    );
     for invalid in [
-        d,
         make(vec![], &[0]),
         make(vec![secret(1)], &[u32::MAX]),
         make(vec![secret(1), secret(2)], &[0]),
@@ -1427,7 +1490,7 @@ fn dependency_slots_are_exact_typed_and_in_first_use_order() -> Result<()> {
         refused(
             &mut b,
             Mutation::Create(invalid.into()),
-            "invalid deployment dependency declaration",
+            &law::DEPLOYMENT_EXACT_DEPENDENCIES,
         );
     }
     let mut wrong_kind = make(vec![], &[0]);

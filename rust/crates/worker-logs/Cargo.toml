@@ -5,14 +5,20 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+log = "0.4"
 client = { path = "../client", features = ["http2"] }
 crc-fast = { version = "1.10", default-features = false, features = ["std"] }
 datamodel = { path = "../datamodel" }
-flate2 = "1"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
-rusqlite = { version = "0.43", features = ["bundled", "fallible_uint"] }
+getrandom = "0.4"
+hex = "0.4"
+parquet = { version = "60", default-features = false, features = ["zstd"] }
+prost = "0.14"
+rustix = { version = "1", features = ["fs"] }
+tokio-util = { version = "0.7", features = ["io"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
+worker_store = { path = "../worker-store" }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.10"
 time = { version = "0.3", features = ["parsing", "formatting"] }
 tokio = { version = "1", features = ["fs", "rt", "macros", "time"] }

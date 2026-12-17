@@ -169,7 +169,7 @@ impl Browser {
     }
 
     pub(super) async fn rename(&self, name: String, assertion: &Function) -> Result<JsValue> {
-        use datamodel::entities::core::{LogicalUser, NonEmptyString, User, UserAuthentication};
+        use datamodel::entities::core::{LogicalUser, NonEmptyString, User};
         let s = self.identity()?;
         let account = self.client.account().await.map_err(failure)?;
         let ctx = account
@@ -182,10 +182,7 @@ impl Browser {
             password_hash: None,
             status: account.status,
             invite: ctx.invite,
-            authentication: UserAuthentication {
-                web_authn_id: ctx.user_handle,
-                credentials: vec![],
-            },
+            web_authn_id: ctx.user_handle,
         };
         let mut user = User::from(user);
         let update = |user: User| Mutation::Update {
@@ -200,7 +197,7 @@ impl Browser {
             .ok_or_else(|| bad("Missing signing context"))?;
         let mut w = s.write(ctx.issued_at, [update(user.clone())]);
         sign(&mut w, op::VIEWED_UPDATES, None, &ctx, &s)?;
-        user.redacted.authentication.web_authn_id.clear();
+        user.redacted.web_authn_id.clear();
         w.mutations = vec![update(user).into()];
         self.received(self.client.viewed_updates(w).await.map_err(failure)?)
     }
@@ -242,6 +239,7 @@ impl Browser {
             user_id: session.principal_id,
             revoked_at: None,
             material: UserKeyMaterial::WebAuthnKey(enrol_public_key(request, interact).await?),
+            label: String::new(),
         };
         let mut w = session.write(ctx.issued_at, [Mutation::Create(key.into())]);
         Self::endorse(&ctx, assertion, op::REGISTER_USER_KEY, &mut w).await?;
@@ -320,6 +318,15 @@ impl Browser {
         session: &p::SessionInfo,
         assertion: &Function,
     ) -> Result<Option<p::SigningContext>> {
+        self.write_context(session, assertion, true).await
+    }
+
+    async fn write_context(
+        &self,
+        session: &p::SessionInfo,
+        assertion: &Function,
+        require_proof: bool,
+    ) -> Result<Option<p::SigningContext>> {
         if !*self.keyed.borrow() {
             return Ok(None);
         }
@@ -332,6 +339,11 @@ impl Browser {
                 .ok_or_else(|| bad("Missing signing context"))
         };
         let mut ctx = get().await?;
+        if !require_proof
+            && ctx.write_trust == datamodel::entities::core::WriteTrust::TrustedPrimary
+        {
+            return Ok(None);
+        }
         if current(&ctx, session).is_none() {
             self.activate(session, &ctx, assertion).await?;
             ctx = get().await?;
@@ -444,7 +456,9 @@ impl Browser {
             _ => return Err(bad("Unknown operation")),
         };
         let s = self.identity()?;
-        let ctx = self.context(&s, assertion).await?;
+        let ctx = self
+            .write_context(&s, assertion, op == op::VIEWED_UPDATES)
+            .await?;
         if let Some(c) = &ctx {
             w.author_time = c.issued_at;
             if op == op::VIEWED_UPDATES

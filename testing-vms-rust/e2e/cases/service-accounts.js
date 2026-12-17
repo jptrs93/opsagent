@@ -12,6 +12,7 @@ import {
   expectDeploymentRunning,
   expectDeploymentStopRefused,
   NETWORKING_VIRTUAL,
+  REFUSED_BY_A_LAW,
   stopDeployment,
 } from '../helpers/ui.js';
 
@@ -204,8 +205,7 @@ export const serviceAccountCases = [
         await page.getByTestId(`service-account-delete-${RENAMED_ACCOUNT}`).click();
         const dialog = page.getByTestId('service-account-delete-dialog');
         await dialog.getByTestId('service-account-delete-confirm').click();
-        await expect(dialog.getByTestId('service-account-delete-error')).toHaveText(
-          `A deployment runs as ${RENAMED_ACCOUNT}. Set it to run as another account or as none first.`, {timeout: LONG_UI_TIMEOUT});
+        await expect(dialog.getByTestId('service-account-delete-error')).toHaveText(REFUSED_BY_A_LAW, {timeout: LONG_UI_TIMEOUT});
         await dialog.getByRole('button', {name: 'Cancel'}).click();
         await expect(page.getByTestId(`service-account-row-${RENAMED_ACCOUNT}`)).toBeVisible();
       });

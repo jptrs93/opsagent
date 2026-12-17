@@ -14,7 +14,6 @@ use std::{
 };
 use tokio::{
     net::TcpStream,
-    process::Command,
     time::{Instant, sleep, sleep_until, timeout},
 };
 use tokio_rustls::rustls::{
@@ -96,29 +95,32 @@ async fn check(origin: &str) -> Result {
 }
 
 async fn run(origin: &str) -> Result {
-    let helper = env::current_exe()?.with_file_name("session");
+    let socket = env::var("OPENDEPLOY_SESSION_SOCK_PATH")?;
     let space = env::var("SESSION_SPACE_NAME")?;
     let period = Duration::from_secs(env::var("SESSION_RENEW_SECONDS")?.parse()?);
     let mut count = 0;
     loop {
-        let session = Command::new(&helper).output().await?;
-        if !session.status.success() {
-            sleep(Duration::from_secs(5)).await;
-            continue;
-        }
-        let token = String::from_utf8(session.stdout)?;
-        let credential = p::Credential {
-            secret: token.trim().as_bytes().to_vec(),
+        let session = match client::workload::Session::request(&socket).await {
+            Ok(session) => session,
+            Err(err) => {
+                eprintln!("Instance session failed: {err}");
+                sleep(Duration::from_secs(5)).await;
+                continue;
+            }
         };
+        let token = session.credential();
         let client = connect(origin).await?;
-        let info = client.resume_session(credential).await?;
+        let info = client.resume_session(token.clone()).await?;
         if info.kind != p::SessionKind::Instance {
             return Err("expected instance session".into());
         }
         count += 1;
         println!("sessionclient session result=granted n={count} origin={origin}");
         if env::var("SESSION_PRINT_TOKEN").as_deref() == Ok("true") {
-            println!("sessionclient session token={} n={count}", token.trim());
+            println!(
+                "sessionclient session token={} n={count}",
+                std::str::from_utf8(&token.secret)?
+            );
         }
         let renew = Instant::now() + period;
         let mut announced = false;
@@ -128,7 +130,12 @@ async fn run(origin: &str) -> Result {
                 id: SpaceNumber(0),
                 name: Label(space.clone()),
             };
-            let write = info.write(now, [Mutation::Create(entity.into())]);
+            let write = session.write(
+                &info,
+                datamodel::operation_id::client::ENTITY_WRITES,
+                now,
+                [Mutation::Create(entity.into())],
+            )?;
             let result = match client.entity_writes(write).await {
                 Ok(_) => "made",
                 Err(Error::Rejected(rejection)) => match rejection.rejection {

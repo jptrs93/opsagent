@@ -22,7 +22,7 @@ const help = {
     node: {
         View: "See nodes and their status", ViewLogs: "Component logs and metrics",
         Enrol: "Node invites, accept or reject a request", Update: "Rename and drain",
-        Evict: "Remove a node from the cluster", Upgrade: "Change the software of a node",
+        Evict: "Remove a node from the cluster", Upgrade: "Change the release of a node",
     },
     space: {Manage: "Create, rename and delete spaces"},
     nodeAccessPolicy: {View: "See the node access policies", Manage: "Create, update and delete the policies"},
@@ -75,7 +75,7 @@ const actions = {
         Enrol: "create and revoke node invites, accept or reject enrolment requests and read the cluster CA fingerprint",
         Update: "rename nodes and change their drain status",
         Evict: "remove nodes from the cluster",
-        Upgrade: "change the software installed on a node",
+        Upgrade: "change the release and the proxy release of a node",
     },
     space: {Manage: "see, create, rename and delete spaces"},
     nodeAccessPolicy: {
@@ -134,7 +134,7 @@ const conditions = {
     "secret.reveal": "Pinning a secret to a deployment uses secret.view.",
     "service_account.run_as": "Writing the deployment also requires deployment.write. On update, this permission is checked for both the previous and proposed accounts.",
     "node.enrol": "Accepting or rejecting an enrolment request requires a visible node.",
-    "node.update": visible + " Changing the software also requires node.upgrade. Changing the profile also requires cluster.configure.",
+    "node.update": visible + " Changing the release or the proxy release also requires node.upgrade. Changing the profile also requires cluster.configure.",
     "node.evict": visible,
     "node.upgrade": visible + " This is an additional permission. An ordinary node update also requires node.update.",
     "cluster.configure": "Assigning a profile to a node also requires permission to update that node. Internal secrets remain protected.",

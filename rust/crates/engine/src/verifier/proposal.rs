@@ -3,6 +3,8 @@
 use super::change::internal;
 use super::*;
 use crate::permissions::grants;
+use crate::{Rule, law};
+use datamodel::laws::Law;
 use deployments::host;
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -100,7 +102,7 @@ impl Row {
                 let mut forwards = BTreeSet::new();
                 for f in &spec.networking.port_forwarding {
                     if !forwards.insert((f.protocol, f.host_port)) {
-                        return Err(Error::Invalid("duplicate forwarded port"));
+                        return Err(Error::Law(&law::NETWORKING_CONFIG_PORT_FORWARDS_DISTINCT));
                     }
                     claim.push(Claim::Forward(node, f.protocol, f.host_port));
                 }
@@ -118,8 +120,8 @@ impl Row {
                 }
                 claim.push(Claim::Name(NODE, n.operator.name.0.clone()));
                 claim.push(Claim::Identifier(n.reported.identifier.clone()));
-                if let Some(id) = n.profile {
-                    add(NODE_PROFILE, id);
+                if let Some(r) = n.profile_reference() {
+                    add(NODE_PROFILE, r.profile_id);
                 }
                 if let Some(id) = n.invite {
                     add(NODE_INVITE, id);
@@ -185,27 +187,35 @@ impl CoreVerifier {
             .map(|(_, source)| *source)
     }
 
-    fn check_pin(&self, k: Key, version: PositiveU32, owner: Option<SpaceNumber>) -> Result<()> {
+    fn check_pin(
+        &self,
+        k: Key,
+        version: PositiveU32,
+        owner: Option<SpaceNumber>,
+        in_reach: &'static Law,
+    ) -> Result<()> {
         let v = self.get(k)?;
         // IDs are never reused, updates are contiguous, and a file cannot
         // change space. Its live version bounds all historical pins.
-        if version.0 == 0 || version.0 > self.rows[&k].version {
-            return Err(Error::Invalid("missing pinned version"));
-        }
+        crate::hold(
+            version.0 != 0 && version.0 <= self.rows[&k].version,
+            match k.0 {
+                SECRET => &law::SECRET_REF_VERSION_EXISTS,
+                PLAIN_VALUE => &law::PLAIN_VALUE_REF_VERSION_EXISTS,
+                _ => &law::ASSET_REF_VERSION_EXISTS,
+            },
+        )?;
         let space = match v {
             Value::Secret(s) if !internal(s) => s.space_id,
             Value::Asset(a) => Some(a.space_id),
             Value::PlainValue(p) => Some(p.space_id),
-            _ => return Err(Error::Invalid("invalid file dependency")),
+            _ => return Err(Error::Denied),
         };
         let reachable = match owner {
             Some(id) => space == Some(id) || space == Some(SpaceNumber(1)),
             None => k.0 != SECRET || space.is_none(),
         };
-        if !reachable {
-            return Err(Error::Invalid("pinned file is out of reach"));
-        }
-        Ok(())
+        crate::hold(reachable, in_reach)
     }
 
     pub(super) fn check_row(
@@ -216,13 +226,14 @@ impl CoreVerifier {
     ) -> Result<()> {
         let row = &self.rows[&key];
         let Some(v) = &row.value else {
-            if self
+            if let Some(by) = self
                 .referring(key)
-                .any(|(s, _)| validation::holds_reference(s, key.0))
+                .find(|(s, _)| validation::holds_reference(*s, key.0))
             {
                 return Err(Error::Referenced {
                     series: key.0,
                     id: key.1,
+                    by,
                 });
             }
             return Ok(());
@@ -236,7 +247,9 @@ impl CoreVerifier {
                         .next()
                         .is_some()
                     {
-                        return Err(Error::Invalid("port already claimed"));
+                        return Err(Error::Law(
+                            &law::DEPLOYMENT_AND_SCHEDULING_LISTENERS_NOT_RESERVED,
+                        ));
                     }
                     let Value::Whole(Entity::Ingress(i)) = v else {
                         unreachable!()
@@ -247,27 +260,69 @@ impl CoreVerifier {
                             unreachable!()
                         };
                         if key != *peer && validation::ingress::selectors(other) != selected {
-                            return Err(Error::Invalid(
-                                "incompatible ingress address selectors on a shared port",
-                            ));
+                            return Err(Error::Law(&law::INGRESS_SHARED_PORT_SELECTORS));
                         }
                     }
                 }
                 Claim::Forward(node, PortForwardProtocol::Tcp, port)
                     if owners(Claim::Listener(*node, *port)).next().is_some() =>
                 {
-                    return Err(Error::Invalid("port already claimed"));
+                    return Err(Error::Law(
+                        &law::DEPLOYMENT_AND_SCHEDULING_LISTENERS_NOT_RESERVED,
+                    ));
                 }
                 _ if owners(c.clone()).nth(1).is_some() => {
-                    return Err(Error::Invalid("conflicting core claims"));
+                    return Err(Error::Law(match c {
+                        Claim::Name(INGRESS, _) => &law::INGRESS_HOSTNAME_UNIQUE,
+                        Claim::Name(ACME_ISSUANCE, _) => {
+                            &law::ACME_ISSUANCE_ATTEMPT_ONE_OPEN_ATTEMPT
+                        }
+                        Claim::Name(NIX_STORE_GENERATION, _) => {
+                            &law::NIX_STORE_GENERATION_NIX_STORE_GENERATION_REPO
+                        }
+                        Claim::Name(SPACE, _) => &law::SPACE_SPACE_NAME,
+                        Claim::Name(SERVICE_ACCOUNT, _) => {
+                            &law::SERVICE_ACCOUNT_SERVICE_ACCOUNT_NAME
+                        }
+                        Claim::Name(GRANT_TEMPLATE, _) => {
+                            &law::AUTHZ_GRANT_TEMPLATE_AUTHZ_TEMPLATE_NAME
+                        }
+                        Claim::Name(GRANT, _) => &law::AUTHZ_GRANT_AUTHZ_GRANT_NAME,
+                        Claim::Name(SPACE_DOMAIN_POLICY, _) => {
+                            &law::SPACE_DOMAIN_POLICY_DOMAIN_POLICY_NAME
+                        }
+                        Claim::Name(NODE_ACCESS_POLICY, _) => {
+                            &law::NODE_ACCESS_POLICY_NODE_ACCESS_POLICY_NAME
+                        }
+                        Claim::Name(..) => &law::NODE_NODE_NAME,
+                        Claim::Identifier(_) => &law::NODE_NODE_IDENTIFIER,
+                        Claim::DeploymentName(..) => &law::DEPLOYMENT_DEPLOYMENT_IDENTITY,
+                        Claim::Volume(_) => &law::DEPLOYMENT_VOLUME_HELD_ONCE,
+                        Claim::Forward(..) | Claim::Listener(..) => {
+                            &law::DEPLOYMENT_HOST_PORT_FORWARDED_ONCE
+                        }
+                        Claim::Serving(..) => &law::INSTANCE_SERVING_SLOT,
+                        Claim::AgentKey(_) => &law::AGENT_SIGNING_KEY_ONE_KEY,
+                        Claim::Secret(..) => &law::SECRET_SECRET_SIBLING_KEY,
+                        // The three link keys state this law in the same words.
+                        Claim::CopyKey(_) => &law::USER_INVITE_KEY_UNIQUE_COPY,
+                        Claim::Credential(_) | Claim::PublicKey(..) | Claim::UnderlayV6(_) => {
+                            return Err(Error::Invalid("conflicting core claims"));
+                        }
+                    }));
                 }
                 _ => {}
             }
         }
         for &target in &row.references {
-            if creates.contains(&target) {
-                return Err(Error::Invalid("reference to a create in entity writes"));
-            }
+            crate::hold(
+                !creates.contains(&target),
+                if key.0 == INGRESS && target.0 == DEPLOYMENT {
+                    &law::INGRESS_EXISTING_TARGETS
+                } else {
+                    &law::REFERENCES_NAMED_EXISTS_WHEN_WRITTEN
+                },
+            )?;
             if key.0 == INSTANCE && target.0 == DEPLOYMENT {
                 continue;
             }
@@ -318,7 +373,7 @@ impl CoreVerifier {
                     NodeLifecycleStatus::MemberActive | NodeLifecycleStatus::MemberDraining
                 ) && self.referring(key).any(|(s, _)| s == DEPLOYMENT)
                 {
-                    return Err(Error::Invalid("inactive placement node"));
+                    return Err(Error::Rule(Rule::NodeHasDeployments));
                 }
             }
             Value::Whole(Entity::Ingress(i)) => self.ingress(i)?,
@@ -332,7 +387,7 @@ impl CoreVerifier {
                     }
                 };
                 if space(&p.source)? == space(&p.destination)? {
-                    return Err(Error::Invalid("network peers have the same space"));
+                    return Err(Error::Law(&law::NETWORK_POLICY_PEERS_IN_DIFFERENT_SPACES));
                 }
             }
             Value::UserInvite(i) if previous.is_none() => {
@@ -355,14 +410,19 @@ impl CoreVerifier {
                 let mut result = Ok(());
                 references::visible_settings(c, |s, id, version| {
                     if result.is_ok() {
-                        result = self.check_pin((s, id), version, None);
+                        result = self.check_pin(
+                            (s, id),
+                            version,
+                            None,
+                            &law::SYSTEM_CONFIG_PRIMARY_CREDENTIALS,
+                        );
                     }
                 });
                 result?;
                 if let public::ClusterSettingsHost::SelfHosted(h) = &c.settings.host
                     && h.public.listen.overlaps(&h.cluster.listen)
                 {
-                    return Err(Error::Invalid("overlapping listeners"));
+                    return Err(Error::Law(&law::SYSTEM_CONFIG_LISTENERS_DISJOINT));
                 }
             }
             Value::PlainValue(_)
@@ -374,22 +434,35 @@ impl CoreVerifier {
                     return Ok(());
                 }
                 let (space, series, mut parent) = directory(v);
+                let (cycle, above) = match series {
+                    VAULT_DIRECTORY => (
+                        &law::VAULT_DIRECTORY_NO_PARENT_CYCLE,
+                        &law::VAULT_DIRECTORY_PARENT_IN_SPACE,
+                    ),
+                    _ => (
+                        &law::ASSET_DIRECTORY_NO_PARENT_CYCLE,
+                        &law::ASSET_DIRECTORY_PARENT_IN_SPACE,
+                    ),
+                };
+                let mut in_space = match v {
+                    Value::PlainValue(_) => &law::PLAIN_VALUE_DIRECTORY_IN_SPACE,
+                    Value::Secret(_) => &law::SECRET_DIRECTORY_IN_SPACE,
+                    Value::Asset(_) => &law::ASSET_DIRECTORY_IN_SPACE,
+                    _ => above,
+                };
                 let mut seen = BTreeSet::new();
                 while let Some(id) = parent {
-                    if !seen.insert(id) {
-                        return Err(Error::Invalid("directory cycle"));
-                    }
+                    crate::hold(seen.insert(id), cycle)?;
                     let (owner, _, next) = directory(self.get((series, id))?);
-                    if space != owner {
-                        return Err(Error::Invalid("directory in another space"));
-                    }
+                    crate::hold(space == owner, in_space)?;
+                    in_space = above;
                     parent = next;
                 }
                 if let Value::Asset(a) = v
                     && let Value::AssetContent(c) = self.get((ASSET_CONTENT, a.content_id))?
                     && matches!(c.state, AssetContentState::Deleting(_))
                 {
-                    return Err(Error::Invalid("deleting asset content"));
+                    return Err(Error::Denied);
                 }
             }
             _ => {}
@@ -407,7 +480,7 @@ impl CoreVerifier {
                     unreachable!()
                 };
                 if !matches!(u.status, UserStatus::Active | UserStatus::RecoveringLocked) {
-                    return Err(Error::Invalid("grant requires approved users"));
+                    return Err(Error::Law(&law::AUTHZ_EXACT_USERS_APPROVED));
                 }
             }
         }
@@ -429,13 +502,13 @@ impl CoreVerifier {
         let Value::Node(n) = self.get((NODE, node))? else {
             unreachable!()
         };
-        if !n.operator.worker
+        if !n.worker()
             || !matches!(
                 n.status,
                 NodeLifecycleStatus::MemberActive | NodeLifecycleStatus::MemberDraining
             )
         {
-            return Err(Error::Invalid("invalid placement node"));
+            return Err(Error::Law(&law::DEPLOYMENT_PLACEMENT_NODES_ARE_MEMBERS));
         }
         for a in &d.dependencies.addresses {
             validation::deployment::address(d, a, self.deployment(a.deployment_id)?)?;
@@ -446,7 +519,12 @@ impl CoreVerifier {
         let mut result = Ok(());
         deployments::pins(&d.dependencies, |s, id, v| {
             if result.is_ok() {
-                result = self.check_pin((s, id), v, Some(d.space_id));
+                result = self.check_pin(
+                    (s, id),
+                    v,
+                    Some(d.space_id),
+                    &law::DEPLOYMENT_PINNED_VALUES_IN_REACH,
+                );
             }
         });
         result
@@ -455,10 +533,15 @@ impl CoreVerifier {
     fn ingress(&self, i: &Ingress) -> Result<()> {
         let d = self.deployment(i.deployment_id().ok_or(Error::Malformed)?)?;
         if d.spec.as_container().networking.mode != NetworkingMode::Virtual {
-            return Err(Error::Invalid("ingress needs virtual networking"));
+            return Err(Error::Law(&law::INGRESS_TARGET_VIRTUAL_TARGET));
         }
         if let Some(s) = i.certificate_secret() {
-            self.check_pin((SECRET, s.secret_id), s.version, Some(d.space_id))?;
+            self.check_pin(
+                (SECRET, s.secret_id),
+                s.version,
+                Some(d.space_id),
+                &law::INGRESS_CERTIFICATE_IN_REACH,
+            )?;
         }
         validation::ingress::placement(i, host(d))
     }

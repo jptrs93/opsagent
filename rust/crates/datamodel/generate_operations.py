@@ -52,6 +52,9 @@ out.append("}\nimpl EntityType {")
 out.append(f"pub const ALL: [Self; {len(roots)}] = [")
 out.extend(f"Self::{name}," for _, name, _ in roots)
 out.append("];")
+out.append("pub fn from_tag(tag: u32)->Option<Self> { match tag {")
+out.extend(f"{tag}=>Some(Self::{name})," for tag, name, _ in roots)
+out.append("_=>None } }")
 reported = [str(tag) for tag, name, _ in roots if name not in core]
 out.append("pub fn is_reported(tag: u32)->bool { matches!(tag, " + "|".join(reported) + ") } }")
 out.append("#[derive(Debug, Clone, PartialEq, Eq)] pub enum Entity {")
@@ -108,7 +111,7 @@ for _, name, _ in roots:
 # Whole records use the same domain type and value laws in both readers.
 visible = [(tag, name, key) for tag, name, key in roots if name in core and name in split]
 out.append("""
-/// The disclosed value of a core mutation. Never synthesize withheld fields.
+/// The value decoded from `CoreMutation.unredacted`. Never synthesize redacted fields.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CoreValue {
     Whole(Entity),
@@ -155,6 +158,7 @@ for doc in documents:
         members[name].extend(protocol["operations"])
 
 out = ["// @generated from datamodel by generate_operations.py. Do not edit."]
+names = []
 for name, partition in partitions.items():
     if not 1 <= partition <= 0xffff:
         raise ValueError(f"Invalid operation partition {name}")
@@ -177,7 +181,12 @@ for name, partition in partitions.items():
             raise ValueError(f"Invalid operation tag for {name}.{op['name']}")
         constant = re.sub(r"(?<!^)(?=[A-Z])", "_", op["name"]).upper()
         out.append(f"pub const {constant}: u32 = 0x{partition:04x}_{tag:04x};")
+        names.append(f'0x{partition:04x}_{tag:04x} => Some("{name}.{op["name"]}"),')
     out.append("}")
+out.append("/// The operation as the data model names it, for a log line.")
+out.append("pub fn name(id: u32) -> Option<&'static str> { match id {")
+out.extend(names)
+out.append("_ => None } }")
 
 path = path.with_name("operation_id.rs")
 path.write_text("\n".join(out) + "\n")

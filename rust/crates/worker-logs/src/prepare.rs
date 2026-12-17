@@ -7,17 +7,23 @@ use tokio::{
     time::{Instant, sleep},
 };
 
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Activity {
+    pub preparing: bool,
+    pub producing: bool,
+}
+
 #[derive(Debug, Default)]
 pub(super) struct Builds {
-    pub live: BTreeMap<u64, (u64, u32, bool)>,
+    pub live: BTreeMap<u64, (u64, u32, Activity)>,
 }
 
 impl Store {
-    pub fn assignments(&self, live: BTreeMap<u64, (u64, u32, bool)>) {
+    pub fn assignments(&self, live: BTreeMap<u64, (u64, u32, Activity)>) {
         self.builds.lock().unwrap().live = live;
     }
 
-    pub fn preparing(&self, instance: u64, active: bool) {
+    pub fn activity(&self, instance: u64, active: Activity) {
         if let Some(entry) = self.builds.lock().unwrap().live.get_mut(&instance) {
             entry.2 = active;
         }
@@ -58,7 +64,7 @@ impl Store {
                 .live
                 .values()
                 .any(|&(dep, v, active)| {
-                    active && dep == request.deployment_id && v == request.version
+                    active.preparing && dep == request.deployment_id && v == request.version
                 });
             loop {
                 let n = file.read(&mut bytes).await?;

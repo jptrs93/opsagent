@@ -1,10 +1,59 @@
-# Machine metric sources
+# Worker metrics
 
 The [worker storage guide](../../rust/crates/worker-logs/README.md)
-covers import, compaction, time buckets and rates. This supplement
+covers queries and file management. This note
 describes the samples the [machine reconciler](../../backend/lib/metrics/)
 supplies. The [query contract](../../datamodel/protocols/client/observability.dm)
 defines client requests.
+
+## Storage
+
+The [Rust worker](../../rust/crates/worker-logs/src/metrics/) keeps metric
+files beside the data directory in `<data>-metrics`. Run and node samples
+have independent WALs, compactions and manifests. The manifests live in
+the [worker MatDB](../../rust/crates/worker-store/README.md). Dates use UTC.
+
+| File beneath the metrics root | Contents |
+| --- | --- |
+| `YYYYMMDD.wal` | Run samples for one day |
+| `YYYYMMDD/d<deployment>_n<node>_<seq>.parquet` | One deployment in one compaction |
+| `node/YYYYMMDD.wal` | Node samples |
+| `node/YYYYMMDD/n<node>_<seq>.parquet` | Node samples in time order |
+
+Each frame holds a four-byte big-endian length, a protobuf sample and a
+four-byte big-endian CRC32C of the payload. Time is Unix milliseconds.
+Absent measurements and measured zeroes are distinct. The Rust
+[column definitions](../../rust/crates/worker-logs/src/metrics/format.rs)
+also give the protobuf tags. Both tables use zstd with 16,384 rows per
+Parquet row group. Run rows sort by deployment, scheduled instance,
+ordinal, spec version, run and time. Node rows include a map from extra
+mount paths to filesystem counters.
+
+The worker syncs each appended WAL batch. Ten minutes after midnight
+it can compact the previous day's checksum-valid frames. It syncs the
+Parquet files, renames them and syncs the directory. One MatDB commit
+then publishes the whole compaction under its table, UTC day and sequence.
+The manifest records the node, WAL digest and each file's name, deployment
+where applicable, time bounds, row count, size and digest. Only then does
+the worker remove the WAL. The [archive](chunk-archive.md) uses these
+manifests directly. Days older than 90 UTC days expire locally.
+
+At startup the worker imports existing `n<node>_<seq>.manifest` files
+into MatDB and removes each one after its commit. Keep the database
+with the metric files when moving a worker.
+
+### Query routing
+
+Readers select committed Parquet files by day, deployment and time.
+They also read late samples in a new WAL for a previously compacted day.
+Only a WAL whose digest matches a committed manifest is redundant.
+Recovery can rebuild a missing output if the matching WAL survives.
+
+Rust answers latest and range requests through the same exchange.
+It accumulates rates over the part of each interval that overlaps each
+bucket. A reset breaks the rate interval. Sparse volume samples belong
+to the node and deployment across runs and can be held for 75 minutes.
+Node queries use the independent node table.
 
 ## Runner hook points (`lib/engine/runner/container.go`)
 

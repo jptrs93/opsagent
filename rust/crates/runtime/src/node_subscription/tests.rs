@@ -2,7 +2,7 @@ use super::*;
 use datamodel::{
     block::*,
     block_codec,
-    entities::core::{NonEmptyBytes, PositiveU64},
+    entities::core::PositiveU64,
     operations::{EntityType, Mutation as Change},
     protocols::messages::Connect,
 };
@@ -44,7 +44,7 @@ fn block(seq: u64) -> Block {
         seal: BlockSeal {
             core: head.clone(),
             reported: head,
-            signature: NonEmptyBytes(vec![1]),
+            signature: vec![1],
         },
     }
 }
@@ -307,7 +307,7 @@ fn oversized_record_pauses_replay_and_overflow_resumes_from_queued_position() {
     let dir = tempfile::tempdir().unwrap();
     let mut log = blocklog::Log::open(dir.path(), 16 << 20).unwrap();
     let mut large = block(1);
-    large.seal.signature = NonEmptyBytes(vec![1; CREDIT_BYTES + 1]);
+    large.seal.signature = vec![1; CREDIT_BYTES + 1];
     log.append(&[
         blocklog::Record::encode(TENANT, 1, 1, |b| block_codec::encode_block(&large, b)).unwrap(),
     ])

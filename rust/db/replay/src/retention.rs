@@ -267,7 +267,7 @@ mod tests {
         AuthorKind, Block as LogBlock, BlockSeal, EventHeader, Mutation, MutationBody,
         MutationHeader, MutationKind, StreamBlock, StreamHead, WriteEvent,
     };
-    use datamodel::entities::core::{NonEmptyBytes, PositiveU64};
+    use datamodel::entities::core::PositiveU64;
 
     use super::*;
 
@@ -317,7 +317,7 @@ mod tests {
             seal: BlockSeal {
                 core: head(block_seq),
                 reported: head(0),
-                signature: NonEmptyBytes(vec![2; 64]),
+                signature: vec![2; 64],
             },
         }
     }

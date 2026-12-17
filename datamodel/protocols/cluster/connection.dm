@@ -75,8 +75,10 @@ type NodeUpdate {
 }
 
 /// One exact version in the worker's scope. A present payload is a
-/// complete logical entity in canonical encoding. Absence removes this
-/// version from local scope even when the entity still exists.
+/// complete logical entity in canonical encoding. Check it against the
+/// body commitment derived from CoreMutation.unredacted and commitments.
+/// Absence removes this version from local scope even when the entity
+/// still exists.
 type EntityEntry {
     entity_type@1: u32
     entity_id@2: u64

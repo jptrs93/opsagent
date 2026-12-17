@@ -15,19 +15,14 @@ pub struct Revision {
     pub version: u32,
 }
 
-#[derive(Debug)]
-pub enum LoginKey {
-    Embedded(Vec<u8>, Vec<u8>),
-    Permanent(u64),
-}
-
 pub struct Record {
     pub permanent: Option<UserKey>,
     pub revision: Revision,
     pub hash: Option<String>,
     pub handle: Vec<u8>,
     pub name: String,
-    pub keys: Vec<WebAuthnCredential>,
+    /// The credential IDs of the live passkeys.
+    pub keys: Vec<Vec<u8>>,
 }
 
 impl fmt::Debug for Record {
@@ -58,7 +53,7 @@ pub struct KeyInfo {
 }
 
 impl Account {
-    fn from_user(user: User, cluster_admin: bool) -> Self {
+    fn from_user(user: User, cluster_admin: bool, passkeys: Vec<KeyInfo>) -> Self {
         Self {
             signing: None,
             user_id: user.unredacted.id,
@@ -67,18 +62,7 @@ impl Account {
             has_password: user.redacted.password_hash.is_some(),
             status: user.unredacted.status,
             cluster_admin,
-            passkeys: user
-                .redacted
-                .authentication
-                .credentials
-                .into_iter()
-                .map(|c| KeyInfo {
-                    id: c.id.0,
-                    label: c.label,
-                    created_at: c.created_at,
-                    last_used_at: c.last_used_at,
-                })
-                .collect(),
+            passkeys,
         }
     }
 }
@@ -132,6 +116,75 @@ impl State<'_> {
         Ok(id)
     }
 
+    fn referring(&self, user: u64, series: u32) -> Vec<u64> {
+        let refs: Vec<_> = match self {
+            Self::Committed(e) => e.indexes().laws.referring_to(series::USER, user).collect(),
+            Self::Writer(w) => w.view().referring_to(series::USER, user).collect(),
+        };
+        let mut ids: Vec<_> = refs
+            .into_iter()
+            .filter(|(s, _)| *s == series)
+            .map(|(_, id)| id)
+            .collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    /// The keys of a user that are not revoked.
+    pub(crate) fn live_keys(&self, user: u64) -> Result<Vec<UserKey>> {
+        let mut keys = vec![];
+        for id in self.referring(user, series::USER_KEY) {
+            let k = self.require::<UserKey>(id)?;
+            if k.revoked_at.is_none() {
+                keys.push(k);
+            }
+        }
+        Ok(keys)
+    }
+
+    pub(crate) fn passkeys(&self, user: u64) -> Result<Vec<(UserKey, WebAuthnKey)>> {
+        Ok(self
+            .live_keys(user)?
+            .into_iter()
+            .filter_map(|k| match k.material.clone() {
+                UserKeyMaterial::WebAuthnKey(w) => Some((k, w)),
+                UserKeyMaterial::ExternalSigningKey(_) => None,
+            })
+            .collect())
+    }
+
+    fn time_of<T: EntityRecord>(&self, id: u64) -> Result<i64> {
+        let first = match self {
+            Self::Committed(e) => e.version::<T>(id, 1)?,
+            Self::Writer(w) => w.version::<T>(id, 1)?,
+        };
+        Ok(first.ok_or(Error::Denied)?.metadata.acceptance.time)
+    }
+
+    /// A passkey was last used at the newest sign-in that names it.
+    fn key_info(&self, user: u64) -> Result<Vec<KeyInfo>> {
+        let mut used = std::collections::BTreeMap::new();
+        for id in self.referring(user, series::USER_SESSION) {
+            if let Some(key) = self.require::<UserSession>(id)?.unredacted.user_key_id {
+                let at = self.time_of::<UserSession>(id)?;
+                used.entry(key)
+                    .and_modify(|held: &mut i64| *held = at.max(*held))
+                    .or_insert(at);
+            }
+        }
+        self.passkeys(user)?
+            .into_iter()
+            .map(|(k, w)| {
+                Ok(KeyInfo {
+                    id: w.credential_id.0,
+                    label: k.label,
+                    created_at: self.time_of::<UserKey>(k.id)?,
+                    last_used_at: used.get(&k.id).copied(),
+                })
+            })
+            .collect()
+    }
+
     fn verified(&self, revision: Revision) -> Result<User> {
         let row = self.latest::<User>(revision.user)?;
         let user = row.value.ok_or(Error::Denied)?;
@@ -153,7 +206,11 @@ impl Engine {
         let state = State::Committed(self);
         let id = state.human(caller, now)?;
         let admin = Permissions::load(&state, Subject::User(id), false)?.is_cluster_admin();
-        Ok(Account::from_user(state.require(id)?, admin))
+        Ok(Account::from_user(
+            state.require(id)?,
+            admin,
+            state.key_info(id)?,
+        ))
     }
 
     fn record(&self, id: u64) -> Result<Option<Record>> {
@@ -170,8 +227,12 @@ impl Engine {
             },
             hash: user.redacted.password_hash.map(|s| s.0),
             name: user.redacted.name.map(|s| s.0).unwrap_or_default(),
-            handle: user.redacted.authentication.web_authn_id,
-            keys: user.redacted.authentication.credentials,
+            handle: user.redacted.web_authn_id,
+            keys: State::Committed(self)
+                .passkeys(id)?
+                .into_iter()
+                .map(|(_, w)| w.credential_id.0)
+                .collect(),
         }))
     }
 
@@ -193,21 +254,12 @@ impl Engine {
             .get(&NonEmptyBytes(key.clone()))
             .ok_or(Error::Denied)?;
         let mut record = self.record(*id)?.ok_or(Error::Denied)?;
-        for (_, kid) in self
-            .indexes()
-            .laws
-            .referring_to(series::USER, *id)
-            .filter(|(s, _)| *s == series::USER_KEY)
-        {
-            let k = State::Committed(self).require::<UserKey>(kid)?;
-            if matches!(&k.material,UserKeyMaterial::WebAuthnKey(w) if w.credential_id.0==key) {
-                if k.revoked_at.is_some() {
-                    return Err(Error::Denied);
-                }
-                record.permanent = Some(k);
-                break;
-            }
-        }
+        let (k, _) = State::Committed(self)
+            .passkeys(*id)?
+            .into_iter()
+            .find(|(_, w)| w.credential_id.0 == key)
+            .ok_or(Error::Denied)?;
+        record.permanent = Some(k);
         Ok(record)
     }
     pub fn own_record(&self, caller: Caller, now: i64) -> Result<Record> {
@@ -221,13 +273,12 @@ impl Engine {
         revision: Revision,
         handle: String,
         hash: [u8; 32],
-        passkey: Option<LoginKey>,
+        passkey: Option<u64>,
     ) -> Result<Identity> {
         self.write(now, |w| {
             let state = State::Writer(w);
-            let mut user = state.verified(revision)?;
-            let mut changes = vec![];
-            let operation = if let Some(LoginKey::Permanent(id)) = passkey {
+            let user = state.verified(revision)?;
+            let operation = if let Some(id) = passkey {
                 let k = state.require::<UserKey>(id)?;
                 if k.user_id != revision.user
                     || k.revoked_at.is_some()
@@ -235,18 +286,6 @@ impl Engine {
                 {
                     return Err(Error::Denied);
                 }
-                client::PASSKEY_LOGIN
-            } else if let Some(LoginKey::Embedded(id, data)) = passkey {
-                let key = user
-                    .redacted
-                    .authentication
-                    .credentials
-                    .iter_mut()
-                    .find(|k| k.id.0 == id)
-                    .ok_or(Error::Denied)?;
-                key.data = NonEmptyBytes(data);
-                key.last_used_at = Some(now);
-                changes.push(w.put(user)?);
                 client::PASSKEY_LOGIN
             } else {
                 if user.redacted.password_hash.is_none() || state.policy()?.passkey_required {
@@ -258,8 +297,9 @@ impl Engine {
                 revision.user,
                 handle,
                 hash,
+                passkey,
                 w.primary_header(operation),
-                changes,
+                vec![],
             )
         })
     }
@@ -290,11 +330,12 @@ impl Engine {
                     row.unredacted.revoked_at = Some(now);
                     w.put(row)?
                 }
-                change => {
+                change @ (Change::Rename(_) | Change::Password(..)) => {
                     match change {
                         Change::Rename(name) => {
-                            if name.is_empty() || name.trim() != name {
-                                return Err(Error::Invalid("invalid name"));
+                            crate::hold(!name.is_empty(), &crate::law::NON_EMPTY_STRING_NOT_EMPTY)?;
+                            if name.trim() != name {
+                                return Err(Error::Invalid("name has space around it"));
                             }
                             user.redacted.name = Some(NonEmptyString(name))
                         }
@@ -305,44 +346,43 @@ impl Engine {
                             user = state.verified(revision)?;
                             user.redacted.password_hash = hash.map(NonEmptyString);
                             if user.redacted.password_hash.is_none()
-                                && user.redacted.authentication.credentials.is_empty()
+                                && state.passkeys(id)?.is_empty()
                             {
                                 return Err(Error::Denied);
                             }
                         }
-                        Change::Register(revision, key, data) => {
-                            if revision.user != id {
-                                return Err(Error::Denied);
-                            }
-                            user = state.verified(revision)?;
-                            user.redacted
-                                .authentication
-                                .credentials
-                                .push(WebAuthnCredential {
-                                    id: NonEmptyBytes(key),
-                                    data: NonEmptyBytes(data),
-                                    label: String::new(),
-                                    created_at: now,
-                                    last_used_at: None,
-                                });
-                        }
-                        Change::DeleteKey(key) => {
-                            let keys = &mut user.redacted.authentication.credentials;
-                            let pos = keys
-                                .iter()
-                                .position(|k| k.id.0 == key)
-                                .ok_or(Error::Denied)?;
-                            keys.remove(pos);
-                            if keys.is_empty()
-                                && (user.redacted.password_hash.is_none()
-                                    || state.policy()?.passkey_required)
-                            {
-                                return Err(Error::Denied);
-                            }
-                        }
-                        Change::Revoke(_) => unreachable!(),
+                        _ => unreachable!(),
                     }
                     w.put(user.clone())?
+                }
+                Change::Register(revision, key) => {
+                    if revision.user != id {
+                        return Err(Error::Denied);
+                    }
+                    user = state.verified(revision)?;
+                    w.put(UserKey {
+                        id: w.next_id(series::USER_KEY),
+                        user_id: id,
+                        material: UserKeyMaterial::WebAuthnKey(key),
+                        revoked_at: None,
+                        label: String::new(),
+                    })?
+                }
+                Change::DeleteKey(key) => {
+                    let mut keys = state.passkeys(id)?;
+                    let pos = keys
+                        .iter()
+                        .position(|(_, w)| w.credential_id.0 == key)
+                        .ok_or(Error::Denied)?;
+                    let (mut key, _) = keys.remove(pos);
+                    if keys.is_empty()
+                        && (user.redacted.password_hash.is_none()
+                            || state.policy()?.passkey_required)
+                    {
+                        return Err(Error::Denied);
+                    }
+                    key.revoked_at = Some(now);
+                    w.put(key)?
                 }
             };
             let admin = w.administrator(id)?;
@@ -358,7 +398,8 @@ impl Engine {
                 None,
                 delta,
             )?;
-            Ok((Account::from_user(user, admin), headers))
+            let passkeys = State::Writer(w).key_info(id)?;
+            Ok((Account::from_user(user, admin, passkeys), headers))
         })
     }
 }
@@ -367,7 +408,7 @@ pub enum Change {
     Rename(String),
     Revoke(u64),
     Password(Revision, Option<String>),
-    Register(Revision, Vec<u8>, Vec<u8>),
+    Register(Revision, WebAuthnKey),
     DeleteKey(Vec<u8>),
 }
 impl Change {
@@ -402,12 +443,27 @@ impl WriteContext<'_> {
 }
 
 impl Engine {
-    pub fn accept_credentials(&mut self, now: i64, invite: u64, user: User) -> Result<u64> {
+    pub fn accept_credentials(
+        &mut self,
+        now: i64,
+        invite: u64,
+        user: User,
+        key: Option<WebAuthnKey>,
+    ) -> Result<u64> {
         self.write(now, |w| {
-            w.check_new_credentials(
-                user.redacted.password_hash.is_some(),
-                !user.redacted.authentication.credentials.is_empty(),
-            )?;
+            w.check_new_credentials(user.redacted.password_hash.is_some(), key.is_some())?;
+            let key = key.map(|key| {
+                Mutation::Create(
+                    UserKey {
+                        id: 0,
+                        user_id: 0,
+                        material: UserKeyMaterial::WebAuthnKey(key),
+                        revoked_at: None,
+                        label: String::new(),
+                    }
+                    .into(),
+                )
+            });
             let op = Operation {
                 header: EventHeader {
                     author_kind: AuthorKind::UserInvite,
@@ -416,7 +472,7 @@ impl Engine {
                     operation_id: client::ACCEPT_INVITE,
                     author_time: now,
                 },
-                changes: vec![Mutation::Create(user.into())],
+                changes: [Mutation::Create(user.into())].into_iter().chain(key).collect(),
                 signature: None,
             };
             let changes = w.submit(op, |w, op| w.authorize(Caller::UserInvite(invite), op))?;
@@ -589,6 +645,7 @@ impl WriteContext<'_> {
         user: u64,
         handle: String,
         hash: [u8; 32],
+        key: Option<u64>,
         header: EventHeader,
         mut changes: Vec<Mutation>,
     ) -> Result<Identity> {
@@ -605,6 +662,7 @@ impl WriteContext<'_> {
                 requesting_address: String::new(),
                 user_agent: String::new(),
                 token_hash: Some(NonEmptyBytes(hash.to_vec())),
+                user_key_id: key,
             })
             .into(),
         ));

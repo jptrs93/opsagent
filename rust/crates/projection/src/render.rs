@@ -79,8 +79,7 @@ pub(super) fn branch(e: &Engine, (s, id): Source) -> Result<Branch> {
         USER => {
             let mut v = current::<User>(e, id)?;
             v.value.redacted.password_hash = None;
-            v.value.redacted.authentication.credentials.clear();
-            v.value.redacted.authentication.web_authn_id.clear();
+            v.value.redacted.web_authn_id.clear();
             (vec![3, id], C::UserWrapper(v))
         }
         AGENT_SESSION => {

@@ -1,4 +1,5 @@
 use super::{Entity, Result, Staged, update};
+use crate::{Error, law};
 use datamodel::entities::core::PositiveU32;
 use std::collections::{BTreeSet, HashMap};
 type ByDay = (u64, u32, u32, u64);
@@ -91,11 +92,22 @@ impl Reports {
     }
 
     pub(crate) fn check_sequences(&self) -> Result<()> {
-        self.staged.check_unique(|k| match k {
-            Sequence::Log(k) => self.logs.contains_key(k),
-            Sequence::Deployment(k) => self.deployment_metrics.contains_key(k),
-            Sequence::Node(k) => self.node_metrics.contains_key(k),
-        })
+        self.staged.check_unique(
+            |k| match k {
+                Sequence::Log(k) => self.logs.get(k).copied(),
+                Sequence::Deployment(k) => self.deployment_metrics.get(k).copied(),
+                Sequence::Node(k) => self.node_metrics.get(k).copied(),
+            },
+            |k, _, _| {
+                Error::Law(match k {
+                    Sequence::Log(_) => &law::REPORTED_LOG_CHUNK_LOG_CHUNK_FILE,
+                    Sequence::Deployment(_) => {
+                        &law::REPORTED_DEPLOYMENT_METRICS_CHUNK_DEPLOYMENT_METRICS_CHUNK_FILE
+                    }
+                    Sequence::Node(_) => &law::REPORTED_NODE_METRICS_CHUNK_NODE_METRICS_CHUNK_FILE,
+                })
+            },
+        )
     }
     pub(super) fn apply(&mut self) {
         self.days.apply_set(&mut self.by_day);

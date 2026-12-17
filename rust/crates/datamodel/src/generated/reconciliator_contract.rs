@@ -3,7 +3,7 @@
 mod contract;
 
 pub use contract::{
-    DesiredAcme, DesiredProfile, DesiredState, InstanceState, NetApplied, NetService,
+    DesiredAcme, DesiredState, InstanceState, NetApplied, NetService,
     NixStoreReset, NodeFacts, NodeFactsHostAddresses, NodeFactsUnderlayAddress, NodeNet,
     NodeNetPeer, NodeNetPeerUnderlayAddress, NodeNetPublish, NodeNetPublishAddress, NodeNetRoute,
     NodeNetRoutePrefix, ReconcilerStatus, ReconcilerStatusValue,

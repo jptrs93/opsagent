@@ -1,5 +1,5 @@
 /// One immutable decision in the tenant's core history. The engine assigns
-/// id like any other create. The signed sequence determines the epoch.
+/// id like any other create. The statement sequence determines the epoch.
 /// A verifier can check the statements and signatures from pinned genesis
 /// without reading ordinary events. Keep that evidence across compaction.
 type ControlRecord@R42 {
@@ -7,7 +7,7 @@ type ControlRecord@R42 {
     statement@2: ControlStatement
     signatures@3: []ControlSignature
     laws value {
-        signed@1 {
+        signed@1 where statement.parent is ControlSuccessor {
             assert signatures.len() >= 1
         }
         founding@2 where statement.parent is ControlGenesis {
@@ -42,7 +42,7 @@ type ControlRecord@R42 {
             prose "Genesis is the first core event of block 1. Each successor names the preceding statement hash and increments its sequence by one. Its record is the first core event of the first block of the new epoch. Only one control change may occur in a block."
         }
         exact_parent@10 on create where after.statement.parent is ControlSuccessor {
-            prose "Resume from the exact accepted tenant block named by resume_from. Check both complete stream head digests and the previous leader's seal. The next block has sequence resume_from.block_seq + 1. The selected prefix must include the preceding control record. A continuing leader must extend its current head."
+            prose "Resume from the exact accepted tenant block named by resume_from. Check both complete stream head digests and, for a VerifiedWrites parent, the previous leader's seal signature. The next block has sequence resume_from.block_seq + 1. The selected prefix must include the preceding control record. A continuing leader must extend its current head."
         }
         members@11 on create {
             prose "On acceptance the leader and each standby must be active members with the stated Node.signing_public_key. A new control-only node may be admitted by the same operation. A successor may promote only a standby in the preceding statement. A continuing node keeps its key."
@@ -53,10 +53,13 @@ type ControlRecord@R42 {
         voter_identity@13 on create {
             prose "Bind every voter to an enrolled worker's node ID and signing public key when adopting the policy. Remove a voter from the policy before evicting its node. Detached verification uses the keys in the preceding policy."
         }
+        write_trust@14 on create {
+            prose "TrustedPrimary relies on primary authentication and access checks. VerifiedWrites requires author proofs for independent core writes and a leader signature on each seal. Both modes retain all hashes, control authorisation and custody proofs. On upgrade accept existing live permanent keys as the baseline and invalidate temporary write authority. Read sessions survive."
+        }
     }
     laws access {
         genesis@1 {
-            prose "Authenticate genesis against the pinned tenant identity and founding root signing key. Require the root signature. The genesis statement hash is the tenant ID."
+            prose "Authenticate genesis against the pinned tenant identity and founding root signing key. A pinned TrustedPrimary genesis may omit the root signature. The genesis statement hash is the tenant ID."
         }
         preceding_policy@2 {
             prose "Verify every signature over the same statement hash. For a successor resolve signers and powers exclusively from the preceding policy. Reject duplicate signers and count each signing key at most once. Only the preceding control root may replace the policy, including its root key."
@@ -138,6 +141,11 @@ type ControlPolicy@C58 {
                 prose "Order voters by strictly increasing node ID. Use distinct signing keys. The sum of weights must cover required_weight."
             }
         }
+    }
+    /// Applies from the first block of this epoch, including its seal.
+    /// Only the preceding control root may change this choice.
+    write_trust@4: enum WriteTrust {
+        TrustedPrimary@1 | VerifiedWrites@2
     }
     laws value {
         distinct_authorities@1 {

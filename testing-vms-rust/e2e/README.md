@@ -14,9 +14,9 @@ navigating. Invoke `nextReply` before the UI action, then await the function
 it returns after the action. Shared operations use the tags from the
 data model. Keep these in sync when operations are renumbered.
 
-The original, larger flows are `bootstrap-enroll-nixdocker` and
+The larger flows are `bootstrap-enroll-nixdocker` and
 `global-state-stream`. Run these through `./run.sh vm`, which supplies the
-VM addresses and credentials. The full suite still includes legacy
-integration assumptions. See the [harness notes](../README.md) for its
-current limits. The `/v1/*` routes in the protocol streaming fixture belong
+VM addresses and credentials. `flows/resume.spec.js` runs selected cases on
+the cluster a run left behind. See the [harness notes](../README.md#extended-multi-vm-suite)
+for the settings and for the cases that differ from the Go suite. The `/v1/*` routes in the protocol streaming fixture belong
 to the deployed example service.

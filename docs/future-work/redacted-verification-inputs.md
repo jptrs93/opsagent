@@ -2,7 +2,8 @@
 
 This review compares the pre-partition Rust model on 16 December 2026
 with the inputs needed for broader checks. For current disclosures see
-the [generated field inventory](entity-redaction-report.html). The
+the [generated field inventory](entity-redaction-report.html) and the
+[core mutation fields](../../datamodel/wire/core_stream.dm). The
 [worker implementation](../../rust/crates/projection/README.md#local-worker-projection)
 now reconstructs the local projection in Entities mode. Both worker modes
 with core history run [state checks](../../rust/crates/engine/README.md#redacted-core-state).
@@ -64,8 +65,8 @@ No throughput or disclosure-size estimate is implied.
 
 These tables record the earlier baseline before protocol 27. Public means visible
 to every entitled verifier. It does not imply visibility to ordinary UI users.
-All core mutations already carry type, ID, version, mutation kind, clone source
-and a body commitment. Keep their operation, author, session, ordering,
+At that point every core mutation carried type, ID, version, mutation
+kind, clone source and a body commitment. Keep their operation, author, session, ordering,
 acceptance time and signature evidence. Use the previous body for deletes.
 
 Of 36 core roots, 14 were sent whole, nine had a split representation
@@ -242,7 +243,7 @@ result to release a certificate.
   consequences of recovery. Reject an authority change that could create
   or replace a key via a less protected path.
 
-### Can the hidden body contradict its public fields?
+### Can the redacted partition contradict the unredacted fields?
 
 A signed summary and a digest of a private body can commit to two
 inconsistent statements. A writer lacking host-mount permission might
@@ -260,7 +261,7 @@ change status and grant access without changing an unseen credential.
 private content while changing IDs and rewriting references. A hash of
 the entire old body cannot be compared with a hash of the entire new
 body to prove either restriction. If the whole redacted partition
-must remain unchanged, compare its commitments. If a required check
+must remain unchanged, compare the `commitments` lists. If a required check
 distinguishes changes within it, supply the necessary versions or
 reconsider which branches are visible. A re-encrypted secret needs
 separate evidence if equality of plaintext is part of the claim.
@@ -311,7 +312,7 @@ A single valid prefix cannot establish that no newer revocation exists.
    substitute for this validator.
 4. Build the local view from the verified facts and required disclosures.
    Validate local payloads before handing them to the reconciler, including
-   [software updates](../../rust/crates/worker/src/upgrade.rs), profiles,
+   [release updates](../../rust/crates/worker/src/release.rs), profiles,
    inputs and reset commands. Missing data must prevent the affected action.
    Preserve an explicit distinction between trusted and verifying workers.
 

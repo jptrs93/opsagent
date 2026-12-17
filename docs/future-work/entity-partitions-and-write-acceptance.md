@@ -29,9 +29,10 @@ D = H("OpenDeploy/authored-write/v1" || tenant || BE32(stream)
 ```
 
 - `tenant` is the 32-byte pinned founding control statement hash.
-  `stream` is the block field tag, 3 for core and 4 for reported. Each
-  event belongs to one stream. An operation spanning streams publishes
-  separate events atomically. There is no order between streams.
+  `stream` is the core field tag (3) for `WriteProof`. A write spanning
+  both streams repeats the header and proof in two atomic events.
+  Each event hashes its own accepted mutations. Only the proposed core
+  mutations enter the challenge.
 - `E` is the [encoded event header](../../rust/crates/datamodel/src/block_codec.rs)
   with author kind (tag 1), author ID (2), optional session (3), signed
   author time in milliseconds (4, zigzag) and full operation ID (5).
@@ -54,7 +55,7 @@ D = H("OpenDeploy/authored-write/v1" || tenant || BE32(stream)
   a reserved zero followed by the presence of `admission` (0 or 1). An absent field
   contributes zero bytes. A present field contributes exactly 32 bytes
   as defined [below](#identity-and-delegation). The operation determines
-  the flags. `count` counts every authored mutation in order.
+  the flags. `count` counts the authored core mutations in order.
 - Sign the 32 bytes of `D` as the message with
   [Ed25519](https://www.rfc-editor.org/rfc/rfc8032#section-5.1.6).
   For a WebAuthn credential, use `D` as the challenge. The primary issues
@@ -78,18 +79,23 @@ tag 1 present and payload `x`, including when `x` is empty.
 ```text
 M     = H(H(T) || B)
 B     = H(empty)                                          delete
-      | H(body(enc(entity)))                              unsplit
-      | parts(visible, H(hidden) || extras)               split
-parts(visible, evidence) =
-        H("OpenDeploy/parts/v2" || H(body(visible)) || evidence)
+      | H(body(unredacted))                               unsplit
+      | split(unredacted, commitments)                    split
+split(unredacted, commitments) =
+        H("OpenDeploy/parts/v2" || H(body(unredacted)) || commitments)
 event = H(H(E) || accepted_M[0] || ... || accepted_M[n-1]
           || H(encoded_event_signature))
 ```
 
-`visible` and `hidden` are the canonical unredacted and redacted
-partition bytes. Include the hidden digest even for an empty partition.
-A delete has no payload. `extras` is empty except for the ordered custody
-evidence below. Apply the specified substitutions to compute authored
+In [CoreMutation](../../datamodel/wire/core_stream.dm), `unredacted`
+contains the complete encoded entity for an unsplit record and the
+canonical unredacted partition for a split record. Only a delete omits it.
+In the formula, `commitments` concatenates the digests in order, without
+a count or length prefix. For a split record, start with `H(redacted)`,
+even for an empty redacted partition, then append any custody digests
+below. Unsplit records and deletes have an empty list.
+
+Apply the specified substitutions to compute authored
 `M` for `D`. Use the actual resolved log record for `accepted_M`. The
 signature field contains the complete encoded proof for a proof-bearing
 event. Hash its exact bytes once in the event commitment, or the empty
@@ -160,15 +166,15 @@ remain separate problems.
    disclosure or reject that operation for this profile.
 4. Carry forward a field only where the operation prescribes it. Require
    its canonical absent/default representation on input, then copy from
-   the exact predecessor. For an entirely preserved hidden partition,
-   sign its canonical empty/default encoding and compare **all** accepted
-   private commitments with the predecessor. Whole-record edits instead
+   the exact predecessor. For a fully preserved redacted partition,
+   sign its canonical empty/default encoding and compare the entire
+   `commitments` list with the predecessor's. Whole-record edits instead
    sign the complete new partition. There is no discretionary path list,
    per-field hash or general `Retain` in this profile. Clearing and
    preserving must never share an encoding within an operation.
 5. Check that applying the forward rules reproduces the accepted result.
    A full reader checks every field. A redacted reader can check equality
-   of a whole withheld partition, but cannot infer which of its fields
+   of a whole redacted partition, but cannot infer which of its fields
    changed from a changed digest. Require the full record where a relied-on
    rule needs that distinction. Never accept a leader-supplied digest
    of an alleged proposal as proof of its relationship to the result.
@@ -205,8 +211,8 @@ reported runner status that a core-only worker cannot check.
 
 - `SecretPlacement` signs each target, next version and new placement
   with `value` and `sealed` absent. Use the ordinary split commitment
-  for that blank proposal, without extras. Copy the predecessor's seal
-  and require identical hidden and supplemental digests. A rename cannot
+  for that blank proposal, without custody digests. Copy the predecessor's
+  seal and require an identical `commitments` list. A rename cannot
   change the key epoch.
 - For custodial `SecretValue`, `SecretMove` and `AcmeAttemptCertificate`,
   mutation 0 is the secret. Start with the normalized blank proposal
@@ -215,8 +221,8 @@ reported runner status that a core-only worker cannot check.
   Check the scope, suite and current key. Compute
   `C = H(varint(key_id)) || H(encrypted_value) || H(enc(DataKeyWrap))`
   using the minimal unsigned varint and raw encrypted bytes.
-- For this mutation only, the authored `B` is `parts(visible, C)`.
-  The accepted `B` is `parts(resolved_visible, H(hidden) || C)`. The
+- For this mutation only, the authored `B` is `split(unredacted, C)`.
+  The accepted `B` is `split(resolved_unredacted, H(redacted) || C)`. The
   keeper seals the inner wrap against the resolved identity and content.
   The last digest in `C` is the stored `wrap_hash`. Check it on opening.
   The public proof binds the encrypted input. It cannot prove that the
@@ -232,8 +238,8 @@ reported runner status that a core-only worker cannot check.
 - The [custody helper](../../rust/crates/datamodel/src/signing.rs)
   currently computes a separate `OpenDeploy/custodial-write/v1` digest.
   This draft uses its mutation rules inside `D`. There is one outer
-  author proof. A `CustodialKeyRecovery` record also has accepted extras,
-  in order, each the hash of the encoded wrap. Standard has the private
+  author proof. For `CustodialKeyRecovery`, append the digest of each
+  encoded wrap to `commitments` in order. Standard has the private
   key wrap. TDH2a has custodian share then primary share.
 - A primary-owned `PrimarySealed` system secret binds the final ciphertext
   under primary authorship. A client cannot authenticate a transformation
@@ -263,8 +269,9 @@ After local passkey creation, `RegisterLinkKey` submits the issuer’s
 signs `AcceptInvite` or `RedeemRecovery` with that ID and submits it
 through `SubmitSignedLink`. For each write use its own
 logical operation ID for the digest. An approval or recovery status
-change preserves the predecessor's hidden profile commitment. Revoke
-old credentials explicitly, in ascending ID order, on recovery.
+change preserves the digest of the predecessor's redacted profile
+partition. Revoke old credentials explicitly, in ascending ID order,
+on recovery.
 
 Check an admission signature against the authority at admission. A later
 revocation leaves admitted users, permanent credentials and grants intact.
@@ -360,7 +367,7 @@ original contribution, including its signed recovery digest. The worker
 can verify that proof and the public recovery identity. Comparing the
 recovery wrap itself requires full material.
 
-Use `D` for signed machine writes. Primary consequences are separate
+Use `D` for ordinary signed core machine writes. Primary consequences are separate
 events with their own operation IDs. Unless an explicit signature is
 required below, the verified leader seal authenticates primary authorship.
 Validate the leader, operation shape, preconditions, ordering and
@@ -372,7 +379,7 @@ author's mutation list to include a primary decision.
 | `NodeReport`, `NodeStatus`, `InstanceStatuses` | A current member signs its own exact reported facts or statuses for assigned instances. Check permitted fields. A core Node update and reported status belong to separate events. |
 | `InstanceSession` and service-account writes | The assigned node signs the instance, pinned service account, session and public key. Resolve that instance key for subsequent writes. Check membership, instance lifetime, session age and account permissions. Today's combined instance record stays in core until equivalent authority evidence is split out. |
 | `AcmeAttemptReport`, `AcmeAttemptFailure`, `AcmeAttemptCertificate` | The assigned issuer signs the exact attempt transition. Success also signs the custodial secret first, for the system scope, and binds its exact pin. Check the assignment and attempt before accepting. |
-| `Cluster.AcquireCustody` and `System.AcquireCustody` | The assigned holder signs one contribution create with its reserved offer and recovery wrap hash. Verify the leader's offer over `H("OpenDeploy/custody-mint/v1" \|\| enc(MintTerms))`. Require an adjacent leader-signed establishment event over the exact epoch, recovery and first pair if applicable. Match both against the reservation and verify the contribution proofs. |
+| `Cluster.AcquireCustody` and `System.AcquireCustody` | The assigned holder signs one contribution create with its reserved offer and recovery wrap hash. Verify the leader's offer over `H("OpenDeploy/custody-mint/v1" \|\| enc(MintTerms))`. The next core event must be the leader's establishment of that epoch, recovery and first pair if applicable. It has no separate event signature. Match both against the reservation and verify the contribution proofs. |
 | `AcquirePrimaryMaterial` | Sign the replacement slot create. Validate the implied retirement set against the pre-write state. Only delete previous slots for the same standby, purpose and version. Require the leader to retain a matching copy. |
 | `ApplyControl` | Check the signed `H("OpenDeploy/control/v1" \|\| enc(ControlStatement))` under the previous control policy or pinned founder before trusting the new seal. Require the first core event, correct predecessor and only the corresponding membership and slot changes. |
 | `BootstrapAccess`, `ProvisionSettings`, `BootstrapCluster` | Genesis only. Match the root commitment, initial configuration, slots, built-in access and initial resources to the authorised bootstrap. No implicit administrative credential. Use root-signed admission for a human administrator. |

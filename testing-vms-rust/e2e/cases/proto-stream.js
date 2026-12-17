@@ -76,8 +76,8 @@ export const protoStreamCases = [
       await setDeploymentHttpsRoutes(ctx.page, {
         name: 'protostream',
         routes: [
-          httpsRouteBlock({hostname: STREAM_HOST, containerPort: 8080, backend: 'h2c', cert: `secret("global", "${STREAM_CERT_SECRET}", 1)`}),
-          httpsRouteBlock({hostname: STREAM_H1_HOST, containerPort: 8080, cert: `secret("global", "${STREAM_H1_CERT_SECRET}", 1)`}),
+          httpsRouteBlock({hostname: STREAM_HOST, containerPort: 8080, backend: 'h2c', cert: {secret: STREAM_CERT_SECRET}}),
+          httpsRouteBlock({hostname: STREAM_H1_HOST, containerPort: 8080, cert: {secret: STREAM_H1_CERT_SECRET}}),
         ],
       });
       await expectProtoStreamRoutes();

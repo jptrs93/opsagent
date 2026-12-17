@@ -40,10 +40,7 @@ pub(super) fn invited(name: &str) -> User {
         name: Some(NonEmptyString(name.into())),
         email: None,
         password_hash: Some(NonEmptyString("hash".into())),
-        authentication: UserAuthentication {
-            web_authn_id: vec![1],
-            credentials: vec![],
-        },
+        web_authn_id: vec![1],
         status: UserStatus::UnapprovedLocked,
         invite: Some(1),
     })
@@ -58,7 +55,7 @@ fn user_decision(name: &str, status: UserStatus, version: u32) -> Operation {
     user.unredacted.id = 1;
     user.unredacted.status = status;
     user.redacted.password_hash = None;
-    user.redacted.authentication.web_authn_id.clear();
+    user.redacted.web_authn_id.clear();
     let mut request = op(vec![update(user, version)]);
     request.header.operation_id = USER_APPROVAL;
     request
@@ -184,7 +181,7 @@ fn approval_grants_belong_to_the_approver_and_preserve_hidden_credentials() -> R
     // The same grant can only be issued once its target is approved.
     assert!(matches!(
         e.submit_fixture(2, op(vec![grant(1)]), |_, _| Ok(())),
-        Err(Error::Invalid("grant requires approved users"))
+        Err(Error::Law(&law::AUTHZ_EXACT_USERS_APPROVED))
     ));
     let approve = || user_decision("Lee", UserStatus::Active, 2);
     let mut wrong = approve();
@@ -242,7 +239,7 @@ pub(super) fn enrollment(name: &str) -> Node {
     n.unredacted.status = NodeLifecycleStatus::EnrollmentRequested;
     n.unredacted.invite = Some(1);
     n.unredacted.operator.name = Label(name.into());
-    n.unredacted.operator.worker = true;
+    n.unredacted.capabilities = NodeCapabilities::of(true);
     n.unredacted.operator.enrolled_time = None;
     n.unredacted.reported.identifier = name.into();
     n.unredacted.reported.wg_public_key = "A".repeat(43) + "=";
@@ -253,9 +250,10 @@ pub(super) fn enrollment(name: &str) -> Node {
         devices: vec![],
     });
     n.unredacted.reported.architecture = Some(CpuArchitecture::Arm64);
-    n.unredacted.reported.agent = Some(RunningRelease {
+    n.unredacted.reported.release = Some(RunningRelease {
         version: NonEmptyString("1".into()),
         sha256: [1; 32],
+        external_time: None,
     });
     n
 }
@@ -350,27 +348,27 @@ fn an_enrollment_request_states_positive_capacity_and_devices_in_order() -> Resu
             datamodel::partitions::split_node_reported(report);
         authored(ENROLLMENT_REQUEST, AuthorKind::NodeInvite, 1, n)
     };
-    let cases: [(&str, fn(&mut NodeReported)); 5] = [
-        ("expected a positive number", |r| {
+    let cases: [(&Law, fn(&mut NodeReported)); 5] = [
+        (&law::POSITIVE_U32_POSITIVE, |r| {
             capacity(r).cpu_count = PositiveU32(0)
         }),
-        ("expected a positive number", |r| {
+        (&law::POSITIVE_U64_POSITIVE, |r| {
             capacity(r).disk_bytes = PositiveU64(0)
         }),
-        ("invalid node devices", |r| {
+        (&law::NODE_CAPACITY_DEVICES_SORTED_UNIQUE, |r| {
             capacity(r).devices = devices(&["GPU-b", "GPU-a"])
         }),
-        ("invalid node devices", |r| {
+        (&law::NON_EMPTY_STRING_NOT_EMPTY, |r| {
             capacity(r).devices = devices(&[""])
         }),
-        ("empty agent version", |r| {
-            r.agent.as_mut().unwrap().version.0.clear()
+        (&law::NON_EMPTY_STRING_NOT_EMPTY, |r| {
+            r.release.as_mut().unwrap().version.0.clear()
         }),
     ];
-    for (reason, change) in cases {
+    for (law, change) in cases {
         match e.submit_fixture(1, request(change), |_, _| Ok(())) {
-            Err(Error::Invalid(found)) if found == reason => {}
-            other => panic!("expected the refusal {reason:?}, found {other:?}"),
+            Err(Error::Law(found)) if found == law => {}
+            other => panic!("expected the refusal {law:?}, found {other:?}"),
         }
     }
     e.submit_fixture(
@@ -542,7 +540,6 @@ fn agent_requests_expire_without_a_timer_and_only_the_owner_can_decide() -> Resu
 #[test]
 fn an_agent_session_is_decided_once_and_revoked_only_after_approval() -> Result<()> {
     use AgentSessionStatus::*;
-    const DECISION: &str = "invalid agent session decision";
     let (_file, mut e) = File::create("invite-agent-decisions");
     with_agent_link(&mut e)?;
     let decided = |name, id, status, approved_at, version| {
@@ -555,7 +552,7 @@ fn an_agent_session_is_decided_once_and_revoked_only_after_approval() -> Result<
     let refused = |e: &mut Engine, request| {
         assert!(matches!(
             e.submit_fixture(20, request, |_, _| Ok(())),
-            Err(Error::Invalid(DECISION))
+            Err(Error::Rule(Rule::ViewedUpdateChangesMore))
         ));
     };
     e.submit_fixture(10, agent_request("one"), |_, _| Ok(()))?;
@@ -589,6 +586,7 @@ fn recovery_closes_sessions_and_open_invites_before_another_request() -> Result<
     });
     e.submit_fixture(10, op(vec![Mutation::Create(link.into())]), |_, _| Ok(()))?;
     let session = UserSession::from(LogicalUserSession {
+        user_key_id: None,
         id: 1,
         user_id: 1,
         session_id: NonEmptyString("login".into()),
@@ -657,7 +655,7 @@ fn recovery_closes_sessions_and_open_invites_before_another_request() -> Result<
     extra.changes.push(grant(1));
     assert!(matches!(
         e.submit_fixture(11, extra, |_, _| Ok(())),
-        Err(Error::Invalid("invalid user decision"))
+        Err(Error::Rule(Rule::UserApprovalChangesMore))
     ));
     e.submit_fixture(11, user_decision("Lee", UserStatus::Active, 4), |_, _| {
         Ok(())

@@ -86,12 +86,12 @@ impl NodeForest {
                 }
                 NODE => {
                     if let Some(C::NodeWrapper(w)) = sole(old)
-                        && let Some(profile) = w.value.unredacted.profile
+                        && let Some(profile) = w.value.unredacted.profile_reference().map(|r| r.profile_id)
                     {
                         unlink(&mut self.topology.profiles, profile, id);
                     }
                     if let Some(C::NodeWrapper(w)) = new.and_then(sole)
-                        && let Some(profile) = w.value.unredacted.profile
+                        && let Some(profile) = w.value.unredacted.profile_reference().map(|r| r.profile_id)
                     {
                         self.topology
                             .profiles
@@ -150,7 +150,7 @@ impl NodeForest {
         for n in dirty.members {
             let mut leaves = Leaves::new();
             let next = member(f, n).map(|w| {
-                if let Some(profile) = w.value.unredacted.profile
+                if let Some(profile) = w.value.unredacted.profile_reference().map(|r| r.profile_id)
                     && let Some(C::NodeProfileWrapper(p)) =
                         f.branches.get(&(NODE_PROFILE, profile)).and_then(sole)
                 {

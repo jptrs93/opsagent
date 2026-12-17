@@ -1,7 +1,7 @@
 //! Each index records just the keys it needs. The accepted prefix belongs
 //! to earlier operations in this block. The suffix is the current proposal.
 use crate::{Error, Result};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::hash::Hash;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -62,20 +62,29 @@ impl<K: Eq + Hash, V> Staged<(K, Option<V>)> {
             update(map, k, v);
         }
     }
-    pub(crate) fn check_unique(&self, occupied: impl Fn(&K) -> bool) -> Result<()> {
-        let mut seen = HashSet::new();
+    /// Refuses a key that two values hold. `refusal` names the law of the
+    /// key from the value that claims it and the value that holds it.
+    pub(crate) fn check_unique(
+        &self,
+        held: impl Fn(&K) -> Option<V>,
+        refusal: impl Fn(&K, &V, &V) -> Error,
+    ) -> Result<()>
+    where
+        V: Copy,
+    {
+        let mut seen = HashMap::new();
         let start = self.accepted + self.operation().partition_point(|(_, v)| v.is_none());
-        for (key, _) in &self.entries[start..] {
-            if !seen.insert(key) {
-                return Err(Error::Invalid("duplicate key"));
-            }
-            if self.entries[..start]
-                .iter()
-                .rev()
-                .find(|(k, _)| k == key)
-                .map_or_else(|| occupied(key), |(_, v)| v.is_some())
-            {
-                return Err(Error::Invalid("duplicate key"));
+        for (key, value) in &self.entries[start..] {
+            let claim = value.as_ref().unwrap();
+            let holder = seen.insert(key, *claim).or_else(|| {
+                self.entries[..start]
+                    .iter()
+                    .rev()
+                    .find(|(k, _)| k == key)
+                    .map_or_else(|| held(key), |(_, v)| *v)
+            });
+            if let Some(holder) = holder {
+                return Err(refusal(key, claim, &holder));
             }
         }
         Ok(())

@@ -1,6 +1,6 @@
 import {
   createNixDockerDeployment,
-  expectDeploymentAcmeStatus,
+  expectDeploymentIngress,
   httpsRouteBlock,
   NETWORKING_VIRTUAL,
   setDeploymentHttpsRoutes,
@@ -42,8 +42,8 @@ export const acmeCases = [
       await setDeploymentHttpsRoutes(ctx.page, {
         name: 'acme-echo',
         routes: [
-          httpsRouteBlock({hostname: HTTP_HOST, containerPort: 8080, cert: 'acme()'}),
-          httpsRouteBlock({hostname: ALPN_HOST, containerPort: 8080, cert: 'acme("tls-alpn-01")'}),
+          httpsRouteBlock({hostname: HTTP_HOST, containerPort: 8080, cert: 'http'}),
+          httpsRouteBlock({hostname: ALPN_HOST, containerPort: 8080, cert: 'alpn'}),
         ],
       });
     },
@@ -69,10 +69,10 @@ export const acmeCases = [
   {
     id: 'acme-status-shown',
     title: 'verify the certificate status beside the routes',
-    description: 'The networking pane of the deployment shows the expiry of the certificate of each hostname.',
+    description: 'The Details pane of the deployment shows the expiry of the certificate of each hostname.',
     requires: ['acme-http-01-certificate-served', 'acme-tls-alpn-01-certificate-served'],
     async run(ctx) {
-      await expectDeploymentAcmeStatus(ctx.page, {
+      await expectDeploymentIngress(ctx.page, {
         name: 'acme-echo',
         hostnames: [HTTP_HOST, ALPN_HOST],
         text: 'certificate valid until',

@@ -2,14 +2,17 @@
 
 The reference point is the [Rust implementation](architecture.md) and the
 [system specification](../datamodel/README.md). This register covers the
-older Go primary, secondary and browser. The machine reconciler running
-under the Rust worker is part of the current system.
+older Go primary, secondary and browser. The Rust worker uses a [separate Go reconciler](../rust/reconciler/)
+with its own module and source tree.
 
 Use the [RPC inventory](#client-endpoint-review) when porting a caller,
 the [write ID crosswalk](#write-id-crosswalk) for old events and the
 [cutover checklist](#cutover-checklist) before moving a cluster.
-There is no automatic conversion. Never point a Rust primary at a Go
-data directory or restore a Go backup with the Rust restore command.
+The [offline format-8 converter](../backend/storage/primarydb2/README.md)
+writes a parallel TrustedPrimary SQLite log with a pinned founding
+statement and permanent ES256 user keys for rehearsals. Startup still
+uses the original database. Never point a Rust primary at a Go data
+directory or restore a Go backup with the Rust restore command.
 
 ## Where Go trails the target
 
@@ -23,9 +26,9 @@ data directory or restore a Go backup with the Rust restore command.
 | Secret custody | [Standard or TDH2a](engineering/secrets.md) with a keeper, scope keys and per-value encryption. | Go seals values with a cluster master key. Plan an authorised export and fresh encryption of every retained value and verify historical pins. |
 | Settings | Host kind, listener configuration, backup and explicit store choices. Existing copies pin settings versions. | Earlier sections in the primary and browser. The old large-asset check can refuse a change while content is in a bucket. Preserve historical storage locations. |
 | Assets | Logged content ID per upload with a one-time claim. | Shared objects by storage key and local placement outside the log. Copy bytes, preserve sharing across retained versions and verify digests and pins. |
-| Worker lifecycle | One service runs the configured roles. Worker and reconciler releases are paired. | The remote worker is called a secondary. Separate services and independent agent and proxy releases. A proxy digest cannot identify a reconciler. |
+| Node lifecycle | One service runs every node, and every node runs the agent. `Node.capabilities` states whether the node runs containers. The agent and its reconciler are one release, stated with the time of its write, and an install made on the machine at a later time is kept. The proxy release is pinned apart under the containers capability, by the hash of the reconciler of that release. A node references its profile at a version or holds one inline. | The remote worker is called a secondary. Separate services and independent agent and proxy releases. A proxy digest cannot identify a reconciler. `operator.worker` and `software` on the node, a profile by id alone, and no record of an install made on the machine. |
 | Networking | Drain waits are scoped to live recipients of a withdrawn target. | Progress across reporting nodes can hold unrelated drains. Check simultaneous rollouts. |
-| History and observations | History ordered by block and write. Local SQLite rows and compressed chunks. A single metrics exchange. | Timestamp ordering, Parquet log files, separate metrics calls and different archive keys. Go retained logs for 30 days and metrics for 90. Preserve old archives independently. |
+| History and observations | History ordered by block and write. MatDB holds the log index and metric manifests. One metrics exchange. | Timestamp ordering, SQLite log index, JSON manifest files and separate metrics calls. Both workers use the same WALs, Parquet files, archive keys and local retention periods. |
 | Backup | Physical log objects grouped by history. | Per-format block files. Root key wraps, asset objects and worker history need separate handling. |
 
 ## Porting decisions
@@ -63,11 +66,11 @@ assumptions that an endpoint mapping alone cannot resolve.
   Test certificate renewal after reconnect and a lost enrolment reply.
   Match the worker with its reconciler release. Check both reset version
   and timestamp when importing Nix store reset requests.
-- Rebuild the archive inventory by tenant, node and digest. An omitted
-  inventory and an empty inventory have different meanings. Preserve
-  access to historical log and metric files for the required retention
-  period. The [Rust retention baseline](future-work/areas-of-work.md#pruning-and-retention)
-  currently keeps all chunks.
+- Preserve the worker index alongside its log files. The two indexes
+  are independent. An omitted inventory and an empty inventory have
+  different meanings. See [archive sync](engineering/chunk-archive.md)
+  and [worker storage](engineering/log-storage.md). Both workers retain
+  logs locally for 30 days and metrics for 90 days.
 - Separate transfer success from the committed asset claim. An interrupted
   transfer needs a fresh ticket. Test a disconnect after the upload and
   before attachment. See [asset transfer](engineering/primary-asset-content.md).
@@ -103,11 +106,12 @@ the remote worker.
 
 These are semantic counterparts for review. The right column lists
 operation tags within the named partition, in the same order as the
-middle column. A migration still needs to verify event shape and author.
+middle column. The converter preserves authors and maps the numbered
+groups below. Replay does not reauthorize historical operations.
 
 | Go group | Meaning | Operation tag |
 | --- | --- | --- |
-| 0 | Unspecified or predating groups | Classify from context or retain legacy encoding |
+| 0 | Unspecified or predating groups | Preserve operation ID zero |
 | 1 | Entity writes | Client 28 |
 | 2–4 | Deployment, plain value and asset moves | Client 50–52 |
 | 5 | Instance statuses | Cluster 10 |

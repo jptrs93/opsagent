@@ -186,7 +186,7 @@ impl Leader {
             seal: BlockSeal {
                 core: self.core.clone(),
                 reported: self.reported.clone(),
-                signature,
+                signature: signature.0,
             },
         });
     }

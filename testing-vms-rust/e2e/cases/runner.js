@@ -40,6 +40,7 @@ export async function runCases(ctx, cases) {
         const message = String(error?.message || error).split('\n')[0];
         failed.push(`${caseDef.id}: ${message}`);
         console.log(`[opd-case] failed ${caseDef.id}: ${message}`);
+        await ctx.page.screenshot({path: `test-results/failed-cases/${caseDef.id}.png`}).catch(() => {});
         await ctx.page.keyboard.press('Escape').catch(() => {});
         await ctx.page.goto('/').catch(() => {});
         continue;

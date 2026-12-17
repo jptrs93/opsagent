@@ -79,6 +79,7 @@ type VaultDirectory root {
 <ul>
   <li>A deployment pins a version of the secret that is not the current one. Save that deployment on the current version first.</li>
   <li>A deployment that references the secret is not in the destination space, unless the destination is the global space.</li>
+  <li>An instance that has not ended runs a deployment version that pins the secret. The move deletes the secret it is made from, and a pinned secret is not deleted. Stop those deployments first. To avoid the stop, create a new secret in the destination, save each deployment on it and delete the old one.</li>
   <li>A <a href="{base}/reference/system-settings/">system setting</a> names the secret.</li>
   <li>The destination folder already holds a secret, plain value, or folder with the same key.</li>
   <li>The secret is a system secret, or the secrets store is locked.</li>

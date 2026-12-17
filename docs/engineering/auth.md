@@ -8,7 +8,11 @@ outside the model and the implementation paths to check.
 ## Tunnel sessions
 
 A successful passkey or password sign-in commits a user session, returns
-its bearer and binds the current tunnel. Subsequent calls use that binding.
+its bearer and binds the current tunnel. A passkey is a
+[UserKey](../../datamodel/entities/core/user_key.dm) record. The primary
+finds it by the credential ID of the assertion and verifies the signature
+against its public key, and the session names the key. The user record
+holds the WebAuthn user handle and no passkey. Subsequent calls use that binding.
 After a disconnect, [ResumeSession](../../rust/crates/runtime/src/dispatch.rs)
 presents the bearer over TLS. The [runtime](../../rust/crates/runtime/src/session.rs)
 checks its stored digest, then the engine checks the session and principal
@@ -104,3 +108,10 @@ request to an assigned instance. Trace [worker messages](../../rust/crates/worke
 and [instance session laws](../../datamodel/entities/core/instance_session.dm)
 when changing lifetime or revocation. A service account's permissions
 follow its own grants.
+
+For signed writes, the [workload client](../../rust/crates/client/README.md#service-account-writes)
+sends a new Ed25519 public key alongside the hash of its bearer secret.
+The node signs the creation of the session with the account and instance
+determined by the listener. The client receives the session ID and tenant
+digest. The session ID identifies the signing key in each write proof.
+In `VerifiedWrites` a bearer without a signing key cannot author core writes.

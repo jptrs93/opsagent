@@ -1014,7 +1014,10 @@ func PlacementVersion(ctx context.Context, deploymentID, instanceID uint64) (uin
 
 // removeStaleContainers deletes every container of this placement other than
 // the one about to start, so a crash between a task delete and the next
-// create never leaves a run behind.
+// create never leaves a run behind. No runner stops such a container, so its
+// network goes with it here: the veth it would leave holds one of the two
+// slots of the deployment. The proxy of an earlier release, met at start, is
+// such a container.
 func (r *containerRunner) removeStaleContainers() {
 	ids, err := ctrd.Default.ListContainerIDs(r.ctx, deploymentContainerPrefix(r.deploymentID))
 	if err != nil {
@@ -1024,6 +1027,7 @@ func (r *containerRunner) removeStaleContainers() {
 	for _, id := range append(older, newest) {
 		if id != "" && id != r.containerID {
 			_ = ctrd.Default.Remove(r.ctx, id)
+			r.releaseContainerNetState(id)
 		}
 	}
 }
@@ -1625,13 +1629,20 @@ func (r *containerRunner) cleanupDeploymentNetState() {
 		r.sweepDeploymentNets()
 		return
 	}
-	if err := network.Default.ClearHostPorts(int32(r.deploymentID), r.containerID); err != nil {
-		slog.WarnContext(r.ctx, "clearing host ports failed", "err", err)
-	}
-	network.Default.DropCurrentNet(int32(r.deploymentID), r.containerID)
-	network.Default.TeardownContainerNetState(r.containerID, int32(r.deploymentID))
+	r.releaseContainerNetState(r.containerID)
 	r.sweepDeploymentNets()
 	r.setContainerNet(nil)
+}
+
+// releaseContainerNetState takes down the network of a container this runner
+// holds no ContainerNet of: its host ports, its registration, and its veth and
+// namespace.
+func (r *containerRunner) releaseContainerNetState(containerID string) {
+	if err := network.Default.ClearHostPorts(int32(r.deploymentID), containerID); err != nil {
+		slog.WarnContext(r.ctx, "clearing host ports failed", "err", err)
+	}
+	network.Default.DropCurrentNet(int32(r.deploymentID), containerID)
+	network.Default.TeardownContainerNetState(containerID, int32(r.deploymentID))
 }
 
 // sweepDeploymentNets removes network state the deployment's earlier runs left

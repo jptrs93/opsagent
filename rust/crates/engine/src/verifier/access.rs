@@ -132,7 +132,7 @@ impl CoreVerifier {
             Some(self.get(key)?)
         };
         let after = m
-            .payload
+            .unredacted
             .as_deref()
             .map(|b| Value::decode(key.0, b))
             .transpose()?;
@@ -193,7 +193,8 @@ impl CoreVerifier {
                         (from, MemberEvicted) if from != MemberEvicted => P::Evict,
                         _ => P::Update,
                     })
-                    && (new.software == n.software || p.node(P::Upgrade))
+                    && ((new.release == n.release && new.proxy() == n.proxy())
+                        || p.node(P::Upgrade))
                     && (new.profile == n.profile || p.cluster(AuthzClusterPermission::Configure))
             }
             Value::PlainValue(v) => p.plain_value_write(write, v.space_id.0),

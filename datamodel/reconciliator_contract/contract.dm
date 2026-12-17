@@ -49,13 +49,12 @@ type DesiredState@M1 {
     evicted@12: bool
     /// on a snapshot when the state holds it, otherwise when the frame
     /// changed it; a snapshot without it leaves what runs
-    software@13: ?core.Node.NodeSoftware
-    /// the profile of the node with its version; every desired state
-    /// carries it, and it is absent when the node references none
-    profile@14: ?type DesiredProfile {
-        profile@1: core.NodeProfile
-        version@2: u64
-    }
+    proxy@13: ?core.Node.NodeCapabilities.ContainerCapability.ProxyRelease
+    /// the sections of the profile of the node, taken from the shared
+    /// profile it references or as it states them inline; every desired
+    /// state carries them, and they are absent when the node has no profile.
+    /// node_version covers them.
+    profile@14: ?core.Node.InlineNodeProfile
     /// the version of the node's own entity; every desired state the core
     /// derives from a projection carries it, and the status of the node
     /// names it
@@ -127,5 +126,5 @@ type NodeFacts {
     host_addresses_unknown@4: bool
     architecture@5: ?core.Node.NodeReported.CpuArchitecture
     capacity@6: ?core.Node.NodeReported.NodeCapacity
-    agent@7: ?core.Node.NodeReported.RunningRelease
+    release@7: ?core.Node.NodeReported.RunningRelease
 }

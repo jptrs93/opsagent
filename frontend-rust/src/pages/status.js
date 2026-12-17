@@ -17,7 +17,7 @@ import {formatDeploymentLabel, restartDeploymentOverlay, restartDeploymentPayloa
 import {api} from "../browser/index.js";
 import {deleteDeployment, updateDeployment} from "../state/deploymentWrites.js";
 import {nodeDisplayName} from "../lib/machines.js";
-import {containerWorkload, deploymentDnsLabel, deploymentDeleted, deploymentId as deploymentIdOf, deploymentMeta, deploymentBlockSeq, deploymentWorkload, historyItem, historyRecords, placementNodeId, desiredRunning, setWorkloadVersion, workloadVersion} from "../lib/deployment.js";
+import {containerWorkload, deploymentDnsLabel, deploymentDeleted, deploymentId as deploymentIdOf, deploymentMeta, deploymentBlockSeq, deploymentWorkload, historyItem, historyOfDeleted, historyRecords, placementNodeId, desiredRunning, setWorkloadVersion, workloadVersion} from "../lib/deployment.js";
 import {deploymentUsages} from "../lib/referenceUsage.js";
 import {authorDisplayName} from "../lib/users.js";
 import {preparerPhase} from "../lib/preparerStatus.js";
@@ -595,7 +595,7 @@ export function statusPage(onOpenLogs = () => {}, hooks = {}) {
         const historyS = van.state(null);
         let pending = null;
         const load = () => {
-            pending ||= api.deploymentHistory({deploymentId}).then(historyRecords);
+            pending ||= api.deploymentHistory({deploymentId}).then(historyRecords).then(history => historyOfDeleted(history, record));
             return pending;
         };
         load().then((history) => { historyS.val = history; }).catch(() => {});

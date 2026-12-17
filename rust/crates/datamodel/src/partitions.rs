@@ -117,10 +117,18 @@ pub mod redacted {
     record!(NodeReported, key_material: 8);
 
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    pub enum NodeProfileChoice {
+        NodeProfileReference(Empty),
+        InlineNodeProfile(core::InlineNodeProfile),
+    }
+    union!(NodeProfileChoice, NodeProfileReference: 1, InlineNodeProfile: 2);
+
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
     pub struct Node {
         pub reported: redacted::NodeReported,
+        pub profile: Option<redacted::NodeProfileChoice>,
     }
-    record!(Node, reported: 4);
+    record!(Node, reported: 4, profile: 7);
 
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
     pub struct NodeInvite {
@@ -223,11 +231,11 @@ pub mod redacted {
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
     pub struct User {
         pub name: Option<core::NonEmptyString>,
-        pub authentication: core::UserAuthentication,
+        pub web_authn_id: Vec<u8>,
         pub email: Option<core::NonEmptyString>,
         pub password_hash: Option<core::NonEmptyString>,
     }
-    record!(User, name: 2, authentication: 3, email: 4, password_hash: 5);
+    record!(User, name: 2, web_authn_id: 3, email: 4, password_hash: 5);
 
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
     pub struct UserInvite {
@@ -305,19 +313,13 @@ pub mod redacted {
     record!(NodeObservedStatus, remote_address: 5);
 
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    pub struct AppliedProfile {
-        pub missing_accounts: Vec<String>,
-    }
-    record!(AppliedProfile, missing_accounts: 3);
-
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
     pub struct NodeReportedStatus {
-        pub profile: Option<redacted::AppliedProfile>,
+        pub missing_accounts: Vec<String>,
         pub failures: Vec<reported::ReconcileFailure>,
         pub proxy: Option<reported::ProxyStatus>,
         pub runtime_versions: String,
     }
-    record!(NodeReportedStatus, profile: 3, failures: 4, proxy: 5, runtime_versions: 6);
+    record!(NodeReportedStatus, missing_accounts: 3, failures: 4, proxy: 5, runtime_versions: 6);
 
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
     pub struct UserSession {
@@ -481,9 +483,16 @@ pub mod unredacted {
         pub host_addresses: Vec<core::NodeReportedHostAddresses>,
         pub architecture: Option<core::CpuArchitecture>,
         pub capacity: Option<core::NodeCapacity>,
-        pub agent: Option<core::RunningRelease>,
+        pub release: Option<core::RunningRelease>,
     }
-    record!(NodeReported, identifier: 1, underlay_address: 2, wg_public_key: 3, host_addresses: 4, architecture: 5, capacity: 6, agent: 7);
+    record!(NodeReported, identifier: 1, underlay_address: 2, wg_public_key: 3, host_addresses: 4, architecture: 5, capacity: 6, release: 7);
+
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    pub enum NodeProfileChoice {
+        NodeProfileReference(core::NodeProfileReference),
+        InlineNodeProfile(Empty),
+    }
+    union!(NodeProfileChoice, NodeProfileReference: 1, InlineNodeProfile: 2);
 
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
     pub struct Node {
@@ -492,11 +501,12 @@ pub mod unredacted {
         pub operator: core::NodeOperator,
         pub reported: unredacted::NodeReported,
         pub invite: Option<u64>,
-        pub software: Option<core::NodeSoftware>,
-        pub profile: Option<u64>,
+        pub release: Option<core::NodeRelease>,
+        pub profile: Option<unredacted::NodeProfileChoice>,
         pub signing_public_key: core::NonEmptyBytes,
+        pub capabilities: core::NodeCapabilities,
     }
-    record!(Node, id: 1, status: 2, operator: 3, reported: 4, invite: 5, software: 6, profile: 7, signing_public_key: 8);
+    record!(Node, id: 1, status: 2, operator: 3, reported: 4, invite: 5, release: 6, profile: 7, signing_public_key: 8, capabilities: 9);
 
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
     pub struct NodeInvite {
@@ -736,19 +746,11 @@ pub mod unredacted {
     record!(NodeObservedStatus, node_id: 1, updated_at: 2, is_connected: 3, last_connected_at: 4);
 
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    pub struct AppliedProfile {
-        pub profile_id: u64,
-        pub version: u64,
-    }
-    record!(AppliedProfile, profile_id: 1, version: 2);
-
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
     pub struct NodeReportedStatus {
         pub node_id: u64,
         pub node_version: core::PositiveU32,
-        pub profile: Option<unredacted::AppliedProfile>,
     }
-    record!(NodeReportedStatus, node_id: 1, node_version: 2, profile: 3);
+    record!(NodeReportedStatus, node_id: 1, node_version: 2);
 
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
     pub struct UserSession {
@@ -757,8 +759,9 @@ pub mod unredacted {
         pub user_id: u64,
         pub expires_at: i64,
         pub revoked_at: Option<i64>,
+        pub user_key_id: Option<u64>,
     }
-    record!(UserSession, id: 1, session_id: 2, user_id: 3, expires_at: 4, revoked_at: 5);
+    record!(UserSession, id: 1, session_id: 2, user_id: 3, expires_at: 4, revoked_at: 5, user_key_id: 9);
 
     pub type Instance = core::Instance;
     pub type NetworkPolicy = core::NetworkPolicy;
@@ -1507,7 +1510,7 @@ pub fn split_node_reported(
             host_addresses: v.host_addresses,
             architecture: v.architecture,
             capacity: v.capacity,
-            agent: v.agent,
+            release: v.release,
         },
     )
 }
@@ -1522,18 +1525,63 @@ pub fn merge_node_reported(
         host_addresses: u.host_addresses,
         architecture: u.architecture,
         capacity: u.capacity,
-        agent: u.agent,
+        release: u.release,
         key_material: r.key_material,
     })
+}
+
+pub fn split_node_profile_choice(
+    v: core::NodeProfileChoice,
+) -> (redacted::NodeProfileChoice, unredacted::NodeProfileChoice) {
+    match v {
+        core::NodeProfileChoice::NodeProfileReference(value) => {
+            let (a, b) = (Empty {}, value);
+            (
+                redacted::NodeProfileChoice::NodeProfileReference(a),
+                unredacted::NodeProfileChoice::NodeProfileReference(b),
+            )
+        }
+        core::NodeProfileChoice::InlineNodeProfile(value) => {
+            let (a, b) = (value, Empty {});
+            (
+                redacted::NodeProfileChoice::InlineNodeProfile(a),
+                unredacted::NodeProfileChoice::InlineNodeProfile(b),
+            )
+        }
+    }
+}
+pub fn merge_node_profile_choice(
+    r: redacted::NodeProfileChoice,
+    u: unredacted::NodeProfileChoice,
+) -> Result<core::NodeProfileChoice, Malformed> {
+    match (r, u) {
+        (
+            redacted::NodeProfileChoice::NodeProfileReference(_),
+            unredacted::NodeProfileChoice::NodeProfileReference(b),
+        ) => Ok(core::NodeProfileChoice::NodeProfileReference(b)),
+        (
+            redacted::NodeProfileChoice::InlineNodeProfile(a),
+            unredacted::NodeProfileChoice::InlineNodeProfile(_),
+        ) => Ok(core::NodeProfileChoice::InlineNodeProfile(a)),
+        _ => Err(Malformed),
+    }
 }
 
 impl From<core::LogicalNode> for core::Node {
     fn from(v: core::LogicalNode) -> Self {
         let (redacted, unredacted) = {
             let (r_reported, u_reported) = split_node_reported(v.reported);
+            let (r_profile, u_profile) = match v.profile {
+                Some(inner) => {
+                    let (a, b) = split_node_profile_choice(inner);
+                    (Some(a), Some(b))
+                }
+                None => (None, None),
+            };
             (
                 redacted::Node {
                     reported: r_reported,
+                    profile: r_profile,
                 },
                 unredacted::Node {
                     id: v.id,
@@ -1541,9 +1589,10 @@ impl From<core::LogicalNode> for core::Node {
                     operator: v.operator,
                     reported: u_reported,
                     invite: v.invite,
-                    software: v.software,
-                    profile: v.profile,
+                    release: v.release,
+                    profile: u_profile,
                     signing_public_key: v.signing_public_key,
+                    capabilities: v.capabilities,
                 },
             )
         };
@@ -1566,14 +1615,34 @@ impl TryFrom<core::Node> for core::LogicalNode {
             operator: u.operator,
             reported: merge_node_reported(r.reported, u.reported)?,
             invite: u.invite,
-            software: u.software,
-            profile: u.profile,
+            release: u.release,
+            profile: match (r.profile, u.profile) {
+                (Some(a), Some(b)) => Some(merge_node_profile_choice(a, b)?),
+                (None, None) => None,
+                _ => return Err(Malformed),
+            },
             signing_public_key: u.signing_public_key,
+            capabilities: u.capabilities,
         })
     }
 }
 impl core::Node {
     pub fn validate_partitions(&self) -> Result<(), Malformed> {
+        match (&self.redacted.profile, &self.unredacted.profile) {
+            (Some(a), Some(b)) => match (&a, &b) {
+                (
+                    redacted::NodeProfileChoice::NodeProfileReference(_),
+                    unredacted::NodeProfileChoice::NodeProfileReference(_),
+                ) => {}
+                (
+                    redacted::NodeProfileChoice::InlineNodeProfile(_),
+                    unredacted::NodeProfileChoice::InlineNodeProfile(_),
+                ) => {}
+                _ => return Err(Malformed),
+            },
+            (None, None) => {}
+            _ => return Err(Malformed),
+        }
         Ok(())
     }
 }
@@ -2264,7 +2333,7 @@ impl From<core::LogicalUser> for core::User {
             (
                 redacted::User {
                     name: v.name,
-                    authentication: v.authentication,
+                    web_authn_id: v.web_authn_id,
                     email: v.email,
                     password_hash: v.password_hash,
                 },
@@ -2291,7 +2360,7 @@ impl TryFrom<core::User> for core::LogicalUser {
         Ok(core::LogicalUser {
             id: u.id,
             name: r.name,
-            authentication: r.authentication,
+            web_authn_id: r.web_authn_id,
             email: r.email,
             password_hash: r.password_hash,
             status: u.status,
@@ -3008,43 +3077,12 @@ impl Record for reported::NodeObservedStatus {
     }
 }
 
-pub fn split_applied_profile(
-    v: reported::AppliedProfile,
-) -> (redacted::AppliedProfile, unredacted::AppliedProfile) {
-    (
-        redacted::AppliedProfile {
-            missing_accounts: v.missing_accounts,
-        },
-        unredacted::AppliedProfile {
-            profile_id: v.profile_id,
-            version: v.version,
-        },
-    )
-}
-pub fn merge_applied_profile(
-    r: redacted::AppliedProfile,
-    u: unredacted::AppliedProfile,
-) -> Result<reported::AppliedProfile, Malformed> {
-    Ok(reported::AppliedProfile {
-        profile_id: u.profile_id,
-        version: u.version,
-        missing_accounts: r.missing_accounts,
-    })
-}
-
 impl From<reported::LogicalNodeReportedStatus> for reported::NodeReportedStatus {
     fn from(v: reported::LogicalNodeReportedStatus) -> Self {
         let (redacted, unredacted) = {
-            let (r_profile, u_profile) = match v.profile {
-                Some(inner) => {
-                    let (a, b) = split_applied_profile(inner);
-                    (Some(a), Some(b))
-                }
-                None => (None, None),
-            };
             (
                 redacted::NodeReportedStatus {
-                    profile: r_profile,
+                    missing_accounts: v.missing_accounts,
                     failures: v.failures,
                     proxy: v.proxy,
                     runtime_versions: v.runtime_versions,
@@ -3052,7 +3090,6 @@ impl From<reported::LogicalNodeReportedStatus> for reported::NodeReportedStatus 
                 unredacted::NodeReportedStatus {
                     node_id: v.node_id,
                     node_version: v.node_version,
-                    profile: u_profile,
                 },
             )
         };
@@ -3072,11 +3109,7 @@ impl TryFrom<reported::NodeReportedStatus> for reported::LogicalNodeReportedStat
         Ok(reported::LogicalNodeReportedStatus {
             node_id: u.node_id,
             node_version: u.node_version,
-            profile: match (r.profile, u.profile) {
-                (Some(a), Some(b)) => Some(merge_applied_profile(a, b)?),
-                (None, None) => None,
-                _ => return Err(Malformed),
-            },
+            missing_accounts: r.missing_accounts,
             failures: r.failures,
             proxy: r.proxy,
             runtime_versions: r.runtime_versions,
@@ -3085,9 +3118,6 @@ impl TryFrom<reported::NodeReportedStatus> for reported::LogicalNodeReportedStat
 }
 impl reported::NodeReportedStatus {
     pub fn validate_partitions(&self) -> Result<(), Malformed> {
-        if self.redacted.profile.is_some() != self.unredacted.profile.is_some() {
-            return Err(Malformed);
-        }
         Ok(())
     }
 }
@@ -3125,6 +3155,7 @@ impl From<reported::LogicalUserSession> for reported::UserSession {
                     user_id: v.user_id,
                     expires_at: v.expires_at,
                     revoked_at: v.revoked_at,
+                    user_key_id: v.user_key_id,
                 },
             )
         };
@@ -3150,6 +3181,7 @@ impl TryFrom<reported::UserSession> for reported::LogicalUserSession {
             requesting_address: r.requesting_address,
             user_agent: r.user_agent,
             token_hash: r.token_hash,
+            user_key_id: u.user_key_id,
         })
     }
 }
@@ -3177,7 +3209,7 @@ impl Record for reported::UserSession {
     }
 }
 
-/// True when this entity type can have a withheld partition.
+/// True when this entity type has a redacted partition, even if empty.
 pub fn is_split(ty: u32) -> bool {
     matches!(
         ty,
@@ -3210,7 +3242,7 @@ pub fn is_split(ty: u32) -> bool {
 }
 
 /// Validate before returning slices. This also rejects an opaque body in
-/// a simulator block, which must never be published as a visible record.
+/// a simulator block, which must never be published as `unredacted`.
 pub fn split(ty: u32, bytes: &[u8]) -> Result<(&[u8], &[u8]), Malformed> {
     crate::operations::Entity::decode(ty, bytes)?;
     if !is_split(ty) {

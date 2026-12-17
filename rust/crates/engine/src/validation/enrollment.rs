@@ -1,10 +1,11 @@
-use crate::{Error, Result};
+use crate::Form;
+use crate::{Error, Result, Rule};
 use datamodel::entities::core::*;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 pub(crate) fn validate_enrollment(node: &Node) -> Result<()> {
     if node.unredacted.id != 0 {
-        return Err(Error::Invalid("invalid node enrollment request"));
+        return Err(Error::Form(Form::Header));
     }
     visible_enrollment(&node.unredacted)
 }
@@ -14,21 +15,21 @@ pub(crate) fn visible_enrollment(node: &datamodel::partitions::unredacted::Node)
     if node.status != NodeLifecycleStatus::EnrollmentRequested
         || node.operator.name.0 != report.identifier
         || node.signing_public_key.0.len() != 32
-        || !node.operator.worker
+        || node.capabilities.containers != Some(ContainerCapability { proxy: None })
         || node.operator.enrolled_time.is_some()
-        || node.software.is_some()
+        || node.release.is_some()
         || node.profile.is_some()
         || report.architecture.is_none()
-        || report.agent.is_none()
+        || report.release.is_none()
         || report.capacity.is_none()
         || !canonical_key(&report.wg_public_key)
     {
-        return Err(Error::Invalid("invalid node enrollment request"));
+        return Err(Error::Rule(Rule::NodeEnrollmentForm));
     }
     if let NodeReportedUnderlayAddress::IPv6Address(v) = &report.underlay_address
         && Ipv6Addr::from(v.octets).to_ipv4_mapped().is_some()
     {
-        return Err(Error::Invalid("IPv4-mapped underlay"));
+        return Err(Error::Rule(Rule::NodeEnrollmentForm));
     }
     let mut previous = None;
     for address in &report.host_addresses {
@@ -37,13 +38,13 @@ pub(crate) fn visible_enrollment(node: &datamodel::partitions::unredacted::Node)
             NodeReportedHostAddresses::IPv6Address(v) => {
                 let addr = Ipv6Addr::from(v.octets);
                 if addr.to_ipv4_mapped().is_some() {
-                    return Err(Error::Invalid("IPv4-mapped host address"));
+                    return Err(Error::Rule(Rule::NodeEnrollmentForm));
                 }
                 addr.to_string()
             }
         };
         if previous.is_some_and(|p| p >= text) {
-            return Err(Error::Invalid("host addresses are not in canonical order"));
+            return Err(Error::Rule(Rule::NodeEnrollmentForm));
         }
         previous = Some(text);
     }

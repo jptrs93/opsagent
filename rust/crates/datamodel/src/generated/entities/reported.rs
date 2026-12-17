@@ -22,8 +22,7 @@ pub use log_chunk::{LogChunk, LogicalLogChunk};
 pub use node_metrics_chunk::{LogicalNodeMetricsChunk, NodeMetricsChunk};
 pub use node_observed_status::{LogicalNodeObservedStatus, NodeObservedStatus};
 pub use node_reported_status::{
-    AppliedProfile, LogicalNodeReportedStatus, NodeReportedStatus, ProxyStatus, ReconcileFailure,
-    ReconcilePart,
+    LogicalNodeReportedStatus, NodeReportedStatus, ProxyStatus, ReconcileFailure, ReconcilePart,
 };
 pub use scalars::{ChunkBytes, ChunkRows};
 pub use user_session::{LogicalUserSession, UserSession};

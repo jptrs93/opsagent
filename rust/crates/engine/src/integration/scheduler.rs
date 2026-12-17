@@ -445,7 +445,7 @@ fn failed_internal_write_aborts_block_and_releases_all_claims() -> Result<()> {
     d.unredacted.name = DeploymentName("overflow".into());
     assert!(matches!(
         e.submit_fixture(101,op(vec![Mutation::Create(d.into())]), |_, _| Ok(())),
-        Err(Error::Operator(cause)) if matches!(*cause, Error::Invalid("ID space exhausted"))
+        Err(Error::Operator(cause)) if matches!(*cause, Error::Exhausted("ID space exhausted"))
     ));
     let mut log = Log::default();
     assert!(!e.has_pending_writes());
@@ -531,7 +531,7 @@ fn a_pending_rollover_reserves_nothing_and_is_retired_when_superseded() -> Resul
 fn secondary() -> Node {
     let mut worker = node();
     worker.unredacted.id = 7;
-    worker.unredacted.operator.worker = true;
+    worker.unredacted.capabilities = NodeCapabilities::of(true);
     worker.unredacted.operator.name = Label("worker".into());
     worker.unredacted.reported.identifier = "worker".into();
     worker
@@ -569,7 +569,8 @@ fn eviction_waits_for_the_whole_proposal_and_skips_rejected_writes() -> Result<(
         e.submit_fixture(101, op(vec![evict.clone()]), |_, _| Ok(())),
         Err(Error::Referenced {
             series: NODE,
-            id: 7
+            id: 7,
+            ..
         })
     ));
     assert!(!e.has_pending_writes());

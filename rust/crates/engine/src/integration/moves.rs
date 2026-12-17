@@ -145,7 +145,8 @@ fn deployment_move_checks_grants_and_all_referrers_atomically_and_replays() -> R
         e.submit(2, ADMIN, proposal(false)),
         Err(Error::Referenced {
             series: DEPLOYMENT,
-            id: 2
+            id: 2,
+            ..
         })
     ));
     let mut missing = proposal(true);
@@ -158,17 +159,23 @@ fn deployment_move_checks_grants_and_all_referrers_atomically_and_replays() -> R
     assert!(e.latest::<AuthzGrant>(2)?.unwrap().value.is_some());
     let mut wrong = proposal(true);
     wrong.changes[2] = update(address(PLACEHOLDER, 2));
-    assert!(matches!(e.submit(2, ADMIN, wrong), Err(Error::Invalid(_))));
+    assert!(matches!(
+        e.submit(2, ADMIN, wrong),
+        Err(Error::Rule(Rule::MoveMutationsDiffer))
+    ));
     let mut extra = proposal(true);
     let mut caller = address(PLACEHOLDER + 1, 2);
     caller.unredacted.scheduling.running = true;
     extra.changes[2] = update(caller);
-    assert!(matches!(e.submit(2, ADMIN, extra), Err(Error::Invalid(_))));
+    assert!(matches!(
+        e.submit(2, ADMIN, extra),
+        Err(Error::Rule(Rule::MoveMutationsDiffer))
+    ));
     let mut wrong_volume = proposal(true);
     wrong_volume.changes[1] = copy(2, stopped(0, 2));
     assert!(matches!(
         e.submit(2, ADMIN, wrong_volume),
-        Err(Error::Invalid(_))
+        Err(Error::Rule(Rule::MoveMutationsDiffer))
     ));
     let receipt = e.submit(2, ADMIN, proposal(true))?;
     assert_eq!(receipt[1].kind, MutationKind::Clone);
@@ -216,7 +223,7 @@ fn deployment_move_accepts_an_explicit_grant_edit_but_rechecks_peer_spaces() -> 
     };
     assert!(matches!(
         e.submit(2, ADMIN, proposal(2)),
-        Err(Error::Invalid(_))
+        Err(Error::Law(&law::NETWORK_POLICY_PEERS_IN_DIFFERENT_SPACES))
     ));
     e.submit(2, ADMIN, proposal(3))?;
     e.commit(&mut Log::default())?;
@@ -389,13 +396,13 @@ fn value_move_requires_exact_content_and_complete_repinning() -> Result<()> {
     changed.changes[0] = copy(1, value);
     assert!(matches!(
         e.submit(2, ADMIN, changed),
-        Err(Error::Invalid(_))
+        Err(Error::Rule(Rule::MoveMutationsDiffer))
     ));
     let mut wrong_version = proposal();
     wrong_version.changes[1] = update(pinned(PLACEHOLDER, 2));
     assert!(matches!(
         e.submit(2, ADMIN, wrong_version),
-        Err(Error::Invalid(_))
+        Err(Error::Rule(Rule::MoveMutationsDiffer))
     ));
     let receipt = e.submit(2, ADMIN, proposal())?;
     assert_eq!(receipt[0].entity_id, 2);
@@ -436,7 +443,7 @@ fn moving_a_value_cannot_upgrade_a_historical_pin() -> Result<()> {
     );
     assert!(matches!(
         e.submit(2, ADMIN, proposal),
-        Err(Error::Invalid("deployment pins an older version"))
+        Err(Error::Rule(Rule::MoveReferrerPinsOldVersion))
     ));
     e.commit(&mut Log::default())?;
     assert_eq!(
@@ -469,12 +476,12 @@ fn deployment_must_be_stopped_in_configuration_and_on_the_node() -> Result<()> {
     };
     assert!(matches!(
         e.submit(2, ADMIN, proposal(2)),
-        Err(Error::Invalid("deployment must be stopped"))
+        Err(Error::Rule(Rule::MoveNotStopped))
     ));
     e.submit(3, ADMIN, op(vec![update(stopped(2, 1))]))?;
     assert!(matches!(
         e.submit(4, ADMIN, proposal(3)),
-        Err(Error::Invalid("deployment still has an active instance"))
+        Err(Error::Rule(Rule::MoveNotStopped))
     ));
     let report = scheduler::report(
         INSTANCE_STATUSES,
@@ -526,12 +533,18 @@ fn move_requires_a_fresh_source_and_a_legal_destination() -> Result<()> {
             id: 0
         })
     ));
-    for (space, dir) in [(1, None), (2, None), (3, Some(1))] {
-        assert!(matches!(
-            e.submit(2, ADMIN, proposal(space, dir)),
-            Err(Error::Invalid(_))
-        ));
-    }
+    assert!(matches!(
+        e.submit(2, ADMIN, proposal(1, None)),
+        Err(Error::Rule(Rule::MoveSameSpace))
+    ));
+    assert!(matches!(
+        e.submit(2, ADMIN, proposal(2, None)),
+        Err(Error::Law(&law::PLAIN_VALUE_PLAIN_VALUE_SIBLING_KEY))
+    ));
+    assert!(matches!(
+        e.submit(2, ADMIN, proposal(3, Some(1))),
+        Err(Error::Law(&law::PLAIN_VALUE_DIRECTORY_IN_SPACE))
+    ));
     let mut stale = proposal(3, None);
     stale.changes[1] = Mutation::Delete {
         entity_type: EntityType::PlainValue,
@@ -546,7 +559,7 @@ fn move_requires_a_fresh_source_and_a_legal_destination() -> Result<()> {
     mismatched.header.operation_id = ASSET_MOVE;
     assert!(matches!(
         e.submit(2, ADMIN, mismatched),
-        Err(Error::Invalid(_))
+        Err(Error::Rule(Rule::MoveShape))
     ));
     let valid = e.submit(2, ADMIN, proposal(2, Some(1)))?;
     assert_eq!(valid[0].entity_id, 3);
@@ -581,7 +594,7 @@ fn failed_resealing_and_client_ciphertext_leave_the_source_intact() -> Result<()
             proposal(Some(ciphertext.clone())),
             |_, _, _| panic!()
         ),
-        Err(Error::Invalid(_))
+        Err(Error::Rule(Rule::MoveMutationsDiffer))
     ));
     assert!(matches!(
         e.submit_secret_move(2, ADMIN, proposal(None), |from, to, sealed| {
@@ -598,7 +611,7 @@ fn failed_resealing_and_client_ciphertext_leave_the_source_intact() -> Result<()
     );
     assert!(matches!(
         e.submit_secret_move(2, ADMIN, to_the_cluster, |_, _, _| panic!()),
-        Err(Error::Invalid("a system secret does not move"))
+        Err(Error::Rule(Rule::MoveToSystemSecret))
     ));
     assert!(!e.has_pending_writes());
     assert_eq!(e.latest::<Secret>(1)?.unwrap().value, Some(source));

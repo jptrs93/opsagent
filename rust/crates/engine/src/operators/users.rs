@@ -25,7 +25,7 @@ impl Engine {
         now: i64,
         id: u64,
         password_hash: Option<NonEmptyString>,
-        credential: Option<WebAuthnCredential>,
+        credential: Option<WebAuthnKey>,
         verify: impl FnOnce(&UserRecovery) -> Result<()>,
     ) -> Result<u64> {
         self.write(now, |w| {
@@ -35,7 +35,7 @@ impl Engine {
                 || link.unredacted.redeemed_at.is_some()
                 || link.unredacted.expires_at <= now
             {
-                return Err(Error::Invalid("recovery closed"));
+                return Err(Error::Request("recovery closed"));
             }
             let mut user = w.require_approved_user(link.unredacted.user_id)?;
             let user_id = user.unredacted.id;
@@ -48,9 +48,20 @@ impl Engine {
                 operation_id: datamodel::operation_id::client::REDEEM_RECOVERY,
             };
             w.check_new_credentials(password_hash.is_some(), credential.is_some())?;
-            replace_credentials(&mut user, password_hash, UserStatus::RecoveringLocked);
-            user.redacted.authentication.credentials.extend(credential);
-            let delta = w.prepare_changes([w.put(user)?, w.put(link)?])?;
+            user.redacted.password_hash = password_hash;
+            user.unredacted.status = UserStatus::RecoveringLocked;
+            let mut changes = vec![w.put(user)?, w.put(link)?];
+            changes.extend(w.revoke_keys(user_id)?);
+            if let Some(key) = credential {
+                changes.push(w.put(UserKey {
+                    id: w.next_id(crate::series::USER_KEY),
+                    user_id,
+                    material: UserKeyMaterial::WebAuthnKey(key),
+                    revoked_at: None,
+                    label: String::new(),
+                })?);
+            }
+            let delta = w.prepare_changes(changes)?;
             w.apply(header, None, delta)?;
             w.end_sessions(user_id)?;
             Ok(user_id)
@@ -84,8 +95,11 @@ impl Engine {
                 operation_id: datamodel::operation_id::client::RECOVER_ROOT_ADMIN,
             };
             let id = user.unredacted.id;
-            replace_credentials(&mut user, password_hash, UserStatus::Active);
-            let delta = w.prepare_changes([w.put(user)?])?;
+            user.redacted.password_hash = password_hash;
+            user.unredacted.status = UserStatus::Active;
+            let mut changes = vec![w.put(user)?];
+            changes.extend(w.revoke_keys(id)?);
+            let delta = w.prepare_changes(changes)?;
             w.apply(header, None, delta)?;
             w.end_sessions(id)
         })
@@ -104,29 +118,27 @@ impl WriteContext<'_> {
         Ok(())
     }
 
+    /// A recovery that the primary writes replaces every key of the user.
+    pub(crate) fn revoke_keys(&self, user: u64) -> Result<Vec<crate::Mutation>> {
+        let at = self.time();
+        crate::permissions::State::Writer(self)
+            .live_keys(user)?
+            .into_iter()
+            .map(|mut key| {
+                key.revoked_at = Some(at);
+                self.put(key)
+            })
+            .collect()
+    }
+
     pub(crate) fn require_approved_user(&self, id: u64) -> Result<User> {
-        // A password or legacy link cannot replace an independently
-        // admitted credential. Signed recovery replaces the whole key set.
-        if self
-            .view()
-            .referring_to(crate::series::USER, id)
-            .any(|(ty, _)| ty == crate::series::USER_KEY)
-        {
-            return Err(Error::Denied);
-        }
         let user = self.view().require::<User>(id)?;
         if !matches!(
             user.unredacted.status,
             UserStatus::Active | UserStatus::RecoveringLocked
         ) {
-            return Err(Error::Invalid("recovery requires an approved user"));
+            return Err(Error::Request("recovery requires an approved user"));
         }
         Ok(user)
     }
-}
-
-fn replace_credentials(user: &mut User, password_hash: Option<NonEmptyString>, status: UserStatus) {
-    user.redacted.authentication.credentials.clear();
-    user.redacted.password_hash = password_hash;
-    user.unredacted.status = status;
 }

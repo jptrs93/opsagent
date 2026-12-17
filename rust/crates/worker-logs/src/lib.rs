@@ -1,22 +1,30 @@
-//! Local worker observability. One SQLite writer owns the import cursors,
-//! open rows and immutable chunks. No database guard crosses an await.
+//! The index shares the worker MatDB. Each query holds a read lock across
+//! the handoff from committed files to the remaining WAL suffix.
 use client::{ClusterClient, cluster::ReverseRequest, msg, payload::*};
-use rusqlite::Connection;
 use serde_json::Value;
 use std::{
     io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
+use worker_store::{Batch, Shared, series::*};
 
 mod archive;
+mod column;
+mod disk;
 mod logs;
 mod metrics;
 mod prepare;
+pub use prepare::Activity;
+pub mod system;
 
 #[derive(Debug, Clone)]
 pub struct Store {
-    db: Arc<Mutex<Connection>>,
+    shared: Shared,
+    log_gate: Arc<std::sync::RwLock<()>>,
+    metric_gate: Arc<std::sync::RwLock<()>>,
+    metrics: PathBuf,
+    archive: PathBuf,
     node: u64,
     logs: PathBuf,
     build: PathBuf,
@@ -28,68 +36,95 @@ fn error(e: impl std::error::Error + Send + Sync + 'static) -> io::Error {
 }
 
 impl Store {
-    pub fn open(data_dir: &Path, node: u64) -> io::Result<Self> {
-        let db = Connection::open(data_dir.join("observations.sqlite")).map_err(error)?;
-        db.execute_batch("
-            PRAGMA journal_mode=WAL;
-            CREATE TABLE IF NOT EXISTS instances(id INTEGER PRIMARY KEY, deployment INTEGER, version INTEGER, ordinal INTEGER);
-            CREATE TABLE IF NOT EXISTS cursor(path TEXT PRIMARY KEY, offset INTEGER NOT NULL);
-            CREATE TABLE IF NOT EXISTS observations(
-                kind INTEGER NOT NULL, deployment INTEGER NOT NULL, time INTEGER NOT NULL,
-                data BLOB NOT NULL);
-            CREATE INDEX IF NOT EXISTS by_source ON observations(kind,deployment,time);
-            CREATE TABLE IF NOT EXISTS chunks(
-                seq INTEGER PRIMARY KEY AUTOINCREMENT, kind INTEGER NOT NULL,
-                deployment INTEGER NOT NULL, day INTEGER NOT NULL, start INTEGER NOT NULL,
-                end INTEGER NOT NULL, rows INTEGER NOT NULL, sha BLOB NOT NULL, data BLOB NOT NULL);
-            CREATE INDEX IF NOT EXISTS by_day ON chunks(day,kind,deployment);
-        ").map_err(error)?;
+    fn remember(
+        &self,
+        tx: &mut Batch,
+        id: u64,
+        deployment: u64,
+        version: u32,
+        ordinal: u32,
+    ) -> io::Result<()> {
+        let key = id.to_be_bytes();
+        if tx.get(&self.shared, INSTANCES, &key)?.is_none() {
+            tx.put(
+                INSTANCES,
+                key,
+                serde_json::to_vec(&(deployment, version, ordinal))?,
+            );
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn open(data_dir: &Path, node: u64) -> io::Result<Self> {
+        Self::new(data_dir, node, Shared::open(data_dir, node)?)
+    }
+
+    pub fn new(data_dir: &Path, node: u64, shared: Shared) -> io::Result<Self> {
         let sibling = |ext: &str| {
             let mut name = data_dir.as_os_str().to_owned();
             name.push(ext);
             PathBuf::from(name)
         };
-        Ok(Self {
-            db: Arc::new(Mutex::new(db)),
+        let store = Self {
+            shared,
+            log_gate: Default::default(),
+            metric_gate: Default::default(),
+            metrics: sibling("-metrics"),
+            archive: sibling("-log-archive"),
             node,
             logs: sibling("-run-logs"),
             build: sibling("-build-logs"),
             builds: Default::default(),
-        })
+        };
+        logs::collector::recover(&store)?;
+        metrics::Table::Run.open(&store)?;
+        metrics::Table::Node.open(&store)?;
+        Ok(store)
     }
 
     async fn run<T: Send + 'static>(
         &self,
-        work: impl FnOnce(&mut Connection, &Store) -> io::Result<T> + Send + 'static,
+        work: impl FnOnce(&Store) -> io::Result<T> + Send + 'static,
     ) -> io::Result<T> {
         let store = self.clone();
-        tokio::task::spawn_blocking(move || work(&mut store.db.lock().unwrap(), &store)).await?
+        tokio::task::spawn_blocking(move || work(&store)).await?
+    }
+
+    /// Keep collecting while the cluster connection is down or waiting for S3.
+    pub async fn maintain(&self) {
+        let mut timer = tokio::time::interval(std::time::Duration::from_secs(30));
+        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            timer.tick().await;
+            if let Err(e) = self.run(|s| archive::maintain(s, now_ms())).await {
+                log::warn!(target: "opendeploy", "Worker storage maintenance failed: {e}");
+            }
+        }
     }
 
     pub fn instance(&self, id: u64, deployment: u64, version: u32, ordinal: u32) -> io::Result<()> {
-        self.db
-            .lock()
-            .unwrap()
-            .execute(
-                "INSERT OR IGNORE INTO instances VALUES(?,?,?,?)",
-                rusqlite::params![id, deployment, version, ordinal],
-            )
-            .map_err(error)?;
-        Ok(())
+        let mut tx = Batch::default();
+        self.remember(&mut tx, id, deployment, version, ordinal)?;
+        self.shared.commit(tx)
     }
 
     pub async fn ingest(&self, kind: &str, data: Value) -> io::Result<()> {
         let kind = match kind {
-            "metrics" => 2,
-            "node_metrics" => 3,
+            "metrics" => metrics::Table::Run,
+            "node_metrics" => metrics::Table::Node,
             _ => return Err(io::ErrorKind::InvalidInput.into()),
         };
-        self.run(move |db, _| metrics::insert(db, kind, data)).await
+        self.run(move |s| {
+            let _guard = s.metric_gate.write().unwrap();
+            metrics::insert(s, kind, data)
+        })
+        .await
     }
 
     pub async fn respond(&self, req: ReverseRequest) -> io::Result<()> {
         let failure = |e: io::Error| {
-            eprintln!("Observation query failed: {e}");
+            log::warn!(target: "opendeploy", "Observation query failed: {e}");
             Failure {
                 reason: Reason::Unavailable,
                 detail: "observation unavailable".into(),
@@ -101,9 +136,9 @@ impl Store {
             }
             ReverseRequest::Logs(q, r) => {
                 let result = self
-                    .run(move |db, s| {
-                        logs::import(db, &s.logs)?;
-                        logs::query(db, s.node, q)
+                    .run(move |s| {
+                        let _guard = s.log_gate.read().unwrap();
+                        logs::query(s, q)
                     })
                     .await;
                 r.send(match result {
@@ -113,7 +148,12 @@ impl Store {
                 .map_err(error)
             }
             ReverseRequest::Metrics(q, r) => {
-                let result = self.run(move |db, s| metrics::query(db, s.node, q)).await;
+                let result = self
+                    .run(move |s| {
+                        let _guard = s.metric_gate.read().unwrap();
+                        metrics::query(s, q)
+                    })
+                    .await;
                 r.send(match result {
                     Ok(v) => msg::QueryMetrics::Result(v),
                     Err(e) => msg::QueryMetrics::Refused(failure(e)),
@@ -143,13 +183,13 @@ impl Store {
     /// Each connection starts by reporting the complete inventory. After
     /// that report only days changed by a new immutable chunk.
     pub async fn archive(&self, client: &ClusterClient) {
-        let mut through = 0;
+        let mut through = None;
         let mut timer = tokio::time::interval(std::time::Duration::from_secs(30));
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             timer.tick().await;
             if let Err(e) = archive::sync(self, client, &mut through).await {
-                eprintln!("Worker archive sync failed: {e}");
+                log::warn!(target: "opendeploy", "Worker archive sync failed: {e}");
             }
         }
     }
@@ -162,5 +202,7 @@ fn now_ms() -> i64 {
         .as_millis() as i64
 }
 
+#[cfg(test)]
+mod cross;
 #[cfg(test)]
 mod tests;

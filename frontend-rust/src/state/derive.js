@@ -116,27 +116,42 @@ export const nodeViewModel = (event, access, reported) => ({
     capacitySummary: machineSummary(event.value.reported), gpus: machineDevices(event.value.reported),
     architecture: Number(event.value.reported?.architecture || 0),
     ...softwareView(event.value, Number(event.version || 0), reported),
-    profileId: event.value.profile ? Number(event.value.profile) : 0,
+    ...profileView(event.value.profile),
 });
 
-const FAILED_AGENT = 1, FAILED_PROXY = 2, FAILED_PROFILE_SSH = 3, FAILED_PROFILE_SUDO = 4;
+// A node references a shared profile at a version, or holds a profile of
+// its own inline.
+const profileView = profile => {
+    const reference = profile?.value?.reference;
+    return {
+        profileId: reference ? Number(reference.profileId) : 0, profileVersion: reference ? Number(reference.version) : 0,
+        inlineProfile: !!profile?.value?.inline,
+    };
+};
 
-// softwareView is the software a node is to run and how the node stands
-// against it. reported is the latest status the node stated of its
-// reconciliation, which names the version of the node it is of: settled says
-// that it is of the version the tree holds, and the failures of the agent
-// and of the proxy are read from a settled status alone. The profile the
-// status is of names its own version, so its failure is read beside it.
+const FAILED_RELEASE = 1, FAILED_PROXY = 2, FAILED_PROFILE_SSH = 3, FAILED_PROFILE_SUDO = 4, FAILED_DEPENDENCIES = 5;
+
+// softwareView is what a node is to run and how the node stands against
+// it. reported is the latest status the node stated of its reconciliation,
+// which names the version of the node it is of: settled says that it is of
+// the version the tree holds, and every failure is read from a settled
+// status alone. The node states externalTime while it runs an install made
+// on the machine, and held says that it keeps that install over the release
+// the cluster states, whose time is not later.
 export const softwareView = (node, version, reported) => {
     const settled = !!reported && Number(reported.nodeVersion) === version;
-    const failure = part => (reported?.failures || []).find(f => Number(f.part) === part)?.reason;
+    const failure = part => settled ? (reported.failures || []).find(f => Number(f.part) === part)?.reason ?? null : null;
+    const containers = node.capabilities?.containers;
+    const externalTime = node.reported?.release?.externalTime;
     return {
-        agentVersion: node.reported?.agent?.version || '', netVersion: reported?.proxy?.version || '',
-        agentWanted: node.software?.agent?.version || '', reconcilerWanted: node.software?.reconciler?.version || '',
+        agentVersion: node.reported?.release?.version || '', netVersion: reported?.proxy?.version || '',
+        agentWanted: node.release?.version || '', proxyWanted: containers?.proxy?.version || '',
+        release: node.release, proxy: containers?.proxy, containers: !!containers,
+        externalTime, held: externalTime != null && !!node.release && Number(node.release.time) <= Number(externalTime),
         settled,
-        agentFailure: settled ? failure(FAILED_AGENT) ?? null : null,
-        proxyFailure: settled ? failure(FAILED_PROXY) ?? null : null,
-        appliedProfile: reported?.profile, sshFailure: failure(FAILED_PROFILE_SSH) ?? null, sudoFailure: failure(FAILED_PROFILE_SUDO) ?? null,
+        agentFailure: failure(FAILED_RELEASE), proxyFailure: failure(FAILED_PROXY),
+        sshFailure: failure(FAILED_PROFILE_SSH), sudoFailure: failure(FAILED_PROFILE_SUDO), dependenciesFailure: failure(FAILED_DEPENDENCIES),
+        missingAccounts: settled ? reported.missingAccounts || [] : [],
         runtimeVersions: reported?.runtimeVersions || '',
         nvidiaDriverVersion: reported?.nvidiaDriverVersion || '',
         nvidiaToolkitVersion: reported?.nvidiaContainerToolkitVersion || '',
@@ -159,7 +174,7 @@ export function deriveEnrollments(tree) {
             requestingMachineId: event.value.reported?.identifier || '', requestingIpAddress: observed.remoteAddress || '',
             underlayAddress: event.value.reported?.underlayAddress ? formatIpAddress(event.value.reported.underlayAddress) : '',
             hostAddresses: (event.value.reported?.hostAddresses || []).map(formatIpAddress),
-            agentVersion: event.value.reported?.agent?.version || '', isConnected: observed.isConnected === true,
+            agentVersion: event.value.reported?.release?.version || '', isConnected: observed.isConnected === true,
             status: event.value.status,
         };
     }).sort((a, b) => b.createdAt - a.createdAt || b.id - a.id);

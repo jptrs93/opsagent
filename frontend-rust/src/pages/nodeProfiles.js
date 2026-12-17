@@ -9,7 +9,7 @@ import {deploymentHclTheme} from "../components/deploymentHclTheme.js";
 import {evaluateNodeProfile, newNodeProfileCode, printNodeProfile} from "../dsl/nodeProfile.js";
 import {deploymentHcl} from "../hcl/index.js";
 import {NODE_PROFILE} from "../state/tree.js";
-import {create, remove, update, write} from "../state/write.js";
+import {create, remove, updateNodeProfile, write} from "../state/write.js";
 import {spinnerButton} from "../components/spinnerbutton.js";
 import {trashIcon} from "../lib/icons.js";
 import {machinesS, nodeProfilesS} from "../state/deployments.js";
@@ -119,7 +119,7 @@ export function nodeProfileEditor({profile, dirty, onClose}) {
         saving.val = true;
         error.val = null;
         try {
-            if (profile) await write(update(NODE_PROFILE, profile.id, entity => { entity.name = next.name; entity.ssh = next.ssh; entity.sudo = next.sudo; }));
+            if (profile) await updateNodeProfile(profile.id, (machinesS.val || []).map(m => m.id), entity => { entity.name = next.name; entity.ssh = next.ssh; entity.sudo = next.sudo; });
             else await write(create(NODE_PROFILE, {id: 0, ...next}));
             onClose();
         } catch (e) {

@@ -101,7 +101,7 @@ impl Host for TestHost {
     }
 
     fn verify(&self, tenant: &TenantId, block: &datamodel::block::Block) -> Result<()> {
-        assert_eq!(block.seal.signature.0, tenant.to_vec());
+        assert_eq!(block.seal.signature, tenant.to_vec());
         Ok(())
     }
     fn vault(&self, _: TenantId) -> Option<&runtime::vault::Vault> {
@@ -143,6 +143,7 @@ impl Drop for Directory {
 
 fn alice_session() -> UserSession {
     UserSession::from(LogicalUserSession {
+        user_key_id: None,
         id: 88,
         user_id: 9,
         session_id: NonEmptyString("alice".into()),
@@ -252,10 +253,7 @@ fn initial_access() -> Vec<engine::Entity> {
         id: 9,
         name: Some(NonEmptyString("alice".into())),
         email: None,
-        authentication: UserAuthentication {
-            web_authn_id: vec![9; 16],
-            credentials: vec![],
-        },
+        web_authn_id: vec![9; 16],
         password_hash: None,
         status: UserStatus::Active,
         invite: None,
@@ -275,13 +273,11 @@ fn initial_access() -> Vec<engine::Entity> {
     let bob = User::from(LogicalUser {
         id: 10,
         name: Some(NonEmptyString("bob".into())),
-        authentication: UserAuthentication {
-            web_authn_id: vec![10],
-            credentials: vec![],
-        },
+        web_authn_id: vec![10],
         ..LogicalUser::try_from(user.clone()).unwrap()
     });
     let second = UserSession::from(LogicalUserSession {
+        user_key_id: None,
         id: 89,
         user_id: 10,
         expires_at: 200,
@@ -1325,7 +1321,7 @@ fn application_refuses_replacement_and_routes_stream_until_explicit_stop() -> Re
                 series: Some(engine::series::USER)
             }
         ),
-        Err(Error::Invalid("subscription already open"))
+        Err(Error::Request("subscription already open"))
     ));
     app_request(app, connection, 45, Exchange::Write(create_space("kept")))?;
     assert!(matches!(next_output(app), Output::Send {
@@ -1774,7 +1770,7 @@ fn challenges_belong_to_one_exchange_and_login_occupies_its_slot() -> Result<()>
     };
     assert!(matches!(
         app_request(app, c, 2, app_resume_session(A, 1)),
-        Err(Error::Invalid(_))
+        Err(Error::Request("login already in progress"))
     ));
     let wrong_step = serde_json::from_value(serde_json::json!({
         "id":"AQ","rawId":"AQ","type":"public-key",
@@ -1791,7 +1787,7 @@ fn challenges_belong_to_one_exchange_and_login_occupies_its_slot() -> Result<()>
         Output::Send {
             message: Message::Reply {
                 id: ExchangeId(1),
-                result: Err(Error::Invalid(_))
+                result: Err(Error::Request(_))
             },
             ..
         }
@@ -2463,7 +2459,7 @@ fn secret_move_reseals_the_existing_value_for_the_new_id() -> Result<()> {
     };
     assert!(matches!(
         app_request(app, c, 6, proposal(Some(NonEmptyBytes(vec![1])))),
-        Err(Error::Invalid(_))
+        Err(Error::Rule(engine::Rule::MoveMutationsDiffer))
     ));
     let Reply::Written { mutations, .. } = app_request(app, c, 7, proposal(None))? else {
         panic!()
@@ -2515,10 +2511,10 @@ fn viewer_scope_gains_and_loses_unchanged_paths_at_commit() -> Result<()> {
             .any(|c| matches!(c.path.as_slice(), [2, ..] | [6, ..] | [4, 9, ..]))
     );
     assert!(changes.iter().any(|c| matches!(&c.leaf.as_ref().unwrap().value,Leaf::UserSessionWrapper(s) if s.value.redacted.token_hash.is_none())));
-    assert!(changes.iter().any(|c| matches!(&c.leaf.as_ref().unwrap().value,Leaf::UserWrapper(u) if u.value.redacted.authentication.web_authn_id.is_empty())));
+    assert!(changes.iter().any(|c| matches!(&c.leaf.as_ref().unwrap().value,Leaf::UserWrapper(u) if u.value.redacted.web_authn_id.is_empty())));
     assert!(matches!(
         app_request(app, bob, 5, Exchange::Subscribe { series: None }),
-        Err(Error::Invalid("subscription already open"))
+        Err(Error::Request("subscription already open"))
     ));
     // An invisible write must produce no output on Bob's stream. A subsequent
     // request on the same inbox provides the ordering barrier.

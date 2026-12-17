@@ -102,7 +102,7 @@ impl Engine {
                 .into_iter()
                 .ne(pairs.iter().map(|p| p.key_id))
             {
-                return Err(Error::Invalid("custodial key inventory changed"));
+                return Err(Error::Host("custodial key inventory changed"));
             }
             let mut changes = vec![];
             for id in w.live_ids(CUSTODIAN_PAIR) {

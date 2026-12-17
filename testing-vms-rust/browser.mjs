@@ -47,6 +47,9 @@ const key = execFileSync(node, ['init', '--custody', process.env.OPD_TEST_CUSTOD
 const signed = process.argv[2] === '--signed';
 const env = {...process.env};
 if (signed) {
+  execFileSync('cargo', ['build', '--locked', '-p', 'worker_store', '--example', 'worker-state'], {
+    cwd: resolve(root, '../rust'), stdio: 'inherit',
+  });
   // Pin the identity produced by the local init step before starting
   // the serving process. Never learn a pin from the subscription.
   const files = await readdir(join(dir, 'primary'));
@@ -87,6 +90,7 @@ try {
     cwd: join(root, 'e2e'),
     env: {
       ...process.env, OPD_BASE_URL: origin, OPD_ROOT_KEY: key, OPD_BIN_DIR: binaries,
+      OPD_WORKER_PROBE: resolve(root, '../rust/target/debug/examples/worker-state'),
       OPD_CLUSTER_ADDR: cluster, OPD_SELF_HOSTED_DIR: dir, OPD_INSTALL_VERSION: '',
     },
   });

@@ -7,7 +7,9 @@ publish.workspace = true
 [dependencies]
 anyhow = "1"
 hex = "0.4"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "rustls-tls-native-roots"] }
 sha2 = "0.10"
 tempfile = "3"
 tokio = { version = "1", features = ["fs", "io-util", "process", "time", "macros", "rt"] }

@@ -1,4 +1,5 @@
 use crate::{series::*, *};
+use datamodel::laws::Law;
 use datamodel::{
     block::{AuthorKind, Block, EventHeader, EventHeaderSession},
     block_codec::encode_block,
@@ -261,7 +262,6 @@ fn node() -> Node {
         status: NodeLifecycleStatus::MemberActive,
         operator: NodeOperator {
             name: Label("primary".into()),
-            worker: true,
             enrolled_time: Some(0),
         },
         reported: NodeReported {
@@ -274,11 +274,12 @@ fn node() -> Node {
             host_addresses: vec![],
             architecture: None,
             capacity: None,
-            agent: None,
+            release: None,
         },
         invite: None,
-        software: None,
+        release: None,
         profile: None,
+        capabilities: NodeCapabilities::of(true),
     })
 }
 
@@ -287,7 +288,7 @@ fn primary_without_worker_cannot_host_deployments() -> Result<()> {
     let (_file, mut e) = File::create("primary-only");
     let mut b = e.open_block(1, 100)?;
     let mut primary = node();
-    primary.unredacted.operator.worker = false;
+    primary.unredacted.capabilities = NodeCapabilities::of(false);
     fixture(
         &mut b,
         vec![
@@ -300,7 +301,9 @@ fn primary_without_worker_cannot_host_deployments() -> Result<()> {
     let d = crate::tests::deployment(0, 1, 1);
     assert!(matches!(
         b.submit(op(vec![Mutation::Create(d.into())]), |_, _| Ok(())),
-        Err(Error::Invalid("node policy denies placement"))
+        Err(Error::Law(
+            &law::DEPLOYMENT_AND_SCHEDULING_PLACEMENTS_ALLOWED
+        ))
     ));
     Ok(())
 }
@@ -532,7 +535,7 @@ fn directory_laws_see_the_whole_operation() -> Result<()> {
     };
     assert!(matches!(
         b.submit(op(vec![cycle]), |_, _| Ok(())),
-        Err(Error::Invalid("directory cycle"))
+        Err(Error::Law(&law::VAULT_DIRECTORY_NO_PARENT_CYCLE))
     ));
     let delete = Mutation::Delete {
         entity_type: EntityType::VaultDirectory,
@@ -985,7 +988,8 @@ fn a_file_cannot_be_deleted_while_an_older_deployment_still_runs_it() -> Result<
         b.submit(op(vec![delete.clone()]), |_, _| Ok(())),
         Err(Error::Referenced {
             series: PLAIN_VALUE,
-            id: 1
+            id: 1,
+            ..
         })
     ));
     i.id = 2;
@@ -1246,7 +1250,7 @@ fn node_reports_can_only_change_the_authors_reported_fields() -> Result<()> {
         NodeReportedStatus::from(datamodel::entities::reported::LogicalNodeReportedStatus {
             node_id: 1,
             node_version: PositiveU32(2),
-            profile: None,
+            missing_accounts: vec![],
             failures: vec![],
             proxy: None,
             runtime_versions: "1".into(),
@@ -1309,7 +1313,7 @@ fn primary_not_drained_applies_to_authored_and_internal_node_writes() -> Result<
     let primary = node();
     let mut worker = node();
     worker.unredacted.id = 2;
-    worker.unredacted.operator.worker = true;
+    worker.unredacted.capabilities = NodeCapabilities::of(true);
     worker.unredacted.operator.name = Label("worker".into());
     worker.unredacted.reported.identifier = "two".into();
     let mut b = e.open_block(1, 10)?;
@@ -1338,11 +1342,11 @@ fn primary_not_drained_applies_to_authored_and_internal_node_writes() -> Result<
         ]);
         assert!(matches!(
             b.submit(batch, |_, _| Ok(())),
-            Err(Error::Invalid("primary node cannot drain or be evicted"))
+            Err(Error::Law(&law::NODE_PRIMARY_NOT_DRAINED))
         ));
         assert!(matches!(
             fixture(&mut b, vec![invalid]),
-            Err(Error::Invalid("primary node cannot drain or be evicted"))
+            Err(Error::Law(&law::NODE_PRIMARY_NOT_DRAINED))
         ));
         assert!(b.is_empty());
         assert_eq!(b.view().latest::<Node>(1)?, Some(primary.clone()));
@@ -1426,7 +1430,8 @@ fn deployment_mounts_see_the_complete_proposal_in_both_directions() -> Result<()
         b.submit(op(vec![disable.clone()]), |_, _| Ok(())),
         Err(Error::Referenced {
             series: DEPLOYMENT,
-            id: 3
+            id: 3,
+            ..
         })
     ));
     let unmount = Mutation::Update {
@@ -1478,7 +1483,7 @@ fn a_serving_ordinal_can_change_owners_in_one_operation() -> Result<()> {
     );
     assert!(matches!(
         fixture(&mut b, vec![replace.clone()]),
-        Err(Error::Invalid("duplicate key"))
+        Err(Error::Law(&law::INSTANCE_SERVING_SLOT))
     ));
     first.state = InstanceTarget::RunDraining;
     fixture(
@@ -1666,29 +1671,77 @@ fn upload_confirmation_rechecks_content_and_inventory_coverage() -> Result<()> {
 }
 
 #[test]
-fn software_selection_pins_one_release_and_both_binaries() {
+fn a_node_pins_a_release_and_a_proxy_release() {
+    use datamodel::laws as law;
     let held = node();
     let mut update = held.clone();
-    let release = |v: &str, digest| SoftwareRelease {
-        version: NonEmptyString(v.into()),
-        sha256: digest,
+    let version = |v: &str| NonEmptyString(v.into());
+    let check = |n: &Node| validation::validate_operator_update(&held, n, 1_000_000);
+    let refused = |n: &Node, law: &'static law::Law| match check(n) {
+        Err(Error::Law(found)) if std::ptr::eq(found, law) || found == law => {}
+        other => panic!("expected the refusal {law:?}, found {other:?}"),
     };
-    let check = |n: &Node| validation::validate_operator_update(&held, n);
-    update.unredacted.software = Some(NodeSoftware {
-        agent: release("v0.2.1", Some([1; 32])),
-        reconciler: release("v0.2.1", Some([2; 32])),
-    });
+    let release = NodeRelease {
+        version: version("v0.2.1"),
+        agent_sha256: [1; 32],
+        reconciler_sha256: [2; 32],
+        time: 1_000_000,
+    };
+    let proxy = |v: &str, sha256| NodeCapabilities {
+        containers: Some(ContainerCapability {
+            proxy: Some(ProxyRelease {
+                version: version(v),
+                sha256,
+            }),
+        }),
+    };
+    update.unredacted.release = Some(release.clone());
+    update.unredacted.capabilities = proxy("v0.2.0", [3; 32]);
     check(&update).unwrap();
-    for bad in [
-        release("v0.2.1", None),
-        release("v0.2.0", Some([2; 32])),
-        release("not/a/version", Some([3; 32])),
-    ] {
-        update.unredacted.software.as_mut().unwrap().reconciler = bad;
-        assert!(check(&update).is_err());
+
+    // One release has one reconciler binary.
+    update.unredacted.capabilities = proxy("v0.2.1", [3; 32]);
+    refused(&update, &law::NODE_ONE_RECONCILER_OF_A_RELEASE);
+    update.unredacted.capabilities = proxy("v0.2.1", [2; 32]);
+    check(&update).unwrap();
+
+    for bad in ["not/a/version", "-v1"] {
+        update.unredacted.capabilities = proxy("v0.2.0", [3; 32]);
+        update.unredacted.release.as_mut().unwrap().version = version(bad);
+        refused(&update, &law::NODE_RELEASE_RELEASE_VERSION);
+        update.unredacted.release = Some(release.clone());
+        update.unredacted.capabilities = proxy(bad, [3; 32]);
+        refused(&update, &law::PROXY_RELEASE_RELEASE_VERSION);
     }
-    update.unredacted.software.as_mut().unwrap().agent = release("not/a/version", Some([4; 32]));
-    assert!(check(&update).is_err());
+
+    // The time of a stated release is the time of its block, within five
+    // minutes.
+    update.unredacted.capabilities = held.unredacted.capabilities.clone();
+    for (time, accepted) in [
+        (700_000, true),
+        (1_300_000, true),
+        (699_999, false),
+        (1_300_001, false),
+    ] {
+        update.unredacted.release.as_mut().unwrap().time = time;
+        if accepted {
+            check(&update).unwrap();
+        } else {
+            refused(&update, &law::NODE_RELEASE_NEEDS_CURRENT_TIME);
+        }
+    }
+
+    // A change of the proxy alone restates no release, so its time stands.
+    let mut pinned = held.clone();
+    pinned.unredacted.release = Some(NodeRelease { time: 5, ..release });
+    let mut next = pinned.clone();
+    next.unredacted.capabilities = proxy("v0.2.0", [3; 32]);
+    validation::validate_operator_update(&pinned, &next, 1_000_000).unwrap();
+
+    // The capabilities of a node are fixed.
+    let mut control = held.clone();
+    control.unredacted.capabilities = NodeCapabilities::of(false);
+    refused(&control, &law::NODE_CAPABILITIES_FIXED);
 }
 fn listen(value: &str) -> ListenAddress {
     value.parse().unwrap()

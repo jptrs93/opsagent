@@ -1,6 +1,7 @@
 //! A writer call borrows the engine only for the duration of one operation.
 //! Empty calls reserve neither the next sequence nor the block timestamp.
 use crate::{BlockLog, Caller, Engine, Entity, Error, Mutation, Operation, Result, WriteContext};
+use crate::{Rule, hold, law};
 use datamodel::{
     block::{Block, EventHeader, MutationHeader},
     entities::core::{SecretSealed, SpaceNumber},
@@ -18,11 +19,7 @@ impl Engine {
         now: i64,
         f: impl FnOnce(&mut WriteContext<'_>) -> Result<T>,
     ) -> Result<T> {
-        let epoch = self
-            .scheduler
-            .as_ref()
-            .ok_or(Error::Invalid("start the primary before writing"))?
-            .epoch;
+        let epoch = self.scheduler.as_ref().ok_or(Error::Unavailable)?.epoch;
         let mut writer = self.open_block(epoch, now)?;
         if writer.engine.recheck.is_some() {
             writer
@@ -43,26 +40,28 @@ impl Engine {
     /// Install the trusted initial identities and grants of an empty tenant.
     /// The host supplies their explicit IDs. No connection request can invoke this.
     pub fn bootstrap_access(&mut self, now: i64, initial: Vec<Entity>) -> Result<()> {
-        if self.head().is_some()
-            || initial.is_empty()
-            || self.has_pending_writes() && !self.pending.as_ref().unwrap().genesis_control_only()
-        {
-            return Err(Error::Invalid("access bootstrap requires an empty tenant"));
-        }
+        assert!(
+            self.head().is_none()
+                && !initial.is_empty()
+                && (!self.has_pending_writes()
+                    || self.pending.as_ref().unwrap().genesis_control_only()),
+            "access bootstrap requires an empty tenant"
+        );
         self.write(now, |w| {
-            if !initial.iter().all(|v| {
-                matches!(
-                    v,
-                    Entity::User(_)
-                        | Entity::UserSession(_)
-                        | Entity::AuthzGrant(_)
-                        | Entity::AuthzGrantTemplate(_)
-                        | Entity::RootKey(_)
-                        | Entity::SecretKeyslot(_)
-                )
-            }) {
-                return Err(Error::Invalid("expected initial access records"));
-            }
+            assert!(
+                initial.iter().all(|v| {
+                    matches!(
+                        v,
+                        Entity::User(_)
+                            | Entity::UserSession(_)
+                            | Entity::AuthzGrant(_)
+                            | Entity::AuthzGrantTemplate(_)
+                            | Entity::RootKey(_)
+                            | Entity::SecretKeyslot(_)
+                    )
+                }),
+                "access bootstrap takes access records alone"
+            );
             let delta = w.prepare_changes(initial.into_iter().map(Mutation::Create))?;
             w.apply(
                 EventHeader {
@@ -141,9 +140,6 @@ impl Engine {
         operation: Operation,
         reseal: impl FnOnce(u64, u64, &SecretSealed) -> Result<SecretSealed>,
     ) -> Result<Vec<MutationHeader>> {
-        if operation.header.operation_id != crate::submission::SECRET_MOVE {
-            return Err(Error::Invalid("expected a secret move"));
-        }
         self.write(now, |w| {
             w.move_entity(operation, |w, op| w.authorize(caller, op), reseal)
         })
@@ -162,9 +158,13 @@ impl Engine {
                 operation,
                 |w, op| w.authorize(caller, op),
                 |id, v| {
-                    if v.redacted.value.is_some() || v.unredacted.space_id != Some(space) {
-                        return Err(Error::Invalid("invalid protected value placement"));
+                    if v.redacted.value.is_some() {
+                        return Err(Error::Rule(Rule::SecretValueShape));
                     }
+                    hold(
+                        v.unredacted.space_id == Some(space),
+                        &law::SECRET_PROTECTION,
+                    )?;
                     seal(id)
                 },
             )
@@ -284,7 +284,7 @@ impl WriteContext<'_> {
             })
             .unwrap_or(0)
             .checked_add(1)
-            .ok_or(Error::Invalid("version exhausted"))
+            .ok_or(Error::Exhausted("version exhausted"))
     }
 
     pub(crate) fn put(&self, value: impl Into<crate::Entity>) -> Result<Mutation> {

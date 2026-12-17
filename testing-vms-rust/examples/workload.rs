@@ -110,8 +110,12 @@ async fn deploy() -> Result {
             let target = std::env::args().nth(2).ok_or("missing release")?;
             return upgrade(&client, &login.session, &mut stream, target).await;
         }
+        "proxy" => {
+            let target = std::env::args().nth(2).ok_or("missing release")?;
+            return proxy(&client, &login.session, &mut stream, target).await;
+        }
         "recreate" | "post-upgrade" => (),
-        _ => return Err("expected setup, recreate, upgrade or post-upgrade".into()),
+        _ => return Err("expected setup, recreate, upgrade, proxy or post-upgrade".into()),
     }
     let token = p::Credential {
         secret: secret.trim().as_bytes().to_vec(),
@@ -125,11 +129,19 @@ async fn deploy() -> Result {
     if mode == "post-upgrade" {
         loop {
             if let Some(Leaf::NodeWrapper(node)) = stream.viewer.latest(EntityType::Node, 1)
-                && let Some(actual) = &node.value.unredacted.reported.agent
-                && let Some(want) = &node.value.unredacted.software
-                && actual.version == want.agent.version
+                && let Some(actual) = &node.value.unredacted.reported.release
+                && let Some(want) = &node.value.unredacted.release
+                && actual.version == want.version
             {
-                assert_eq!(Some(actual.sha256), want.agent.sha256);
+                assert_eq!(actual.sha256, want.agent_sha256);
+                // The cluster stated the release after the install on the
+                // machine, so the node no longer keeps an external install.
+                assert_eq!(actual.external_time, None);
+                // The release moved alone: the proxy stays on its own.
+                let proxy = node.value.unredacted.proxy().ok_or("node states no proxy")?;
+                assert_ne!(proxy.version, want.version);
+                let (version, proxy) = (node.metadata.authorship.version.0, proxy.version.0.clone());
+                proxy_runs(&mut stream, version, &proxy).await?;
                 break;
             }
             if !stream.advance().await? {
@@ -302,20 +314,37 @@ async fn upgrade(
         return Err("primary node missing".into());
     };
     let mut node = node.value.clone();
+    let architecture = node.unredacted.reported.architecture;
     let pair = release
         .binaries
         .iter()
-        .find(|b| Some(b.architecture) == node.unredacted.reported.architecture)
+        .find(|b| Some(b.architecture) == architecture)
         .ok_or("missing release pair for node")?;
-    let software = |digest| SoftwareRelease {
+    // The proxy stays on the release that runs, which the node took from
+    // its own reconciler while it stated no proxy.
+    let running = node.unredacted.reported.release.clone().ok_or("no running release")?.version;
+    let held = client
+        .releases(running.0.clone())
+        .await?
+        .into_iter()
+        .find(|item| item.version.id == running.0)
+        .ok_or("running release not listed")?;
+    let proxy = held
+        .binaries
+        .iter()
+        .find(|b| Some(b.architecture) == architecture)
+        .ok_or("missing running release for node")?;
+    node.unredacted.release = Some(NodeRelease {
         version: NonEmptyString(target.clone()),
-        sha256: Some(digest),
-    };
-    node.unredacted.software = Some(NodeSoftware {
-        agent: software(pair.sha256),
-        reconciler: software(pair.reconciler_sha256),
+        agent_sha256: pair.sha256,
+        reconciler_sha256: pair.reconciler_sha256,
+        time: now(),
     });
-    println!("Asking the node to upgrade to {target}");
+    node.unredacted.capabilities.containers.as_mut().ok_or("node runs no containers")?.proxy = Some(ProxyRelease {
+        version: running,
+        sha256: proxy.reconciler_sha256,
+    });
+    println!("Asking the node to upgrade its release to {target}");
     client
         .entity_writes(session.write(
             now(),
@@ -328,6 +357,67 @@ async fn upgrade(
     // Activating this release also restarts the primary. Check the reported
     // version over a fresh connection in post-upgrade.
     Ok(())
+}
+
+async fn proxy(
+    client: &Client,
+    session: &p::SessionInfo,
+    stream: &mut Following,
+    target: String,
+) -> Result {
+    let release = client
+        .releases(target.clone())
+        .await?
+        .into_iter()
+        .find(|item| item.version.id == target)
+        .ok_or("release not listed")?;
+    let Some((version, Leaf::NodeWrapper(node))) = stream.viewer.edit_base(EntityType::Node, 1)
+    else {
+        return Err("primary node missing".into());
+    };
+    let mut node = node.value.clone();
+    let pair = release
+        .binaries
+        .iter()
+        .find(|b| Some(b.architecture) == node.unredacted.reported.architecture)
+        .ok_or("missing release for node")?;
+    node.unredacted.capabilities.containers.as_mut().ok_or("node runs no containers")?.proxy = Some(ProxyRelease {
+        version: NonEmptyString(target.clone()),
+        sha256: pair.reconciler_sha256,
+    });
+    println!("Asking the node to run the proxy of {target}");
+    client
+        .entity_writes(session.write(
+            now(),
+            [Mutation::Update {
+                entity: node.into(),
+                version: version + 1,
+            }],
+        ))
+        .await?;
+    proxy_runs(stream, version + 1, &target).await?;
+    println!("The node runs the proxy of {target} and kept its agent");
+    Ok(())
+}
+
+// The node states an outcome of this version of its entity with no failure
+// and the proxy of the release.
+async fn proxy_runs(stream: &mut Following, node_version: u32, release: &str) -> Result {
+    loop {
+        let stated = stream.viewer.reported_leaves(&[]).any(|(_, leaf)| {
+            matches!(leaf, Report::NodeReportedStatus(s)
+                if s.unredacted.node_id == 1
+                    && s.unredacted.node_version.0 == node_version
+                    && s.redacted.failures.is_empty()
+                    && s.redacted.proxy.as_ref().is_some_and(|p| p.version == release))
+        });
+        if stated {
+            return Ok(());
+        }
+        if !stream.advance().await? {
+            return Err("node did not state the proxy release".into());
+        }
+    }
 }
 
 fn now() -> i64 {

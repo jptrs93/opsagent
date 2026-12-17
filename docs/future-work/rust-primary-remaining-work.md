@@ -23,10 +23,11 @@ provisioning, renewal and local trust instructions remain open. See
 
 ### End-to-end verification
 
-The [VM suite](../../testing-vms-rust/README.md) distinguishes the service
-and enrolment checks from the full scenario matrix. Verify upgrade,
-authentication limits, reinstall behaviour, release downloads and rollback
-on disposable machines before cutover.
+The [extended VM suite](../../testing-vms-rust/README.md#extended-multi-vm-suite)
+passed in full on 2026-12-17: 206 cases, the machine checks after the flows
+and the replacement of the primary from its bucket. It covers two upgrades
+of a worker and a release download. Verify authentication limits, reinstall
+behaviour and rollback on disposable machines before cutover.
 
 ## Feature gaps
 
@@ -63,19 +64,49 @@ Only `https://github.com/` remotes are accepted
 
 ### Releases and installer
 
-- Releases reach the primary by a manual copy into its release directory.
-  The release workflow has no Rust build.
-- The primary is not upgraded from the Nodes page. The web distribution is
-  not upgraded with the binary.
+- The release workflow has not run: the first tag it builds is the test
+  of it.
+- A release carries no signature. A node checks a binary against the
+  hash its release states, and the primary reads the hash of a published
+  binary from the publisher.
 - Review release selection, a dry run, removal of installed data, TLS
   provisioning, passkey policy and additional origins during installation.
 - The offline command that makes a new root key is missing.
 
 ### Refusal detail
 
-A refused write returns no law identity and no field path. The browser
-build shows a generic message for those refusals. Detail in a refusal was
-deferred by the user, so this is listed and not planned.
+A refused write names the law or the operation rule it breaks, and the
+primary prints a line for each refused write. The
+[engine](../../rust/crates/engine/README.md#refusals) describes the classes.
+Still open:
+
+- **Checks with no law.** 45 checks return the generic refusal because the
+  data model has no law or rule for them. Each needs a decision: a new law,
+  a new operation rule, or the removal of the check.
+  - Keys: a public key that is zero or not a point (`UserKey`,
+    `UserSigningKey`, `AgentSigningKey`, `RootKey` and the three link
+    keys), a new key that is created revoked, a signing key that names no
+    session, a public key or a credential id held twice.
+  - Secrets: a stored secret that states a plain value, a sealed secret
+    that names no custodial key, and encrypted parts made for another
+    write or with a proof that does not hold.
+  - Instances and nodes: an instance on another node than its deployment,
+    the delete of an instance or a node, one address family for the
+    underlay of all members, a key inventory before membership.
+  - Invites and recovery: the form of a new user invite and of a new
+    recovery, a recovery for a user who is not approved, the shape and the
+    form of an acceptance and of a redemption, the grants of an invite
+    after its creation, an invite that is closed at acceptance.
+  - Settings and assets: retention other than forever, the archive of an
+    asset content after its creation, a storage key that is not a digest.
+  - Names: a user name with white space around it.
+  - Operations with no shape rule: the create of a link, instance
+    statuses, and the account and session operations the verifier replays.
+- **One law for each refusal.** The engine stops at the first law. A
+  refusal states no mutation position and no field path, and is marked
+  truncated.
+- **What a client is shown.** Every client receives the law or the rule.
+  How much a client without a session is shown is not decided.
 
 ### Browser build
 

@@ -1,94 +1,99 @@
 //! Validate grants against the proposed access configuration. Template expansion
 //! is shared with evaluation so the same rules determine administrative access.
 use super::rules::{Spaces, gives_admin, rule_spaces};
-use crate::{Error, Result, View, series::*};
-use datamodel::entities::core::*;
+use crate::{Error, Result, View, hold, law, series::*};
+use datamodel::{entities::core::*, laws::Law};
 use std::collections::{BTreeMap, BTreeSet};
 
 fn identifier(name: &Identifier) -> Result<()> {
     let s = &name.0;
-    if s.len() > 64
-        || !s.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
-        || !s
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-    {
-        return Err(Error::Invalid("invalid access identifier"));
-    }
-    Ok(())
+    hold(
+        s.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+            && s.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'),
+        &law::IDENTIFIER_LOWER_SNAKE,
+    )?;
+    hold(s.len() <= 64, &law::IDENTIFIER_MAX_LENGTH)
 }
 
-fn stated_once<T: Ord>(values: &[T]) -> Result<()> {
-    if values.is_empty() || values.iter().collect::<BTreeSet<_>>().len() != values.len() {
-        return Err(Error::Invalid("expected distinct values, at least one"));
-    }
-    Ok(())
-}
-
-fn listed<T>(values: &[T]) -> Result<()> {
-    if values.is_empty() {
-        return Err(Error::Invalid("expected at least one value"));
-    }
-    Ok(())
+fn stated_once<T: Ord>(values: &[T], law: &'static Law) -> Result<()> {
+    hold(
+        !values.is_empty() && values.iter().collect::<BTreeSet<_>>().len() == values.len(),
+        law,
+    )
 }
 
 fn spaces(spaces: Spaces<'_>) -> Result<()> {
     match spaces {
-        Spaces::Listed(values) => listed(values),
+        Spaces::Listed(values) => hold(
+            !values.is_empty(),
+            &law::AUTHZ_SPACE_VALUES_VALUES_NOT_EMPTY,
+        ),
         Spaces::All => Ok(()),
     }
-}
-
-fn deny_access(deny: bool) -> Result<()> {
-    if deny {
-        return Err(Error::Invalid("cannot deny access management"));
-    }
-    Ok(())
 }
 
 fn rule(r: &AuthzRule) -> Result<()> {
     use AuthzRuleKind::*;
     match &r.kind {
         AuthzDeploymentRule(k) => {
-            stated_once(&k.permissions)?;
+            stated_once(&k.permissions, &law::AUTHZ_RULE_PERMISSIONS_STATED_ONCE)?;
             match &k.scope {
-                AuthzDeploymentRuleScope::AuthzDeploymentValues(v) => listed(&v.values),
+                AuthzDeploymentRuleScope::AuthzDeploymentValues(v) => hold(
+                    !v.values.is_empty(),
+                    &law::AUTHZ_DEPLOYMENT_VALUES_VALUES_NOT_EMPTY,
+                ),
                 AuthzDeploymentRuleScope::AuthzSpaceValues(_)
                 | AuthzDeploymentRuleScope::AuthzAllSpaces(_) => {
                     spaces(rule_spaces(&r.kind).unwrap())
                 }
             }
         }
-        AuthzSecretRule(k) => stated_once(&k.permissions).and(spaces((&k.spaces).into())),
-        AuthzPlainValueRule(k) => stated_once(&k.permissions).and(spaces((&k.spaces).into())),
-        AuthzAssetRule(k) => stated_once(&k.permissions).and(spaces((&k.spaces).into())),
-        AuthzNetworkPolicyRule(k) => stated_once(&k.permissions),
+        AuthzSecretRule(k) => stated_once(&k.permissions, &law::AUTHZ_RULE_PERMISSIONS_STATED_ONCE)
+            .and(spaces((&k.spaces).into())),
+        AuthzPlainValueRule(k) => {
+            stated_once(&k.permissions, &law::AUTHZ_RULE_PERMISSIONS_STATED_ONCE)
+                .and(spaces((&k.spaces).into()))
+        }
+        AuthzAssetRule(k) => stated_once(&k.permissions, &law::AUTHZ_RULE_PERMISSIONS_STATED_ONCE)
+            .and(spaces((&k.spaces).into())),
+        AuthzNetworkPolicyRule(k) => {
+            stated_once(&k.permissions, &law::AUTHZ_RULE_PERMISSIONS_STATED_ONCE)
+        }
         AuthzServiceAccountRule(k) => {
-            stated_once(&k.permissions)?;
+            stated_once(&k.permissions, &law::AUTHZ_RULE_PERMISSIONS_STATED_ONCE)?;
             match &k.service_accounts {
-                AuthzServiceAccountRuleServiceAccounts::AuthzServiceAccountValues(v) => {
-                    listed(&v.values)
-                }
+                AuthzServiceAccountRuleServiceAccounts::AuthzServiceAccountValues(v) => hold(
+                    !v.values.is_empty(),
+                    &law::AUTHZ_SERVICE_ACCOUNT_VALUES_VALUES_NOT_EMPTY,
+                ),
                 AuthzServiceAccountRuleServiceAccounts::AuthzAllServiceAccounts(_) => Ok(()),
             }
         }
-        AuthzNodeRule(k) => stated_once(&k.permissions),
-        AuthzSpaceRule(k) => stated_once(&k.permissions),
-        AuthzNodeAccessPolicyRule(k) => stated_once(&k.permissions),
-        AuthzSpaceDomainPolicyRule(k) => stated_once(&k.permissions),
-        AuthzClusterRule(k) => stated_once(&k.permissions),
-        AuthzUserRule(k) => stated_once(&k.permissions),
+        AuthzNodeRule(k) => stated_once(&k.permissions, &law::AUTHZ_RULE_PERMISSIONS_STATED_ONCE),
+        AuthzSpaceRule(k) => stated_once(&k.permissions, &law::AUTHZ_RULE_PERMISSIONS_STATED_ONCE),
+        AuthzNodeAccessPolicyRule(k) => {
+            stated_once(&k.permissions, &law::AUTHZ_RULE_PERMISSIONS_STATED_ONCE)
+        }
+        AuthzSpaceDomainPolicyRule(k) => {
+            stated_once(&k.permissions, &law::AUTHZ_RULE_PERMISSIONS_STATED_ONCE)
+        }
+        AuthzClusterRule(k) => {
+            stated_once(&k.permissions, &law::AUTHZ_RULE_PERMISSIONS_STATED_ONCE)
+        }
+        AuthzUserRule(k) => stated_once(&k.permissions, &law::AUTHZ_RULE_PERMISSIONS_STATED_ONCE),
         AuthzAccessRule(k) => {
-            deny_access(matches!(r.effect, AuthzRuleEffect::AuthzDeny(_)))?;
-            stated_once(&k.permissions)
+            hold(
+                !matches!(r.effect, AuthzRuleEffect::AuthzDeny(_)),
+                &law::AUTHZ_RULE_CANNOT_DENY_ACCESS,
+            )?;
+            stated_once(&k.permissions, &law::AUTHZ_RULE_PERMISSIONS_STATED_ONCE)
         }
     }
 }
 
 pub(crate) fn rules(r: &AuthzRules) -> Result<()> {
-    if r.rules.is_empty() {
-        return Err(Error::Invalid("empty grant"));
-    }
+    hold(!r.rules.is_empty(), &law::AUTHZ_RULES_RULES_NOT_EMPTY)?;
     r.rules.iter().try_for_each(rule)
 }
 
@@ -96,23 +101,31 @@ pub(crate) fn grant(g: &AuthzGrant) -> Result<()> {
     if let Some(name) = &g.name {
         identifier(name)?;
     }
-    if g.disabled && g.builtin != AuthzGrantBuiltin::None {
-        return Err(Error::Invalid("disabled built-in grant"));
-    }
-    let ids = match &g.users {
+    hold(
+        !g.disabled || g.builtin == AuthzGrantBuiltin::None,
+        &law::AUTHZ_GRANT_BUILTIN_ALWAYS_ENABLED,
+    )?;
+    let (ids, distinct) = match &g.users {
         AuthzGrantUsers::AuthzExactUsers(v) => {
-            listed(&v.users)?;
-            &v.users
+            hold(!v.users.is_empty(), &law::AUTHZ_EXACT_USERS_NOT_EMPTY)?;
+            (&v.users, &law::AUTHZ_EXACT_USERS_DISTINCT)
         }
-        AuthzGrantUsers::AuthzAllUsers(v) => &v.excluding,
+        AuthzGrantUsers::AuthzAllUsers(v) => (&v.excluding, &law::AUTHZ_ALL_USERS_DISTINCT),
         AuthzGrantUsers::AuthzExactServiceAccounts(v) => {
-            listed(&v.service_accounts)?;
-            &v.service_accounts
+            hold(
+                !v.service_accounts.is_empty(),
+                &law::AUTHZ_EXACT_SERVICE_ACCOUNTS_NOT_EMPTY,
+            )?;
+            (
+                &v.service_accounts,
+                &law::AUTHZ_EXACT_SERVICE_ACCOUNTS_DISTINCT,
+            )
         }
     };
-    if ids.iter().collect::<BTreeSet<_>>().len() != ids.len() {
-        return Err(Error::Invalid("duplicate grant subject"));
-    }
+    hold(
+        ids.iter().collect::<BTreeSet<_>>().len() == ids.len(),
+        distinct,
+    )?;
     if let AuthzGrantGrant::AuthzRules(r) = &g.grant {
         rules(r)?;
     }
@@ -202,50 +215,96 @@ pub(crate) fn template_scopes(kind: &AuthzTemplateRuleKind) -> TemplateScopes<'_
 fn template_permissions(r: &AuthzTemplateRule) -> Result<()> {
     use AuthzTemplateRuleKind::*;
     match &r.kind {
-        AuthzDeploymentTemplateRule(k) => stated_once(&k.permissions),
-        AuthzSecretTemplateRule(k) => stated_once(&k.permissions),
-        AuthzPlainValueTemplateRule(k) => stated_once(&k.permissions),
-        AuthzAssetTemplateRule(k) => stated_once(&k.permissions),
-        AuthzNetworkPolicyRule(k) => stated_once(&k.permissions),
-        AuthzServiceAccountTemplateRule(k) => stated_once(&k.permissions),
-        AuthzNodeRule(k) => stated_once(&k.permissions),
-        AuthzSpaceRule(k) => stated_once(&k.permissions),
-        AuthzNodeAccessPolicyRule(k) => stated_once(&k.permissions),
-        AuthzSpaceDomainPolicyRule(k) => stated_once(&k.permissions),
-        AuthzClusterRule(k) => stated_once(&k.permissions),
-        AuthzUserRule(k) => stated_once(&k.permissions),
+        AuthzDeploymentTemplateRule(k) => stated_once(
+            &k.permissions,
+            &law::AUTHZ_TEMPLATE_RULE_PERMISSIONS_STATED_ONCE,
+        ),
+        AuthzSecretTemplateRule(k) => stated_once(
+            &k.permissions,
+            &law::AUTHZ_TEMPLATE_RULE_PERMISSIONS_STATED_ONCE,
+        ),
+        AuthzPlainValueTemplateRule(k) => stated_once(
+            &k.permissions,
+            &law::AUTHZ_TEMPLATE_RULE_PERMISSIONS_STATED_ONCE,
+        ),
+        AuthzAssetTemplateRule(k) => stated_once(
+            &k.permissions,
+            &law::AUTHZ_TEMPLATE_RULE_PERMISSIONS_STATED_ONCE,
+        ),
+        AuthzNetworkPolicyRule(k) => stated_once(
+            &k.permissions,
+            &law::AUTHZ_TEMPLATE_RULE_PERMISSIONS_STATED_ONCE,
+        ),
+        AuthzServiceAccountTemplateRule(k) => stated_once(
+            &k.permissions,
+            &law::AUTHZ_TEMPLATE_RULE_PERMISSIONS_STATED_ONCE,
+        ),
+        AuthzNodeRule(k) => stated_once(
+            &k.permissions,
+            &law::AUTHZ_TEMPLATE_RULE_PERMISSIONS_STATED_ONCE,
+        ),
+        AuthzSpaceRule(k) => stated_once(
+            &k.permissions,
+            &law::AUTHZ_TEMPLATE_RULE_PERMISSIONS_STATED_ONCE,
+        ),
+        AuthzNodeAccessPolicyRule(k) => stated_once(
+            &k.permissions,
+            &law::AUTHZ_TEMPLATE_RULE_PERMISSIONS_STATED_ONCE,
+        ),
+        AuthzSpaceDomainPolicyRule(k) => stated_once(
+            &k.permissions,
+            &law::AUTHZ_TEMPLATE_RULE_PERMISSIONS_STATED_ONCE,
+        ),
+        AuthzClusterRule(k) => stated_once(
+            &k.permissions,
+            &law::AUTHZ_TEMPLATE_RULE_PERMISSIONS_STATED_ONCE,
+        ),
+        AuthzUserRule(k) => stated_once(
+            &k.permissions,
+            &law::AUTHZ_TEMPLATE_RULE_PERMISSIONS_STATED_ONCE,
+        ),
         AuthzAccessRule(k) => {
-            deny_access(matches!(r.effect, AuthzTemplateRuleEffect::AuthzDeny(_)))?;
-            stated_once(&k.permissions)
+            hold(
+                !matches!(r.effect, AuthzTemplateRuleEffect::AuthzDeny(_)),
+                &law::AUTHZ_TEMPLATE_RULE_CANNOT_DENY_ACCESS,
+            )?;
+            stated_once(
+                &k.permissions,
+                &law::AUTHZ_TEMPLATE_RULE_PERMISSIONS_STATED_ONCE,
+            )
         }
     }
 }
 
 pub(crate) fn template(t: &AuthzGrantTemplate) -> Result<()> {
     identifier(&t.name)?;
-    if t.spec.rules.is_empty() {
-        return Err(Error::Invalid("empty grant template"));
-    }
+    hold(
+        !t.spec.rules.is_empty(),
+        &law::AUTHZ_GRANT_TEMPLATE_SPEC_RULES_NOT_EMPTY,
+    )?;
     let mut declared = BTreeMap::new();
     let mut names = BTreeSet::new();
     for arg in &t.spec.arguments {
         identifier(&arg.name)?;
-        if arg.id.0 == 0
-            || declared.insert(arg.id.0, arg.kind).is_some()
-            || !names.insert(&arg.name.0)
-        {
-            return Err(Error::Invalid("invalid template argument declaration"));
-        }
+        hold(arg.id.0 != 0, &law::POSITIVE_U32_POSITIVE)?;
+        hold(
+            declared.insert(arg.id.0, arg.kind).is_none(),
+            &law::AUTHZ_GRANT_TEMPLATE_SPEC_ARGUMENT_IDS_UNIQUE,
+        )?;
+        hold(
+            names.insert(&arg.name.0),
+            &law::AUTHZ_GRANT_TEMPLATE_SPEC_ARGUMENT_NAMES_UNIQUE,
+        )?;
     }
     let mut used = BTreeSet::new();
     use AuthzArgumentKind as K;
-    let mut check = |arg: &AuthzArgument, kinds: &[K]| {
-        if !declared
-            .get(&arg.argument_id.0)
-            .is_some_and(|kind| kinds.contains(kind))
-        {
-            return Err(Error::Invalid("undeclared or mistyped template argument"));
-        }
+    let mut check = |arg: &AuthzArgument, kinds: &[K]| -> Result<()> {
+        hold(
+            declared
+                .get(&arg.argument_id.0)
+                .is_some_and(|kind| kinds.contains(kind)),
+            &law::AUTHZ_GRANT_TEMPLATE_SPEC_ARGUMENTS_DECLARED,
+        )?;
         used.insert(arg.argument_id.0);
         Ok(())
     };
@@ -257,22 +316,31 @@ pub(crate) fn template(t: &AuthzGrantTemplate) -> Result<()> {
         }
         match scopes.spaces {
             Some(Scope::Argument(a)) => check(a, &[K::Space])?,
-            Some(Scope::Fixed(v)) => listed(&v.values)?,
+            Some(Scope::Fixed(v)) => hold(
+                !v.values.is_empty(),
+                &law::AUTHZ_SPACE_VALUES_VALUES_NOT_EMPTY,
+            )?,
             Some(Scope::All) | None => {}
         }
         if let Some(v) = scopes.deployments {
-            listed(&v.values)?;
+            hold(
+                !v.values.is_empty(),
+                &law::AUTHZ_DEPLOYMENT_VALUES_VALUES_NOT_EMPTY,
+            )?;
         }
         match scopes.service_accounts {
             Some(Scope::Argument(a)) => check(a, &[K::ServiceAccount])?,
-            Some(Scope::Fixed(v)) => listed(&v.values)?,
+            Some(Scope::Fixed(v)) => hold(
+                !v.values.is_empty(),
+                &law::AUTHZ_SERVICE_ACCOUNT_VALUES_VALUES_NOT_EMPTY,
+            )?,
             Some(Scope::All) | None => {}
         }
     }
-    if used.len() != declared.len() {
-        return Err(Error::Invalid("unused template argument"));
-    }
-    Ok(())
+    hold(
+        used.len() == declared.len(),
+        &law::AUTHZ_GRANT_TEMPLATE_SPEC_ARGUMENTS_USED,
+    )
 }
 
 pub(crate) fn expand(
@@ -281,21 +349,36 @@ pub(crate) fn expand(
 ) -> Result<Vec<AuthzRule>> {
     let mut args = BTreeMap::new();
     for b in &binding.args {
-        if args.insert(b.argument_id.0, &b.values).is_some() {
-            return Err(Error::Invalid("duplicate template binding"));
-        }
+        hold(
+            args.insert(b.argument_id.0, &b.values).is_none(),
+            if t.spec.arguments.iter().any(|a| a.id == b.argument_id) {
+                &law::AUTHZ_TEMPLATE_GRANT_EVERY_ARGUMENT_BOUND_ONCE
+            } else {
+                &law::AUTHZ_TEMPLATE_GRANT_EVERY_BINDING_DECLARED
+            },
+        )?;
     }
-    if args.len() != t.spec.arguments.len() {
-        return Err(Error::Invalid("wrong number of template bindings"));
-    }
-    let invalid = || Error::Invalid("missing or mistyped template binding");
+    hold(
+        args.len() >= t.spec.arguments.len(),
+        &law::AUTHZ_TEMPLATE_GRANT_EVERY_ARGUMENT_BOUND_ONCE,
+    )?;
+    hold(
+        args.len() == t.spec.arguments.len(),
+        &law::AUTHZ_TEMPLATE_GRANT_EVERY_BINDING_DECLARED,
+    )?;
+    let invalid = |held: Option<&&AuthzArgumentBindingValues>| {
+        Error::Law(match held {
+            Some(_) => &law::AUTHZ_TEMPLATE_GRANT_BINDING_TYPES_MATCH,
+            None => &law::AUTHZ_TEMPLATE_GRANT_EVERY_ARGUMENT_BOUND_ONCE,
+        })
+    };
     use AuthzArgumentBindingValues as Values;
     let spaces = |scope: Scope<'_, AuthzSpaceValues>| match scope {
         Scope::All => Ok(None),
         Scope::Fixed(v) => Ok(Some(v.clone())),
         Scope::Argument(a) => match args.get(&a.argument_id.0) {
             Some(Values::AuthzSpaceValues(v)) => Ok(Some((*v).clone())),
-            _ => Err(invalid()),
+            other => Err(invalid(other)),
         },
     };
     macro_rules! held {
@@ -315,7 +398,7 @@ pub(crate) fn expand(
         Stated::AuthzArgument(a) => match args.get(&a.argument_id.0) {
             Some(Values::AuthzSpaceValues(v)) => Ok(Held::AuthzSpaceValues((*v).clone())),
             Some(Values::AuthzDeploymentValues(v)) => Ok(Held::AuthzDeploymentValues((*v).clone())),
-            _ => Err(invalid()),
+            other => Err(invalid(other)),
         },
     };
     use AuthzServiceAccountRuleServiceAccounts as Accounts;
@@ -328,7 +411,7 @@ pub(crate) fn expand(
             Some(Values::AuthzServiceAccountValues(v)) => {
                 Ok(Accounts::AuthzServiceAccountValues((*v).clone()))
             }
-            _ => Err(invalid()),
+            other => Err(invalid(other)),
         },
     };
     use AuthzRuleKind as R;

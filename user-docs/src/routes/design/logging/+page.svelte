@@ -36,15 +36,15 @@
 
 <section class="page" id="collector">
 <h2>Log collector</h2>
-<p>The Rust worker imports complete events into SQLite. It saves the file offset in the same transaction, so a restart can resume at the next record. An incomplete tail can wait for another read. Events become searchable on import.</p>
-<p>The worker packs finished half-hour windows into immutable gzip chunks. A transaction replaces the original rows with the chunk. This lets a query span the change without losing or counting the same event twice.</p>
-<CodeBlock code={archiveLayout} language="text" title="Example of a window after compaction" />
-<p>Workers currently keep their chunks. Plan local disk capacity for the history you produce. The optional <a href="{base}/guides/back-up-and-restore/#archive">archive</a> copies chunks to object storage. A query still needs the worker that holds the local history.</p>
+<p>Complete events are searchable as soon as the worker can read them from the write-ahead log. A partial event waits for the next read.</p>
+<p>The worker sorts events into compressed Parquet files. It saves the file index and the position of the last committed event together in MatDB. Queries can cross that position without losing or counting an event twice.</p>
+<CodeBlock code={archiveLayout} language="text" title="Local files for deployment 1204" />
+<p>Workers keep 30 days of logs and 90 days of metrics locally. The optional <a href="{base}/guides/back-up-and-restore/#archive">archive</a> copies chunks to object storage. A query still needs the worker that holds the local history.</p>
 </section>
 
 <section class="page" id="search">
 <h2>Query engine</h2>
-<p>The primary checks your permissions and sends the query to the relevant worker. Choose the deployment, time range and, when useful, a particular run. The worker reads both recent rows and compressed chunks. The histogram and match count can cover more events than fit in the returned rows.</p>
+<p>The primary checks your permissions and sends the query to the relevant worker. Choose the deployment, time range and, when useful, a particular run. The worker reads both recent events and Parquet files. The histogram and match count can cover more events than fit in the returned rows.</p>
 <p>Combine filters to narrow the results. Each line below is a separate query.</p>
 <CodeBlock code={queryExamples} language="text" title="Query examples" />
 <table>
@@ -68,7 +68,7 @@
 
 <section class="page" id="capture">
 <h2>Log consumer</h2>
-<p>The consumer keeps reading stdout and stderr while the worker imports earlier records. Several consumers can write to the same WAL, so file order can differ from timestamp order.</p>
+<p>The consumer keeps reading stdout and stderr while the worker compacts earlier records. Several consumers can write to the same WAL, so file order can differ from timestamp order.</p>
 
 <h3>WAL framing and recovery</h3>
 <p>The WAL format is binary, with lengths and a checksum framing each record. Readers validate records and can recover after a partially written record in the middle of a file by locating the next valid frame.</p>

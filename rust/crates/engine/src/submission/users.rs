@@ -1,5 +1,8 @@
 //! Authored decisions. A viewer never supplies the credentials held by the engine.
 use super::*;
+use crate::Form;
+use crate::Rule;
+use crate::{hold, law};
 use datamodel::block::{EventHeader, EventHeaderSession};
 use datamodel::entities::reported::*;
 
@@ -14,15 +17,13 @@ pub(super) fn human(header: &EventHeader) -> Result<u64> {
 }
 
 fn viewed_user(user: &User) -> bool {
-    user.redacted.authentication.web_authn_id.is_empty()
-        && user.redacted.authentication.credentials.is_empty()
-        && user.redacted.password_hash.is_none()
+    user.redacted.web_authn_id.is_empty() && user.redacted.password_hash.is_none()
 }
 
 fn carry_credentials(old: &User, new: &mut User) {
     new.redacted
-        .authentication
-        .clone_from(&old.redacted.authentication);
+        .web_authn_id
+        .clone_from(&old.redacted.web_authn_id);
     new.redacted
         .password_hash
         .clone_from(&old.redacted.password_hash);
@@ -56,21 +57,24 @@ impl WriteContext<'_> {
             grants @ ..,
         ] = op.changes.as_slice()
         else {
-            return Err(Error::Invalid(
-                "expected a user decision followed by grants",
-            ));
+            return Err(Error::Rule(Rule::UserApprovalShape));
         };
         if !viewed_user(user) {
-            return Err(Error::Invalid("approval includes credentials"));
+            return Err(Error::Rule(Rule::UserApprovalShape));
         }
         for change in grants {
             let Mutation::Create(Entity::AuthzGrant(g)) = change else {
-                return Err(Error::Invalid("expected grant creation"));
+                return Err(Error::Rule(Rule::UserApprovalShape));
             };
-            if g.id != 0 || !approval_grant(g, user.unredacted.id) {
-                return Err(Error::Invalid(
-                    "approval grants must target this user alone",
-                ));
+            if g.id != 0 {
+                return Err(Error::Form(Form::Header));
+            }
+            hold(
+                g.builtin == AuthzGrantBuiltin::None,
+                &law::AUTHZ_GRANT_BUILTIN_RESERVED,
+            )?;
+            if !approval_grant(g, user.unredacted.id) {
+                return Err(Error::Rule(Rule::UserApprovalChangesMore));
             }
         }
         human(&op.header)?;
@@ -84,13 +88,13 @@ impl WriteContext<'_> {
             unreachable!()
         };
         if !approval_transition(old.unredacted.status, new.unredacted.status, has_grants) {
-            return Err(Error::Invalid("invalid user decision"));
+            return Err(Error::Rule(Rule::UserApprovalChangesMore));
         }
         if old.redacted.name != new.redacted.name
             || old.redacted.email != new.redacted.email
             || old.unredacted.invite != new.unredacted.invite
         {
-            return Err(Error::Invalid("approval can only change user status"));
+            return Err(Error::Rule(Rule::UserApprovalChangesMore));
         }
         carry_credentials(old, new);
         // The approver owns this entire event, including the chosen grants.
@@ -104,15 +108,19 @@ impl WriteContext<'_> {
     ) -> Result<Vec<MutationHeader>> {
         for change in &op.changes {
             let Mutation::Update { entity, .. } = change else {
-                return Err(Error::Invalid("expected a viewed update"));
+                return Err(Error::Rule(Rule::ViewedUpdatesShape));
             };
             let valid = match entity {
                 Entity::User(u) => {
+                    if !u
+                        .redacted
+                        .name
+                        .as_ref()
+                        .is_some_and(|n| !n.0.is_empty() && n.0.trim() == n.0)
+                    {
+                        return Err(Error::Rule(Rule::ViewedUpdateForm));
+                    }
                     viewed_user(u)
-                        && u.redacted
-                            .name
-                            .as_ref()
-                            .is_some_and(|n| !n.0.is_empty() && n.0.trim() == n.0)
                 }
                 Entity::UserInvite(_)
                 | Entity::NodeInvite(_)
@@ -125,7 +133,7 @@ impl WriteContext<'_> {
                 _ => false,
             };
             if !valid {
-                return Err(Error::Invalid("invalid viewed update"));
+                return Err(Error::Rule(Rule::ViewedUpdatesShape));
             }
         }
         distinct(&op.changes)?;
@@ -155,7 +163,7 @@ impl WriteContext<'_> {
                 (Entity::UserRecovery(u), Entity::UserRecovery(v)) => {
                     human(&op.header)?;
                     if u.unredacted.redeemed_at.is_some() {
-                        return Err(Error::Invalid("recovery already redeemed"));
+                        return Err(Error::Rule(Rule::ViewedUpdateChangesMore));
                     }
                     carry_link_key(&u.redacted.link_key, &mut v.redacted.link_key);
                     revoke(&mut u.unredacted.revoked_at, v.unredacted.revoked_at)?;
@@ -188,7 +196,7 @@ impl WriteContext<'_> {
                 _ => unreachable!(),
             }
             if expected != *new {
-                return Err(Error::Invalid("viewed update changes unrelated fields"));
+                return Err(Error::Rule(Rule::ViewedUpdateChangesMore));
             }
         }
         self.apply(op.header, op.signature, delta)
@@ -214,14 +222,14 @@ impl WriteContext<'_> {
                     return Err(Error::Denied);
                 }
                 if self.request_expired(expected.unredacted.id)? {
-                    return Err(Error::Invalid("expired agent session request"));
+                    return Err(Error::Rule(Rule::AgentSessionRequestExpired));
                 }
                 expected.unredacted.approved_at = new.unredacted.approved_at;
             }
             (Pending, Rejected) => {}
             (Approved, Revoked)
                 if !self.live_agent_key(expected.unredacted.user_id, expected.unredacted.id)? => {}
-            _ => return Err(Error::Invalid("invalid agent session decision")),
+            _ => return Err(Error::Rule(Rule::ViewedUpdateChangesMore)),
         }
         expected.unredacted.status = new.unredacted.status;
         if let (Some(old), Some(token)) = (&expected.redacted.token, &mut new.redacted.token) {
@@ -241,7 +249,7 @@ fn carry_link_key(held: &str, proposed: &mut String) {
 
 fn revoke(held: &mut Option<i64>, proposed: Option<i64>) -> Result<()> {
     if held.is_some() || proposed.is_none() {
-        return Err(Error::Invalid("expected a revocation"));
+        return Err(Error::Rule(Rule::ViewedUpdateChangesMore));
     }
     *held = proposed;
     Ok(())

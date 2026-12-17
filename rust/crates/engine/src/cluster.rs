@@ -49,18 +49,19 @@ impl Engine {
     ) -> Result<()> {
         self.write(now, |w| {
             let header = w.primary_header(system::BOOTSTRAP_CLUSTER);
-            if primary.unredacted.id != header.author
-                || primary.unredacted.status != NodeLifecycleStatus::MemberActive
-            {
-                return Err(Error::Invalid("expected the configured primary member"));
-            }
+            assert!(
+                primary.unredacted.id == header.author
+                    && primary.unredacted.status == NodeLifecycleStatus::MemberActive,
+                "bootstrap the cluster with the configured primary member"
+            );
             let mut changes = Vec::new();
             if let Some(saved) = w.view().latest::<Node>(primary.unredacted.id)? {
-                if saved.unredacted.reported.identifier != primary.unredacted.reported.identifier
-                    || saved.unredacted.signing_public_key != primary.unredacted.signing_public_key
-                {
-                    return Err(Error::Invalid("primary identity mismatch"));
-                }
+                assert!(
+                    saved.unredacted.reported.identifier == primary.unredacted.reported.identifier
+                        && saved.unredacted.signing_public_key
+                            == primary.unredacted.signing_public_key,
+                    "bootstrap the cluster with the primary of its control genesis"
+                );
             } else {
                 changes.push(Mutation::Create(primary.into()));
             }
@@ -76,12 +77,13 @@ impl Engine {
             .into_iter()
             .enumerate()
             {
-                if w.view().vault_entry(&(None, None, slot.name())).is_some() {
-                    return Err(Error::Invalid("cluster material already exists"));
-                }
+                assert!(
+                    w.view().vault_entry(&(None, None, slot.name())).is_none(),
+                    "bootstrap the cluster of a tenant once"
+                );
                 let id = first
                     .checked_add(i as u64)
-                    .ok_or(Error::Invalid("ID space exhausted"))?;
+                    .ok_or(Error::Exhausted("ID space exhausted"))?;
                 changes.push(Mutation::Create(
                     Secret::from(LogicalSecret {
                         id,
@@ -209,7 +211,7 @@ impl Engine {
             return Ok(EnrollmentState::Unknown);
         };
         let node = self.latest::<Node>(id)?.unwrap().value.unwrap();
-        if !node.unredacted.operator.worker {
+        if !node.unredacted.worker() {
             return Ok(EnrollmentState::Rejected);
         }
         Ok(match node.unredacted.status {

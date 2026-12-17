@@ -192,7 +192,7 @@ fn login(key: u64, target: Target, password: Option<Credential>) -> Result<Step>
     let password = password
         .map(|p| {
             if p.0.len() < 8 {
-                return Err(Error::Invalid("password too short"));
+                return Err(Error::Request("password too short"));
             }
             auth::password::hash(&p.0)
                 .map(|h| Credential(h.into_bytes()))

@@ -38,7 +38,7 @@ export function dialAddress(listen, hostname) {
 export function secondaryInstallCommand({clusterAddr, link, version}) {
     if (!clusterAddr || !link) return "";
     return `node=$(mktemp) && \\
-   curl -fsS "${new URL(link).origin}/download/opendeploy-node-$(uname -m)" -o "$node" && chmod +x "$node" && \\
+   curl -fsSL "${new URL(link).origin}/download/opendeploy-node-$(uname -m)" -o "$node" && chmod +x "$node" && \\
    sudo "$node" install worker \\
    --cluster-addr "${clusterAddr}" \\
    --invite "${link}" \\

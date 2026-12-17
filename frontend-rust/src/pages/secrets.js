@@ -147,7 +147,9 @@ export function secretsPage() {
     };
 
 
-    const secretsUnlocked = () => secretsStatusS.val?.unlocked === true;
+    // A viewer without cluster.view is sent no status. The primary refuses
+    // its secret write while the vault is locked.
+    const secretsUnlocked = () => secretsStatusS.val?.unlocked !== false;
     const currentItems = () => makeItems(secretMetasS.val, plainValuesS.val, secretsUnlocked());
     const currentDirs = () => vaultDirectoriesS.val || [];
     // listedSpaces is what the tree and the filter menu show: every space but
@@ -230,13 +232,15 @@ export function secretsPage() {
             if (filteredSpaces.val.has(Number(key.slice(6)))) selectedKey.val = null;
             return;
         }
+        // The space of a row that exists is not empty. filteredSpaces can
+        // still name it here, before its own derive has run.
         if (key.startsWith("dir:")) {
             const dir = currentDirs().find((d) => `dir:${d.id}` === key);
-            if (dir && filteredSpaces.val.has(Number(dir.spaceId))) selectedKey.val = null;
+            if (dir && hiddenSpaces.val.has(Number(dir.spaceId))) selectedKey.val = null;
             return;
         }
         const item = currentItems().find((i) => itemKey(i) === key);
-        if (item && (filteredSpaces.val.has(item.spaceId) || !types.val.has(item.kind))) selectedKey.val = null;
+        if (item && (hiddenSpaces.val.has(Number(item.spaceId)) || !types.val.has(item.kind))) selectedKey.val = null;
     });
 
 

@@ -380,3 +380,69 @@ fn completion_collapses_intermediate_entity_versions_and_keeps_deletions() -> Re
     worker.join().unwrap();
     Ok(())
 }
+
+#[test]
+fn historical_control_exceptions_do_not_authorize_live_successors() -> Result<()> {
+    use crate::control::ControlVerification::*;
+    let dir = Directory::new("historical-control");
+    let mut disk = DiskLog::open(&dir.0, 1024 * 1024)?;
+    let mut engine = dir.engine(1)?;
+    let (mut record, leader, _) = super::authority::trusted_genesis()?;
+    let tenant = record.statement.digest();
+    engine.apply_control(1, &tenant, record.clone(), vec![leader])?;
+    let mut log = Log::default();
+    let first = engine.commit(&mut log)?.unwrap();
+
+    // Construct an old unsigned successor directly, outside live admission.
+    record.id = 2;
+    record.statement.sequence.0 = 2;
+    record.statement.parent = ControlStatementParent::ControlSuccessor(ControlSuccessor {
+        previous_hash: tenant,
+        resume_from: engine.block_reference().unwrap(),
+    });
+    assert!(
+        engine
+            .apply_control(2, &tenant, record.clone(), vec![])
+            .is_err()
+    );
+    let mut w = engine.open_block(2, 2)?;
+    let delta = w.prepare_changes([Mutation::Create(record.clone().into())])?;
+    w.apply(
+        EventHeader {
+            author_kind: AuthorKind::Node,
+            author: 1,
+            author_time: 2,
+            session: None,
+            operation_id: crate::control::APPLY_CONTROL,
+        },
+        None,
+        delta,
+    )?;
+    let second = w.commit(&mut log)?;
+    for b in [first, second] {
+        disk.append(&[blocklog::Record::encode(
+            tenant,
+            b.block_seq.0,
+            crate::commit::BLOCK_VERSION,
+            |out| encode_block(&b, out),
+        )?])?;
+    }
+    let reader = disk.reader();
+    assert!(dir.engine(2)?.recover_controlled(&reader, tenant).is_err());
+    let mut loaded = dir.engine(3)?;
+    loaded.recover_history(&reader, tenant, Warn)?;
+    assert_eq!(loaded.block_reference(), engine.block_reference());
+    loaded.close()?;
+    let mut reopened = dir.reopen(3)?;
+    assert!(reopened.recover_controlled(&reader, tenant).is_err());
+    reopened.recover_history(&reader, tenant, Disabled)?;
+    let previous_hash = record.statement.digest();
+    record.id = 3;
+    record.statement.sequence.0 = 3;
+    record.statement.parent = ControlStatementParent::ControlSuccessor(ControlSuccessor {
+        previous_hash,
+        resume_from: reopened.block_reference().unwrap(),
+    });
+    assert!(reopened.apply_control(3, &tenant, record, vec![]).is_err());
+    Ok(())
+}

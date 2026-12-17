@@ -21,6 +21,7 @@
           } ''
             install -Dm755 ${./sessionclient} "$out/bin/sessionclient"
             install -Dm755 ${./session} "$out/bin/session"
+            autoPatchelf -- "$out"
           '';
         in {
           default = n2c.buildImage {

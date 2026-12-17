@@ -2,10 +2,10 @@ import "block"
 import "entities/core"
 import "entities/reported"
 
-/// For signed core writes use wire.WriteProof. Its challenge binds the
-/// canonical event header and ordered authored mutation commitments.
-/// The selected operation supplies operation_id. Omit the signature.
-/// Supply logical payloads. The block codec partitions accepted values.
+/// The operation supplies operation_id. Send native entity payloads.
+/// Sign the proposal before acceptance, excluding signature itself.
+/// Ordinary core proofs use wire.WriteProof. Cluster.AcquireCustody
+/// uses the node signature described in block.StreamBlock.WriteEvent.
 ///
 /// When the leader allocates an ID, set the create or clone ID to 0
 /// in both the header and the entity. Keep the clone's source_id.

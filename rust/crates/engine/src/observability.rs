@@ -81,7 +81,7 @@ impl Engine {
         scope: WorkloadFilter,
         metrics: bool,
     ) -> Result<Vec<u64>> {
-        let invalid = Error::Invalid("invalid workload filter");
+        let invalid = Error::Request("invalid workload filter");
         if scope.run == Some(0) || scope.version == Some(0) {
             return Err(invalid);
         }
@@ -129,7 +129,7 @@ impl Engine {
 
     pub fn run_report(&self, caller: Caller, now: i64, instance: u64, run: u32) -> Result<Report> {
         let p = self.permissions(caller, now)?;
-        let restart = run.checked_sub(1).ok_or(Error::Invalid("invalid run"))?;
+        let restart = run.checked_sub(1).ok_or(Error::Request("invalid run"))?;
         let i = self
             .latest::<Instance>(instance)?
             .and_then(|r| r.value)
@@ -170,6 +170,6 @@ impl Engine {
                 result.crash_reason = details.crash_reason
             }
         }
-        report.ok_or(Error::Invalid("run not found"))
+        report.ok_or(Error::Request("run not found"))
     }
 }

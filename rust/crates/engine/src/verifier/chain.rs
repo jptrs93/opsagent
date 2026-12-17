@@ -24,7 +24,6 @@ impl CoreVerifier {
         let mut leader = None;
         for (i, e) in f.events.iter().enumerate() {
             for (j, m) in e.mutations.iter().enumerate() {
-                require(m.check_body_hash())?;
                 if m.header.entity_type != CONTROL_RECORD {
                     continue;
                 }
@@ -36,7 +35,7 @@ impl CoreVerifier {
                         && e.header.operation_id == crate::control::APPLY_CONTROL
                         && e.header.session.is_none(),
                 )?;
-                let c = ControlRecord::decode(m.payload.as_deref().ok_or(Error::Malformed)?)?;
+                let c = ControlRecord::decode(m.unredacted.as_deref().ok_or(Error::Malformed)?)?;
                 let s = &c.statement;
                 require(c.id == f.epoch && s.sequence.0 == f.epoch)?;
                 let prior = if let Some(prev) = &self.anchor {
@@ -54,14 +53,14 @@ impl CoreVerifier {
                     None
                 };
                 crate::control::verify_record(&p.tenant, prior, &c)?;
-                leader = Some(c.statement.leader.signing_public_key);
+                leader = Some(c.statement);
             }
         }
-        let key = match &leader {
+        let control = match &leader {
             Some(k) => k,
             None => {
                 require(!genesis && self.anchor.as_ref().is_some_and(|a| a.epoch.0 == f.epoch))?;
-                &self.control(f.epoch)?.leader.signing_public_key
+                self.control(f.epoch)?
             }
         };
         let hash = self.head.as_ref().map_or([0; 32], |h| h.hash);
@@ -70,7 +69,14 @@ impl CoreVerifier {
         if !f.events.is_empty() {
             require(f.time >= self.last_write_time)?;
         }
-        ed(&key.0, &f.seal_digest(&p.tenant), &f.signature)
+        if control.policy.write_trust == WriteTrust::TrustedPrimary && f.signature.is_empty() {
+            return Ok(());
+        }
+        ed(
+            &control.leader.signing_public_key.0,
+            &f.seal_digest(&p.tenant),
+            &f.signature,
+        )
     }
 
     pub(super) fn check_control_members(&self, epoch: u64) -> Result<()> {

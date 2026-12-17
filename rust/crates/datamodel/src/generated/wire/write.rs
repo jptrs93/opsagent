@@ -130,7 +130,7 @@ pub enum OperationRule {
     DeploymentNotStopped = 8,
     NodeInviteForm = 9,
     NodeHasDeployments = 10,
-    NodeSoftware = 11,
+    NodeRelease = 11,
     AgentSessionInviteForm = 12,
     MoveShape = 13,
     MoveSameSpace = 14,

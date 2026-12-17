@@ -1,5 +1,8 @@
 //! Operations own shape checks and select their laws explicitly.
+use crate::Form;
+use crate::Rule;
 use crate::{Entity, Error, Mutation, Operation, Result, WriteContext, series::*, validation};
+use crate::{hold, law};
 use datamodel::{
     block::{AuthorKind, MutationHeader},
     entities::core::*,
@@ -33,7 +36,7 @@ impl WriteContext<'_> {
         authorize: impl FnOnce(&Self, &Operation) -> Result<()>,
     ) -> Result<Vec<MutationHeader>> {
         if op.changes.is_empty() {
-            return Err(Error::Invalid("empty operation"));
+            return Err(Error::Form(Form::NoMutations));
         }
         match op.header.operation_id {
             ACCEPT_INVITE => self.accept_user_invite(op, authorize),
@@ -74,7 +77,7 @@ impl WriteContext<'_> {
                     if !matches!(m, Mutation::Update { entity: Entity::Secret(v), .. }
                             if v.redacted.value.is_none() && v.redacted.sealed.is_none())
                     {
-                        return Err(Error::Invalid("expected secret placement without a value"));
+                        return Err(Error::Rule(Rule::SecretPlacementShape));
                     }
                 }
                 distinct(&op.changes)?;
@@ -85,7 +88,7 @@ impl WriteContext<'_> {
             CREATE_INSTANCE_SESSION => self.create_instance_session(op, authorize),
             INSTANCE_STATUSES => self.instance_statuses(op, authorize),
             NODE_REPORT | NODE_STATUS => self.node_report(op, authorize),
-            _ => Err(Error::Invalid("unsupported operation")),
+            _ => Err(Error::Form(Form::OperationUnknown)),
         }
     }
 
@@ -95,14 +98,23 @@ impl WriteContext<'_> {
         authorize: impl FnOnce(&Self, &Operation) -> Result<()>,
     ) -> Result<Vec<MutationHeader>> {
         let [Mutation::Create(Entity::InstanceSession(s))] = op.changes.as_slice() else {
-            return Err(Error::Invalid("expected one instance session create"));
+            return Err(Error::Rule(Rule::InstanceSessionShape));
         };
-        if s.unredacted.id != 0
-            || s.unredacted.instance_id == 0
+        if s.unredacted.id != 0 {
+            return Err(Error::Form(Form::Header));
+        }
+        if s.unredacted
+            .signing_public_key
+            .as_ref()
+            .is_some_and(|key| !crate::verifier::proof::valid_public(key))
+        {
+            return Err(Error::Denied);
+        }
+        if s.unredacted.instance_id == 0
             || s.unredacted.node_id == 0
             || s.unredacted.service_account_id == 0
         {
-            return Err(Error::Invalid("invalid instance session"));
+            return Err(Error::Rule(Rule::InstanceSessionAccount));
         }
         authorize(self, &op)?;
         let view = self.view();
@@ -198,22 +210,23 @@ impl WriteContext<'_> {
                     },
                 ],
             ) => {
-                if v.unredacted.node_version.0 == 0
-                    || !v
-                        .redacted
-                        .failures
-                        .windows(2)
-                        .all(|p| p[0].part < p[1].part)
-                    || v.redacted
-                        .profile
-                        .as_ref()
-                        .is_some_and(|v| !v.missing_accounts.windows(2).all(|p| p[0] < p[1]))
+                hold(
+                    v.unredacted.node_version.0 != 0,
+                    &law::POSITIVE_U32_POSITIVE,
+                )?;
+                if !v
+                    .redacted
+                    .failures
+                    .windows(2)
+                    .all(|p| p[0].part < p[1].part)
+                    || !v.redacted.missing_accounts.windows(2).all(|p| p[0] < p[1])
                 {
-                    return Err(Error::Invalid("invalid node status or ordering"));
+                    return Err(Error::Rule(Rule::NodeStatusForm));
                 }
                 v.unredacted.node_id
             }
-            _ => return Err(Error::Invalid("expected one node report or status")),
+            (NODE_REPORT, _) => return Err(Error::Rule(Rule::NodeReportShape)),
+            _ => return Err(Error::Rule(Rule::NodeStatusShape)),
         };
         authorize(self, &op)?;
         if op.header.author_kind != AuthorKind::Node || op.header.author != node {
@@ -275,9 +288,9 @@ impl WriteContext<'_> {
                 .redacted
                 .value
                 .take()
-                .filter(|b| !b.0.is_empty())
-                .ok_or(Error::Invalid("missing secret value"))?
+                .ok_or(Error::Rule(Rule::SecretValueShape))?
                 .0;
+            hold(!bytes.is_empty(), &law::NON_EMPTY_BYTES_NOT_EMPTY)?;
             let sealed = seal(id, &bytes);
             bytes.fill(0);
             sealed
@@ -292,9 +305,6 @@ impl WriteContext<'_> {
     ) -> Result<Vec<MutationHeader>> {
         if link_author(op.header.author_kind) {
             return Err(Error::Denied);
-        }
-        if !matches!(op.header.operation_id, SECRET_VALUE) {
-            return Err(Error::Invalid("expected a secret value write"));
         }
         let (secret, id) = match op.changes.as_slice() {
             [Mutation::Create(Entity::Secret(v))] if v.unredacted.id == 0 => {
@@ -319,10 +329,10 @@ impl WriteContext<'_> {
             {
                 (v, v.unredacted.id)
             }
-            _ => return Err(Error::Invalid("invalid secret value write")),
+            _ => return Err(Error::Rule(Rule::SecretValueShape)),
         };
         if secret.redacted.sealed.is_some() {
-            return Err(Error::Invalid("unexpected sealed secret"));
+            return Err(Error::Rule(Rule::SecretValueShape));
         }
         distinct(&op.changes)?;
         authorize(self, &op)?;
@@ -375,7 +385,7 @@ impl WriteContext<'_> {
                 v.assign(*id)?;
                 *id = id
                     .checked_add(1)
-                    .ok_or(Error::Invalid("ID space exhausted"))?;
+                    .ok_or(Error::Exhausted("ID space exhausted"))?;
             }
         }
         Ok(())
@@ -407,7 +417,7 @@ impl WriteContext<'_> {
         }
         let delta = self.prepare_changes(op.changes)?;
         if delta.items.len() != delta.last.len() {
-            return Err(Error::Invalid("entity named twice"));
+            return Err(Error::Form(Form::EntityTwice));
         }
         validation::validate_entity_write_references(&delta)?;
 
@@ -431,7 +441,7 @@ impl WriteContext<'_> {
                     deployments.insert(d.unredacted.id);
                 }
                 (Some(Entity::Node(old)), Some(Entity::Node(new))) => {
-                    validation::validate_operator_update(old, new)?;
+                    validation::validate_operator_update(old, new, self.now)?;
                     if new.unredacted.status == NodeLifecycleStatus::MemberEvicted
                         && old.unredacted.status != new.unredacted.status
                     {
@@ -506,7 +516,7 @@ fn distinct(changes: &[Mutation]) -> Result<()> {
             _ => continue,
         };
         if !keys.insert(key) {
-            return Err(Error::Invalid("entity named twice"));
+            return Err(Error::Form(Form::EntityTwice));
         }
     }
     Ok(())
@@ -522,28 +532,31 @@ fn entities(op: &Operation) -> Result<()> {
             Mutation::Create(v) if v.id() == 0 => (v.series(), Create),
             Mutation::Update { entity, .. } => (entity.series(), Update),
             Mutation::Delete { entity_type, .. } => (*entity_type as u32, Delete),
-            _ => return Err(Error::Invalid("unsupported entity mutation")),
+            Mutation::Create(_) => return Err(Error::Form(Form::Header)),
+            Mutation::Clone { .. } => return Err(Error::Rule(Rule::NotWritable)),
         };
         if !writable(s, kind) {
-            return Err(Error::Invalid(
-                "entity is not writable through this operation",
-            ));
+            return Err(Error::Rule(Rule::NotWritable));
         }
     }
     distinct(&op.changes)
 }
 
 pub(crate) fn check_builtin(entity: &Entity) -> Result<()> {
-    let builtin = match entity {
-        Entity::AuthzGrant(g) => g.builtin != AuthzGrantBuiltin::None,
-        Entity::AuthzGrantTemplate(t) => t.builtin,
-        Entity::NodeAccessPolicy(p) => p.builtin != NodeAccessBuiltin::None,
-        _ => false,
-    };
-    if builtin {
-        return Err(Error::Invalid("only genesis can create built-ins"));
+    match entity {
+        Entity::AuthzGrant(g) => hold(
+            g.builtin == AuthzGrantBuiltin::None,
+            &law::AUTHZ_GRANT_BUILTIN_RESERVED,
+        ),
+        Entity::AuthzGrantTemplate(t) => {
+            hold(!t.builtin, &law::AUTHZ_GRANT_TEMPLATE_BUILTIN_RESERVED)
+        }
+        Entity::NodeAccessPolicy(p) => hold(
+            p.builtin == NodeAccessBuiltin::None,
+            &law::NODE_ACCESS_POLICY_BUILTIN_RESERVED,
+        ),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 pub(crate) fn writable(s: u32, kind: datamodel::block::MutationKind) -> bool {

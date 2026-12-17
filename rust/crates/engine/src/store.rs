@@ -144,11 +144,10 @@ impl Engine {
     }
 
     pub fn close(mut self) -> Result<()> {
-        if self.has_pending_writes() {
-            return Err(Error::Invalid(
-                "commit or discard pending writes before close",
-            ));
-        }
+        assert!(
+            !self.has_pending_writes(),
+            "commit or discard pending writes before close"
+        );
         self.sync()
     }
 

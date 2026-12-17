@@ -121,6 +121,7 @@ impl std::fmt::Debug for PasswordCredentials {
 }
 #[derive(Clone, PartialEq, Debug)]
 pub struct SigningContext {
+    pub write_trust: core::WriteTrust,
     pub tenant: [u8; 32],
     pub nonce: [u8; 32],
     pub relying_party_id: String,
@@ -1016,7 +1017,7 @@ pub enum BatchFormat {
 #[derive(Clone, PartialEq, Debug)]
 pub struct ControlProposal {
     pub statement: core::ControlStatement,
-    pub resume_signature: core::NonEmptyBytes,
+    pub resume_signature: Vec<u8>,
 }
 #[derive(Clone, PartialEq, Debug)]
 pub enum PrimaryMaterialRequestMaterial {

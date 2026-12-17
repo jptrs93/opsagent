@@ -1,5 +1,6 @@
 //! Admission of settings writes and publication of committed backup settings.
 use datamodel::entities::core::SystemConfig;
+use engine::law;
 use engine::{Engine, Entity, Error, Mutation, Operation, Result};
 
 /// A session changes the settings by an update alone.
@@ -17,7 +18,7 @@ pub(super) fn admit(engine: &Engine, operation: &Operation) -> Result<()> {
             c.unredacted.settings.host != new.unredacted.settings.host
                 || c.redacted.settings.host != new.redacted.settings.host
         }) {
-            return Err(Error::Invalid("setting is fixed by the host"));
+            return Err(Error::Law(&law::SYSTEM_CONFIG_HOST_KIND_FIXED));
         }
     }
     Ok(())

@@ -1,0 +1,235 @@
+//! A workload keeps its Ed25519 key for exactly one instance session.
+use crate::payload::{AuthoredWrite, Credential, CustodialWriteParts, SessionInfo};
+use datamodel::{
+    Record,
+    authority::WriteProof,
+    block::{AuthorKind, EventHeaderSession},
+    codec::Reader,
+    entities::core::NonEmptyBytes,
+    operations::Mutation,
+    wire::{InstanceSessionGranted, InstanceSessionRequest},
+};
+use ring::{
+    digest,
+    signature::{Ed25519KeyPair, KeyPair},
+};
+use std::{io, path::Path, time::Duration};
+use zeroize::Zeroizing;
+
+pub struct Session {
+    grant: InstanceSessionGranted,
+    secret: Zeroizing<String>,
+    key: Ed25519KeyPair,
+    tenant: [u8; 32],
+}
+
+impl std::fmt::Debug for Session {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Session")
+            .field("id", &self.grant.session_id)
+            .finish_non_exhaustive()
+    }
+}
+
+fn random() -> io::Result<[u8; 32]> {
+    let mut bytes = [0; 32];
+    getrandom::fill(&mut bytes).map_err(|_| io::Error::other("workload randomness unavailable"))?;
+    Ok(bytes)
+}
+
+impl Session {
+    /// Use OPENDEPLOY_SESSION_SOCK_PATH inside the container. Renew by
+    /// requesting a new session, which also rotates the signing key.
+    pub async fn request(socket: impl AsRef<Path>) -> io::Result<Self> {
+        let seed = Zeroizing::new(random()?);
+        let key = Ed25519KeyPair::from_seed_unchecked(seed.as_slice())
+            .map_err(|_| io::Error::other("could not generate workload key"))?;
+        let secret = Zeroizing::new(hex::encode(random()?));
+        let request = InstanceSessionRequest {
+            secret_sha256: digest::digest(&digest::SHA256, secret.as_bytes())
+                .as_ref()
+                .try_into()
+                .unwrap(),
+            signing_public_key: Some(key.public_key().as_ref().try_into().unwrap()),
+        };
+        let response = reqwest::Client::builder()
+            .unix_socket(socket.as_ref().to_owned())
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(30))
+            .build()
+            .map_err(io::Error::other)?
+            .post("http://session/v1/instance-session")
+            .header("Content-Type", "application/x-protobuf")
+            .body(request.encoded())
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(io::Error::other)?
+            .bytes()
+            .await
+            .map_err(io::Error::other)?;
+        // The socket encodes the selected reply arm directly as protobuf.
+        let mut reader = Reader::new(&response);
+        let invalid = |_| io::Error::other("invalid instance session reply");
+        let bytes = reader
+            .len_field(1)
+            .map_err(invalid)?
+            .ok_or_else(|| io::Error::other("instance session unavailable"))?;
+        reader.finish().map_err(invalid)?;
+        let grant = InstanceSessionGranted::decode(bytes).map_err(invalid)?;
+        let tenant = grant
+            .tenant
+            .filter(|_| grant.session_id != 0)
+            .ok_or_else(|| io::Error::other("node did not grant a signing session"))?;
+        Ok(Self {
+            grant,
+            secret,
+            key,
+            tenant,
+        })
+    }
+
+    pub fn grant(&self) -> &InstanceSessionGranted {
+        &self.grant
+    }
+
+    /// Resume the API session with this bearer. The private key stays local.
+    pub fn credential(&self) -> Credential {
+        Credential {
+            secret: format!("s_{}.{}", self.grant.session_id, self.secret.as_str()).into_bytes(),
+        }
+    }
+
+    pub fn write(
+        &self,
+        info: &SessionInfo,
+        operation: u32,
+        at: i64,
+        changes: impl IntoIterator<Item = Mutation>,
+    ) -> io::Result<AuthoredWrite> {
+        let mut write = info.write(at, changes);
+        self.sign(operation, &mut write, None)?;
+        Ok(write)
+    }
+
+    /// For a prepared secret write, include its custody evidence in the challenge.
+    pub fn sign(
+        &self,
+        operation: u32,
+        write: &mut AuthoredWrite,
+        parts: Option<&CustodialWriteParts>,
+    ) -> io::Result<()> {
+        if write.author_kind != AuthorKind::ServiceAccount
+            || write.session != Some(EventHeaderSession::InstanceSessionId(self.grant.session_id))
+        {
+            return Err(io::Error::other("write belongs to another session"));
+        }
+        let mut proof = WriteProof {
+            key_id: self.grant.session_id,
+            nonce: random()?,
+            signature: vec![],
+            assertion: None,
+        };
+        let digest = write
+            .signing_event(operation, parts)
+            .and_then(|event| proof.challenge(&self.tenant, &event, None))
+            .map_err(|_| io::Error::other("invalid workload proposal"))?;
+        proof.signature = self.key.sign(&digest).as_ref().to_vec();
+        write.signature = Some(NonEmptyBytes(proof.encoded()));
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::payload::SessionKind;
+    use datamodel::{
+        entities::core::{Label, Space, SpaceNumber},
+        operation_id::client::ENTITY_WRITES,
+    };
+    use ring::signature::{ED25519, UnparsedPublicKey};
+    use tokio::{
+        io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+        net::UnixListener,
+    };
+
+    #[tokio::test]
+    async fn socket_rotates_keys_and_only_the_bound_session_can_sign() {
+        let path =
+            std::env::temp_dir().join(format!("opd-{}.sock", hex::encode(&random().unwrap()[..6])));
+        let listener = UnixListener::bind(&path).unwrap();
+        let server = tokio::spawn(async move {
+            let mut requests = vec![];
+            for id in 1..=2 {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut stream = BufReader::new(stream);
+                let mut line = String::new();
+                stream.read_line(&mut line).await.unwrap();
+                assert_eq!(line, "POST /v1/instance-session HTTP/1.1\r\n");
+                let mut length = None;
+                loop {
+                    line.clear();
+                    assert_ne!(stream.read_line(&mut line).await.unwrap(), 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some(len) = line.to_ascii_lowercase().strip_prefix("content-length: ") {
+                        length = Some(len.trim().parse::<usize>().unwrap());
+                    }
+                }
+                assert_eq!(length, Some(68));
+                let mut bytes = [0; 68];
+                stream.read_exact(&mut bytes).await.unwrap();
+                requests.push(InstanceSessionRequest::decode(&bytes).unwrap());
+                // Literal socket layout produced by the reconciler. The reply
+                // arm directly wraps the grant, with the tenant at tag 5.
+                let mut reply = vec![10, 40, 8, id, 16, 224, 168, 1, 42, 32];
+                reply.extend([9; 32]);
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", reply.len());
+                stream.get_mut().write_all(head.as_bytes()).await.unwrap();
+                stream.get_mut().write_all(&reply).await.unwrap();
+            }
+            requests
+        });
+        let first = Session::request(&path).await.unwrap();
+        let next = Session::request(&path).await.unwrap();
+        let requests = server.await.unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(first.grant().renew_after_seconds, 21600);
+        assert_ne!(
+            requests[0].signing_public_key,
+            requests[1].signing_public_key
+        );
+        let token = first.credential();
+        let secret = token.secret.strip_prefix(b"s_1.").unwrap();
+        assert_eq!(
+            requests[0].secret_sha256,
+            digest::digest(&digest::SHA256, secret).as_ref()
+        );
+        let info = SessionInfo {
+            kind: SessionKind::Instance,
+            session_id: 1,
+            principal_id: 4,
+            expires_at: 500,
+        };
+        let create = Mutation::Create(
+            Space {
+                id: SpaceNumber(0),
+                name: Label("builder".into()),
+            }
+            .into(),
+        );
+        let mut write = first.write(&info, ENTITY_WRITES, 23, [create]).unwrap();
+        assert!(next.sign(ENTITY_WRITES, &mut write, None).is_err());
+        let proof = WriteProof::decode(&write.signature.as_ref().unwrap().0).unwrap();
+        let event = write.signing_event(ENTITY_WRITES, None).unwrap();
+        let hash = proof.challenge(&[9; 32], &event, None).unwrap();
+        let public = UnparsedPublicKey::new(&ED25519, requests[0].signing_public_key.unwrap());
+        public.verify(&hash, &proof.signature).unwrap();
+        first.sign(ENTITY_WRITES, &mut write, None).unwrap();
+        let second = WriteProof::decode(&write.signature.unwrap().0).unwrap();
+        assert_ne!(proof.nonce, second.nonce);
+    }
+}

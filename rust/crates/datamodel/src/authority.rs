@@ -190,7 +190,7 @@ fn restore(
     created: &[CoreMutation],
 ) -> Result<(), Malformed> {
     let ty = m.header.entity_type;
-    let Some(payload) = m.payload.as_mut() else {
+    let Some(payload) = m.unredacted.as_mut() else {
         return Ok(());
     };
     let create = matches!(m.header.kind, Create | Clone);
@@ -209,12 +209,12 @@ fn restore(
             client::SECRET_VALUE | client::SECRET_MOVE | cluster::ACME_ATTEMPT_CERTIFICATE
         )
     {
-        // The outer keeper seal is added after the author commits to the
-        // ciphertext, key epoch and inner wrap.
-        if m.parts.len() != 4 {
+        // Drop the redacted partition digest, which includes the keeper's
+        // seal. The author commits to the key ID, ciphertext and inner wrap.
+        if m.commitments.len() != 4 {
             return Err(Malformed);
         }
-        m.parts.remove(0);
+        m.commitments.remove(0);
     } else if m.header.kind == Update
         && match op {
             client::SECRET_PLACEMENT => ty == T::Secret as u32,
@@ -231,7 +231,7 @@ fn restore(
             _ => false,
         }
     {
-        m.parts = vec![Sha256::digest([]).into()];
+        m.commitments = vec![Sha256::digest([]).into()];
     }
     if !matches!(
         op,
@@ -382,7 +382,7 @@ impl WriteProof {
 }
 
 impl crate::protocols::AuthoredWrite {
-    /// Sign the same public commitments an independent replay reader sees.
+    /// Build the proposal that replay reconstructs from the accepted mutations.
     pub fn signing_event(
         &self,
         operation_id: u32,
@@ -401,13 +401,13 @@ impl crate::protocols::AuthoredWrite {
         };
         if let Some(parts) = parts {
             let first = e.mutations.first_mut().ok_or(Malformed)?;
-            if first.parts.len() != 1
+            if first.commitments.len() != 1
                 || first.header.entity_type != T::Secret as u32
                 || self.custody_origin(operation_id) != Some(parts.wrap.origin)
             {
                 return Err(Malformed);
             }
-            first.parts.extend(crate::signing::part_hashes(
+            first.commitments.extend(crate::signing::part_hashes(
                 parts.custody.key.id,
                 &parts.encrypted_value.0,
                 Sha256::digest(parts.wrap.encoded()).into(),
@@ -433,10 +433,7 @@ pub fn admin_proposal(
         password_hash: None,
         status: UserStatus::Active,
         invite: None,
-        authentication: UserAuthentication {
-            web_authn_id: handle,
-            credentials: vec![],
-        },
+        web_authn_id: handle,
     });
     let grant = AuthzGrant {
         id: 0,
@@ -456,6 +453,7 @@ pub fn admin_proposal(
         user_id: 1 << 52,
         material: UserKeyMaterial::WebAuthnKey(material),
         revoked_at: None,
+        label: String::new(),
     };
     crate::protocols::AuthoredWrite {
         author_kind: crate::block::AuthorKind::RootKey,
@@ -470,8 +468,8 @@ pub fn admin_proposal(
     }
 }
 
-/// Canonical public redemption. A recovery preserves the user's private
-/// profile. The primary fills that partition from the predecessor.
+/// Canonical public redemption. On recovery the primary copies the user's
+/// redacted profile partition from the predecessor.
 pub fn redemption(
     link: &CopyKey,
     ctx: &crate::protocols::RedemptionContext,
@@ -487,10 +485,7 @@ pub fn redemption(
         name,
         email: None,
         password_hash: None,
-        authentication: UserAuthentication {
-            web_authn_id: handle,
-            credentials: vec![],
-        },
+        web_authn_id: handle,
         status: UserStatus::UnapprovedLocked,
         invite: Some(link.parent_id()),
     };
@@ -504,7 +499,7 @@ pub fn redemption(
             || r.unredacted.redeemed_at.is_some()
             || r.unredacted.revoked_at.is_some()
             || user.name.is_some()
-            || !user.authentication.web_authn_id.is_empty()
+            || !user.web_authn_id.is_empty()
             || plan.credentials.is_empty()
         {
             return Err(Malformed);
@@ -535,7 +530,7 @@ pub fn redemption(
     } else {
         if link.operation_id() != client::ACCEPT_INVITE
             || link.target_user_id() != 0
-            || user.authentication.web_authn_id.len() != 32
+            || user.web_authn_id.len() != 32
             || user
                 .name
                 .as_ref()
@@ -552,6 +547,7 @@ pub fn redemption(
             user_id,
             material: UserKeyMaterial::WebAuthnKey(key),
             revoked_at: None,
+            label: String::new(),
         }
         .into(),
     ));

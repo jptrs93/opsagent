@@ -7,12 +7,12 @@ use datamodel::{
     protocols::ReplayBatch,
     wire::{CoreStreamFrame, WriteStreamOpening},
 };
-use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 use std::collections::BTreeMap;
+use worker_store::{Batch, Shared, series::*};
 
 pub(crate) struct Store {
-    pub(crate) db: Connection,
+    pub(crate) db: Shared,
     pub(crate) entities: bool,
     pub(crate) signer: Option<std::sync::Arc<auth::authority::NodeSigner>>,
     pub(crate) authority: Option<engine::verifier::AuthorityPolicy>,
@@ -41,58 +41,10 @@ impl Store {
                 }
                 Some(primary.clone())
             }
-            (Some(policy), None) => {
-                let seed = auth::credentials::Credential(std::fs::read(
-                    cfg.data.join("member/signing.key"),
-                )?);
-                if seed.0.len() != 32 {
-                    return Err("invalid worker signing key".into());
-                }
-                Some(std::sync::Arc::new(auth::authority::NodeSigner::new(
-                    policy.tenant,
-                    seed,
-                )))
-            }
+            (Some(policy), None) => Some(Self::member_signer(cfg, policy.tenant)?),
         };
         let entities = entities || authority.is_some();
-        let mut db = Connection::open(cfg.data.join("worker.sqlite"))?;
-        db.execute_batch("
-           PRAGMA journal_mode=WAL;
-           PRAGMA synchronous=FULL;
-           CREATE TABLE IF NOT EXISTS custody_records (
-               node INTEGER NOT NULL, kind INTEGER NOT NULL, id INTEGER NOT NULL, body BLOB NOT NULL, PRIMARY KEY(node,kind,id));
-           CREATE TABLE IF NOT EXISTS custody_material (
-               node INTEGER NOT NULL, id INTEGER NOT NULL, context BLOB NOT NULL, sealed BLOB NOT NULL, PRIMARY KEY(node,id));
-           CREATE TABLE IF NOT EXISTS control_history (
-               node INTEGER NOT NULL, epoch INTEGER NOT NULL, record BLOB NOT NULL, PRIMARY KEY(node,epoch));
-           CREATE TABLE IF NOT EXISTS core_cursor (node INTEGER PRIMARY KEY, through INTEGER NOT NULL);
-           CREATE TABLE IF NOT EXISTS core_frames (
-               node INTEGER NOT NULL, seq INTEGER NOT NULL, frame BLOB NOT NULL, PRIMARY KEY(node,seq));
-           CREATE TABLE IF NOT EXISTS snapshot (node INTEGER PRIMARY KEY, data BLOB NOT NULL);
-           CREATE TABLE IF NOT EXISTS inputs (
-               node INTEGER NOT NULL, kind INTEGER NOT NULL, id INTEGER NOT NULL, version INTEGER NOT NULL, sealed BLOB NOT NULL,
-               PRIMARY KEY(node,kind,id,version));
-           CREATE TABLE IF NOT EXISTS reports (
-               node INTEGER NOT NULL, instance INTEGER NOT NULL, version INTEGER NOT NULL, body BLOB NOT NULL,
-               PRIMARY KEY(node,instance,version));
-        ")?;
-        // Old cursors covered sparse frames with a different payload encoding.
-        // Rebuild those indexes from genesis, retaining key material and pins.
-        match db.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? {
-            0 => {
-                let tx = db.transaction()?;
-                tx.execute_batch(
-                    "DELETE FROM core_frames;
-                     DELETE FROM core_cursor;
-                     DELETE FROM custody_records;
-                     ALTER TABLE snapshot ADD COLUMN entities INTEGER NOT NULL DEFAULT 0;
-                     PRAGMA user_version=1;",
-                )?;
-                tx.commit()?;
-            }
-            1 => {}
-            _ => return Err("unsupported worker database version".into()),
-        }
+        let db = Shared::open(&cfg.data, node)?;
         Ok(Self {
             db,
             entities,
@@ -112,36 +64,50 @@ impl Store {
         &self,
         kind: datamodel::operations::EntityType,
     ) -> Result<Vec<T>> {
-        let mut q = self
-            .db
-            .prepare("SELECT body FROM custody_records WHERE node=? AND kind=? ORDER BY id")?;
-        let mut rows = q.query(params![self.node, kind as u32])?;
-        let mut result = vec![];
-        while let Some(row) = rows.next()? {
-            result.push(
-                T::decode(row.get_ref(0)?.as_blob()?)
-                    .map_err(|_| "invalid local custody record")?,
-            );
+        self.db
+            .records(CUSTODY, &(kind as u32).to_be_bytes())?
+            .into_iter()
+            .map(|row| T::decode(&row.bytes).map_err(|_| "invalid local custody record".into()))
+            .collect()
+    }
+
+    fn member_signer(
+        cfg: &Config,
+        tenant: [u8; 32],
+    ) -> Result<std::sync::Arc<auth::authority::NodeSigner>> {
+        let seed =
+            auth::credentials::Credential(std::fs::read(cfg.data.join("member/signing.key"))?);
+        if seed.0.len() != 32 {
+            return Err("invalid worker signing key".into());
         }
-        Ok(result)
+        Ok(std::sync::Arc::new(auth::authority::NodeSigner::new(
+            tenant, seed,
+        )))
+    }
+
+    /// Projection-only workers learn genesis over the enrolled member tunnel.
+    /// Use that same tenant for the endorsement and the workload's proof.
+    pub(crate) fn instance_signer(
+        &self,
+        cfg: &Config,
+    ) -> Result<std::sync::Arc<auth::authority::NodeSigner>> {
+        if let Some(signer) = self.signer.as_ref().or(cfg.primary.as_ref()) {
+            return Ok(signer.clone());
+        }
+        let genesis = self
+            .db
+            .get(CONTROL, &1u64.to_be_bytes())?
+            .ok_or("missing control genesis")?;
+        let record = ControlRecord::decode(&genesis).map_err(|_| "invalid control genesis")?;
+        Self::member_signer(cfg, record.statement.digest())
     }
 
     /// Pin genesis on first contact over the enrolled mTLS connection.
     /// Projection and redacted history advance at independent rates during
     /// a mode change. Neither can replace an already accepted decision.
-    fn accept_control(
-        tx: &rusqlite::Transaction<'_>,
-        node: u64,
-        record: &ControlRecord,
-    ) -> Result<()> {
+    fn accept_control(&self, tx: &mut Batch, record: &ControlRecord) -> Result<()> {
         let read = |epoch: u64| -> Result<Option<ControlRecord>> {
-            let raw: Option<Vec<u8>> = tx
-                .query_row(
-                    "SELECT record FROM control_history WHERE node=? AND epoch=?",
-                    params![node, epoch],
-                    |row| row.get(0),
-                )
-                .optional()?;
+            let raw = tx.get(&self.db, CONTROL, &epoch.to_be_bytes())?;
             raw.map(|bytes| {
                 ControlRecord::decode(&bytes).map_err(|_| "invalid control history".into())
             })
@@ -155,7 +121,12 @@ impl Store {
             return Ok(());
         }
         let (id, previous) = if epoch == 1 {
-            (record.statement.digest(), None)
+            (
+                self.authority
+                    .as_ref()
+                    .map_or_else(|| record.statement.digest(), |p| p.tenant),
+                None,
+            )
         } else {
             let first = read(1)?.ok_or("missing control genesis")?;
             let previous = read(epoch.checked_sub(1).ok_or("invalid control epoch")?)?
@@ -168,31 +139,29 @@ impl Store {
             record,
             auth::vault::valid_signature,
         )?;
-        tx.execute(
-            "INSERT INTO control_history VALUES(?,?,?)",
-            params![node, epoch, record.encoded()],
-        )?;
+        tx.put(CONTROL, epoch.to_be_bytes(), record.encoded());
         Ok(())
     }
     pub(crate) fn save_control(&mut self, records: &[ControlRecord], snapshot: bool) -> Result<()> {
         if !snapshot && records.is_empty() {
             return Ok(());
         }
-        let tx = self.db.transaction()?;
+        let mut tx = Batch::default();
+        let mut latest = self
+            .db
+            .last(CONTROL, &[])?
+            .map(|r| u64::from_be_bytes(r.key.try_into().unwrap()))
+            .unwrap_or_default();
         for r in records {
-            Self::accept_control(&tx, self.node, r)?;
+            self.accept_control(&mut tx, r)?;
+            latest = latest.max(r.statement.sequence.0);
         }
-        let latest: u64 = tx.query_row(
-            "SELECT MAX(epoch) FROM control_history WHERE node=?",
-            [self.node],
-            |row| row.get(0),
-        )?;
         if records.last().map(|r| r.statement.sequence.0) != Some(latest)
             || snapshot && records.len() as u64 != latest
         {
             return Err("projection omits accepted control history".into());
         }
-        tx.commit()?;
+        self.db.commit(tx)?;
         Ok(())
     }
 
@@ -214,12 +183,13 @@ impl Store {
     pub(crate) fn core_cursor(&self) -> Result<u64> {
         Ok(self
             .db
-            .query_row(
-                "SELECT through FROM core_cursor WHERE node=?",
-                [self.node],
-                |row| row.get(0),
-            )
-            .optional()?
+            .get(CURSOR, &[0])?
+            .map(|b| {
+                b.try_into()
+                    .map(u64::from_be_bytes)
+                    .map_err(|_| "invalid cursor")
+            })
+            .transpose()?
             .unwrap_or(0))
     }
 
@@ -244,22 +214,19 @@ impl Store {
         &self,
         mut accept: impl FnMut(&CoreStreamFrame) -> Result<()>,
     ) -> Result<()> {
-        let mut query = self
-            .db
-            .prepare("SELECT seq,frame FROM core_frames WHERE node=? ORDER BY seq")?;
-        let mut rows = query.query([self.node])?;
         let mut cursor = 0u64;
-        while let Some(row) = rows.next()? {
-            let frame = CoreStreamFrame::decode(row.get_ref(1)?.as_blob()?)
-                .map_err(|_| "invalid stored core frame")?;
+        self.db.scan(CORE, |key, bytes| -> Result<()> {
+            let frame =
+                CoreStreamFrame::decode_cached(bytes).map_err(|_| "invalid stored core frame")?;
             if cursor.checked_add(1) != Some(frame.block_seq)
-                || frame.block_seq != row.get::<_, u64>(0)?
+                || key != frame.block_seq.to_be_bytes()
             {
                 return Err("inconsistent stored core history".into());
             }
             accept(&frame)?;
             cursor = frame.block_seq;
-        }
+            Ok(())
+        })?;
         if cursor != self.core_cursor()? {
             return Err("stored core history does not match its cursor".into());
         }
@@ -273,7 +240,7 @@ impl Store {
     ) -> Result<bool> {
         let mut changed = false;
         let mut cursor = self.core_cursor()?;
-        let tx = self.db.transaction()?;
+        let mut tx = Batch::default();
         for frame in frames {
             if cursor.checked_add(1) != Some(frame.block_seq) {
                 return Err("noncontiguous core frame".into());
@@ -298,116 +265,142 @@ impl Store {
                     continue;
                 }
                 changed = true;
+                let key = [
+                    kind.to_be_bytes().as_slice(),
+                    &m.header.entity_id.to_be_bytes(),
+                ]
+                .concat();
                 if m.header.kind == MutationKind::Delete {
-                    tx.execute(
-                        "DELETE FROM custody_records WHERE node=? AND kind=? AND id=?",
-                        params![self.node, kind, m.header.entity_id],
-                    )?;
+                    tx.delete(CUSTODY, key);
                 } else {
-                    let body = m.payload.as_deref().ok_or("missing core custody record")?;
+                    let body = m
+                        .unredacted
+                        .as_deref()
+                        .ok_or("missing core custody record")?;
                     if kind == EntityType::ControlRecord as u32 {
-                        Self::accept_control(
-                            &tx,
-                            self.node,
+                        self.accept_control(
+                            &mut tx,
                             &ControlRecord::decode(body)
                                 .map_err(|_| "invalid redacted control record")?,
                         )?;
                     }
-                    tx.execute(
-                        "INSERT OR REPLACE INTO custody_records VALUES (?,?,?,?)",
-                        params![self.node, kind, m.header.entity_id, body],
-                    )?;
+                    tx.put(CUSTODY, key, body.to_vec());
                 }
             }
-            tx.execute(
-                "INSERT INTO core_frames VALUES (?,?,?)",
-                params![self.node, frame.block_seq, frame.encoded()],
-            )?;
+            tx.put(CORE, frame.block_seq.to_be_bytes(), frame.encoded());
         }
         if cursor != through {
             return Err("core frames do not reach the advertised block".into());
         }
-        tx.execute(
-            "INSERT OR REPLACE INTO core_cursor VALUES (?,?)",
-            params![self.node, through],
-        )?;
-        tx.commit()?;
+        tx.put(CURSOR, [0], through.to_be_bytes().to_vec());
+        self.db.commit(tx)?;
         Ok(changed)
     }
 
     pub(crate) fn inputs(&self) -> Result<Value> {
-        let mut query = self.db.prepare("SELECT sealed FROM inputs WHERE node=?")?;
-        let mut rows = query.query([self.node])?;
-        let mut result = vec![];
-        while let Some(row) = rows.next()? {
-            result.push(serde_json::from_slice(row.get_ref(0)?.as_blob()?)?);
-        }
-        Ok(Value::Array(result))
+        let rows = self
+            .db
+            .records(INPUTS, &[])?
+            .into_iter()
+            .map(|r| serde_json::from_slice(&r.bytes))
+            .collect::<serde_json::Result<_>>()?;
+        Ok(Value::Array(rows))
     }
 
     pub(crate) fn save_input(&self, sealed: &Value) -> Result<()> {
-        self.db.execute(
-            "INSERT OR REPLACE INTO inputs VALUES(?,?,?,?,?)",
-            params![
-                self.node,
-                sealed["Kind"].as_i64(),
-                sealed["RefID"].as_i64(),
-                sealed["RefVersion"].as_i64(),
-                serde_json::to_vec(sealed)?
-            ],
-        )?;
+        let mut key = Vec::with_capacity(24);
+        for field in ["Kind", "RefID", "RefVersion"] {
+            key.extend(
+                sealed[field]
+                    .as_i64()
+                    .ok_or("invalid sealed input key")?
+                    .to_be_bytes(),
+            );
+        }
+        self.db.put(INPUTS, key, serde_json::to_vec(sealed)?)?;
         Ok(())
     }
 
-    pub(crate) fn drop_input(&self, [kind, id, version]: [i64; 3]) -> Result<()> {
-        self.db.execute(
-            "DELETE FROM inputs WHERE node=? AND kind=? AND id=? AND version=?",
-            params![self.node, kind, id, version],
-        )?;
+    pub(crate) fn drop_input(&self, key: [i64; 3]) -> Result<()> {
+        let mut tx = Batch::default();
+        tx.delete(INPUTS, key.map(i64::to_be_bytes).concat());
+        self.db.commit(tx)?;
         Ok(())
     }
 
     pub(crate) fn evict(&mut self) -> Result<()> {
-        let tx = self.db.transaction()?;
-        tx.execute("DELETE FROM inputs WHERE node=?", [self.node])?;
-        tx.execute("DELETE FROM reports WHERE node=?", [self.node])?;
-        tx.execute("DELETE FROM custody_records WHERE node=?", [self.node])?;
-        tx.execute("DELETE FROM custody_material WHERE node=?", [self.node])?;
-        tx.execute("DELETE FROM control_history WHERE node=?", [self.node])?;
-        tx.execute("DELETE FROM core_frames WHERE node=?", [self.node])?;
-        tx.execute("DELETE FROM core_cursor WHERE node=?", [self.node])?;
-        tx.execute("DELETE FROM snapshot WHERE node=?", [self.node])?;
-        tx.commit()?;
+        let mut tx = Batch::default();
+        for series in [
+            INPUTS, REPORTS, CUSTODY, MATERIAL, CONTROL, CORE, CURSOR, SNAPSHOT,
+        ] {
+            for key in self.db.keys(series, &[])? {
+                tx.delete(series, key);
+            }
+        }
+        self.db.commit(tx)?;
+        self.heads.clear();
         Ok(())
     }
 
+    /// The leaves the node holds of itself, for a start without the feed.
+    pub(crate) fn save_self(&self, leaves: &crate::state::Leaves) -> Result<()> {
+        self.db.put(SNAPSHOT, [1], serde_json::to_vec(leaves)?)?;
+        Ok(())
+    }
+
+    // As the cached rendering, the leaves alone have no provenance.
+    pub(crate) fn stored_self(&self) -> Result<Option<crate::state::Leaves>> {
+        if self.authority.is_some() {
+            return Ok(None);
+        }
+        self.kept_self()
+    }
+
+    /// What the node last kept of itself, whether or not it may act on it.
+    pub(crate) fn kept_self(&self) -> Result<Option<crate::state::Leaves>> {
+        Ok(match self.db.get(SNAPSHOT, &[1])? {
+            Some(row) => Some(serde_json::from_slice(&row)?),
+            None => None,
+        })
+    }
+
     pub(crate) fn snapshot(&self, desired: &Value) -> Result<()> {
-        self.db.execute(
-            "INSERT OR REPLACE INTO snapshot(node,data,entities) VALUES(?,?,?)",
-            params![self.node, serde_json::to_vec(desired)?, self.entities],
+        self.db.put(
+            SNAPSHOT,
+            [0],
+            serde_json::to_vec(&(self.entities, desired))?,
         )?;
         Ok(())
     }
 
-    pub(crate) fn stored(&self) -> Result<Option<Value>> {
+    // The local proxy has no placement entity. Its last runner status is
+    // embedded in the node report. Only resume it for the same release.
+    pub(crate) fn proxy(&self, mut release: Value) -> Result<Value> {
+        if let Some(report) = self.latest(0)?
+            && report["proxy"]["version"] == release["version"]
+            && release["version"].is_string()
+        {
+            release["status"] = report["proxy"].clone();
+        }
+        Ok(release)
+    }
+
+    pub(crate) fn stored(&self, proxy: Value) -> Result<Option<Value>> {
         // The cached rendering alone has no provenance. Reconstruct it
         // from authenticated history and matching bodies after reconnect.
         if self.authority.is_some() {
             return Ok(None);
         }
-        let row: Option<Vec<u8>> = self
-            .db
-            .query_row(
-                "SELECT data FROM snapshot WHERE node=? AND (entities=1 OR ?=0)",
-                params![self.node, self.entities],
-                |r| r.get(0),
-            )
-            .optional()?;
-        let Some(row) = row else { return Ok(None) };
-        let mut snapshot: Value = serde_json::from_slice(&row)?;
+        let Some(row) = self.db.get(SNAPSHOT, &[0])? else {
+            return Ok(None);
+        };
+        let (entities, mut snapshot): (bool, Value) = serde_json::from_slice(&row)?;
+        if self.entities && !entities {
+            return Ok(None);
+        }
         // A cached snapshot may start existing instances but cannot
         // authorize a volume sweep or start an ACME order.
-        snapshot["proxy"] = crate::VERSION.into();
+        snapshot["proxy"] = self.proxy(proxy)?;
         snapshot["state"]["stored"] = true.into();
         snapshot["state"]["live"] = Value::Null;
         snapshot["state"]["acme"]["live"] = false.into();
@@ -422,70 +415,60 @@ impl Store {
     }
 
     // Zero is the node-status stream. All real instance IDs are positive.
-    pub(crate) fn resume(&mut self, opening: WriteStreamOpening) -> Result<()> {
+    pub(crate) fn resume(&mut self, opening: WriteStreamOpening) {
         self.heads.clear();
         self.heads.insert(0, opening.node_status_version);
         for w in opening.status_watermarks {
             self.heads.insert(w.instance_id, w.version);
         }
-        let tx = self.db.transaction()?;
-        for (instance, v) in &self.heads {
-            tx.execute(
-                "DELETE FROM reports WHERE node=? AND instance=? AND version<?",
-                params![self.node, instance, v],
-            )?;
-        }
-        tx.commit()?;
-        Ok(())
+    }
+
+    fn latest_report(&self, instance: u64) -> Result<Option<(u32, Vec<u8>)>> {
+        Ok(self
+            .db
+            .last(REPORTS, &instance.to_be_bytes())?
+            .map(|r| (u32::from_be_bytes(r.key[8..].try_into().unwrap()), r.bytes)))
     }
 
     pub(crate) fn latest(&self, instance: u64) -> Result<Option<Value>> {
-        let row:Option<Vec<u8>>=self.db.query_row("SELECT body FROM reports WHERE node=? AND instance=? ORDER BY version DESC LIMIT 1",
-            params![self.node,instance],|r|r.get(0)).optional()?;
-        Ok(row.map(|v| serde_json::from_slice(&v)).transpose()?)
+        Ok(self
+            .latest_report(instance)?
+            .map(|(_, bytes)| serde_json::from_slice(&bytes))
+            .transpose()?)
     }
 
     pub(crate) fn record(&self, instance: u64, body: &Value) -> Result<()> {
-        let prev:Option<(u32,Vec<u8>)>=self.db.query_row(
-            "SELECT version,body FROM reports WHERE node=? AND instance=? ORDER BY version DESC LIMIT 1",
-            params![self.node,instance],|row|Ok((row.get(0)?,row.get(1)?))).optional()?;
         let bytes = serde_json::to_vec(body)?;
-        let head = self.heads.get(&instance).copied().unwrap_or_default();
-        let mut seq = head;
-        if let Some((version, data)) = prev {
-            if version >= head && data == bytes {
+        let mut seq = self.heads.get(&instance).copied().unwrap_or_default();
+        if let Some((version, data)) = self.latest_report(instance)? {
+            if version >= seq && data == bytes {
                 return Ok(());
             }
             seq = seq.max(version);
         }
-        self.db.execute(
-            "INSERT INTO reports VALUES(?,?,?,?)",
-            params![self.node, instance, seq + 1, bytes],
-        )?;
+        let version = seq.checked_add(1).ok_or("report versions exhausted")?;
+        let key = [instance.to_be_bytes().as_slice(), &version.to_be_bytes()].concat();
+        self.db.put(REPORTS, key, bytes)?;
         Ok(())
     }
 
     pub(crate) fn pending(&self, instance: u64) -> Result<Vec<(u32, Value)>> {
         let held = self.heads.get(&instance).copied().unwrap_or_default();
-        let mut query=self.db.prepare("SELECT version,body FROM reports WHERE node=? AND instance=? AND version>? ORDER BY version")?;
-        let mut rows = query.query(params![self.node, instance, held])?;
-        let mut result = vec![];
-        while let Some(row) = rows.next()? {
-            result.push((
-                row.get(0)?,
-                serde_json::from_slice(row.get_ref(1)?.as_blob()?)?,
-            ));
+        let mut pending = vec![];
+        // Walk back only over unacknowledged versions. A primary watermark
+        // can jump past the local tail, leaving holes in the stored history.
+        for row in self
+            .db
+            .after(REPORTS, &instance.to_be_bytes(), &held.to_be_bytes())?
+        {
+            let version = u32::from_be_bytes(row.key[8..].try_into().unwrap());
+            pending.push((version, serde_json::from_slice(&row.bytes)?));
         }
-        Ok(result)
+        Ok(pending)
     }
 
-    pub(crate) fn accepted(&mut self, instance: u64, version: u32) -> Result<()> {
+    pub(crate) fn accepted(&mut self, instance: u64, version: u32) {
         self.heads.insert(instance, version);
-        self.db.execute(
-            "DELETE FROM reports WHERE node=? AND instance=? AND version<?",
-            params![self.node, instance, version],
-        )?;
-        Ok(())
     }
 }
 

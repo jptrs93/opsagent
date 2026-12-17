@@ -23,13 +23,14 @@ browsers should verify partial state remains open. See
 
 ## Open design questions
 
-### Entities with parts of different visibility
+### Checking split entities
 
-[Redacted core](../../datamodel/wire/core_stream.dm) already commits
-to hidden bodies and parts. A viewer sees secret metadata. A release
-uses a separate exchange. Identify the additional commitments a
-scoped reader would need to check omitted fields without disclosing
-credentials or inventories.
+For a split record, [redacted core](../../datamodel/wire/core_stream.dm)
+carries the unredacted partition and an ordered list of `commitments`
+starting with the digest of the redacted partition. A viewer sees secret
+metadata. A release uses a separate exchange. Identify the additional
+commitments a scoped reader would need to check omitted fields without
+disclosing credentials or inventories.
 
 ### Visibility through a relation
 

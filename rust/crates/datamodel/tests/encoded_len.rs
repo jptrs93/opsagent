@@ -164,7 +164,7 @@ impl Random {
             seal: BlockSeal {
                 core: self.stream_head(),
                 reported: self.stream_head(),
-                signature: NonEmptyBytes(self.bytes()),
+                signature: self.bytes(),
             },
         }
     }

@@ -143,8 +143,8 @@ fn rejects_mismatched_frames_operations_and_disclosures() -> Result<()> {
             2 => event.header.operation_id = ENTITY_WRITES,
             3 => m.header.entity_id += 1,
             4 => m.header.source_id = 1,
-            5 => m.parts.clear(),
-            6 => m.payload = None,
+            5 => m.commitments.clear(),
+            6 => m.unredacted = None,
             _ => m.header.version = 2,
         }
         assert!(v.apply(&bad).is_err(), "case {n}");
@@ -329,7 +329,7 @@ fn a_move_must_rewrite_all_referrers_and_preserve_unrelated_fields() -> Result<(
     assert!(v.apply(&missing).is_err());
     for index in [0, 1] {
         let mut altered = valid.clone();
-        altered.events[0].mutations[index].parts[0][0] ^= 1;
+        altered.events[0].mutations[index].commitments[0][0] ^= 1;
         assert!(v.apply(&altered).is_err());
     }
     v.apply(&valid)
@@ -415,7 +415,7 @@ fn hidden_profile_edits_are_allowed_but_a_referenced_profile_is_required() -> Re
         sudo: None,
     });
     let mut n = node();
-    n.unredacted.profile = Some(1);
+    n.set_profile_reference(1, 1);
     v.apply(&frame(
         1,
         0,

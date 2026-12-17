@@ -92,9 +92,12 @@ environment and actual asset contents. A probe inside the container requests
 a session from its mounted socket. The native client uses that session to read
 state and attempt a write before and after a targeted grant. The session must
 be refused after the instance ends. An invalid checksum must leave the
-node untouched. The desired software update must replace both binaries,
-restart the service and reconnect without restarting containerd or loadgen.
-The same container requests another session after the upgrade.
+node untouched. A change of the worker release alone must replace both
+binaries, restart the service and reconnect without restarting containerd,
+loadgen or the proxy. The same container requests another session after
+the upgrade. A change of the proxy release alone must then replace the
+proxy container with one of the new binary, keep the agent process and
+leave one veth of the proxy.
 With `./run.sh all` or `OPD_BROWSER_CHECK=true ./run.sh systemd`, Chromium
 also loads the installed frontend and verifies a live memory reading and
 container logs through the WASM client. Use `OPD_BUILD_PROFILE=release`
@@ -125,23 +128,25 @@ requires a populated cache. For the systemd suite, `OPD_PREBUILT=true` reuses th
 
 ## Extended multi-VM suite
 
-The larger fork retains the scenarios for Nix builds, networking and ingress,
-service accounts, node profiles, access enforcement, PostgreSQL, archives and
-other integration points. The service account fixture packages the Rust
-client and the same Unix socket probe in a Nix image via the disposable
-local Git snapshot. Both the container and the post-stop check use the
-WebSocket tunnel. The fixture requires the local test mirror and builds for
-the architecture of the guest. Several cases still depend on Go-specific
-validation messages, inline ingress editors, upgrade flows or infrastructure assumptions.
-The complete matrix has not been verified against Rust.
-
 ```sh
 ./prepare_mock_artifacts.sh
 go run ./test-orchestrator repo-mirror-up
 ./run.sh vm
 ```
 
-The extended run uses the Rust primary bundle and the paired worker download
+The matrix covers Nix builds, networking and ingress, ACME, network
+policies, service accounts, node profiles, access enforcement, space moves,
+large assets and the archive on S3, PostgreSQL with pgBackRest and three
+changes of the software of a worker: the worker release with the proxy,
+the proxy alone and the worker release alone. After the browser flows the
+orchestrator reads the machines: WireGuard, the kernel state of the
+network policies, volume owners, the node profile, container resources,
+the archive, the releases each worker runs with the veth of its proxy
+and an upgrade by the node command. The service account fixture packages the Rust client
+and the same Unix socket probe in a Nix image via the disposable local Git
+snapshot.
+
+The run uses the Rust primary bundle and the paired worker download
 endpoint, a local Git and OCI mirror, Docker Chromium, test HTTPS and the
 Lima user-v2 network. It requires space for four Ubuntu VMs with 6 GiB of RAM
 each. By default the run recreates `opendeploy-rust-primary`,
@@ -150,8 +155,41 @@ mirror is `opendeploy-rust-repo-mirror`. Check any `OPD_VM_*` overrides before
 running, especially when keeping an existing cluster. Only locally built
 OpenDeploy releases are supported. Set `FLOWS=global-state-stream` to put the
 value and asset scenarios earlier. The default is
-`FLOWS=bootstrap-enroll-nixdocker`. `OPD_BACKUP_RESTORE=true` exercises the
-replacement primary path with S3 when the storage scenarios are available.
+`FLOWS=bootstrap-enroll-nixdocker`. `OPD_BACKUP_RESTORE=true` adds the
+replacement of the primary from its bucket.
+
+The primary reads a repository from `https://github.com/` and an image from
+Docker Hub or ghcr.io alone. The mirror answers for those names inside the
+VMs: it serves the GitHub REST calls the primary makes and the registry
+calls for the images of the cases, under the test CA.
+
+### Triage
+
+| Setting or command | Effect |
+| --- | --- |
+| `OPD_KEEP_GOING=true` | A failed case does not end the run. A case whose requirement failed is skipped, each failure leaves a screenshot in `test-results/failed-cases/`, and the run still fails at the end. |
+| `OPD_TEST_TIMEOUT_MINUTES` | The time the flow may take. |
+| `FLOWS=resume OPD_CASES=a,b* go run ./test-orchestrator run-playwright` | Runs the named cases, in catalogue order, on the cluster the last run left. `*` stands for any text. The operator signs in with the password. A case that needs state of the browser session of an earlier case cannot be resumed. |
+| `go run ./test-orchestrator post-checks` | Reruns the machine checks that follow the flows. |
+
+`run-playwright` does not refresh the Git snapshot on the mirror. A changed
+fixture flake needs a full run.
+
+### Cases that differ from the Go suite
+
+A refused write states its class and no law, so a case matches the refusal
+and not its sentence.
+
+| Area | Rust case | Reason |
+| --- | --- | --- |
+| Ingress | The cases publish hostnames from the Details pane of a deployment. | An ingress is an entity of its own. It is no part of a deployment version. |
+| Ingress | `https-cert-coverage-rejected` and `https-cert-mismatch-rejected` are dropped. | The editor has no coverage warning, and each ingress has one certificate source. |
+| Ingress | `https-duplicate-route-rejected` publishes a held hostname from a second deployment. | A hostname has one ingress, and all its routes name one deployment. |
+| Listen addresses | `ingress-listen-hostname-held` replaces the overlap case. `ingress-listen-cross-node-rejected` and the host-mode warning are dropped. | A listen selector names addresses of the placement node, and the editor states no node. |
+| Network policy | `access-restricted-network-policy-hidden` replaces the consent case. | The policy permissions cover the cluster and name no space. |
+| Space moves | A deployment that pins a value is stopped before the value moves. | A value is not deleted while a version in use pins it, and a move deletes the value it clones. |
+| Settings | The backup bucket secret is a system secret made from the settings row. | A setting names a system secret, which no deployment pins. |
+| Access | A user without grants sees no space row. | The system space is gone. |
 
 Run `./cleanup.sh` for the dedicated cluster and
 `go run ./test-orchestrator repo-mirror-down` for the mirror. Keep the

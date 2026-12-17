@@ -181,13 +181,15 @@ export function assetsPage() {
             if (filteredSpaces.val.has(Number(key.slice(6)))) selectedKey.val = null;
             return;
         }
+        // The space of a row that exists is not empty. filteredSpaces can
+        // still name it here, before its own derive has run.
         if (key.startsWith("dir:")) {
             const dir = currentDirs().find((d) => `dir:${d.id}` === key);
-            if (dir && filteredSpaces.val.has(Number(dir.spaceId))) selectedKey.val = null;
+            if (dir && hiddenSpaces.val.has(Number(dir.spaceId))) selectedKey.val = null;
             return;
         }
         const item = currentItems().find((i) => itemKey(i) === key);
-        if (item && filteredSpaces.val.has(item.spaceId)) selectedKey.val = null;
+        if (item && hiddenSpaces.val.has(Number(item.spaceId))) selectedKey.val = null;
     });
 
 

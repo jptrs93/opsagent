@@ -21,7 +21,7 @@ impl Archive {
         let current = match Self::resolve(engine, tenant, host) {
             Ok(bucket) => bucket,
             Err(e) => {
-                eprintln!("Worker archive unavailable: {e}");
+                log::warn!(target: "opendeploy", "Worker archive unavailable: {e}");
                 None
             }
         };

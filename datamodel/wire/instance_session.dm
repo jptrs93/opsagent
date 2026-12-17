@@ -11,6 +11,8 @@
 type InstanceSessionRequest@M {
     /// the SHA-256 of a secret the container made
     secret_sha256@1: [32]u8
+    /// A fresh Ed25519 key per session. Omit for bearer-only sessions.
+    signing_public_key@2: ?[32]u8
 }
 
 type InstanceSessionReply@M {
@@ -25,6 +27,8 @@ type InstanceSessionReply@M {
             /// the CA of the certificate of that origin as PEM, when the primary
             /// signs it with a CA of its own
             api_ca_pem@4: string
+            /// Founding control statement digest for signing workload writes.
+            tenant@5: ?[32]u8
         }@1
         type InstanceSessionError {
             kind@1: oneof {

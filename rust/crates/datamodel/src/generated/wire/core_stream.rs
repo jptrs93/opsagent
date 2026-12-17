@@ -19,7 +19,6 @@ pub struct CoreEvent {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CoreMutation {
     pub header: block::MutationHeader,
-    pub body_hash: [u8; 32],
-    pub payload: Option<Vec<u8>>,
-    pub parts: Vec<[u8; 32]>,
+    pub unredacted: Option<Vec<u8>>,
+    pub commitments: Vec<[u8; 32]>,
 }

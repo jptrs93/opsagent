@@ -38,6 +38,7 @@ const BACKUP_RESTORE_DEFAULTS = {
   minioRootPasswordSecret: 'minio-root-password',
   minioRootUser: 'opendeploy',
   minioRootPassword: 'opendeploy-minio-password',
+  backupSecret: 'opendeploy.config.backup_s3_secret_access_key',
   bucket: 'opendeploy-e2e-backup',
   path: 'opendeploy/e2e-primary',
   largeAssetPath: 'opendeploy/e2e-assets',
@@ -205,17 +206,10 @@ export async function configureGithubToken(page, token) {
 
 export async function expectOpenDeployLogs(page) {
   await byTestId(page, 'nav-logs', page.getByText('Logs')).click();
-  // The reconciler and proxy both write to the system space. The worker
-  // service itself reports its cluster connection in the systemd journal.
-  const spaceFilter = page.getByTestId('logs-space-filter');
-  await expect(spaceFilter).toBeVisible();
-  await spaceFilter.click();
-  const systemRow = page.getByTestId('logs-space-filter-row-0');
-  await expect(systemRow).toBeVisible({timeout: LONG_UI_TIMEOUT});
-  if (await systemRow.getAttribute('aria-checked') !== 'true') await systemRow.click();
-  await page.mouse.click(2, 2);
-  await expect(systemRow).toBeHidden();
-
+  // The reconciler and the proxy of a node are listed beside the deployments
+  // and belong to no space. The worker service itself reports its cluster
+  // connection in the systemd journal.
+  await expect(page.getByTestId('logs-space-filter')).toBeVisible();
   await selectPrimaryNodeLogsDeployment(page, 'opendeploy-agent');
   await expectOutputText(page, 'applying a snapshot');
 
@@ -316,10 +310,10 @@ export async function createNodeInvite(page, {label, handoff = true, signed = fa
   await dialog.getByTestId('node-invite-label-input').fill(label);
   await dialog.getByTestId('node-invite-create').click();
   const link = (await dialog.getByTestId('node-invite-link').innerText({timeout: LONG_UI_TIMEOUT})).trim();
-  const pattern = signed
-    ? /^https?:\/\/[^/]+\/node-invite\/signed\?ca=sha256:[0-9a-f]{64}&genesis=[0-9a-f]{64}#[A-Za-z0-9_-]+$/
-    : /^https?:\/\/[^/]+\/node-invite\/n_\d+\.[^?]+\?ca=sha256:[0-9a-f]{64}$/;
-  expect(pattern.test(link), 'the node invite carries the expected credentials and pins').toBe(true);
+  // A user who holds a key signs the invite, whatever the profile.
+  const signedForm = /^https?:\/\/[^/]+\/node-invite\/signed\?ca=sha256:[0-9a-f]{64}&genesis=[0-9a-f]{64}#[A-Za-z0-9_-]+$/;
+  const plainForm = /^https?:\/\/[^/]+\/node-invite\/n_\d+\.[^?]+\?ca=sha256:[0-9a-f]{64}$/;
+  expect(signedForm.test(link) || (!signed && plainForm.test(link)), 'the node invite carries the expected credentials and pins').toBe(true);
   const command = await dialog.getByTestId('node-invite-command').innerText();
   expect(command).toContain('install worker');
   expect(command).toContain(`--invite "${link}"`);
@@ -387,7 +381,7 @@ export async function createNixDockerDeployment(page, {
   name = 'nixdockerbuild1',
   machine = 'worker-1',
   space,
-  repo = 'github.com/jptrs93/opsagent',
+  repo = 'https://github.com/jptrs93/opsagent',
   flake = 'testexamples/nixdockerbuild1/flake.nix',
   target = '',
   env = {
@@ -397,7 +391,6 @@ export async function createNixDockerDeployment(page, {
   expectedEnv = env,
   assetMount,
   portForwarding = [],
-  ingress,
   upgradeStrategy = UPGRADE_RECREATE,
   readinessTimeoutSeconds = 600,
   expectDefaultDockerImage = false,
@@ -480,7 +473,6 @@ export async function createNixDockerDeployment(page, {
     await setDeploymentNetworkingMode(dialog, networkingMode);
     await setDeploymentUpgradeStrategy(dialog, {strategy: upgradeStrategy, readinessTimeoutSeconds});
     await setDeploymentPortForwarding(dialog, portForwarding);
-    if (ingress !== undefined) await setDeploymentIngress(dialog, ingress);
     await setDeploymentEnvVars(dialog, env);
     if (assetMount) await setDeploymentAssetMount(dialog, assetMount);
     if (serviceAccount) await dialog.getByTestId('deployment-service-account-select').selectOption({label: serviceAccount});
@@ -512,7 +504,6 @@ export async function updateNixDockerDeployment(page, {
   machine = 'worker-1',
   env = {},
   portForwarding = [],
-  ingress,
   upgradeStrategy = UPGRADE_RECREATE,
   readinessTimeoutSeconds = 600,
   assetMount,
@@ -533,7 +524,6 @@ export async function updateNixDockerDeployment(page, {
   await step(`configure update ${name}`, async () => {
     await setDeploymentUpgradeStrategy(dialog, {strategy: upgradeStrategy, readinessTimeoutSeconds});
     await setDeploymentPortForwarding(dialog, portForwarding);
-    if (ingress !== undefined) await setDeploymentIngress(dialog, ingress);
     await setDeploymentEnvVars(dialog, env);
     if (assetMount) await setDeploymentAssetMount(dialog, assetMount);
     if (desiredRunning !== undefined) await setDeploymentDesiredRunning(dialog, desiredRunning);
@@ -612,94 +602,141 @@ export async function expectDeploymentNetworkingModeDenied(page, {name, machine 
   });
 }
 
-// expectWarning is a problem the editor finds before it writes: the update is
-// not sent, and the dialog shows the problem.
-export async function setDeploymentHttpsRoutes(page, {name, machine = 'worker-2', routes = [], expectError, expectWarning} = {}) {
-  await step(`open update dialog ${name}`, async () => {
-    await byTestId(page, 'nav-status', page.getByText('Deployments')).click();
-    await showStoppedDeployments(page);
-    const row = deploymentRow(page, {name, machine});
-    await expect(row).toBeVisible({timeout: LONG_UI_TIMEOUT});
-    await row.getByRole('button', {name: 'Update'}).click();
-  });
-
-  const dialog = editorPanel(page, 'update-deployment-dialog');
-  await expect(dialog).toBeVisible();
-
-  const editor = dialog.getByTestId('deployment-hcl-editor').locator('.cm-content');
-  await step(`open code editor ${name}`, async () => {
-    await selectEditorMode(dialog, 'code');
-    await expect(editor).toBeVisible({timeout: LONG_UI_TIMEOUT});
-  });
-
-  await step(`set HTTPS routes ${name}`, async () => {
-    // Read/write through the CodeMirror view: innerText is layout-dependent
-    // (soft-wrapped lines gain newlines) and long attribute lines wrap.
-    const text = await editor.evaluate(el => {
-      const view = el.cmTile?.root?.view || el.cmView?.view;
-      return view.state.doc.toString();
-    });
-    await editor.evaluate((el, next) => {
-      const view = el.cmTile?.root?.view || el.cmView?.view;
-      view.dispatch({changes: {from: 0, to: view.state.doc.length, insert: next}});
-    }, withHttpsRoutes(text, routes));
-    // The code widget reports no syntax or schema diagnostics once the
-    // written text is accepted.
-    await expect(dialog.getByText('0 diagnostics', {exact: true})).toBeVisible({timeout: LONG_UI_TIMEOUT});
-  });
-
-  const submit = dialog.getByRole('button', {name: 'Update deployment'});
-  if (expectWarning) {
-    await step(`expect a warning before the update ${name}`, async () => {
-      await expect(submit).toBeEnabled({timeout: LONG_UI_TIMEOUT});
-      await submit.click();
-      await expect(dialog.getByText(expectWarning)).toBeVisible({timeout: LONG_UI_TIMEOUT});
-      await dialog.getByRole('button', {name: 'Cancel'}).click();
-      await expect(dialog).toBeHidden({timeout: LONG_UI_TIMEOUT});
-    });
-    return;
-  }
-  if (expectError) {
-    await step(`expect rejected update ${name}`, async () => {
-      await expect(submit).toBeEnabled({timeout: LONG_UI_TIMEOUT});
-      const updateResponse = nextReply(page, op.write, LONG_UI_TIMEOUT);
-      await submit.click();
-      await updateResponse(true);
-      await expect(dialog).toBeVisible();
-      await expect(dialog.getByText(expectError)).toBeVisible({timeout: LONG_UI_TIMEOUT});
-      await dialog.getByRole('button', {name: 'Cancel'}).click();
-      await expect(dialog).toBeHidden({timeout: LONG_UI_TIMEOUT});
-    });
-    return;
-  }
-
-  await step(`submit HTTPS routes ${name}`, async () => {
-    await expect(submit).toBeEnabled({timeout: LONG_UI_TIMEOUT});
-    const updateResponse = nextReply(page, op.write, LONG_UI_TIMEOUT);
-    await submit.click();
-    await updateResponse();
-    await expect(dialog).toBeHidden({timeout: LONG_UI_TIMEOUT});
-  });
+// httpsRoute states one HTTPS path of a hostname. cert is 'http' or 'alpn'
+// for an ACME certificate, or {secret, version} for a secret of the global
+// space. addresses is the listen selector of the hostname.
+export function httpsRouteBlock({hostname, containerPort, pathPrefix = '/', stripPrefix = false, backend = 'http1', maxRequestBodyBytes, flushIntervalMs, cert = 'http', addresses = ''}) {
+  return {hostname, containerPort, pathPrefix, stripPrefix, backend, maxRequestBodyBytes, flushIntervalMs, cert, addresses};
 }
 
-// httpsRouteBlock renders one https block for the HCL editor. listen entries
-// are {node, address} HCL expressions, e.g. {node: 'node("worker-1")',
-// address: '"203.0.113.10"'}.
-export function httpsRouteBlock({hostname, containerPort, pathPrefix, stripPrefix, backend, maxRequestBodyBytes, flushIntervalMs, cert, listen = []}) {
-  const lines = [`hostname = ${JSON.stringify(hostname)}`, `container_port = ${containerPort}`];
-  if (pathPrefix) lines.push(`path_prefix = ${JSON.stringify(pathPrefix)}`);
-  if (stripPrefix) lines.push('strip_prefix = true');
-  if (backend) lines.push(`backend = ${JSON.stringify(backend)}`);
-  if (maxRequestBodyBytes) lines.push(`max_request_body_bytes = ${maxRequestBodyBytes}`);
-  if (flushIntervalMs) lines.push(`flush_interval_ms = ${flushIntervalMs}`);
-  if (cert) lines.push(`cert = ${cert}`);
-  for (const entry of listen) {
-    lines.push('listen {');
-    if (entry.node) lines.push(`  node = ${entry.node}`);
-    if (entry.address) lines.push(`  address = ${entry.address}`);
-    lines.push('}');
+async function openDeploymentInspector(page, {name, machine}) {
+  await byTestId(page, 'nav-status', page.getByText('Deployments')).click();
+  await showStoppedDeployments(page);
+  const row = deploymentRow(page, {name, machine});
+  await expect(row).toBeVisible({timeout: LONG_UI_TIMEOUT});
+  const inspector = page.getByTestId('deployment-inspector');
+  if (!await inspector.isVisible()) await row.locator('td').first().click();
+  await expect(inspector).toBeVisible({timeout: LONG_UI_TIMEOUT});
+  await expect(inspector.getByRole('button', {name: 'Add hostname'})).toBeVisible({timeout: LONG_UI_TIMEOUT});
+  return inspector;
+}
+
+const closeDeploymentInspector = inspector => inspector.getByLabel('Close inspector').click();
+
+const ingressEntry = (inspector, hostname) => inspector.getByText(hostname, {exact: true})
+  .locator('xpath=ancestor::div[contains(@class, "justify-between")][1]');
+
+async function fillIngressEditor(dialog, host) {
+  await dialog.getByLabel('Listen addresses or prefixes, separated by commas', {exact: true}).fill(host.addresses || '');
+  if (host.tls) {
+    await dialog.getByLabel('Protocol', {exact: true}).selectOption('tls');
+    await dialog.getByLabel('Host port', {exact: true}).fill(host.tls.hostPort ? String(host.tls.hostPort) : '');
+    await dialog.getByLabel('Container port', {exact: true}).fill(String(host.tls.containerPort));
+    return;
   }
-  return ['https {', ...lines.map(line => `  ${line}`), '}'].join('\n');
+  await dialog.getByLabel('Protocol', {exact: true}).selectOption('https');
+  const certificate = dialog.getByLabel('Certificate', {exact: true});
+  if (typeof host.cert === 'string') {
+    await certificate.selectOption(host.cert);
+  } else {
+    const label = new RegExp(`^${escapeRegExp(host.cert.secret)} \\(#\\d+\\) · v${host.cert.version || 1}$`);
+    const option = certificate.locator('option').filter({hasText: label});
+    await expect(option).toHaveCount(1, {timeout: LONG_UI_TIMEOUT});
+    await certificate.selectOption(await option.getAttribute('value'));
+  }
+  const prefixes = dialog.getByLabel('Path prefix', {exact: true});
+  while (await prefixes.count() > host.routes.length) await dialog.getByRole('button', {name: 'Remove path'}).last().click();
+  while (await prefixes.count() < host.routes.length) await dialog.getByRole('button', {name: 'Add path'}).click();
+  for (const [index, route] of host.routes.entries()) {
+    await prefixes.nth(index).fill(route.pathPrefix);
+    await dialog.getByLabel('Container port', {exact: true}).nth(index).fill(String(route.containerPort));
+    await dialog.getByLabel('Backend', {exact: true}).nth(index).selectOption({label: route.backend === 'h2c' ? 'h2c' : 'HTTP/1'});
+    await dialog.getByLabel('Strip prefix').nth(index).setChecked(!!route.stripPrefix);
+    await dialog.getByLabel('Maximum body (bytes)', {exact: true}).nth(index).fill(route.maxRequestBodyBytes ? String(route.maxRequestBodyBytes) : '');
+    await dialog.getByLabel('Flush interval (ms)', {exact: true}).nth(index).fill(route.flushIntervalMs ? String(route.flushIntervalMs) : '');
+  }
+}
+
+async function publishedHostnames(inspector) {
+  return inspector.getByRole('button', {name: 'Edit', exact: true}).locator('xpath=preceding-sibling::div[1]/p[1]').allTextContents();
+}
+
+async function saveIngress(page, inspector, host, expectError) {
+  const existing = (await publishedHostnames(inspector)).includes(host.hostname);
+  if (existing) await ingressEntry(inspector, host.hostname).getByRole('button', {name: 'Edit', exact: true}).click();
+  else await inspector.getByRole('button', {name: 'Add hostname'}).click();
+  const dialog = page.getByRole('dialog', {name: existing ? 'Edit ingress' : 'Publish hostname'});
+  await expect(dialog).toBeVisible({timeout: LONG_UI_TIMEOUT});
+  if (!existing) await dialog.getByLabel('Hostname', {exact: true}).fill(host.hostname);
+  await fillIngressEditor(dialog, host);
+  await dialog.getByRole('button', {name: 'Save ingress'}).click();
+  if (expectError) {
+    await expect(dialog.getByText(expectError)).toBeVisible({timeout: LONG_UI_TIMEOUT});
+    await dialog.getByRole('button', {name: 'Cancel'}).click();
+    await expect(dialog).toBeHidden({timeout: LONG_UI_TIMEOUT});
+    return;
+  }
+  await expect(dialog).toBeHidden({timeout: LONG_UI_TIMEOUT});
+  await expect(inspector.getByText(host.hostname, {exact: true})).toBeVisible({timeout: LONG_UI_TIMEOUT});
+}
+
+// publishIngress publishes one hostname for a deployment, or changes the
+// ingress the deployment holds for it, through the Details pane of the
+// deployment. An ingress is an entity of its own: a change here makes no
+// version of the deployment. A host is {hostname, tls: {containerPort,
+// hostPort}} for passthrough, or {hostname, cert, routes, addresses} for
+// HTTPS. With expectError the save is expected to be refused with that text.
+// A save that changes nothing is refused too, so a case states a change.
+export async function publishIngress(page, {name, machine = 'worker-2', host, expectError} = {}) {
+  const inspector = await step(`open details of ${name}`, () => openDeploymentInspector(page, {name, machine}));
+  await step(`publish ${host.hostname}`, () => saveIngress(page, inspector, host, expectError));
+  await closeDeploymentInspector(inspector);
+}
+
+// setDeploymentIngress makes the hostnames published for a deployment equal
+// to hosts: a hostname no host names is withdrawn, and every host is saved.
+export async function setDeploymentIngress(page, {name, machine = 'worker-2', hosts = []} = {}) {
+  const inspector = await step(`open details of ${name}`, () => openDeploymentInspector(page, {name, machine}));
+  const wanted = new Set(hosts.map(host => host.hostname));
+  for (const hostname of (await publishedHostnames(inspector)).filter(h => !wanted.has(h))) {
+    await step(`withdraw ${hostname}`, async () => {
+      await ingressEntry(inspector, hostname).getByRole('button', {name: 'Edit', exact: true}).click();
+      page.once('dialog', dialog => dialog.accept());
+      await page.getByRole('dialog', {name: 'Edit ingress'}).getByRole('button', {name: 'Delete ingress'}).click();
+      await expect(inspector.getByText(hostname, {exact: true})).toHaveCount(0, {timeout: LONG_UI_TIMEOUT});
+    });
+  }
+  for (const host of hosts) await step(`publish ${host.hostname}`, () => saveIngress(page, inspector, host));
+  await closeDeploymentInspector(inspector);
+}
+
+const hostsOfRoutes = routes => {
+  const hosts = [];
+  for (const route of routes) {
+    let host = hosts.find(h => h.hostname === route.hostname);
+    if (!host) hosts.push(host = {hostname: route.hostname, cert: route.cert, addresses: route.addresses, routes: []});
+    host.routes.push(route);
+  }
+  return hosts;
+};
+
+// setDeploymentHttpsRoutes publishes HTTPS routes for a deployment: the
+// routes of one hostname make one ingress, and a hostname the deployment
+// published before and no route names is withdrawn. With expectError the
+// routes are of one hostname, whose save is expected to be refused.
+export async function setDeploymentHttpsRoutes(page, {name, machine = 'worker-2', routes = [], expectError} = {}) {
+  const hosts = hostsOfRoutes(routes);
+  if (!expectError) return setDeploymentIngress(page, {name, machine, hosts});
+  if (hosts.length !== 1) throw new Error('a refused save states the routes of one hostname');
+  await publishIngress(page, {name, machine, host: hosts[0], expectError});
+}
+
+// expectDeploymentIngress waits until the Details pane of a deployment lists
+// each hostname with the given text beside it.
+export async function expectDeploymentIngress(page, {name, machine = 'worker-2', hostnames = [], text, timeout = LONG_UI_TIMEOUT} = {}) {
+  const inspector = await openDeploymentInspector(page, {name, machine});
+  for (const hostname of hostnames) await expect(ingressEntry(inspector, hostname)).toContainText(text, {timeout});
+  await closeDeploymentInspector(inspector);
 }
 
 // hclBlockRanges returns [start, end] line indexes (inclusive) of every block
@@ -719,58 +756,6 @@ function hclBlockRanges(lines, name) {
     }
   }
   return ranges;
-}
-
-function removeHclBlocks(lines, name) {
-  for (const [start, end] of hclBlockRanges(lines, name).reverse()) {
-    let from = start;
-    if (lines[from - 1]?.trim() === '' && (lines[end + 1]?.trim() === '' || lines[end + 1]?.trim() === '}')) from--;
-    lines.splice(from, end - from + 1);
-  }
-  return lines;
-}
-
-// withHttpsRoutes replaces every https block in the deployment HCL with the
-// given block texts, creating or removing the ingress block as needed.
-export function withHttpsRoutes(text, routes) {
-  const lines = removeHclBlocks(text.split('\n'), 'https');
-  const routeLines = [];
-  routes.forEach((route, index) => {
-    if (index) routeLines.push('');
-    routeLines.push(...route.split('\n').map(line => (line ? `      ${line}` : line)));
-  });
-  const ingress = hclBlockRanges(lines, 'ingress')[0];
-  if (ingress) {
-    const [start, end] = ingress;
-    const body = lines.slice(start + 1, end);
-    if (!routes.length && body.every(line => line.trim() === '')) {
-      const from = lines[start - 1]?.trim() === '' ? start - 1 : start;
-      lines.splice(from, end - from + 1);
-      return lines.join('\n');
-    }
-    if (routes.length) {
-      const insertAt = body.some(line => line.trim() !== '') ? end : start + 1;
-      const separator = insertAt === end && lines[end - 1].trim() !== '' ? [''] : [];
-      lines.splice(insertAt, 0, ...separator, ...routeLines);
-    }
-    return lines.join('\n');
-  }
-  if (!routes.length) return lines.join('\n');
-  const ingressLines = ['    ingress {', ...routeLines, '    }'];
-  // Virtual mode is the default, so a deployment with no routes renders no
-  // network block at all; create one ahead of the scheduling block when it is
-  // absent, otherwise append the ingress block inside the existing one.
-  const network = hclBlockRanges(lines, 'network')[0];
-  if (network) {
-    const [, end] = network;
-    const separator = lines[end - 1].trim() !== '' ? [''] : [];
-    lines.splice(end, 0, ...separator, ...ingressLines);
-    return lines.join('\n');
-  }
-  const schedulingIndex = lines.findIndex(line => /^\s*scheduling \{/.test(line));
-  if (schedulingIndex < 0) throw new Error('scheduling block not found in deployment HCL');
-  lines.splice(schedulingIndex, 0, '  network {', ...ingressLines, '  }', '');
-  return lines.join('\n');
 }
 
 async function openDeploymentHclEditor(page, {name, machine}) {
@@ -947,7 +932,7 @@ export async function applyNodeProfile(page, {name, machine, groups, sudo = [], 
   await page.getByTestId(`node-profile-delete-${name}`).click();
   const dialog = page.getByTestId('node-profile-delete-dialog');
   await dialog.getByTestId('node-profile-delete-confirm').click();
-  await expect(dialog).toContainText(`A node references ${name}.`, {timeout: LONG_UI_TIMEOUT});
+  await expect(dialog).toContainText(REFUSED_BY_A_LAW, {timeout: LONG_UI_TIMEOUT});
   await dialog.getByRole('button', {name: 'Cancel'}).click();
   await expect(page.getByTestId(`node-profile-row-${name}`)).toBeVisible();
 
@@ -1037,34 +1022,6 @@ export async function expectPortForwardAllowDiagnostics(page, {name, machine = '
   });
 }
 
-// readDeploymentHclText opens the update dialog in code mode, returns the
-// rendered HCL, and cancels.
-export async function readDeploymentHclText(page, {name, machine}) {
-  const {dialog, editor} = await openDeploymentHclEditor(page, {name, machine});
-  const text = await readDeploymentHcl(editor);
-  await dialog.getByRole('button', {name: 'Cancel'}).click();
-  await expect(dialog).toBeHidden({timeout: LONG_UI_TIMEOUT});
-  return text;
-}
-
-// expectHttpsRoutesDiagnostic writes routes into the code editor and asserts
-// the editor reports the diagnostic (so the save is blocked client-side),
-// then restores the original text and cancels.
-export async function expectHttpsRoutesDiagnostic(page, {name, machine, routes, diagnostic}) {
-  const {dialog, editor} = await openDeploymentHclEditor(page, {name, machine});
-  const original = await readDeploymentHcl(editor);
-  await step(`expect diagnostic: ${diagnostic}`, async () => {
-    await writeDeploymentHcl(editor, withHttpsRoutes(original, routes));
-    await expect(dialog.getByText(diagnostic).first()).toBeVisible({timeout: LONG_UI_TIMEOUT});
-    await writeDeploymentHcl(editor, original);
-    await expect(dialog.getByText(diagnostic)).toHaveCount(0, {timeout: LONG_UI_TIMEOUT});
-  });
-  await step(`cancel update dialog ${name}`, async () => {
-    await dialog.getByRole('button', {name: 'Cancel'}).click();
-    await expect(dialog).toBeHidden({timeout: LONG_UI_TIMEOUT});
-  });
-}
-
 export async function expectNodeHostAddresses(page, {machine, contains = []}) {
   await byTestId(page, 'nav-cluster', page.getByText('Machines')).click();
   const row = await clusterMachineRow(page, machine);
@@ -1077,64 +1034,6 @@ export async function expectNodeHostAddresses(page, {machine, contains = []}) {
     await expect(list).toContainText(address, {timeout: LONG_UI_TIMEOUT});
   }
   await page.getByTestId('node-inspector').getByLabel('Close details').click();
-}
-
-// expectDeploymentIngressWarnings opens the networking pane of the update
-// dialog and asserts each pattern appears among the ingress warnings (or that
-// none are shown when patterns is empty), then cancels.
-export async function expectDeploymentIngressWarnings(page, {name, machine, patterns = []}) {
-  await byTestId(page, 'nav-status', page.getByText('Deployments')).click();
-  const row = deploymentRow(page, {name, machine});
-  await expect(row).toBeVisible({timeout: LONG_UI_TIMEOUT});
-  await row.getByRole('button', {name: 'Update'}).click();
-  const dialog = editorPanel(page, 'update-deployment-dialog');
-  await expect(dialog).toBeVisible();
-  await selectEditorMode(dialog, 'ui');
-  const pane = await openDeploymentNetworkingPane(dialog);
-  const warnings = pane.getByTestId('deployment-ingress-warning');
-  if (!patterns.length) {
-    await expect(warnings).toHaveCount(0, {timeout: LONG_UI_TIMEOUT});
-  }
-  for (const pattern of patterns) {
-    await expect(warnings.filter({hasText: pattern}).first()).toBeVisible({timeout: LONG_UI_TIMEOUT});
-  }
-  await pane.getByTitle('Close').click();
-  await dialog.getByRole('button', {name: 'Cancel'}).click();
-  await expect(dialog).toBeHidden({timeout: LONG_UI_TIMEOUT});
-}
-
-export async function expectDeploymentHttpsIngressRows(page, {name, machine = 'worker-2', count} = {}) {
-  await byTestId(page, 'nav-status', page.getByText('Deployments')).click();
-  const row = deploymentRow(page, {name, machine});
-  await expect(row).toBeVisible({timeout: LONG_UI_TIMEOUT});
-  await row.getByRole('button', {name: 'Update'}).click();
-  const dialog = editorPanel(page, 'update-deployment-dialog');
-  await expect(dialog).toBeVisible();
-  await selectEditorMode(dialog, 'ui');
-  const pane = await openDeploymentNetworkingPane(dialog);
-  await expect(pane.getByTestId('deployment-https-ingress-row')).toHaveCount(count, {timeout: LONG_UI_TIMEOUT});
-  await pane.getByTitle('Close').click();
-  await dialog.getByRole('button', {name: 'Cancel'}).click();
-  await expect(dialog).toBeHidden({timeout: LONG_UI_TIMEOUT});
-}
-
-// Opens the deployment's networking pane and waits until the certificate
-// status line of each hostname contains the given text.
-export async function expectDeploymentAcmeStatus(page, {name, machine = 'worker-2', hostnames = [], text, timeout = LONG_UI_TIMEOUT} = {}) {
-  await byTestId(page, 'nav-status', page.getByText('Deployments')).click();
-  const row = deploymentRow(page, {name, machine});
-  await expect(row).toBeVisible({timeout: LONG_UI_TIMEOUT});
-  await row.getByRole('button', {name: 'Update'}).click();
-  const dialog = editorPanel(page, 'update-deployment-dialog');
-  await expect(dialog).toBeVisible();
-  await selectEditorMode(dialog, 'ui');
-  const pane = await openDeploymentNetworkingPane(dialog);
-  for (const hostname of hostnames) {
-    await expect(pane.getByTestId('deployment-acme-status-row').filter({hasText: hostname})).toContainText(text, {timeout});
-  }
-  await pane.getByTitle('Close').click();
-  await dialog.getByRole('button', {name: 'Cancel'}).click();
-  await expect(dialog).toBeHidden({timeout: LONG_UI_TIMEOUT});
 }
 
 export async function createNixDockerCrasherDeployment(page, {
@@ -1165,7 +1064,7 @@ export async function createNixDockerCrasherDeployment(page, {
 }
 
 // The self-hosted primary has an independent installer. The browser can
-// roll out a matching worker, reconciler and proxy to each remote node.
+// roll out a worker release with its proxy to each remote node.
 export async function upgradeOpenDeployAgents(page, {
   version,
   workerNames = ['worker-1', 'worker-2'],
@@ -1181,7 +1080,12 @@ export async function upgradeOpenDeployAgents(page, {
   if (afterUpgrade) await afterUpgrade();
 }
 
-export async function upgradeNodeSoftware(page, {version, machines} = {}) {
+// version is the release and proxy the proxy release. Each is a version, or
+// 'keep' for what a node states. proxy is 'same' when it is not given: the
+// node states no proxy release and runs the proxy of the release it runs.
+// The dialog lists every member, the primary last, and only machines are
+// chosen.
+export async function upgradeNodeSoftware(page, {version, proxy = 'same', machines} = {}) {
   if (!version) throw new Error('upgrade version is required');
   if (!machines?.length) throw new Error('machines are required');
   await byTestId(page, 'nav-cluster', page.getByText('Machines')).click();
@@ -1195,7 +1099,10 @@ export async function upgradeNodeSoftware(page, {version, machines} = {}) {
   }, {message: `expected ${version} release option`, timeout: RELEASE_OPTIONS_TIMEOUT}).toContain(version);
   await select().selectOption(version);
   await expect(select()).toHaveValue(version);
-  await expect(dialog.getByTestId('node-software-row-primary')).toHaveCount(0);
+  const proxySelect = () => dialog.getByTestId('node-software-proxy-version');
+  await proxySelect().selectOption(proxy);
+  await expect(proxySelect()).toHaveValue(proxy);
+  await expect(dialog.getByTestId('node-software-row-primary')).toHaveCount(1);
   for (const machine of machines) await expect(dialog.getByTestId(`node-software-select-${machine}`)).toBeVisible();
   const rows = dialog.locator('[data-testid^="node-software-row-"]');
   for (const testid of await rows.evaluateAll(els => els.map(el => el.dataset.testid))) {
@@ -1213,13 +1120,16 @@ export async function upgradeNodeSoftware(page, {version, machines} = {}) {
   await expect(dialog).toBeHidden({timeout: LONG_UI_TIMEOUT});
 }
 
-export async function expectNodeSoftware(page, {machine, version}) {
+export async function expectNodeSoftware(page, {machine, version, proxy = version}) {
   await byTestId(page, 'nav-cluster', page.getByText('Machines')).click();
   const row = await clusterMachineRow(page, machine, UPGRADE_TIMEOUT);
   await row.click();
   const inspector = page.getByTestId('node-inspector');
-  await expect(inspector.getByTestId('node-inspector-agent')).toHaveText(version, {timeout: UPGRADE_TIMEOUT});
-  await expect(inspector.getByTestId('node-inspector-proxy')).toHaveText(version, {timeout: UPGRADE_TIMEOUT});
+  // A release an installer put on the machine is marked as such until the
+  // node follows a release of the cluster.
+  const release = new RegExp(`^${version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(, installed on the machine)?$`);
+  await expect(inspector.getByTestId('node-inspector-agent')).toHaveText(release, {timeout: UPGRADE_TIMEOUT});
+  await expect(inspector.getByTestId('node-inspector-proxy')).toHaveText(proxy, {timeout: UPGRADE_TIMEOUT});
   await inspector.getByLabel('Close details').click();
 }
 
@@ -1457,18 +1367,18 @@ export async function configureLargeAssetStorage(page, opts = {}) {
   });
   await step('enable backup storage', async () => {
     await setSettingBool(page, 'Backup enabled', true);
-    await expect(settingRow(page, 'Large asset S3 path')).toBeVisible({timeout: LONG_UI_TIMEOUT});
+    await expect(settingRow(page, 'Asset prefix in the backup bucket')).toBeVisible({timeout: LONG_UI_TIMEOUT});
     await expect(settingRow(page, 'Use separate large assets S3')).toBeVisible({timeout: LONG_UI_TIMEOUT});
     await expect(settingRow(page, 'Large asset S3 access key ID')).toBeHidden();
   });
   await step('fill shared backup and large asset S3 settings', async () => {
     await setSettingText(page, 'Backup S3 access key ID', cfg.minioRootUser);
-    await setSettingSecret(page, 'Backup S3 secret access key', cfg.minioRootPasswordSecret);
+    await setSettingSecret(page, 'Backup S3 secret access key', {name: cfg.backupSecret, value: cfg.minioRootPassword});
     await setSettingText(page, 'Backup S3 bucket', cfg.bucket);
     await setSettingText(page, 'Backup S3 path', cfg.path);
     await setSettingText(page, 'Backup S3 region', cfg.region);
     await setSettingText(page, 'Backup S3 endpoint', cfg.endpoint);
-    await setSettingText(page, 'Large asset S3 path', cfg.largeAssetPath);
+    await setSettingText(page, 'Asset prefix in the backup bucket', cfg.largeAssetPath);
   });
   await step('save large asset S3 settings', async () => {
     await page.getByRole('button', {name: 'Save changes'}).click();
@@ -1483,10 +1393,9 @@ export async function enableLogMetricsArchive(page, opts = {}) {
   await step('turn on the log and metrics archive', async () => {
     await byTestId(page, 'nav-settings', page.getByText('Settings')).click();
     await expect(settingRow(page, 'Archive logs and metrics')).toBeVisible({timeout: LONG_UI_TIMEOUT});
-    await expect(settingRow(page, 'Archive S3 path')).toBeHidden();
     await setSettingBool(page, 'Archive logs and metrics', true);
-    await expect(settingRow(page, 'Archive S3 path')).toBeVisible({timeout: LONG_UI_TIMEOUT});
-    await setSettingText(page, 'Archive S3 path', cfg.archivePath);
+    await expect(settingRow(page, 'Archive S3 path')).toBeHidden();
+    await setSettingText(page, 'Archive prefix in the backup bucket', cfg.archivePath);
     await page.getByRole('button', {name: 'Save changes'}).click();
     await expect(page.getByText('Unsaved changes')).toBeHidden({timeout: LONG_UI_TIMEOUT});
   });
@@ -1555,6 +1464,13 @@ export async function expectBackupStorageDisabled(page) {
 
 async function ensureE2EObjectStorage(page, cfg) {
   if (e2eObjectStorageReady) return;
+  // A resumed run finds the store an earlier run made.
+  await byTestId(page, 'nav-status', page.getByText('Deployments')).click();
+  await expect(page.getByTestId('add-deployment-button')).toBeVisible({timeout: LONG_UI_TIMEOUT});
+  if (await deploymentRow(page, {name: cfg.minioDeploymentName, machine: 'worker-1'}).count()) {
+    e2eObjectStorageReady = true;
+    return;
+  }
 
   await step('create minio root user secret', () => createSecret(page, {
     name: cfg.minioRootUserSecret,
@@ -1614,12 +1530,14 @@ export async function rotateSecret(page, {name, value, referencingDeployments} =
   await expect(dialog).toBeHidden({timeout: LONG_UI_TIMEOUT});
 }
 
-async function createSecretOrPlainValue(page, {type, name, value, space}) {
+// The Vault page offers the system secrets as a destination beside the
+// spaces, and no deployment pins a system secret, so a case names its space.
+async function createSecretOrPlainValue(page, {type, name, value, space = 'global'}) {
   await byTestId(page, 'nav-secrets', page.getByText('Vault', {exact: true})).click();
   await page.getByRole('button', {name: `New ${valueTypeLabel(type)}`, exact: true}).click();
 
   const dialog = page.getByTestId(`create-${valueTypeSlug(type)}-overlay`).getByRole('dialog');
-  if (space) await dialog.getByRole('combobox', {name: 'Destination space'}).selectOption({label: space});
+  await dialog.getByRole('combobox', {name: 'Destination space'}).selectOption({label: space});
   await dialog.getByPlaceholder(`${valueTypeLabel(type)} name`).fill(name);
   await fillCodeEditor(dialog, `Value for new ${valueTypeLabel(type)}`, value);
   await dialog.getByRole('button', {name: `Add ${valueTypeLabel(type)}`}).click();
@@ -1659,7 +1577,7 @@ async function configureBackupSettings(page, cfg) {
   await expect(settingRow(page, 'Backup S3 access key ID')).toBeVisible({timeout: LONG_UI_TIMEOUT});
 
   await setSettingText(page, 'Backup S3 access key ID', cfg.minioRootUser);
-  await setSettingSecret(page, 'Backup S3 secret access key', cfg.minioRootPasswordSecret);
+  await setSettingSecret(page, 'Backup S3 secret access key', {name: cfg.backupSecret, value: cfg.minioRootPassword});
   await setSettingText(page, 'Backup S3 bucket', cfg.bucket);
   await setSettingText(page, 'Backup S3 path', cfg.path);
   await setSettingText(page, 'Backup S3 region', cfg.region);
@@ -1687,13 +1605,29 @@ async function setSettingText(page, label, value) {
   await row.getByRole('textbox').fill(value);
 }
 
-async function setSettingSecret(page, label, secretName) {
+// A setting names a system secret, which belongs to no space and which no
+// deployment pins. The secret a workload reads therefore has a twin here: the
+// first call creates it from the row, a later one selects it.
+async function setSettingSecret(page, label, {name, value}) {
   const row = settingRow(page, label);
   const picker = row.getByRole('textbox');
-  await picker.fill(secretName);
-  await expect(row.locator('li').filter({hasText: secretName}).first()).toBeVisible({timeout: LONG_UI_TIMEOUT});
-  await picker.press('Enter');
-  await expect(picker).toHaveValue(versionedReferenceValue(secretName), {timeout: LONG_UI_TIMEOUT});
+  await picker.fill(name);
+  const option = row.locator('li').filter({hasText: name}).first();
+  const none = row.getByText(/^No (matching secrets|secrets available)$/);
+  await expect(option.or(none)).toBeVisible({timeout: LONG_UI_TIMEOUT});
+  if (await option.isVisible()) {
+    await picker.press('Enter');
+  } else {
+    await picker.fill('');
+    await row.getByRole('button', {name: 'Create secret'}).click();
+    const dialog = page.getByTestId('create-secret-overlay').getByRole('dialog');
+    await expect(dialog).toBeVisible();
+    await dialog.getByLabel('Secret name').fill(name);
+    await fillCodeEditor(dialog, 'Value for new secret', value);
+    await dialog.getByRole('button', {name: 'Add secret'}).click();
+    await expect(dialog).toBeHidden({timeout: LONG_UI_TIMEOUT});
+  }
+  await expect(picker).toHaveValue(versionedReferenceValue(name), {timeout: LONG_UI_TIMEOUT});
 }
 
 async function setSettingBool(page, label, enabled) {
@@ -2691,36 +2625,6 @@ async function setDeploymentPortForwarding(dialog, portForwarding) {
       await allowInput.fill(rule.allow);
       await expect(allowInput).toHaveValue(rule.allow);
     }
-  }
-  await pane.getByTitle('Close').click();
-  await expect(pane).toBeHidden({timeout: LONG_UI_TIMEOUT});
-}
-
-async function setDeploymentIngress(dialog, ingress) {
-  const routes = ingress || [];
-  const pane = await openDeploymentNetworkingPane(dialog);
-  const section = byTestId(pane, 'deployment-ingress-section', pane.getByText('Ingress', {exact: true}).locator('xpath=ancestor::div[contains(@class, "border")][1]'));
-  await expect(section).toBeVisible({timeout: LONG_UI_TIMEOUT});
-  while (await byTestId(section, 'deployment-ingress-row', section.locator('tbody tr')).count() > 0) {
-    await byTestId(section, 'deployment-remove-ingress-route', section.getByTitle('Remove ingress route')).first().click();
-  }
-  for (const route of routes) {
-    await byTestId(section, 'deployment-add-ingress-route', section.getByRole('button', {name: 'Add route'})).click();
-    const row = byTestId(section, 'deployment-ingress-row', section.locator('tbody tr')).last();
-    const hostnameInput = byTestId(row, 'deployment-ingress-hostname-input', row.locator('input').nth(0));
-    await hostnameInput.pressSequentially(route.hostname);
-    await expect(hostnameInput).toBeFocused();
-    await expect(hostnameInput).toHaveValue(route.hostname);
-    if (route.hostPort) {
-      const hostPortInput = byTestId(row, 'deployment-ingress-host-port-input', row.locator('input').nth(1));
-      await hostPortInput.pressSequentially(String(route.hostPort));
-      await expect(hostPortInput).toBeFocused();
-      await expect(hostPortInput).toHaveValue(String(route.hostPort));
-    }
-    const containerPortInput = byTestId(row, 'deployment-ingress-container-port-input', row.locator('input').nth(2));
-    await containerPortInput.pressSequentially(String(route.containerPort));
-    await expect(containerPortInput).toBeFocused();
-    await expect(containerPortInput).toHaveValue(String(route.containerPort));
   }
   await pane.getByTitle('Close').click();
   await expect(pane).toBeHidden({timeout: LONG_UI_TIMEOUT});

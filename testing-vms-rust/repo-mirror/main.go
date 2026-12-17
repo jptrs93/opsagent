@@ -253,6 +253,14 @@ func (handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		handleFlakeArchive(w, r, localPath)
 		return
 	}
+	if registryHosts[requestHost(r)] && (path == "/token" || strings.HasPrefix(path, "/v2/")) {
+		handleRegistry(w, r)
+		return
+	}
+	if localRepoAPIPath(path) {
+		handleRepoAPI(w, r)
+		return
+	}
 	if strings.HasPrefix(path, "/repos/") {
 		if !localReleaseAPIPath(path) {
 			proxyUnknown(w, r)
@@ -283,6 +291,152 @@ func (handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func localReleaseAPIPath(path string) bool {
 	parts := splitPath(path)
 	return len(parts) >= 4 && parts[0] == "repos" && parts[3] == "releases" && isDir(filepath.Join(releaseRoot, parts[1], parts[2]))
+}
+
+// The Rust primary validates an image on Docker Hub or ghcr.io alone, and a
+// node pulls it from there. The VMs resolve these names to the mirror.
+var registryHosts = map[string]bool{"registry-1.docker.io": true, "auth.docker.io": true, "ghcr.io": true}
+
+var registryProxy = &httputil.ReverseProxy{
+	Rewrite: func(r *httputil.ProxyRequest) {
+		r.SetURL(&url.URL{Scheme: "https", Host: "127.0.0.1:" + env("OPD_REPO_REGISTRY_PORT", "5000")})
+		r.Out.Host = r.In.Host
+		r.Out.Header.Del("Authorization")
+	},
+	Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}},
+}
+
+func handleRegistry(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/token" {
+		writeJSON(w, map[string]any{"token": "mirror", "access_token": "mirror"})
+		return
+	}
+	registryProxy.ServeHTTP(w, r)
+}
+
+func repoGitDir(parts []string) string {
+	return filepath.Join(gitRoot, parts[1], parts[2]+".git")
+}
+
+// The repository lookups of the GitHub REST API that the Rust primary uses
+// to validate a source: the default branch, branches, commits, an ancestry
+// comparison and the kind of a path.
+func localRepoAPIPath(path string) bool {
+	parts := splitPath(path)
+	if len(parts) < 3 || parts[0] != "repos" || !isDir(repoGitDir(parts)) {
+		return false
+	}
+	return len(parts) == 3 || slices.Contains([]string{"branches", "commits", "compare", "contents"}, parts[3])
+}
+
+func handleRepoAPI(w http.ResponseWriter, r *http.Request) {
+	parts := splitPath(r.URL.Path)
+	git := func(args ...string) (string, error) {
+		cmd := exec.Command("git", append([]string{"-c", "safe.directory=*", "--git-dir", repoGitDir(parts)}, args...)...)
+		out, err := cmd.Output()
+		return strings.TrimSpace(string(out)), err
+	}
+	commit := func(ref string) (string, error) {
+		if ref == "" || strings.HasPrefix(ref, "-") {
+			return "", errors.New("bad revision")
+		}
+		return git("rev-parse", "--verify", ref+"^{commit}")
+	}
+	switch {
+	case len(parts) == 3:
+		head, err := git("symbolic-ref", "--short", "HEAD")
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		writeJSON(w, map[string]any{"full_name": parts[1] + "/" + parts[2], "default_branch": head})
+	case parts[3] == "branches" && len(parts) == 4:
+		branches := []map[string]any{}
+		if page := r.URL.Query().Get("page"); page == "" || page == "1" {
+			out, err := git("for-each-ref", "--format=%(refname:short)", "refs/heads")
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			for _, name := range strings.Fields(out) {
+				branches = append(branches, map[string]any{"name": name})
+			}
+		}
+		writeJSON(w, branches)
+	case parts[3] == "branches":
+		name := strings.Join(parts[4:], "/")
+		sha, err := commit("refs/heads/" + name)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		writeJSON(w, map[string]any{"name": name, "commit": map[string]any{"sha": sha}})
+	case parts[3] == "commits" && len(parts) == 4:
+		tip, err := commit(r.URL.Query().Get("sha"))
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		count, err := strconv.Atoi(r.URL.Query().Get("per_page"))
+		if err != nil || count < 1 || count > 100 {
+			count = 30
+		}
+		out, err := git("log", "-n", strconv.Itoa(count), "--format=%H%x1f%an%x1f%aI%x1f%B%x1e", tip)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		commits := []map[string]any{}
+		for _, record := range strings.Split(out, "\x1e") {
+			fields := strings.Split(strings.TrimSpace(record), "\x1f")
+			if len(fields) != 4 {
+				continue
+			}
+			commits = append(commits, map[string]any{"sha": fields[0], "commit": map[string]any{
+				"message": fields[3], "author": map[string]any{"name": fields[1], "date": fields[2]},
+			}})
+		}
+		writeJSON(w, commits)
+	case parts[3] == "compare" && len(parts) == 5:
+		base, head, ok := strings.Cut(parts[4], "...")
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		baseSHA, baseErr := commit(base)
+		headSHA, headErr := commit(head)
+		if baseErr != nil || headErr != nil {
+			http.NotFound(w, r)
+			return
+		}
+		status := "diverged"
+		if baseSHA == headSHA {
+			status = "identical"
+		} else if _, err := git("merge-base", "--is-ancestor", baseSHA, headSHA); err == nil {
+			status = "ahead"
+		} else if _, err := git("merge-base", "--is-ancestor", headSHA, baseSHA); err == nil {
+			status = "behind"
+		}
+		writeJSON(w, map[string]any{"status": status})
+	case parts[3] == "contents" && len(parts) > 4:
+		path := strings.Join(parts[4:], "/")
+		ref, err := commit(r.URL.Query().Get("ref"))
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		kind, err := git("cat-file", "-t", ref+":"+path)
+		switch {
+		case err != nil:
+			http.NotFound(w, r)
+		case kind == "blob":
+			writeJSON(w, map[string]any{"type": "file", "name": filepath.Base(path), "path": path})
+		default:
+			writeJSON(w, []map[string]any{})
+		}
+	default:
+		http.NotFound(w, r)
+	}
 }
 
 func localDownloadPath(path string) bool {
@@ -551,7 +705,15 @@ func releaseJSON(r *http.Request, owner, repo, tag string) map[string]any {
 		if err != nil {
 			continue
 		}
-		assets = append(assets, map[string]any{"name": entry.Name(), "url": fmt.Sprintf("%s://%s/repos/%s/%s/releases/assets/%s", scheme, host, owner, repo, assetID(owner, repo, tag, entry.Name())), "size": info.Size()})
+		asset := map[string]any{"name": entry.Name(), "url": fmt.Sprintf("%s://%s/repos/%s/%s/releases/assets/%s", scheme, host, owner, repo, assetID(owner, repo, tag, entry.Name())), "size": info.Size()}
+		// GitHub states the digest of every asset, which the primary reads
+		// as the hash of a published binary.
+		if sum, err := os.ReadFile(filepath.Join(root, entry.Name()+".sha256")); err == nil {
+			if fields := strings.Fields(string(sum)); len(fields) > 0 {
+				asset["digest"] = "sha256:" + fields[0]
+			}
+		}
+		assets = append(assets, asset)
 	}
 	return map[string]any{"tag_name": tag, "name": tag, "published_at": "2026-01-01T00:00:00Z", "author": map[string]string{"login": "opendeploy-rust-repo-mirror"}, "assets": assets}
 }

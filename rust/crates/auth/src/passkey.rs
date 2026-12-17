@@ -11,15 +11,15 @@ pub use webauthn_rs::prelude::{
     CreationChallengeResponse, PublicKeyCredential, RegisterPublicKeyCredential,
     RequestChallengeResponse, Url, Webauthn, WebauthnBuilder,
 };
+use datamodel::entities::core::{NonEmptyBytes, WebAuthnKey};
 use webauthn_rs::prelude::{
-    DiscoverableAuthentication, DiscoverableKey, Passkey, PasskeyRegistration, Uuid,
+    COSEAlgorithm, COSEKeyType, ECDSACurve, PasskeyRegistration, Uuid,
 };
 
 #[derive(Debug)]
 pub struct Login {
     challenge: [u8; 32],
     rp_id: String,
-    state: DiscoverableAuthentication,
     expires: Instant,
 }
 #[derive(Debug)]
@@ -29,7 +29,7 @@ pub struct Register {
 }
 
 pub fn login(rp: &Webauthn) -> Option<(RequestChallengeResponse, Login)> {
-    let (options, state) = rp.start_discoverable_authentication().ok()?;
+    let (options, _) = rp.start_discoverable_authentication().ok()?;
     let challenge = options.public_key.challenge.as_slice().try_into().ok()?;
     let rp_id = options.public_key.rp_id.clone();
     Some((
@@ -37,7 +37,6 @@ pub fn login(rp: &Webauthn) -> Option<(RequestChallengeResponse, Login)> {
         Login {
             challenge,
             rp_id,
-            state,
             expires: Instant::now() + Duration::from_secs(300),
         },
     ))
@@ -50,9 +49,16 @@ pub fn register(
     exclude: Vec<Vec<u8>>,
 ) -> Option<(CreationChallengeResponse, Register)> {
     let ids = exclude.into_iter().map(Into::into).collect();
+    // The handle of a user is not always a UUID. The proof of a
+    // registration does not state the handle, so the library never reads it.
     let (mut options, state) = rp
-        .start_passkey_registration(Uuid::from_slice(handle).ok()?, name, name, Some(ids))
+        .start_passkey_registration(Uuid::nil(), name, name, Some(ids))
         .ok()?;
+    options.public_key.user.id = handle.to_vec().into();
+    options
+        .public_key
+        .pub_key_cred_params
+        .retain(|p| p.alg == COSEAlgorithm::ES256 as i64);
     let selection = options.public_key.authenticator_selection.as_mut()?;
     selection.require_resident_key = true;
     selection.resident_key = Some(webauthn_rs_proto::options::ResidentKeyRequirement::Required);
@@ -70,39 +76,28 @@ impl Login {
     pub fn into_challenge(self) -> Option<([u8; 32], String)> {
         (Instant::now() < self.expires).then_some((self.challenge, self.rp_id))
     }
-    pub fn verify(
-        self,
-        rp: &Webauthn,
-        proof: &PublicKeyCredential,
-        handle: &[u8],
-        data: &[u8],
-    ) -> Option<Vec<u8>> {
-        let (user, id) = rp.identify_discoverable_authentication(proof).ok()?;
-        if Instant::now() >= self.expires || user.as_bytes() != handle {
-            return None;
-        }
-        let mut key: Passkey = serde_json::from_slice(data).ok()?;
-        if key.cred_id().as_slice() != id {
-            return None;
-        }
-        let result = rp
-            .finish_discoverable_authentication(proof, self.state, &[DiscoverableKey::from(&key)])
-            .ok()?;
-        key.update_credential(&result)?;
-        serde_json::to_vec(&key).ok()
-    }
 }
 impl Register {
     pub fn verify(
         self,
         rp: &Webauthn,
         proof: &RegisterPublicKeyCredential,
-    ) -> Option<(Vec<u8>, Vec<u8>)> {
+    ) -> Option<WebAuthnKey> {
         if Instant::now() >= self.expires {
             return None;
         }
         let key = rp.finish_passkey_registration(proof, &self.state).ok()?;
-        Some((key.cred_id().to_vec(), serde_json::to_vec(&key).ok()?))
+        let COSEKeyType::EC_EC2(point) = &key.get_public_key().key else {
+            return None;
+        };
+        if point.curve != ECDSACurve::SECP256R1 {
+            return None;
+        }
+        let (x, y): (&[u8], &[u8]) = (point.x.as_ref(), point.y.as_ref());
+        Some(WebAuthnKey {
+            credential_id: NonEmptyBytes(key.cred_id().to_vec()),
+            public_key: NonEmptyBytes([&[4], x, y].concat()),
+        })
     }
 }
 

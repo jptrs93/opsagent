@@ -36,8 +36,8 @@ a scheduler decision or a request can produce a different result.
 ### Redacted history
 
 [Member replay](../../rust/crates/runtime/README.md#node-subscriptions)
-already sends redacted core events with commitments to omitted bodies
-and the reported head digest. Decide how [verifiers](signed-writes-and-verification.md#verifier-nodes)
+already sends the reported head digest and core events with `unredacted`
+and `commitments` for each mutation. Decide how [verifiers](signed-writes-and-verification.md#verifier-nodes)
 establish completeness and what a [distributor](node-projection-tree.md#distributors)
 may see. The current protocol trusts the primary.
 
@@ -60,9 +60,10 @@ such as plaintext secrets and unsealed inner wraps.
 Rust [replays resolved mutations](../../rust/crates/engine/src/replay.rs).
 The [draft acceptance rules](entity-partitions-and-write-acceptance.md#assignment-and-preservation)
 keep resolved references and recover the authored positions from the
-ordered write and the operation's typed reference slots. A digest of a
-resolved private body alone cannot recover a digest computed before ID
-substitution. Keep substitutions visible to readers that must check them.
+ordered write and the operation's typed reference slots. The digest of
+the resolved redacted partition alone cannot recover a digest computed
+before ID substitution. Keep those slots in the unredacted partition
+when redacted readers must check them.
 Test later disclosure and checkpoint recovery as well as initial replay.
 
 #### The replay of a create

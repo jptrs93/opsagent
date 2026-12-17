@@ -16,7 +16,7 @@ pub struct TimeRange {
 impl TimeRange {
     fn validate(self) -> Result<()> {
         if self.start.zip(self.end).is_some_and(|(a, b)| a > b) {
-            return Err(Error::Invalid("invalid time range"));
+            return Err(Error::Request("invalid time range"));
         }
         Ok(())
     }

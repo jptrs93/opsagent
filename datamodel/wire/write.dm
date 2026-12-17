@@ -141,9 +141,9 @@ type RuleRejection {
         /// A node is evicted once no deployment is placed on it. entities is
         /// those deployments.
         NodeHasDeployments@10
-        /// An admin may pin a member to a worker and reconciler pair
+        /// An admin may pin a member to an agent and reconciler pair
         /// with one version and a checksum for each executable.
-        NodeSoftware@11
+        NodeRelease@11
         /// The create of an agent session invite states the hash of its
         /// token, no use and no revocation.
         AgentSessionInviteForm@12

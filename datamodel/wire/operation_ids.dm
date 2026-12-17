@@ -90,5 +90,6 @@ enum SystemOperation {
     /// founding ControlRecord. The incoming leader records each authorised
     /// successor at its exact parent, together with the corresponding
     /// membership changes and removal of departed replicas' machine slots.
+    /// Upgrading to VerifiedWrites also retires temporary write authority.
     ApplyControl@20
 }

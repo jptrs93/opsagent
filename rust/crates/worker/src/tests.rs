@@ -36,7 +36,7 @@ fn accepted_report_whose_reply_was_lost_is_skipped_after_reopen() -> Result<()> 
         }],
     };
     let mut s = store::Store::open(&cfg, 2)?;
-    s.resume(ack(6))?;
+    s.resume(ack(6));
     let starting = json!({"instance_id":9,"runner":{"status":4}});
     let running = json!({"instance_id":9,"runner":{"status":2,"running_pid":1}});
     s.record(9, &starting)?;
@@ -45,13 +45,29 @@ fn accepted_report_whose_reply_was_lost_is_skipped_after_reopen() -> Result<()> 
     assert_eq!(s.pending(9)?, vec![(7, starting), (8, running.clone())]);
     drop(s);
     let mut s = store::Store::open(&cfg, 2)?;
-    s.resume(ack(7))?;
+    s.resume(ack(7));
     assert_eq!(s.pending(9)?, vec![(8, running.clone())]);
-    s.accepted(9, 8)?;
+    s.accepted(9, 8);
+    assert_eq!(
+        s.db.keys(worker_store::series::REPORTS, &9u64.to_be_bytes())?
+            .len(),
+        2
+    );
     s.record(9, &running)?;
     assert!(s.pending(9)?.is_empty());
-    assert_eq!(s.latest(9)?, Some(running));
+    assert_eq!(s.latest(9)?, Some(running.clone()));
+    s.resume(ack(15));
+    s.record(9, &running)?;
+    assert_eq!(s.pending(9)?, vec![(16, running)]);
     Ok(())
+}
+
+fn proxy() -> serde_json::Value {
+    json!({
+        "version": "v1.0.0",
+        "sha256": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+        "binary": "/var/lib/opendeploy/proxy/v1.0.0",
+    })
 }
 
 fn assigned() -> Assignment {
@@ -129,7 +145,6 @@ fn worker_node() -> Node {
         status: NodeLifecycleStatus::MemberActive,
         operator: NodeOperator {
             name: Label("worker".into()),
-            worker: true,
             enrolled_time: Some(100),
         },
         reported: NodeReported {
@@ -140,11 +155,12 @@ fn worker_node() -> Node {
             host_addresses: vec![],
             architecture: Some(CpuArchitecture::Arm64),
             capacity: None,
-            agent: None,
+            release: None,
         },
         profile: None,
         invite: None,
-        software: None,
+        release: None,
+        capabilities: NodeCapabilities::of(true),
     })
 }
 
@@ -153,7 +169,7 @@ fn assignment_resolves_shared_slots_and_rejects_an_unused_pin() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let cfg = config(&dir);
     let store = store::Store::open(&cfg, 2)?;
-    let logs = worker_logs::Store::open(&cfg.data, 2)?;
+    let logs = worker_logs::Store::new(&cfg.data, 2, store.db.clone())?;
     let api = ApiEndpoint {
         scheme: "https".into(),
         host: "example.org".into(),
@@ -223,7 +239,7 @@ fn assignment_resolves_shared_slots_and_rejects_an_unused_pin() -> Result<()> {
             ),
         ]),
     };
-    let live = desired::build(&projection(&a), &api, &store, &logs)?;
+    let live = desired::build(&projection(&a), &api, &store, &logs, proxy())?;
     let runtime = &live["state"]["instances"][0]["config"]["deployment"]["spec"]["workload"]["value"]
         ["container"]["runtime"];
     let env = &runtime["env_vars"];
@@ -244,7 +260,7 @@ fn assignment_resolves_shared_slots_and_rejects_an_unused_pin() -> Result<()> {
         version: PositiveU32(1),
     });
     assert_eq!(
-        desired::build(&projection(&a), &api, &store, &logs)
+        desired::build(&projection(&a), &api, &store, &logs, proxy())
             .unwrap_err()
             .to_string(),
         "invalid deployment dependency declaration"
@@ -258,7 +274,7 @@ fn rust_projection_matches_reconciler_fixture() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let cfg = config(&dir);
     let s = store::Store::open(&cfg, 2)?;
-    let logs = worker_logs::Store::open(&cfg.data, 2)?;
+    let logs = worker_logs::Store::new(&cfg.data, 2, s.db.clone())?;
     let peer = |n| PeerNode {
         underlay_address: Some(PeerNodeUnderlayAddress::IPv4Address(IPv4Address {
             octets: [10, 0, 0, n],
@@ -363,16 +379,16 @@ fn rust_projection_matches_reconciler_fixture() -> Result<()> {
         port: 443,
         ca_pem: String::new(),
     };
-    let mut live = desired::build(&projection, &api, &s, &logs)?;
+    let live = desired::build(&projection, &api, &s, &logs, proxy())?;
     s.snapshot(&live)?;
-    let stored = s.stored()?.unwrap();
+    let stored = s.stored(proxy())?.unwrap();
+    assert_eq!(stored["proxy"], proxy());
     assert_eq!(stored["state"]["stored"], true);
     assert_eq!(stored["state"]["acme"]["live"], false);
     assert_eq!(stored["state"]["live"], serde_json::Value::Null);
     assert_eq!(stored["state"]["instances"], live["state"]["instances"]);
     assert_eq!(stored["state"]["ingress"], live["state"]["ingress"]);
-    live["proxy"] = "v1.0.0".into();
-    let fixture = include_str!("../../../../backend/cmd/reconciler/testdata/desired.json");
+    let fixture = include_str!("../../../reconciler/cmd/reconciler/testdata/desired.json");
     assert_eq!(live, serde_json::from_str::<serde_json::Value>(fixture)?);
     let path = vec![2, 2, 7, 11];
     let mut next = NodeIngress::decode(&projection.leaves[&path]).unwrap();
@@ -386,9 +402,9 @@ fn rust_projection_matches_reconciler_fixture() -> Result<()> {
     });
     projection.block_seq += 1;
     projection.leaves.insert(path.clone(), next.encoded());
-    assert!(desired::build(&projection, &api, &s, &logs).is_err());
+    assert!(desired::build(&projection, &api, &s, &logs, proxy()).is_err());
     projection.leaves.insert(vec![2, 2, 4], local(&[443]));
-    let updated = desired::build(&projection, &api, &s, &logs)?;
+    let updated = desired::build(&projection, &api, &s, &logs, proxy())?;
     let published = &updated["state"]["ingress"][0];
     assert_eq!(published["version"], 7);
     assert_eq!(
@@ -428,7 +444,7 @@ fn rust_projection_matches_reconciler_fixture() -> Result<()> {
     projection
         .leaves
         .insert(private.clone(), restricted.encoded());
-    assert!(desired::build(&projection, &api, &s, &logs).is_err());
+    assert!(desired::build(&projection, &api, &s, &logs, proxy()).is_err());
     projection.block_seq += 1;
     projection.leaves.remove(&path);
     projection.leaves.insert(
@@ -442,10 +458,10 @@ fn rust_projection_matches_reconciler_fixture() -> Result<()> {
         }
         .encoded(),
     );
-    desired::build(&projection, &api, &s, &logs)?;
+    desired::build(&projection, &api, &s, &logs, proxy())?;
     projection.leaves.remove(&private);
     projection.leaves.insert(vec![2, 2, 4], local(&[]));
-    let withdrawn = desired::build(&projection, &api, &s, &logs)?;
+    let withdrawn = desired::build(&projection, &api, &s, &logs, proxy())?;
     assert_eq!(withdrawn["state"]["ingress"], json!([]));
     assert_eq!(withdrawn["state"]["instances"], live["state"]["instances"]);
     Ok(())
@@ -468,7 +484,16 @@ fn sealed_inputs_are_keyed_by_kind_id_and_version_and_removed_on_eviction() -> R
     let rows = bodies.as_array().unwrap();
     assert_eq!(rows.len(), 2);
     assert!(rows.contains(&row(2, 3)) && rows.contains(&row(1, 4)));
+    let logs = worker_logs::Store::new(&cfg.data, 2, s.db.clone())?;
+    logs.instance(25, 11, 3, 1)?;
     s.evict()?;
+    drop(logs);
+    drop(s);
+    let s = store::Store::open(&cfg, 2)?;
+    assert!(
+        s.db.get(worker_store::series::INSTANCES, &25u64.to_be_bytes())?
+            .is_some()
+    );
     assert_eq!(s.inputs()?, json!([]));
     Ok(())
 }
@@ -588,9 +613,9 @@ fn redacted_core_resumes_after_reported_only_blocks_and_tracks_custodial_keys() 
     assert_eq!(store.core_cursor()?, 5);
     store.save_core(6, [core_frame(6)])?;
     store.read_core(|_| Ok(()))?;
-    store
-        .db
-        .execute("DELETE FROM core_frames WHERE seq=3", [])?;
+    let mut tx = worker_store::Batch::default();
+    tx.delete(worker_store::series::CORE, 3u64.to_be_bytes());
+    store.db.commit(tx)?;
     assert!(store.read_core(|_| Ok(())).is_err());
     Ok(())
 }
@@ -622,6 +647,7 @@ fn projection_controls_survive_reconnect_and_reject_a_fork() -> Result<()> {
         },
         standbys: vec![],
         policy: ControlPolicy {
+            write_trust: datamodel::entities::core::WriteTrust::VerifiedWrites,
             root_signing_public_key: root.public_key(),
             authorities: vec![],
             promotion_quorum: None,
@@ -661,56 +687,40 @@ fn projection_controls_survive_reconnect_and_reject_a_fork() -> Result<()> {
             .save_control(&[first.clone(), signed(s)], true)
             .is_err()
     );
+    initialize_identity(dir.path())?;
+    assert_eq!(
+        store.instance_signer(&cfg)?.tenant,
+        first.statement.digest()
+    );
     store.save_control(&[first, second], true)?;
     assert_eq!(store.core_cursor()?, 0);
     Ok(())
 }
 
 #[test]
-fn pre_partition_history_is_rebuilt_without_dropping_keys_or_control_pins() -> Result<()> {
+fn worker_storage_is_exclusive_and_snapshots_respect_replay_mode() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let cfg = config(&dir);
-    let db = rusqlite::Connection::open(cfg.data.join("worker.sqlite"))?;
-    db.execute_batch(
-        "CREATE TABLE core_cursor (node INTEGER PRIMARY KEY, through INTEGER NOT NULL);
-         INSERT INTO core_cursor VALUES (2, 31);
-         CREATE TABLE core_frames (
-             node INTEGER, seq INTEGER, frame BLOB, PRIMARY KEY(node,seq));
-         INSERT INTO core_frames VALUES (2, 1, X'00');
-         CREATE TABLE custody_records (
-             node INTEGER, kind INTEGER, id INTEGER, body BLOB, PRIMARY KEY(node,kind,id));
-         INSERT INTO custody_records VALUES (2, 1, 9, X'00');
-         CREATE TABLE custody_material (
-             node INTEGER, id INTEGER, context BLOB, sealed BLOB, PRIMARY KEY(node,id));
-         INSERT INTO custody_material VALUES (2, 9, X'01', X'12');
-         CREATE TABLE control_history (
-             node INTEGER, epoch INTEGER, record BLOB, PRIMARY KEY(node,epoch));
-         INSERT INTO control_history VALUES (2, 1, X'34');
-         CREATE TABLE snapshot (node INTEGER PRIMARY KEY, data BLOB NOT NULL);
-         INSERT INTO snapshot VALUES (2, X'7B7D');",
-    )?;
-    drop(db);
     let mut store = store::Store::open(&cfg, 2)?;
-    assert!(store.redacted_cursor()?.is_none());
-    store.read_core(|_| Ok(()))?;
-    let count: i32 = store
-        .db
-        .query_row("SELECT COUNT(*) FROM custody_records", [], |r| r.get(0))?;
-    assert_eq!(count, 0);
-    let sealed: Vec<u8> = store
-        .db
-        .query_row("SELECT sealed FROM custody_material", [], |r| r.get(0))?;
-    assert_eq!(sealed, [0x12]);
-    let pin: Vec<u8> = store
-        .db
-        .query_row("SELECT record FROM control_history", [], |r| r.get(0))?;
-    assert_eq!(pin, [0x34]);
+    assert!(store::Store::open(&cfg, 2).is_err());
     store.entities = false;
-    assert!(store.stored()?.is_some());
-    store.entities = true;
-    assert!(store.stored()?.is_none());
     store.snapshot(&json!({}))?;
-    assert!(store.stored()?.is_some());
+    store.record(
+        0,
+        &json!({"proxy":{"version":"v1.0.0","runner":{"status":2}}}),
+    )?;
+    drop(store);
+    let mut store = store::Store::open(&cfg, 2)?;
+    assert_eq!(
+        store.stored(proxy())?.unwrap()["proxy"]["status"]["runner"]["status"],
+        2
+    );
+    let changed = json!({"version":"v2.0.0"});
+    assert_eq!(store.stored(changed.clone())?.unwrap()["proxy"], changed);
+    store.entities = true;
+    assert!(store.stored(proxy())?.is_none());
+    store.snapshot(&json!({}))?;
+    assert!(store.stored(proxy())?.is_some());
     Ok(())
 }
 
@@ -899,7 +909,7 @@ fn entity_snapshot_and_atomic_updates_rebuild_the_same_desired_state_on_reconnec
         payload: Some(profile.encoded()),
     };
     let mut node = worker_node();
-    node.unredacted.profile = Some(profile.unredacted.id);
+    node.set_profile_reference(profile.unredacted.id, 1);
     node.redacted.reported.key_material = Some(KeyMaterialStatus {
         private_keys: vec![],
         custodian_shares: vec![],
@@ -1073,10 +1083,20 @@ fn entity_snapshot_and_atomic_updates_rebuild_the_same_desired_state_on_reconnec
         port: 443,
         ca_pem: String::new(),
     };
-    let logs = worker_logs::Store::open(&cfg.data, 2)?;
-    let machine = desired::build(&resumed.projection, &api, &store, &logs)?;
+    let logs = worker_logs::Store::new(&cfg.data, 2, store.db.clone())?;
+    let machine = desired::build(&resumed.projection, &api, &store, &logs, proxy())?;
     let state = &machine["state"];
-    assert_eq!(state["profile"]["profile"]["name"], "worker-profile");
+    assert!(state.get("profile").is_none());
+    let own =
+        crate::state::SelfState::resolve(&desired::self_leaves(&resumed.projection, 2)?, false)?;
+    assert_eq!(own.version, 1);
+    assert_eq!(
+        own.profile,
+        Some(InlineNodeProfile {
+            ssh: None,
+            sudo: None
+        })
+    );
     assert_eq!(state["live"]["live"][0]["deployment_id"], 2);
     assert_eq!(
         state["ingress"][0]["ingress"]["hostname"],
@@ -1113,7 +1133,7 @@ fn entity_snapshot_and_atomic_updates_rebuild_the_same_desired_state_on_reconnec
             .receive(&mut store, Connect::EntityUpdate(Box::new(pair)))?
             .desired
     );
-    let withdrawn = desired::build(&resumed.projection, &api, &store, &logs)?;
+    let withdrawn = desired::build(&resumed.projection, &api, &store, &logs, proxy())?;
     assert_eq!(withdrawn["state"]["ingress"], json!([]));
     assert_eq!(withdrawn["state"]["instances"], state["instances"]);
     let mismatched = EntityUpdate {
@@ -1147,7 +1167,7 @@ fn pinned_workers_recheck_the_cache_and_reject_unsigned_history_and_downgrades()
         verify_invites: false,
         allow_external_keys: false,
     });
-    assert!(store.stored()?.is_none());
+    assert!(store.stored(proxy())?.is_none());
     for mode in [Redacted, Projection] {
         assert!(Subscription::open(&store, mode, 1).is_err());
     }

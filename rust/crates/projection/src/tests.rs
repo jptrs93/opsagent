@@ -19,7 +19,6 @@ fn node() -> Node {
         status: NodeLifecycleStatus::MemberActive,
         operator: NodeOperator {
             name: Label("primary".into()),
-            worker: false,
             enrolled_time: Some(0),
         },
         reported: NodeReported {
@@ -32,11 +31,12 @@ fn node() -> Node {
             host_addresses: vec![],
             architecture: None,
             capacity: None,
-            agent: None,
+            release: None,
         },
         invite: None,
-        software: None,
+        release: None,
         profile: None,
+        capabilities: NodeCapabilities { containers: None },
     })
 }
 
@@ -771,7 +771,7 @@ fn only_assigned_members_receive_profile_edits() -> Result<()> {
     Engine::create(&file.0, PageSize::new(16384).unwrap())?.close()?;
     let mut forest = Forest::default();
     let mut one = node();
-    one.unredacted.profile = Some(5);
+    one.set_profile_reference(5, 1);
     let mut other = node();
     other.unredacted.id = 2;
     other.unredacted.operator.name = Label("other".into());
@@ -797,7 +797,11 @@ fn only_assigned_members_receive_profile_edits() -> Result<()> {
     assert!(nodes.snapshot(1, 1).unwrap().entries.contains_key(&path));
     assert!(!nodes.snapshot(2, 1).unwrap().entries.contains_key(&path));
     profile.redacted.sudo = None;
-    let delta = file.publish(&mut forest, vec![(2, profile.clone().into())])?;
+    one.set_profile_reference(5, 2);
+    let delta = file.publish(
+        &mut forest,
+        vec![(2, profile.clone().into()), (2, one.clone().into())],
+    )?;
     let frames = nodes.apply(&forest, &delta, [1, 2].into_iter(), 2);
     let Some(NodeLeaf::Profile(item)) = frames[&1].entries[&path].as_deref() else {
         panic!("missing profile update")
@@ -805,8 +809,8 @@ fn only_assigned_members_receive_profile_edits() -> Result<()> {
     assert_eq!(item.profile, profile);
     assert_eq!(item.version, 2);
     assert!(frames[&2].entries.is_empty());
-    one.unredacted.profile = None;
-    let delta = file.publish(&mut forest, vec![(2, one.into())])?;
+    one.set_profile(None);
+    let delta = file.publish(&mut forest, vec![(3, one.into())])?;
     apply_and_check(&forest, &mut nodes, &delta, 3);
     assert!(!nodes.snapshot(1, 3).unwrap().entries.contains_key(&path));
     Ok(())

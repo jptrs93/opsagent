@@ -1,12 +1,14 @@
 import "entities/core"
 
 /// The prospective leader supplies the statement and the former leader's
-/// seal signature for statement.parent.resume_from. This is the same
-/// evidence as block.SignedBlockReference. Only successors have a proposal.
+/// seal signature for statement.parent.resume_from in VerifiedWrites.
+/// In TrustedPrimary approvers must obtain the accepted head independently.
+/// Only successors have a proposal.
 /// The signatures returned by approvers cover the statement hash alone.
 type ControlProposal {
     statement@1: core.ControlStatement
-    resume_signature@2: core.NonEmptyBytes
+    /// Empty when the preceding epoch trusted its primary.
+    resume_signature@2: bytes
 }
 
 /// A standby asks the current leader for one missing item. Sign the

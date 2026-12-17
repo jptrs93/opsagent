@@ -225,7 +225,9 @@ impl Permissions {
                         _ => P::Update,
                     }),
                 )?;
-                if old.unredacted.software != new.unredacted.software {
+                if old.unredacted.release != new.unredacted.release
+                    || old.unredacted.proxy() != new.unredacted.proxy()
+                {
                     granted(self.node(P::Upgrade))?;
                 }
                 if old.unredacted.profile != new.unredacted.profile {

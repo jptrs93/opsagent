@@ -363,7 +363,7 @@ fn transfer_cancel_and_late_result_cannot_complete_reused_exchange() -> Result<(
     };
     assert!(matches!(
         app_request(app, c, 3, Exchange::UploadAsset((4u64 << 30) + 1)),
-        Err(Error::Invalid(_))
+        Err(Error::Request("asset exceeds upload limit"))
     ));
     let ticket = offer();
     let io = io_runtime();

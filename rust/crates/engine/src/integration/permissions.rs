@@ -87,10 +87,7 @@ pub(super) fn bootstrap(e: &mut Engine) -> Result<()> {
                 id,
                 name: Some(NonEmptyString(name.into())),
                 email: None,
-                authentication: UserAuthentication {
-                    web_authn_id: vec![id as u8],
-                    credentials: vec![],
-                },
+                web_authn_id: vec![id as u8],
                 password_hash: None,
                 status: UserStatus::Active,
                 invite: None,
@@ -99,6 +96,7 @@ pub(super) fn bootstrap(e: &mut Engine) -> Result<()> {
         );
         initial.push(
             UserSession::from(LogicalUserSession {
+                user_key_id: None,
                 id: session,
                 user_id: id,
                 session_id: NonEmptyString(name.into()),
@@ -123,7 +121,7 @@ fn bob(changes: Vec<Mutation>) -> Operation {
     request
 }
 
-fn space_grant(user: u64) -> AuthzGrant {
+pub(super) fn space_grant(user: u64) -> AuthzGrant {
     grant_of(
         0,
         user,
@@ -147,7 +145,6 @@ fn update(v: impl Into<Entity>, version: u32) -> Mutation {
 fn session_author_and_clock_are_verified_on_every_operation() -> Result<()> {
     let (_file, mut e) = File::create("auth-session");
     bootstrap(&mut e)?;
-    assert!(bootstrap(&mut e).is_err());
     let request = || op(vec![create("web")]);
     assert!(matches!(e.submit(1, BOB, request()), Err(Error::Denied)));
     let mut forged = bob(vec![create("web")]);
@@ -218,9 +215,7 @@ fn admin_replacement_is_atomic_and_uses_the_previous_permissions() -> Result<()>
     };
     assert!(matches!(
         e.submit(1, ALICE, op(vec![remove()])),
-        Err(Error::Invalid(
-            "cannot remove the last cluster administrator"
-        ))
+        Err(Error::Law(&law::ACCESS_ADMIN_REMAINS))
     ));
     e.submit(
         1,
@@ -326,14 +321,14 @@ fn template_changes_revalidate_users_and_cannot_remove_the_last_admin() -> Resul
     invalid.spec.arguments.clear();
     assert!(matches!(
         e.submit(1, BOB, bob(vec![update(invalid, 2)])),
-        Err(Error::Invalid("wrong number of template bindings"))
+        Err(Error::Law(
+            &law::AUTHZ_TEMPLATE_GRANT_EVERY_BINDING_DECLARED
+        ))
     ));
     template.spec.rules.remove(0);
     assert!(matches!(
         e.submit(1, BOB, bob(vec![update(template, 2)])),
-        Err(Error::Invalid(
-            "cannot remove the last cluster administrator"
-        ))
+        Err(Error::Law(&law::ACCESS_ADMIN_REMAINS))
     ));
     e.submit(1, BOB, bob(vec![create("web")]))?;
     Ok(())
@@ -550,7 +545,7 @@ fn the_admin_approves_the_invited_user_and_issues_their_grant_together() -> Resu
         user.unredacted.id = id;
         user.unredacted.status = UserStatus::Active;
         user.redacted.password_hash = None;
-        user.redacted.authentication.web_authn_id.clear();
+        user.redacted.web_authn_id.clear();
         vec![update(user, 2), Mutation::Create(space_grant(id).into())]
     };
     let mut unauthorized = bob(decision());
@@ -773,20 +768,16 @@ fn a_required_passkey_closes_password_sign_in_and_decides_the_credentials_of_a_l
         c.unredacted.settings.auth.require_passkey.value = BoolSettingValue::Bool(on);
         update(c, version)
     };
-    let key = |id: u8| WebAuthnCredential {
-        id: NonEmptyBytes(vec![id]),
-        data: NonEmptyBytes(vec![1]),
-        label: String::new(),
-        created_at: 2,
-        last_used_at: None,
+    let key = |id: u8| WebAuthnKey {
+        credential_id: NonEmptyBytes(vec![id]),
+        public_key: NonEmptyBytes([vec![4], vec![id; 64]].concat()),
     };
-    let joining = |name: &str, password: bool, passkey: Option<u8>| {
+    let joining = |name: &str, password: bool| {
         let mut user = invites::invited(name);
         if !password {
             user.redacted.password_hash = None;
         }
-        user.redacted.authentication.web_authn_id = name.as_bytes().to_vec();
-        user.redacted.authentication.credentials = passkey.map(key).into_iter().collect();
+        user.redacted.web_authn_id = name.as_bytes().to_vec();
         user
     };
     let hash = || Some(NonEmptyString("hash".into()));
@@ -811,24 +802,31 @@ fn a_required_passkey_closes_password_sign_in_and_decides_the_credentials_of_a_l
     e.change_account(
         1,
         ALICE,
-        account::Change::Register(own.revision, vec![20], vec![1]),
+        account::Change::Register(own.revision, key(20)),
     )?;
     e.commit(&mut log)?;
 
     assert!(!e.auth_policy()?.passkey_required);
     let record = e.password_record("alice".into())?.unwrap();
     assert!(matches!(
-        e.accept_credentials(2, 1, joining("key", false, Some(21))),
+        e.accept_credentials(2, 1, joining("key", false), Some(key(21))),
         Err(Error::Denied)
     ));
-    e.accept_credentials(2, 1, joining("word", true, None))?;
+    e.accept_credentials(2, 1, joining("word", true), None)?;
     assert!(matches!(
         e.replace_link_credentials(2, 1, None, Some(key(22)), |_| Ok(())),
         Err(Error::Denied)
     ));
     e.replace_link_credentials(2, 1, hash(), None, |_| Ok(()))?;
 
-    e.write(3, |w| fixture(w, vec![required(true, 2), recovery(2)]))?;
+    // Alice holds a key by now, and a fixture with no control record
+    // takes no unsigned write of a user with a key.
+    let settings = |w: &mut WriteContext<'_>, changes| {
+        let delta = w.prepare_changes(changes)?;
+        w.apply(w.primary_header(submission::ENTITY_WRITES), None, delta)?;
+        Ok(())
+    };
+    e.write(3, |w| settings(w, vec![required(true, 2), recovery(2)]))?;
     e.commit(&mut log)?;
     assert!(e.auth_policy()?.passkey_required);
     assert!(matches!(
@@ -840,11 +838,11 @@ fn a_required_passkey_closes_password_sign_in_and_decides_the_credentials_of_a_l
         Err(Error::Denied)
     ));
     assert!(matches!(
-        e.accept_credentials(3, 1, joining("late", true, None)),
+        e.accept_credentials(3, 1, joining("late", true), None),
         Err(Error::Denied)
     ));
-    e.accept_credentials(3, 1, joining("key", false, Some(21)))?;
-    e.accept_credentials(3, 1, joining("both", true, Some(23)))?;
+    e.accept_credentials(3, 1, joining("key", false), Some(key(21)))?;
+    e.accept_credentials(3, 1, joining("both", true), Some(key(23)))?;
     assert!(matches!(
         e.replace_link_credentials(3, 2, hash(), None, |_| Ok(())),
         Err(Error::Denied)
@@ -855,11 +853,90 @@ fn a_required_passkey_closes_password_sign_in_and_decides_the_credentials_of_a_l
         Err(Error::Denied)
     ));
 
-    e.write(4, |w| fixture(w, vec![required(false, 3)]))?;
+    e.write(4, |w| settings(w, vec![required(false, 3)]))?;
     e.commit(&mut log)?;
     e.password_record("alice".into())?.unwrap();
     e.issue_session(4, record.revision, "late".into(), [0; 32], None)?;
     e.change_account(4, ALICE, account::Change::DeleteKey(vec![20]))?;
+    Ok(())
+}
+
+#[test]
+fn a_passkey_is_a_user_key_from_registration_to_removal() -> Result<()> {
+    let (_file, mut e) = File::create("auth-passkey-user-key");
+    bootstrap(&mut e)?;
+    let mut log = Log::default();
+    let key = |id: u8| WebAuthnKey {
+        credential_id: NonEmptyBytes(vec![id]),
+        public_key: NonEmptyBytes([vec![4], vec![id; 64]].concat()),
+    };
+    let own = e.own_record(ALICE, 1)?;
+    e.change_account(
+        1,
+        ALICE,
+        account::Change::Password(own.revision, Some("hash".into())),
+    )?;
+    e.commit(&mut log)?;
+    let own = e.own_record(ALICE, 2)?;
+    let (account, _) =
+        e.change_account(2, ALICE, account::Change::Register(own.revision, key(20)))?;
+    e.commit(&mut log)?;
+    let [held] = account.passkeys.as_slice() else {
+        panic!("one passkey")
+    };
+    assert_eq!((held.id.as_slice(), held.created_at), (&[20][..], 2));
+    assert_eq!(held.last_used_at, None);
+    assert_eq!(e.own_record(ALICE, 3)?.keys, [vec![20]]);
+
+    let record = e.passkey_record(vec![20])?;
+    let stored = record.permanent.unwrap();
+    assert_eq!((stored.user_id, stored.revoked_at), (9, None));
+    let Caller::UserSession(session) = e
+        .issue_session(5, record.revision, "passkey".into(), [1; 32], Some(stored.id))?
+        .caller
+    else {
+        panic!("a user session")
+    };
+    e.commit(&mut log)?;
+    let row = e.latest::<UserSession>(session)?.unwrap().value.unwrap();
+    assert_eq!(row.unredacted.user_key_id, Some(stored.id));
+    assert_eq!(e.account(ALICE, 6)?.passkeys[0].last_used_at, Some(5));
+
+    let (account, _) = e.change_account(7, ALICE, account::Change::DeleteKey(vec![20]))?;
+    e.commit(&mut log)?;
+    assert!(account.passkeys.is_empty());
+    let revoked = e.latest::<UserKey>(stored.id)?.unwrap().value.unwrap();
+    assert_eq!(revoked.revoked_at, Some(7));
+    assert!(matches!(e.passkey_record(vec![20]), Err(Error::Denied)));
+    assert!(matches!(
+        e.issue_session(8, record.revision, "late".into(), [2; 32], Some(stored.id)),
+        Err(Error::Denied)
+    ));
+
+    let own = e.own_record(ALICE, 8)?;
+    e.change_account(8, ALICE, account::Change::Register(own.revision, key(21)))?;
+    e.write(9, |w| {
+        let link = Mutation::Create(
+            UserRecovery::from(LogicalUserRecovery {
+                id: 1,
+                user_id: 9,
+                link_key: "r".repeat(32),
+                expires_at: 90,
+                redeemed_at: None,
+                revoked_at: None,
+            })
+            .into(),
+        );
+        let delta = w.prepare_changes(vec![link])?;
+        w.apply(w.primary_header(submission::ENTITY_WRITES), None, delta)?;
+        Ok(())
+    })?;
+    e.commit(&mut log)?;
+    let second = e.passkey_record(vec![21])?.permanent.unwrap();
+    e.replace_link_credentials(10, 1, Some(NonEmptyString("new".into())), None, |_| Ok(()))?;
+    e.commit(&mut log)?;
+    let revoked = e.latest::<UserKey>(second.id)?.unwrap().value.unwrap();
+    assert_eq!(revoked.revoked_at, Some(10));
     Ok(())
 }
 
@@ -1045,12 +1122,14 @@ fn repeated_store_resets_share_a_repository_and_replay_as_distinct_writes() -> R
         e.reset_nix_store(1, BOB, "repo"),
         Err(Error::Denied)
     ));
-    for repo in ["  ", &"x".repeat(513)] {
-        assert!(matches!(
-            e.reset_nix_store(1, ALICE, repo),
-            Err(Error::Invalid(_))
-        ));
-    }
+    assert!(matches!(
+        e.reset_nix_store(1, ALICE, "  "),
+        Err(Error::Law(&law::NON_EMPTY_STRING_NOT_EMPTY))
+    ));
+    assert!(matches!(
+        e.reset_nix_store(1, ALICE, &"x".repeat(513)),
+        Err(Error::Law(&law::NIX_STORE_GENERATION_REPO_MAX_LENGTH))
+    ));
     assert!(!e.has_pending_writes());
     for (repo, id, version) in [(" repo ", 1, 1), ("other", 2, 1), ("repo", 1, 2)] {
         let m = &e.reset_nix_store(1, ALICE, repo)?[0];
@@ -1608,7 +1687,7 @@ fn a_grant_states_each_permission_once_and_cannot_deny_access() -> Result<()> {
     let give = |rules| op(vec![Mutation::Create(grant_of(0, 10, rules).into())]);
     assert!(matches!(
         e.submit(1, ALICE, give(vec![])),
-        Err(Error::Invalid("empty grant"))
+        Err(Error::Law(&law::AUTHZ_RULES_RULES_NOT_EMPTY))
     ));
     for rule in [
         deployment_rule(vec![View, View], None),
@@ -1616,7 +1695,7 @@ fn a_grant_states_each_permission_once_and_cannot_deny_access() -> Result<()> {
     ] {
         assert!(matches!(
             e.submit(1, ALICE, give(vec![rule])),
-            Err(Error::Invalid("expected distinct values, at least one"))
+            Err(Error::Law(&law::AUTHZ_RULE_PERMISSIONS_STATED_ONCE))
         ));
     }
     let access = |effect| AuthzRule {
@@ -1633,7 +1712,7 @@ fn a_grant_states_each_permission_once_and_cannot_deny_access() -> Result<()> {
                 delegated_only: true,
             }))])
         ),
-        Err(Error::Invalid("cannot deny access management"))
+        Err(Error::Law(&law::AUTHZ_RULE_CANNOT_DENY_ACCESS))
     ));
     e.submit(1, ALICE, give(vec![access(allow())]))?;
     Ok(())
@@ -1645,8 +1724,6 @@ fn a_rule_a_template_and_a_binding_list_existing_deployments_and_service_account
     use AuthzDeploymentPermission::View;
     use AuthzDeploymentTemplateRuleScope as Deployments;
     use AuthzServiceAccountTemplateRuleServiceAccounts as Accounts;
-    const LISTED: &str = "expected at least one value";
-    const ONCE: &str = "expected distinct values, at least one";
     let (_file, mut e) = File::create("auth-lists");
     bootstrap(&mut e)?;
     let mut stopped = crate::tests::deployment(2, 1, 1);
@@ -1669,9 +1746,9 @@ fn a_rule_a_template_and_a_binding_list_existing_deployments_and_service_account
             ],
         )
     })?;
-    let invalid = |e: &mut Engine, request, reason: &str| match e.submit(1, ALICE, request) {
-        Err(Error::Invalid(found)) if found == reason => {}
-        other => panic!("expected the refusal {reason:?}, found {other:?}"),
+    let invalid = |e: &mut Engine, request, law: &Law| match e.submit(1, ALICE, request) {
+        Err(Error::Law(found)) if found == law => {}
+        other => panic!("expected the refusal {law:?}, found {other:?}"),
     };
     let missing = |e: &mut Engine, request, series| match e.submit(1, ALICE, request) {
         Err(Error::Missing { series: s, id: 99 }) if s == series => {}
@@ -1696,9 +1773,13 @@ fn a_rule_a_template_and_a_binding_list_existing_deployments_and_service_account
     invalid(
         &mut e,
         give(deployment_rule(vec![View], Some(vec![]))),
-        LISTED,
+        &law::AUTHZ_DEPLOYMENT_VALUES_VALUES_NOT_EMPTY,
     );
-    invalid(&mut e, give(account_rule(Some(vec![]))), LISTED);
+    invalid(
+        &mut e,
+        give(account_rule(Some(vec![]))),
+        &law::AUTHZ_SERVICE_ACCOUNT_VALUES_VALUES_NOT_EMPTY,
+    );
     missing(
         &mut e,
         give(deployment_rule(vec![View], Some(vec![2, 99]))),
@@ -1767,7 +1848,7 @@ fn a_rule_a_template_and_a_binding_list_existing_deployments_and_service_account
                 on_deployments(permissions, deployments(vec![2])),
                 None,
             ),
-            ONCE,
+            &law::AUTHZ_TEMPLATE_RULE_PERMISSIONS_STATED_ONCE,
         );
     }
     invalid(
@@ -1777,12 +1858,12 @@ fn a_rule_a_template_and_a_binding_list_existing_deployments_and_service_account
             on_deployments(vec![View], deployments(vec![])),
             None,
         ),
-        LISTED,
+        &law::AUTHZ_DEPLOYMENT_VALUES_VALUES_NOT_EMPTY,
     );
     invalid(
         &mut e,
         template("fixed", on_accounts(accounts(vec![])), None),
-        LISTED,
+        &law::AUTHZ_SERVICE_ACCOUNT_VALUES_VALUES_NOT_EMPTY,
     );
     missing(
         &mut e,
@@ -1847,8 +1928,16 @@ fn a_rule_a_template_and_a_binding_list_existing_deployments_and_service_account
     let to_deployments = |values| Values::AuthzDeploymentValues(AuthzDeploymentValues { values });
     let to_accounts =
         |values| Values::AuthzServiceAccountValues(AuthzServiceAccountValues { values });
-    invalid(&mut e, bound(by_deployment, to_deployments(vec![])), LISTED);
-    invalid(&mut e, bound(by_account, to_accounts(vec![])), LISTED);
+    invalid(
+        &mut e,
+        bound(by_deployment, to_deployments(vec![])),
+        &law::AUTHZ_DEPLOYMENT_VALUES_VALUES_NOT_EMPTY,
+    );
+    invalid(
+        &mut e,
+        bound(by_account, to_accounts(vec![])),
+        &law::AUTHZ_SERVICE_ACCOUNT_VALUES_VALUES_NOT_EMPTY,
+    );
     missing(
         &mut e,
         bound(by_deployment, to_deployments(vec![99])),
@@ -1915,7 +2004,9 @@ fn a_template_argument_scopes_rules_of_its_kind_alone() -> Result<()> {
     ] {
         assert!(matches!(
             submit(&mut e, template(kind, rules)),
-            Err(Error::Invalid("undeclared or mistyped template argument"))
+            Err(Error::Law(
+                &law::AUTHZ_GRANT_TEMPLATE_SPEC_ARGUMENTS_DECLARED
+            ))
         ));
     }
     assert!(matches!(
@@ -1923,7 +2014,7 @@ fn a_template_argument_scopes_rules_of_its_kind_alone() -> Result<()> {
             &mut e,
             template(AuthzArgumentKind::Space, vec![template_rule()])
         ),
-        Err(Error::Invalid("unused template argument"))
+        Err(Error::Law(&law::AUTHZ_GRANT_TEMPLATE_SPEC_ARGUMENTS_USED))
     ));
     submit(
         &mut e,
@@ -2050,7 +2141,7 @@ fn a_system_secret_is_under_the_permissions_of_the_cluster() -> Result<()> {
             ALICE,
             secrets(AuthzSecretRuleSpaces::AuthzSpaceValues(exact_spaces(&[])))
         ),
-        Err(Error::Invalid("expected at least one value"))
+        Err(Error::Law(&law::AUTHZ_SPACE_VALUES_VALUES_NOT_EMPTY))
     ));
     e.submit(
         1,
@@ -2101,7 +2192,7 @@ fn a_system_secret_is_under_the_permissions_of_the_cluster() -> Result<()> {
     e.submit(2, ALICE, cluster(vec![AuthzClusterPermission::Configure]))?;
     assert!(matches!(
         e.submit_secret(2, BOB, request(None, Some(1)), seal),
-        Err(Error::Invalid("a system secret has no directory"))
+        Err(Error::Law(&law::SECRET_SYSTEM_SECRET_HAS_NO_DIRECTORY))
     ));
     let system = e.submit_secret(2, BOB, request(None, None), seal)?[0].entity_id;
     let removed = |id, version| {

@@ -7,6 +7,7 @@ separate browser builds and share the Go machine reconciler.
 
 ```
 datamodel/           Intended system specification in E2E.
+spec/                Protocol specification: spec.md, rendered by build.mjs.
 docs/                Project documentation and design notes.
 api-contract/        Go protobuf API schema and code generation.
 backend/             Go primary, worker and machine reconciler.

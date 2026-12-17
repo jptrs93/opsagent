@@ -27,8 +27,10 @@ type DataKeyWrap {
 /// Once the scope has a public key, writing needs no custodian online.
 /// The custodial digest is SHA-256 of "OpenDeploy/custodial-write/v1",
 /// the event header hash and the ordered authored mutation hashes.
-/// Commit the first Secret with value and sealed absent and three parts
-/// H(varint(key_id)), H(encrypted_value) and H(canonical DataKeyWrap).
+/// For the first Secret, omit value and sealed from the proposal and
+/// commit to H(varint(key_id)), H(encrypted_value) and H(canonical DataKeyWrap).
+/// Acceptance prepends the digest of the redacted partition to these
+/// three commitments.
 /// The keeper seals the wrap against the resolved ID and content hash.
 type CustodialWriteParts {
     custody@1: CustodyKeyContext

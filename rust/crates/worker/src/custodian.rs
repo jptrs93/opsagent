@@ -1,16 +1,16 @@
-//! Custody uses only the shared, unredacted part of core history.
+//! Custody reads the unredacted fields of core mutations.
 //! Private bytes stay in the local store.
 use crate::{Result, now, store::Store};
 use application::{Credential, local::persist};
 use client::{ClusterClient, payload::*};
 use custody::{Recipient, Share};
 use datamodel::{Record, entities::core::*, operations::EntityType as T, partitions::unredacted};
-use rusqlite::{OptionalExtension, params};
 use std::{
     collections::BTreeMap,
     fs,
     sync::{Arc, Mutex},
 };
+use worker_store::{Batch, series::MATERIAL};
 
 #[derive(PartialEq)]
 pub(crate) enum State {
@@ -65,23 +65,21 @@ impl Store {
         source: CustodySource,
         point: [u8; 32],
     ) -> Result<Option<Held>> {
-        let row: Option<(Vec<u8>, Vec<u8>)> = self
-            .db
-            .query_row(
-                "SELECT context,sealed FROM custody_material WHERE node=? AND id=?",
-                params![self.node, key.id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
-        let Some((context, sealed)) = row else {
+        let Some(row) = self.db.get(MATERIAL, &key.id.to_be_bytes())? else {
             return Ok(None);
         };
+        let (len, body) = row
+            .split_first_chunk::<4>()
+            .ok_or("missing custody context length")?;
+        let (context, sealed) = body
+            .split_at_checked(u32::from_be_bytes(*len) as usize)
+            .ok_or("truncated custody context")?;
         let context =
-            CustodyKeyContext::decode(&context).map_err(|_| "invalid local custody context")?;
+            CustodyKeyContext::decode(context).map_err(|_| "invalid local custody context")?;
         if &context.key != key || context.suite != suite {
             return Ok(None);
         }
-        let Some(share) = Share::open_local(machine, &context, &sealed) else {
+        let Some(share) = Share::open_local(machine, &context, sealed) else {
             return Ok(None);
         };
         Ok((share.public() == point).then_some(Held {
@@ -91,20 +89,14 @@ impl Store {
         }))
     }
     fn prune_material(&self, keys: &BTreeMap<u64, Arc<Held>>) -> Result<()> {
-        let mut q = self
-            .db
-            .prepare("SELECT id FROM custody_material WHERE node=?")?;
-        let ids = q
-            .query_map([self.node], |r| r.get::<_, u64>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        for id in ids {
+        let mut tx = Batch::default();
+        for key in self.db.keys(MATERIAL, &[])? {
+            let id = u64::from_be_bytes(key.as_slice().try_into()?);
             if !keys.contains_key(&id) {
-                self.db.execute(
-                    "DELETE FROM custody_material WHERE node=? AND id=?",
-                    params![self.node, id],
-                )?;
+                tx.delete(MATERIAL, key);
             }
         }
+        self.db.commit(tx)?;
         Ok(())
     }
 }
@@ -275,10 +267,11 @@ impl Custodian {
             let sealed = share
                 .seal_local(machine, &context)
                 .ok_or("cannot persist custody")?;
-            store.db.execute(
-                "INSERT OR REPLACE INTO custody_material VALUES (?,?,?,?)",
-                params![store.node, key.id, context.encoded(), sealed],
-            )?;
+            let encoded = context.encoded();
+            let mut row = u32::try_from(encoded.len())?.to_be_bytes().to_vec();
+            row.extend(encoded);
+            row.extend_from_slice(&sealed);
+            store.db.put(MATERIAL, key.id.to_be_bytes(), row)?;
             exchange.send(proof)?;
             let source = match exchange.next().await? {
                 M::Acquired(source) => source,

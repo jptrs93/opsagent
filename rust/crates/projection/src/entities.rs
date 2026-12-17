@@ -56,7 +56,7 @@ impl Forest {
             unreachable!()
         };
         out.insert((NODE, node, w.metadata.authorship.version.0), leaf);
-        if let Some(id) = w.value.unredacted.profile
+        if let Some(id) = w.value.unredacted.profile_reference().map(|r| r.profile_id)
             && let Some(p) = self
                 .branches
                 .get(&(NODE_PROFILE, id))

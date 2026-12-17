@@ -6,6 +6,7 @@ use crate::{
     permissions::{State, internal_secret},
     series::ASSET_CONTENT,
 };
+use crate::{hold, law};
 use datamodel::partitions::redacted as private;
 use datamodel::{block::EventHeaderSession, entities::core::*, protocols::StoredContent};
 
@@ -184,7 +185,7 @@ impl Engine {
                 .map(|v| v.metadata.authorship.version)
                 != upload.config
             {
-                return Err(Error::Invalid("settings changed during upload"));
+                return Err(Error::Request("settings changed during upload"));
             }
             let (session_kind, session_id) = match caller {
                 Caller::UserSession(id) => (UploadSessionKind::User, id),
@@ -270,17 +271,26 @@ impl WriteContext<'_> {
 }
 
 pub(crate) fn validate(v: &AssetContent, before: Option<&AssetContent>) -> Result<()> {
-    if before.is_some_and(|old| old.redacted != v.redacted)
-        || before.is_none()
-            && (v.redacted.storage_key.0.len() != 64
-                || !v
-                    .redacted
-                    .storage_key
-                    .0
+    match before {
+        Some(old) => {
+            hold(
+                old.redacted.storage_key == v.redacted.storage_key,
+                &law::ASSET_CONTENT_FIXED_CONTENT,
+            )?;
+            if old.redacted != v.redacted {
+                return Err(Error::Invalid("asset content archive changed"));
+            }
+        }
+        None => {
+            let key = &v.redacted.storage_key.0;
+            if key.len() != 64
+                || !key
                     .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
-    {
-        return Err(Error::Invalid("invalid asset content transition"));
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            {
+                return Err(Error::Invalid("storage key is not a digest"));
+            }
+        }
     }
     visible_transition(&v.unredacted, before.map(|old| &old.unredacted))
 }
@@ -292,13 +302,10 @@ pub(crate) fn visible_transition(
     use AssetContentState::*;
     match (before, &v.state) {
         (None, Unclaimed(_)) => Ok(()),
-        (Some(old), Attached(_))
-            if matches!(old.state, Unclaimed(_))
-                && old.sha256 == v.sha256
-                && old.size_bytes == v.size_bytes =>
-        {
-            Ok(())
-        }
-        _ => Err(Error::Invalid("invalid asset content transition")),
+        (Some(old), Attached(_)) if matches!(old.state, Unclaimed(_)) => hold(
+            old.sha256 == v.sha256 && old.size_bytes == v.size_bytes,
+            &law::ASSET_CONTENT_FIXED_CONTENT,
+        ),
+        _ => Err(Error::Law(&law::ASSET_CONTENT_LIFECYCLE)),
     }
 }

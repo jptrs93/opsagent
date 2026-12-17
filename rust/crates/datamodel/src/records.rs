@@ -320,6 +320,7 @@ macro_rules! union {
 }
 
 mod authority;
+mod cached;
 mod entities;
 mod external;
 mod fields;

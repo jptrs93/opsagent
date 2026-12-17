@@ -18,8 +18,8 @@ pub struct DesiredState {
     pub session_ended: bool,
     pub nix_store_resets: Vec<NixStoreReset>,
     pub evicted: bool,
-    pub software: Option<core::NodeSoftware>,
-    pub profile: Option<DesiredProfile>,
+    pub proxy: Option<core::ProxyRelease>,
+    pub profile: Option<core::InlineNodeProfile>,
     pub node_version: u32,
     pub ingress: Vec<projections::NodeIngress>,
 }
@@ -42,12 +42,6 @@ pub struct NixStoreReset {
     pub repo: String,
     pub requested_at: i64,
     pub version: core::PositiveU32,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct DesiredProfile {
-    pub profile: core::NodeProfile,
-    pub version: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -135,7 +129,7 @@ pub struct NodeFacts {
     pub host_addresses_unknown: bool,
     pub architecture: Option<core::CpuArchitecture>,
     pub capacity: Option<core::NodeCapacity>,
-    pub agent: Option<core::RunningRelease>,
+    pub release: Option<core::RunningRelease>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

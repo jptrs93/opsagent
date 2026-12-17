@@ -4,7 +4,7 @@ import {
   expectTLSIngress,
   expectTLSIngressUnavailable,
   NETWORKING_VIRTUAL,
-  updateNixDockerDeployment,
+  setDeploymentIngress,
 } from '../helpers/ui.js';
 
 const FLake = 'testexamples/tlspassthrough/flake.nix';
@@ -24,8 +24,8 @@ function deploymentName(route) {
   return `tls-ingress-${route.id}`;
 }
 
-function ingress(route) {
-  return [{hostname: route.hostname, containerPort: 8443}];
+function publish(page, route, hosts = [{hostname: route.hostname, tls: {containerPort: 8443}}]) {
+  return setDeploymentIngress(page, {name: deploymentName(route), machine: 'worker-2', hosts});
 }
 
 async function expectRoute(route) {
@@ -91,7 +91,7 @@ export const tlsPassthroughCases = [
     requires: ['tls-ingress-deployments-created'],
     async run(ctx) {
       for (const route of routes) {
-        await updateNixDockerDeployment(ctx.page, {name: deploymentName(route), machine: 'worker-2', ingress: ingress(route)});
+        await publish(ctx.page, route);
       }
     },
   },
@@ -111,7 +111,7 @@ export const tlsPassthroughCases = [
     description: 'Removes the middle route while leaving the other hostnames served from the shared listener.',
     requires: ['tls-ingress-routes-verified'],
     async run(ctx) {
-      await updateNixDockerDeployment(ctx.page, {name: deploymentName(routes[1]), machine: 'worker-2', ingress: []});
+      await publish(ctx.page, routes[1], []);
     },
   },
   {
@@ -131,7 +131,7 @@ export const tlsPassthroughCases = [
     description: 'Re-adds the removed route and confirms all three HTTPS backends recover.',
     requires: ['tls-ingress-route-removal-verified'],
     async run(ctx) {
-      await updateNixDockerDeployment(ctx.page, {name: deploymentName(routes[1]), machine: 'worker-2', ingress: ingress(routes[1])});
+      await publish(ctx.page, routes[1]);
       await expectTLSPassthroughRoutes();
     },
   },

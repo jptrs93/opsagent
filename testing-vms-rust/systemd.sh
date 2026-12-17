@@ -23,7 +23,7 @@ guest="opd-rust-$(openssl rand -hex 6)"
 work="$PWD/.tmp/$guest"
 mkdir -p "$work"
 (cd ../testexamples/loadgen && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -ldflags='-s -w' -o "$work/loadgen" .)
-(cd ../backend && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -ldflags='-s -w' -o "$work/session" ../testing-vms-rust/testdata/session.go)
+(cd ../rust/reconciler && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -ldflags='-s -w' -o "$work/session" ../../testing-vms-rust/testdata/session.go)
 cat > "$work/systemd.yaml" <<EOF
 arch: $image_arch
 images:
@@ -42,6 +42,9 @@ portForwards:
 EOF
 limactl create --tty=false --name="$guest" "$work/systemd.yaml"
 cleanup() {
+  if [[ $? != 0 ]]; then
+    limactl shell --tty=false "$guest" sudo journalctl -u opendeploy-node --no-pager -n 40 || true
+  fi
   if [[ -n ${tunnel:-} ]]; then kill "$tunnel" || true; fi
   limactl stop "$guest" || true
   limactl delete "$guest"
@@ -63,13 +66,19 @@ workload() {
   OPD_TUNNEL_PORT=$port CARGO_TARGET_DIR=../rust/target cargo "+$toolchain" run --locked --example workload -- "$@"
 }
 curl -fsS --retry 5 --retry-connrefused "http://127.0.0.1:$port/health"
-inside sed -n 's/^Root key: //p' /root/installation.log | workload setup "$(inside hostname -I | awk '{print $1}')"
+# Read the address first. Inside the pipeline its ssh would share the pipe
+# with the client and could take the root key from it.
+address=$(inside hostname -I </dev/null | awk '{print $1}')
+inside sed -n 's/^Root key: //p' /root/installation.log | workload setup "$address"
 inside bash /tmp/guest-systemd.sh session | workload recreate
 inside bash /tmp/guest-systemd.sh verify
 inside bash /tmp/guest-systemd.sh reject-upgrade "$next"
 workload upgrade "$next" </dev/null
 inside bash /tmp/guest-systemd.sh check-upgrade "$next"
 inside bash /tmp/guest-systemd.sh session | workload post-upgrade
+inside bash /tmp/guest-systemd.sh verify
+workload proxy "$next" </dev/null
+inside bash /tmp/guest-systemd.sh check-proxy "$next"
 inside bash /tmp/guest-systemd.sh verify
 if [[ ${OPD_BROWSER_CHECK:-false} == true ]]; then
   node e2e/workload.mjs "$port"

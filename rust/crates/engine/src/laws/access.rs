@@ -1,4 +1,5 @@
 use super::{Entity, Result, Staged, Staging, update};
+use crate::{Error, law};
 use datamodel::entities::core::*;
 use datamodel::entities::reported::AgentSessionStatus;
 use std::collections::{BTreeSet, HashMap};
@@ -84,9 +85,6 @@ impl Access {
                     UserStatus::UnapprovedLocked | UserStatus::RecoveringLocked
                 ) {
                     self.candidates.entries.push((id, add));
-                }
-                for c in &u.redacted.authentication.credentials {
-                    name(Key::Credential(c.id.clone()));
                 }
                 if matches!(
                     u.unredacted.status,
@@ -192,21 +190,43 @@ impl Access {
     }
 
     pub(crate) fn check_names_and_credentials(&self) -> Result<()> {
-        self.names.check_unique(|k| match k {
-            Key::User(k) => self.users.contains_key(k),
-            Key::Email(k) => self.emails.contains_key(k),
-            Key::Credential(k) => self.credentials.contains_key(k),
-            Key::PublicKey(k) => self.public_keys.contains_key(k),
-            Key::UserSession(k) => self.user_sessions.contains_key(k),
-            Key::AgentSession(k) => self.agent_sessions.contains_key(k),
-            Key::CopyKey(k) => self.copy_keys.contains_key(k),
-            Key::AgentDelegation(k) => self.agent_delegations.contains_key(k),
-            Key::Account(k) => self.accounts.contains_key(k),
-            Key::Template(k) => self.templates.contains_key(k),
-            Key::Grant(k) => self.grants.contains_key(k),
-            Key::Domain(k) => self.domain_policies.contains_key(k),
-            Key::Node(k) => self.node_policies.contains_key(k),
-        })
+        self.names.check_unique(
+            |k| match k {
+                Key::User(k) => self.users.get(k).copied(),
+                Key::Email(k) => self.emails.get(k).copied(),
+                Key::Credential(k) => self.credentials.get(k).copied(),
+                Key::PublicKey(k) => self.public_keys.get(k).copied(),
+                Key::UserSession(k) => self.user_sessions.get(k).copied(),
+                Key::AgentSession(k) => self.agent_sessions.get(k).copied(),
+                Key::CopyKey(k) => self.copy_keys.get(k).copied(),
+                Key::AgentDelegation(k) => self.agent_delegations.get(k).copied(),
+                Key::Account(k) => self.accounts.get(k).copied(),
+                Key::Template(k) => self.templates.get(k).copied(),
+                Key::Grant(k) => self.grants.get(k).copied(),
+                Key::Domain(k) => self.domain_policies.get(k).copied(),
+                Key::Node(k) => self.node_policies.get(k).copied(),
+            },
+            |k, _, _| {
+                Error::Law(match k {
+                    Key::User(_) => &law::USER_USER_NAME,
+                    Key::Email(_) => &law::USER_USER_EMAIL,
+                    Key::Credential(_) => &law::USER_KEY_CREDENTIAL_ID,
+                    Key::PublicKey(_) => {
+                        return Error::Invalid("public key held twice by a user");
+                    }
+                    Key::UserSession(_) => &law::REPORTED_USER_SESSION_USER_SESSION_ID,
+                    Key::AgentSession(_) => &law::REPORTED_AGENT_SESSION_AGENT_SESSION_ID,
+                    // The three link keys state this law in the same words.
+                    Key::CopyKey(_) => &law::USER_INVITE_KEY_UNIQUE_COPY,
+                    Key::AgentDelegation(_) => &law::AGENT_SIGNING_KEY_ONE_KEY,
+                    Key::Account(_) => &law::SERVICE_ACCOUNT_SERVICE_ACCOUNT_NAME,
+                    Key::Template(_) => &law::AUTHZ_GRANT_TEMPLATE_AUTHZ_TEMPLATE_NAME,
+                    Key::Grant(_) => &law::AUTHZ_GRANT_AUTHZ_GRANT_NAME,
+                    Key::Domain(_) => &law::SPACE_DOMAIN_POLICY_DOMAIN_POLICY_NAME,
+                    Key::Node(_) => &law::NODE_ACCESS_POLICY_NODE_ACCESS_POLICY_NAME,
+                })
+            },
+        )
     }
 
     pub(super) fn apply(&mut self) {

@@ -10,6 +10,7 @@ use datamodel::{
     entities::core::*,
     operation_id::{INTERNAL, cluster},
 };
+use engine::Rule;
 use engine::{Caller, Engine, Entity, Error, Mutation, Operation, Result, resources::InputRefs};
 
 #[derive(Debug)]
@@ -69,12 +70,12 @@ impl Action {
                     },
                 ] = op.changes.as_slice()
                 else {
-                    return Err(Error::Invalid("expected ACME certificate write"));
+                    return Err(Error::Rule(Rule::AcmeCertificateShape));
                 };
                 let cert = attempt
                     .certificate
                     .as_ref()
-                    .ok_or(Error::Invalid("missing issued certificate"))?;
+                    .ok_or(Error::Rule(Rule::AcmeCertificateShape))?;
                 if !::application::certificate::matches_report(
                     &cert.certificate_chain,
                     &attempt.hostname.0,
@@ -82,7 +83,7 @@ impl Action {
                     cert.not_after,
                     now,
                 ) {
-                    return Err(Error::Invalid("certificate does not match ACME report"));
+                    return Err(Error::Rule(Rule::AcmeCertificateInvalid));
                 }
                 Ok(Step::Call(
                     Call::run(node, NodeRequest::Certificate(*op, parts)),
@@ -149,6 +150,13 @@ impl Call {
                     | NodeRequest::ChunksSync(_)
             ) | Command::Confirm(..)
         )
+    }
+
+    pub(super) fn written(&self) -> Option<&engine::Operation> {
+        match &self.command {
+            Command::Run(NodeRequest::Write(op)) => Some(op),
+            _ => None,
+        }
     }
 
     pub(super) fn operation_id(&self) -> u32 {
@@ -327,15 +335,16 @@ impl Call {
             NodeRequest::Certificate(op, parts) => {
                 engine.require_member(node)?;
                 let master = crate::secrets::master(host, tenant)?;
-                if op.custody_origin() != Some(parts.wrap.origin)
-                    || crate::secrets::current(engine, tenant, None, &master)? != parts.custody
-                {
-                    return Err(Error::Invalid("expected system custody key"));
+                if op.custody_origin() != Some(parts.wrap.origin) {
+                    return Err(Error::Invalid("key wrap made for another write"));
+                }
+                if crate::secrets::current(engine, tenant, None, &master)? != parts.custody {
+                    return Err(Error::Law(&engine::law::SECRET_KEY_EPOCH));
                 }
                 let changes =
                     engine.submit_certificate(now, Caller::Node(node), op, |id, _, cert| {
                         if now >= cert.not_after {
-                            return Err(Error::Invalid("expired ACME certificate"));
+                            return Err(Error::Rule(Rule::AcmeCertificateInvalid));
                         }
                         master
                             .protect(id, &parts)

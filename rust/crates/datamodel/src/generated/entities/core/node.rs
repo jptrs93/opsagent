@@ -2,7 +2,7 @@
 
 use super::{
     DeviceKind, IPv4Address, IPv6Address, Label, NonEmptyBytes, NonEmptyString, PositiveU32,
-    PositiveU64,
+    PositiveU64, SshServer, Sudo,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -18,9 +18,16 @@ pub struct LogicalNode {
     pub operator: NodeOperator,
     pub reported: NodeReported,
     pub invite: Option<u64>,
-    pub software: Option<NodeSoftware>,
-    pub profile: Option<u64>,
+    pub release: Option<NodeRelease>,
+    pub profile: Option<NodeProfileChoice>,
     pub signing_public_key: NonEmptyBytes,
+    pub capabilities: NodeCapabilities,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum NodeProfileChoice {
+    NodeProfileReference(NodeProfileReference),
+    InlineNodeProfile(InlineNodeProfile),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -36,7 +43,6 @@ pub enum NodeLifecycleStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct NodeOperator {
     pub name: Label,
-    pub worker: bool,
     pub enrolled_time: Option<i64>,
 }
 
@@ -67,6 +73,7 @@ pub struct NodeCapacity {
 pub struct RunningRelease {
     pub version: NonEmptyString,
     pub sha256: [u8; 32],
+    pub external_time: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -85,7 +92,7 @@ pub struct NodeReported {
     pub host_addresses: Vec<NodeReportedHostAddresses>,
     pub architecture: Option<CpuArchitecture>,
     pub capacity: Option<NodeCapacity>,
-    pub agent: Option<RunningRelease>,
+    pub release: Option<RunningRelease>,
     pub key_material: Option<KeyMaterialStatus>,
 }
 
@@ -102,13 +109,37 @@ pub enum NodeReportedHostAddresses {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct SoftwareRelease {
+pub struct NodeRelease {
     pub version: NonEmptyString,
-    pub sha256: Option<[u8; 32]>,
+    pub agent_sha256: [u8; 32],
+    pub reconciler_sha256: [u8; 32],
+    pub time: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct NodeSoftware {
-    pub agent: SoftwareRelease,
-    pub reconciler: SoftwareRelease,
+pub struct NodeProfileReference {
+    pub profile_id: u64,
+    pub version: PositiveU32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct InlineNodeProfile {
+    pub ssh: Option<SshServer>,
+    pub sudo: Option<Sudo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ProxyRelease {
+    pub version: NonEmptyString,
+    pub sha256: [u8; 32],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ContainerCapability {
+    pub proxy: Option<ProxyRelease>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct NodeCapabilities {
+    pub containers: Option<ContainerCapability>,
 }

@@ -39,8 +39,8 @@ WHY = {
         ("W", "reported.underlay_address reported.wg_public_key", "Derive WireGuard peers."),
         ("WC", "reported.host_addresses", "Resolve ingress selectors against the worker’s addresses and check eligibility for certificate release."),
         ("W", "reported.architecture reported.capacity", "Check whether a proposed placement fits this machine and its devices."),
-        ("W", "software profile", "Identify the authorised agent and reconciler release pins and the profile allowed to configure this host."),
-        ("O", "reported.agent", "Compare the reported running release with the requested release. This is a self-report."),
+        ("W", "release capabilities profile.NodeProfileReference", "Identify the authorised agent and reconciler release pins, what the node runs with its proxy release pin, and the profile version allowed to configure this host."),
+        ("O", "reported.release", "Compare the reported running release with the requested release, and see an install made on the machine. This is a self-report."),
     ],
     "Secret": [
         ("WC", "id space_id directory_id", "Resolve local version pins against the right space or system scope and directory."),
@@ -208,7 +208,7 @@ for name in ("LogChunk", "DeploymentMetricsChunk", "NodeMetricsChunk"):
         ("O", "row_count size_bytes sha256", "Compare a retrieved chunk with the registered size, row count and digest."),
     ]
 WHY["NodeReportedStatus"] = [
-    ("O", "node_id node_version profile.profile_id profile.version", "Relate observations to the requested node and profile versions."),
+    ("O", "node_id node_version", "Relate observations to the requested node version."),
 ]
 
 
@@ -313,13 +313,13 @@ footer{font-size:13px;color:var(--sub);margin-top:24px}
 <p>The <a href="../../datamodel/protocols/cluster/connection.dm">Entities subscription</a> pairs replay with a snapshot of the worker’s own Node, its assigned NodeProfile and each Deployment version pinned by a local instance. This includes historical and terminating assignments. Pending and finalised instances need no payload. Live changes arrive atomically with each core block.</p>
 <p>The <a href="../../rust/crates/projection/src/node/topology/local.rs">local builder</a> also uses Instance, NetworkPolicy, Ingress, AcmeIssuanceAttempt and SystemConfig. The intended check is whether a placement is allowed. It need never repeat the scheduler’s choice.</p></article>
 <article><h2>Custodian · release evidence</h2>
-<p>Core exposes assignments, public keys, epochs, proofs and recovery wrap digests. A custodially sealed Secret adds a key ID digest, an encrypted value digest and a wrap hash to the hidden partition digest. These let a verifier compare proposed inputs.</p>
+<p>Core exposes assignments, public keys, epochs, proofs and recovery wrap digests. For a custodially sealed Secret, <code>commitments</code> lists the redacted partition digest, key ID digest, encrypted value digest and wrap hash in that order. These let a verifier compare proposed inputs.</p>
 <p>Every subscriber sees the dependency graph. A custodian can look up an exact secret ID and version in the assigned Deployment’s declaration. It still needs authenticated, fresh history and proof of recipient entitlement. Only a full reader can check the private indexes against the declaration. Neither check establishes that a process consumed the value.</p>
 <p>The separate <a href="../../rust/crates/engine/src/resources.rs">system GitHub token rule</a> depends on the private image source. A reader needs additional evidence to check it.</p></article>
 </section>
 <div class="guide">
 <p><strong>Read each path as the whole branch beneath it.</strong> Fields start unredacted. The nearest <code>[redact]</code> or <code>[unredact]</code> wins. Lists, arrays and maps stay whole. The <a href="../../rust/crates/datamodel/src/partitions.rs">codec</a> preserves field tags. Split options and unions reveal presence or variant on both sides, which must agree to merge.</p>
-<p><strong>What travels.</strong> Each <a href="../../datamodel/wire/core_stream.dm">core frame</a> carries unredacted bodies and a SHA-256 digest for each hidden partition, even an empty one. A <a href="../../datamodel/block/block.dm">secret move</a> changes the visible pin in place. The private indexes keep the same digest through ID assignment. Reported entities have log partitions too. Only the reported head digest accompanies each core block, including reported-only blocks.</p>
+<p><strong>What travels.</strong> For a split <a href="../../datamodel/wire/core_stream.dm">core mutation</a>, <code>unredacted</code> carries the unredacted partition. The first digest in <code>commitments</code> is SHA-256 of the redacted partition, even if empty. Unsplit records carry the whole value in <code>unredacted</code>. Deletes omit it. Both have an empty <code>commitments</code> list. A <a href="../../datamodel/block/block.dm">secret move</a> changes the unredacted pin in place. The private indexes keep the same digest through ID assignment. Reported entities have log partitions too. Only the reported head digest accompanies each core block, including reported-only blocks.</p>
 <p><strong>Roles explain why a field stays visible.</strong> Worker and Custodian include proposed checks. Other covers administration, viewer labels and reported data. Every redacted core subscriber sees the same unredacted fields, including names, infrastructure addresses and the access graph. Client views have separate access rules. A digest can expose equality and allow guesses about short values.</p>
 <p><strong>Verification boundary.</strong> Workers receiving core history check <a href="../../rust/crates/engine/README.md#redacted-core-state">disclosed state transitions</a> before accepting frames. Each verifier needs only the protocol laws relevant to its guarantee. Entities mode checks full records against their commitments. The experimental <a href="../engineering/signed-core.md">authenticated mode</a> checks history, authority and visible permissions. Ordinary browser writes still lack these proofs. Freshness and release entitlement need separate checks. Fetched inputs, software updates and reset commands also need checks before use.</p>
 </div>

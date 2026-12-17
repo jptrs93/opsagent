@@ -4,44 +4,52 @@ use crate::ingress::listens_on;
 
 pub(crate) fn change(i: &Ingress, before: Option<&Ingress>) -> Result<()> {
     policies::hostname(&i.hostname.0)?;
-    if before.is_some_and(|old| old.hostname != i.hostname) {
-        return Err(Error::Invalid("ingress hostname is fixed"));
-    }
+    hold(
+        before.is_none_or(|old| old.hostname == i.hostname),
+        &law::INGRESS_HOSTNAME_FIXED,
+    )?;
     for listen in &i.listen {
-        if !distinct(&listen.addresses)
-            || !listen.addresses.iter().all(|a| match a {
-                IngressListenAddresses::IPv4Prefix(p) => deployment::ipv4_prefix(p),
-                IngressListenAddresses::IPv6Prefix(p) => deployment::ipv6_prefix(p),
-            })
-        {
-            return Err(Error::Invalid("invalid ingress listen addresses"));
+        hold(
+            distinct(&listen.addresses),
+            &law::INGRESS_LISTEN_ADDRESSES_DISTINCT,
+        )?;
+        for address in &listen.addresses {
+            match address {
+                IngressListenAddresses::IPv4Prefix(p) => deployment::ipv4_prefix(p)?,
+                IngressListenAddresses::IPv6Prefix(p) => deployment::ipv6_prefix(p)?,
+            }
         }
     }
     match &i.config {
         IngressConfig::TlsPassthroughConfig(t) => {
             if let Some(host) = t.host_port {
                 port(host)?;
-                if matches!(host.0, 53 | 80) {
-                    return Err(Error::Invalid("reserved passthrough host port"));
-                }
+                hold(
+                    !matches!(host.0, 53 | 80),
+                    &law::TLS_PASSTHROUGH_CONFIG_HOST_PORT_NOT_RESERVED,
+                )?;
             }
             port(t.target.container_port)?;
         }
         IngressConfig::HttpsConfig(h) => {
             let id = i
                 .deployment_id()
-                .ok_or(Error::Invalid("missing ingress target"))?;
+                .ok_or(Error::Law(&law::HTTPS_CONFIG_ROUTES_REQUIRED))?;
             let mut paths = HashSet::new();
             for r in &h.routes {
-                if r.target.deployment_id != id {
-                    return Err(Error::Invalid(
-                        "multiple ingress deployments are unsupported",
-                    ));
-                }
+                hold(
+                    r.target.deployment_id == id,
+                    &law::HTTPS_CONFIG_SINGLE_DEPLOYMENT,
+                )?;
                 port(r.target.container_port)?;
-                if !deployment::path_prefix(&r.path_prefix) || !paths.insert(&r.path_prefix) {
-                    return Err(Error::Invalid("invalid or duplicate HTTPS path prefix"));
-                }
+                hold(
+                    deployment::path_prefix(&r.path_prefix),
+                    &law::HTTPS_ROUTE_PATH_PREFIX_NORMAL,
+                )?;
+                hold(
+                    paths.insert(&r.path_prefix),
+                    &law::HTTPS_CONFIG_DISTINCT_PREFIXES,
+                )?;
                 if let Some(limit) = r.max_request_body_bytes {
                     positive_u64(limit)?;
                 }
@@ -65,10 +73,12 @@ pub(crate) fn selectors(i: &Ingress) -> HashSet<&IngressListenAddresses> {
 
 pub(crate) fn placement(i: &Ingress, node: u64) -> Result<()> {
     for listen in &i.listen {
-        if let Some(selector) = &listen.node
-            && !matches!(selector, IngressListenNode::SpecificNode(n) if n.node_id == node)
-        {
-            return Err(Error::Invalid("ingress must listen on the placement node"));
+        match &listen.node {
+            None => {}
+            Some(IngressListenNode::SpecificNode(n)) => {
+                hold(n.node_id == node, &law::INGRESS_LOCAL_LISTENER)?
+            }
+            Some(_) => return Err(Error::Law(&law::INGRESS_LISTEN_PLACEMENT_ONLY)),
         }
     }
     Ok(())
@@ -76,13 +86,22 @@ pub(crate) fn placement(i: &Ingress, node: u64) -> Result<()> {
 
 pub(super) fn validate_listeners(i: &Ingress, held: &[&ListenAddress]) -> Result<()> {
     for listener in held {
-        if i.host_ports().any(|p| p == listener.port)
-            && listener
-                .ip()
-                .is_none_or(|ip| i.listen.is_empty() || i.listen.iter().any(|l| listens_on(l, ip)))
-        {
-            return Err(Error::Invalid("listener is held by the cluster settings"));
-        }
+        // An unspecified address holds every address of its family.
+        let reaches = |l: &IngressListen| match listener.ip() {
+            None => true,
+            Some(ip) if ip.is_unspecified() => {
+                l.addresses.is_empty()
+                    || l.addresses
+                        .iter()
+                        .any(|a| matches!(a, IngressListenAddresses::IPv4Prefix(_)) == ip.is_ipv4())
+            }
+            Some(ip) => listens_on(l, ip),
+        };
+        hold(
+            !i.host_ports().any(|p| p == listener.port)
+                || !(i.listen.is_empty() || i.listen.iter().any(reaches)),
+            &law::DEPLOYMENT_AND_SCHEDULING_LISTENERS_NOT_RESERVED,
+        )?;
     }
     Ok(())
 }
@@ -90,7 +109,7 @@ pub(super) fn validate_listeners(i: &Ingress, held: &[&ListenAddress]) -> Result
 pub(super) fn validate(view: &View<'_>, i: &Ingress, previous: Option<&Ingress>) -> Result<()> {
     let id = i
         .deployment_id()
-        .ok_or(Error::Invalid("missing ingress target"))?;
+        .ok_or(Error::Law(&law::HTTPS_CONFIG_ROUTES_REQUIRED))?;
     let saved = view.open.view();
     require_live(&saved, DEPLOYMENT, id)?;
     let d = view.require::<Deployment>(id)?;
@@ -98,32 +117,35 @@ pub(super) fn validate(view: &View<'_>, i: &Ingress, previous: Option<&Ingress>)
         && let Some(prior) = old.deployment_id()
         && saved.require::<Deployment>(prior)?.unredacted.space_id != d.unredacted.space_id
     {
-        return Err(Error::Invalid("ingress space is fixed"));
+        return Err(Error::Law(&law::INGRESS_SPACE_FIXED));
     }
-    if d.unredacted.spec.as_container().networking.mode != NetworkingMode::Virtual {
-        return Err(Error::Invalid("ingress needs virtual networking"));
-    }
-    if !view.can_publish(d.unredacted.space_id, &i.hostname)? {
-        return Err(Error::Invalid("domain policy denies ingress hostname"));
-    }
+    hold(
+        d.unredacted.spec.as_container().networking.mode == NetworkingMode::Virtual,
+        &law::INGRESS_TARGET_VIRTUAL_TARGET,
+    )?;
+    hold(
+        view.can_publish(d.unredacted.space_id, &i.hostname)?,
+        &law::DEPLOYMENT_AND_SCHEDULING_PUBLISHED_HOSTNAMES_ALLOWED,
+    )?;
     if let Some(pin) = i.certificate_secret() {
         require_live(view, SECRET, pin.secret_id)?;
-        if !pinned_space(view, SECRET, pin.secret_id, pin.version)?
-            .is_some_and(|space| deployment::reachable(&d, space))
-        {
-            return Err(Error::Invalid("certificate is out of reach"));
-        }
+        hold(
+            pinned_space(view, SECRET, pin.secret_id, pin.version)?
+                .is_some_and(|space| deployment::reachable(&d, space)),
+            &law::INGRESS_CERTIFICATE_IN_REACH,
+        )?;
     }
     let node = deployments::node(&d);
     placement(i, node)?;
-    if i.host_ports().any(|port| {
-        view.laws()
-            .deployments
-            .forward_owner(&(node, PortForwardProtocol::Tcp, port))
-            .is_some()
-    }) {
-        return Err(Error::Invalid("port already claimed"));
-    }
+    hold(
+        !i.host_ports().any(|port| {
+            view.laws()
+                .deployments
+                .forward_owner(&(node, PortForwardProtocol::Tcp, port))
+                .is_some()
+        }),
+        &law::DEPLOYMENT_AND_SCHEDULING_LISTENERS_NOT_RESERVED,
+    )?;
     let selected = selectors(i);
     for other in view
         .laws()
@@ -131,14 +153,12 @@ pub(super) fn validate(view: &View<'_>, i: &Ingress, previous: Option<&Ingress>)
         .filter(|&other| other != i.id)
     {
         let peer = view.require::<Ingress>(other)?;
-        if i.host_ports()
-            .any(|port| peer.host_ports().any(|p| p == port))
-            && selectors(&peer) != selected
-        {
-            return Err(Error::Invalid(
-                "incompatible ingress address selectors on a shared port",
-            ));
-        }
+        hold(
+            !i.host_ports()
+                .any(|port| peer.host_ports().any(|p| p == port))
+                || selectors(&peer) == selected,
+            &law::INGRESS_SHARED_PORT_SELECTORS,
+        )?;
     }
     if primary(view, node)?
         && let Some(config) = view.latest::<SystemConfig>(1)?
@@ -154,11 +174,11 @@ pub(super) fn validate_deployment(
     previous: Option<&Deployment>,
 ) -> Result<()> {
     let network = &d.unredacted.spec.as_container().networking;
-    if network.mode != NetworkingMode::Virtual
-        && view.laws().ingresses_for(d.unredacted.id).next().is_some()
-    {
-        return Err(Error::Invalid("ingress needs virtual networking"));
-    }
+    hold(
+        network.mode == NetworkingMode::Virtual
+            || view.laws().ingresses_for(d.unredacted.id).next().is_none(),
+        &law::INGRESS_TARGET_VIRTUAL_TARGET,
+    )?;
     if previous.is_some_and(|old| {
         old.unredacted
             .spec
@@ -177,13 +197,13 @@ pub(super) fn validate_deployment(
         .collect();
     if !tcp.is_empty() {
         for id in view.laws().ingresses_on(deployments::node(d)) {
-            if view
-                .require::<Ingress>(id)?
-                .host_ports()
-                .any(|p| tcp.contains(&p))
-            {
-                return Err(Error::Invalid("port already claimed"));
-            }
+            hold(
+                !view
+                    .require::<Ingress>(id)?
+                    .host_ports()
+                    .any(|p| tcp.contains(&p)),
+                &law::DEPLOYMENT_AND_SCHEDULING_LISTENERS_NOT_RESERVED,
+            )?;
         }
     }
     Ok(())

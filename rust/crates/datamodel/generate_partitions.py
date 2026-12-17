@@ -52,11 +52,13 @@ class Schema:
         self.keys = {}
         self.mixed = {}
         self.roots = []
+        self.declared = set()
         for doc in docs:
             if doc["module"] not in ("entities/core", "entities/reported"):
                 continue
             for decl in doc["definitions"]:
                 self.defs[decl["id"]] = (doc["module"].split("/")[-1], decl)
+                self.declared.add(decl["name"].split(".")[-1])
                 if decl["root"]:
                     for f in decl["body"]["members"]:
                         if f["metadata"].get("key"):
@@ -86,6 +88,9 @@ class Schema:
                 local = "unredacted"
             label = field["name"]
             union = rust + "".join(word.capitalize() for word in label.split("_"))
+            # Node.profile would otherwise take the name of the NodeProfile root.
+            if union.split("::")[-1] in self.declared:
+                union += "Choice"
             child = self.shape(field["ty"], local, union)
             children.append((label, field["tag"], child))
         return self.group(rust, side, "record", children, decl["root"])
@@ -344,11 +349,11 @@ record!(Empty,);
             {merge}
         }}"""
     tags = [str(tag) for tag, s in schema.roots if s.side != "unredacted"]
-    yield "/// True when this entity type can have a withheld partition."
+    yield "/// True when this entity type has a redacted partition, even if empty."
     yield "pub fn is_split(ty:u32)->bool {" + ("matches!(ty," + "|".join(tags) + ")" if tags else "false") + "}"
     yield """
     /// Validate before returning slices. This also rejects an opaque body in
-    /// a simulator block, which must never be published as a visible record.
+    /// a simulator block, which must never be published as `unredacted`.
     pub fn split(ty:u32,bytes:&[u8])->Result<(&[u8],&[u8]),Malformed>{
         crate::operations::Entity::decode(ty, bytes)?;
         if !is_split(ty) { return Ok((&[],bytes)); }

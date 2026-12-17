@@ -1,4 +1,6 @@
-//! One process owns the configured node roles for its entire lifetime.
+//! One process is the node for its entire lifetime. It hosts the feed of
+//! the cluster or subscribes to it, and its agent follows what the feed
+//! states of the node either way.
 mod install;
 mod restore;
 
@@ -30,13 +32,15 @@ struct Cli {
 #[derive(Subcommand)]
 enum Action {
     /// Prepare a node and enable the systemd service.
-    #[command(subcommand)]
     Install(install::Install),
-    /// Run all roles saved during installation.
+    /// Run the node as it was installed.
     Run {
         #[arg(long, default_value = DATA)]
         data: PathBuf,
-        /// Connect the worker without starting the container reconciler.
+        /// Check historical primary control signatures (required, warn or disabled).
+        #[arg(long, value_parser = primary::parse_verification, default_value = "required")]
+        control_verification: primary::ControlVerification,
+        /// Connect the agent without reconciling the machine.
         #[arg(long)]
         observe_only: bool,
     },
@@ -63,13 +67,16 @@ enum Action {
     Restore(restore::Restore),
 }
 
+/// Where the node reads the state of the cluster from. What the node runs
+/// beyond that follows from its own entity in that state.
 #[derive(Serialize, Deserialize)]
-#[serde(tag = "role", rename_all = "snake_case")]
-enum Roles {
-    Primary {
-        options: Box<primary::Options>,
-    },
-    Worker {
+#[serde(tag = "feed", rename_all = "snake_case")]
+enum Feed {
+    /// The node hosts the feed: the engine with the cluster and the public
+    /// listener.
+    Host { options: Box<primary::Options> },
+    /// The node subscribes to the feed of the cluster.
+    Subscribe {
         cluster: String,
         release_url: String,
         underlay_address: Option<IpAddr>,
@@ -77,7 +84,7 @@ enum Roles {
     },
 }
 
-impl Roles {
+impl Feed {
     fn load(data: &Path) -> Result<Self> {
         Ok(serde_json::from_slice(
             &fs::read(data.join("run.json"))
@@ -92,8 +99,8 @@ impl Roles {
 
     fn source(&self) -> Option<Source> {
         match self {
-            Self::Primary { options } => options.releases.clone().map(Source::Directory),
-            Self::Worker {
+            Self::Host { options } => options.releases.clone().map(Source::Directory),
+            Self::Subscribe {
                 release_url,
                 web_ca,
                 ..
@@ -122,7 +129,7 @@ fn initialize(mut options: primary::Options) -> Result<()> {
     }
     primary::initialize(&options)?;
     let data = options.data.clone();
-    Roles::Primary {
+    Feed::Host {
         options: Box::new(options),
     }
     .save(&data)
@@ -132,18 +139,24 @@ fn sibling() -> Result<PathBuf> {
     Ok(env::current_exe()?.with_file_name("opendeploy-reconciler"))
 }
 
-async fn run(data: PathBuf, observe_only: bool) -> Result<()> {
-    let roles = Roles::load(&data)?;
-    let releases = roles.source();
+async fn run(
+    data: PathBuf,
+    observe_only: bool,
+    control_verification: primary::ControlVerification,
+) -> Result<()> {
+    let feed = Feed::load(&data)?;
+    let releases = feed.source();
     let reconciler = sibling()?;
-    match roles {
-        Roles::Primary { mut options } => {
+    match feed {
+        // The agent of the hosting node reads the feed over the cluster
+        // listener of its own process.
+        Feed::Host { mut options } => {
             options.data = data.clone();
-            let worker = options.local_worker;
+            options.control_verification = control_verification;
             let underlay_address = Some(options.underlay_address);
             let web_ca = options.web_ca.clone();
             primary::run(*options, move |endpoint, signer| {
-                supervise(worker.then(|| worker::Config {
+                agent(worker::Config {
                     data,
                     cluster: endpoint.to_string(),
                     primary: Some(std::sync::Arc::new(signer)),
@@ -154,11 +167,11 @@ async fn run(data: PathBuf, observe_only: bool) -> Result<()> {
                     underlay_address,
                     web_ca,
                     releases,
-                }))
+                })
             })
             .await
         }
-        Roles::Worker {
+        Feed::Subscribe {
             cluster,
             underlay_address,
             web_ca,
@@ -170,7 +183,7 @@ async fn run(data: PathBuf, observe_only: bool) -> Result<()> {
             } else {
                 None
             };
-            supervise(Some(worker::Config {
+            agent(worker::Config {
                 data,
                 cluster,
                 primary: None,
@@ -181,32 +194,47 @@ async fn run(data: PathBuf, observe_only: bool) -> Result<()> {
                 underlay_address,
                 web_ca,
                 releases,
-            }))
+            })
             .await
         }
     }
 }
 
-async fn supervise(worker: Option<worker::Config>) -> Result<()> {
+async fn agent(cfg: worker::Config) -> Result<()> {
     let mut term = signal(SignalKind::terminate())?;
-    let role = async {
-        match worker {
-            Some(cfg) => worker::run(cfg).await.map_err(anyhow::Error::from_boxed),
-            None => std::future::pending().await,
-        }
-    };
     tokio::select! {
         _ = term.recv() => Ok(()),
         result = tokio::signal::ctrl_c() => Ok(result?),
-        result = role => result,
+        result = worker::run(cfg) => result.map_err(anyhow::Error::from_boxed),
     }
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    match Cli::parse().action {
+    let action = Cli::parse().action;
+    match &action {
+        Action::Run { data, .. } | Action::Worker { data_dir: data, .. } => {
+            worker::system::start(data)?
+        }
+        _ => {}
+    }
+    match action {
         Action::Install(cmd) => install::install(cmd).await,
-        Action::Run { data, observe_only } => run(data, observe_only).await,
+        Action::Run {
+            data,
+            observe_only,
+            control_verification,
+        } => {
+            let evicted = data.join("member/evicted");
+            let result = run(data, observe_only, control_verification).await;
+            if evicted.exists() {
+                if let Err(error) = &result {
+                    eprintln!("Error: {error:#}");
+                }
+                std::process::exit(install::EVICTED);
+            }
+            result
+        }
         Action::Init(options) => initialize(options),
         Action::Upgrade(cmd) => install::upgrade(cmd).await,
         Action::Restore(args) => restore::run(args),
@@ -218,7 +246,7 @@ async fn main() -> Result<()> {
             enroll_only,
             reconciler,
         } => {
-            supervise(Some(worker::Config {
+            agent(worker::Config {
                 data: data_dir,
                 cluster: cluster_addr,
                 primary: None,
@@ -232,7 +260,7 @@ async fn main() -> Result<()> {
                     .transpose()?,
                 web_ca: env::var_os("OPENDEPLOY_WEB_CA").map(PathBuf::from),
                 releases: None,
-            }))
+            })
             .await
         }
     }

@@ -1,7 +1,7 @@
 //! Canonical commitments shared by the durable log and the redacted member feed.
 use crate::{
     Record,
-    block::{Block, Mutation, MutationBody, StreamHead},
+    block::{Block, Mutation, StreamHead},
     block_codec::{self, CORE_FIELD},
     entities::core::*,
     operations::EntityType as T,
@@ -13,8 +13,9 @@ fn digest(data: &[u8]) -> [u8; 32] {
     Sha256::digest(data).into()
 }
 
-/// The first digest always commits to the exact withheld bytes. Custody
-/// also needs evidence that survives a keeper re-seal or root rotation.
+/// Build `unredacted` and `commitments` for replay. Only split records
+/// have commitments. The redacted partition digest comes first, followed
+/// by custody evidence that survives a keeper re-seal or root rotation.
 fn split(m: &Mutation) -> Option<(Vec<u8>, Vec<[u8; 32]>)> {
     let bytes = m.body.payload.as_deref()?;
     let ty = m.header.entity_type;
@@ -46,8 +47,8 @@ fn split(m: &Mutation) -> Option<(Vec<u8>, Vec<[u8; 32]>)> {
     Some((visible.to_vec(), parts))
 }
 
-pub(crate) fn commitment(body: &MutationBody, parts: &[[u8; 32]]) -> [u8; 32] {
-    let body_hash = digest(&block_codec::encoded_mutation_body(body));
+pub(crate) fn commitment(unredacted: Option<&[u8]>, parts: &[[u8; 32]]) -> [u8; 32] {
+    let body_hash = digest(&block_codec::encoded_payload(unredacted));
     if parts.is_empty() {
         return body_hash;
     }
@@ -60,32 +61,23 @@ pub(crate) fn commitment(body: &MutationBody, parts: &[[u8; 32]]) -> [u8; 32] {
     h.finalize().into()
 }
 
-/// The three supplemental records used for local projection have a single
-/// private partition. Recompute both halves from the supplied full bytes.
+/// Recompute the body commitment from a complete projection record.
+/// These three types commit to the redacted partition without custody digests.
 pub fn projection_hash(ty: u32, bytes: &[u8]) -> Option<[u8; 32]> {
     if ![T::Node as u32, T::NodeProfile as u32, T::Deployment as u32].contains(&ty) {
         return None;
     }
     let (private, public) = crate::partitions::split(ty, bytes).ok()?;
-    Some(commitment(
-        &MutationBody {
-            payload: Some(public.to_vec()),
-        },
-        &[digest(private)],
-    ))
+    Some(commitment(Some(public), &[digest(private)]))
 }
 
 pub(crate) fn body_hash(m: &Mutation) -> [u8; 32] {
     match split(m) {
-        Some((public, parts)) => commitment(
-            &MutationBody {
-                payload: Some(public),
-            },
-            &parts,
-        ),
-        None => commitment(&m.body, &[]),
+        Some((public, parts)) => commitment(Some(&public), &parts),
+        None => commitment(m.body.payload.as_deref(), &[]),
     }
 }
+
 impl CoreMutation {
     pub(crate) fn from_full(m: &Mutation) -> Self {
         let (payload, parts) = match split(m) {
@@ -93,44 +85,20 @@ impl CoreMutation {
             // Never disclose a body the partition codec cannot interpret.
             None => (None, vec![]),
         };
-        let body_hash = match &payload {
-            Some(bytes) if !parts.is_empty() => commitment(
-                &MutationBody {
-                    payload: Some(bytes.clone()),
-                },
-                &parts,
-            ),
-            _ => commitment(&m.body, &[]),
-        };
         Self {
             header: m.header.clone(),
-            body_hash,
-            payload,
-            parts,
+            unredacted: payload,
+            commitments: parts,
         }
     }
-    pub fn check_body_hash(&self) -> bool {
-        self.body_hash
-            == commitment(
-                &MutationBody {
-                    payload: self.payload.clone(),
-                },
-                &self.parts,
-            )
+
+    /// Derive the body commitment for replay or comparison with a full version.
+    pub fn body_commitment(&self) -> [u8; 32] {
+        commitment(self.unredacted.as_deref(), &self.commitments)
     }
 
     pub fn mutation_hash(&self) -> [u8; 32] {
-        let hash = if self.payload.is_some() {
-            commitment(
-                &MutationBody {
-                    payload: self.payload.clone(),
-                },
-                &self.parts,
-            )
-        } else {
-            self.body_hash
-        };
-        block_codec::committed_mutation(&self.header, hash)
+        block_codec::committed_mutation(&self.header, self.body_commitment())
     }
 }
 
@@ -185,7 +153,7 @@ impl CoreStreamFrame {
             events,
             core_head: b.seal.core.clone(),
             reported_head_hash: head_digest(&b.seal.reported),
-            signature: b.seal.signature.0.clone(),
+            signature: b.seal.signature.clone(),
         }
     }
     pub fn seal_digest(&self, tenant: &[u8; 32]) -> [u8; 32] {
@@ -253,6 +221,7 @@ mod tests {
                 requesting_address: "private address".into(),
                 user_agent: "private browser".into(),
                 token_hash: Some(NonEmptyBytes(vec![17; 32])),
+                user_key_id: None,
             },
         );
         let events = vec![WriteEvent {
@@ -289,7 +258,7 @@ mod tests {
             seal: BlockSeal {
                 core: core.clone(),
                 reported: reported.clone(),
-                signature: NonEmptyBytes(vec![0]),
+                signature: vec![0],
             },
         };
         let mut bytes = Vec::new();
@@ -313,10 +282,10 @@ mod tests {
         );
         assert_ne!(frame.seal_digest(&[0; 32]), frame.seal_digest(&tenant));
         assert_eq!(
-            frame.events[0].mutations[0].parts[1..],
+            frame.events[0].mutations[0].commitments[1..],
             [digest(&[3]), digest(&[15; 72]), [11; 32]]
         );
-        frame.events[0].mutations[0].parts[0][0] ^= 1;
+        frame.events[0].mutations[0].commitments[0][0] ^= 1;
         assert_ne!(frame.stream_hash(&before), core.hash);
         block.core = None;
         let empty = CoreStreamFrame::from_block(&block);
@@ -344,7 +313,6 @@ mod custody_tests {
             status: NodeLifecycleStatus::MemberActive,
             operator: NodeOperator {
                 name: Label("worker".into()),
-                worker: true,
                 enrolled_time: Some(1),
             },
             reported: NodeReported {
@@ -356,22 +324,26 @@ mod custody_tests {
                 host_addresses: vec![],
                 architecture: None,
                 capacity: None,
-                agent: None,
+                release: None,
                 key_material: Some(inventory.clone()),
             },
             invite: None,
-            software: None,
+            release: None,
             profile: None,
+            capabilities: NodeCapabilities {
+                containers: Some(ContainerCapability { proxy: None }),
+            },
         });
         let event: Mutation = Change::Create(node.into()).into();
         let public = CoreMutation::from_full(&event);
-        assert_eq!(public.body_hash, body_hash(&event));
-        let peer = crate::partitions::unredacted::Node::decode(public.payload.as_deref().unwrap())
-            .unwrap();
+        assert_eq!(public.body_commitment(), body_hash(&event));
+        let peer =
+            crate::partitions::unredacted::Node::decode(public.unredacted.as_deref().unwrap())
+                .unwrap();
         assert_eq!(peer.reported.identifier, "member");
         let (hidden, _) =
             crate::partitions::split(T::Node as u32, event.body.payload.as_ref().unwrap()).unwrap();
-        assert_eq!(public.parts, [digest(hidden)]);
+        assert_eq!(public.commitments, [digest(hidden)]);
         let key = CustodialKey {
             id: 9,
             space_id: Some(SpaceNumber(4)),
@@ -382,7 +354,7 @@ mod custody_tests {
         };
         let create: Mutation = Change::Create(key.clone().into()).into();
         assert_eq!(
-            CoreMutation::from_full(&create).payload,
+            CoreMutation::from_full(&create).unredacted,
             Some(key.encoded())
         );
         let slot = SecretKeyslot::from(crate::entities::core::LogicalSecretKeyslot {
@@ -399,8 +371,15 @@ mod custody_tests {
         });
         let event: Mutation = Change::Create(slot.into()).into();
         let hidden = CoreMutation::from_full(&event);
-        assert_eq!(hidden.parts.len(), 1);
-        assert!(!hidden.payload.unwrap().windows(24).any(|w| w == [7; 24]));
-        assert_eq!(hidden.body_hash, body_hash(&event));
+        assert_eq!(hidden.commitments.len(), 1);
+        assert!(
+            !hidden
+                .unredacted
+                .as_ref()
+                .unwrap()
+                .windows(24)
+                .any(|w| w == [7; 24])
+        );
+        assert_eq!(hidden.body_commitment(), body_hash(&event));
     }
 }

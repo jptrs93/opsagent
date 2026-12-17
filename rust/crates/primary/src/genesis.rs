@@ -51,7 +51,6 @@ fn node(
         status: NodeLifecycleStatus::MemberActive,
         operator: NodeOperator {
             name: Label("primary".into()),
-            worker,
             enrolled_time: Some(now),
         },
         reported: NodeReported {
@@ -73,17 +72,18 @@ fn node(
                 CpuArchitecture::Amd64
             }),
             capacity: None,
-            agent: None,
+            release: None,
         },
         invite: None,
-        software: None,
+        release: None,
         profile: None,
+        capabilities: NodeCapabilities::of(worker),
     })
 }
 
 fn settings(options: &Options, mut prefix: [u8; 6]) -> engine::Result<SystemConfig> {
     if options.http.is_some() && options.https.is_some() {
-        return Err(engine::Error::Invalid("choose one public listener"));
+        return Err(engine::Error::Request("choose one public listener"));
     }
     prefix[0] = 0xfd;
     let http = options
@@ -132,7 +132,7 @@ fn settings(options: &Options, mut prefix: [u8; 6]) -> engine::Result<SystemConf
 fn listen(value: &str) -> engine::Result<ListenAddress> {
     value
         .parse()
-        .map_err(|_| engine::Error::Invalid("invalid listen address"))
+        .map_err(|_| engine::Error::Request("invalid listen address"))
 }
 
 pub(super) fn control(
@@ -140,6 +140,7 @@ pub(super) fn control(
     code: &runtime::Credential,
     nonce: [u8; 32],
     root: &RootKey,
+    write_trust: datamodel::entities::core::WriteTrust,
 ) -> ControlRecord {
     use ring::signature::KeyPair;
     let founder = runtime::vault::founder(code);
@@ -155,6 +156,7 @@ pub(super) fn control(
         },
         standbys: vec![],
         policy: ControlPolicy {
+            write_trust,
             root_signing_public_key: NonEmptyBytes(founder.public_key().as_ref().to_vec()),
             authorities: vec![],
             promotion_quorum: None,

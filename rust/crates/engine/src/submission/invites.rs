@@ -1,5 +1,7 @@
 //! The link holder states one create. Only the primary writes the use count.
 use super::*;
+use crate::Rule;
+use crate::{hold, law};
 use datamodel::block::EventHeader;
 use datamodel::entities::reported::AgentSessionStatus;
 
@@ -27,9 +29,10 @@ fn check_open(
     revoked: Option<i64>,
     expires: Option<i64>,
     at: i64,
+    closed: Error,
 ) -> Result<()> {
     if revoked.is_some() || expires.is_some_and(|t| at >= t) || max.is_some_and(|n| uses >= n.0) {
-        return Err(Error::Invalid("invite closed"));
+        return Err(closed);
     }
     Ok(())
 }
@@ -67,7 +70,7 @@ impl WriteContext<'_> {
                 }
                 let lifetime = i.unredacted.expires_at.saturating_sub(self.now);
                 if !(1..=366 * 86_400_000).contains(&lifetime) {
-                    return Err(Error::Invalid("invalid agent session invite expiry"));
+                    return Err(Error::Rule(Rule::AgentSessionInviteForm));
                 }
                 (
                     &i.redacted.link_key,
@@ -102,13 +105,16 @@ impl WriteContext<'_> {
         } else {
             link_key(key)
         };
-        if !valid_key
-            || label
-                .as_ref()
-                .is_some_and(|l| l.0.is_empty() || l.0.trim() != l.0)
-            || !valid_new_invite(max, uses, revoked)
-        {
-            return Err(Error::Invalid("invalid new invite"));
+        if let Some(label) = label {
+            hold(!label.0.is_empty(), &law::LABEL_NOT_EMPTY)?;
+            hold(label.0.trim() == label.0, &law::LABEL_TRIMMED)?;
+        }
+        if !valid_key || !valid_new_invite(max, uses, revoked) {
+            return Err(match entity {
+                Entity::NodeInvite(_) => Error::Rule(Rule::NodeInviteForm),
+                Entity::AgentSessionInvite(_) => Error::Rule(Rule::AgentSessionInviteForm),
+                _ => Error::Invalid("invalid new invite"),
+            });
         }
         Ok(())
     }
@@ -118,9 +124,15 @@ impl WriteContext<'_> {
         mut op: Operation,
         authorize: impl FnOnce(&Self, &Operation) -> Result<()>,
     ) -> Result<Vec<MutationHeader>> {
-        let [Mutation::Create(Entity::User(user))] = op.changes.as_slice() else {
+        let [Mutation::Create(Entity::User(user)), keys @ ..] = op.changes.as_slice() else {
             return Err(Error::Invalid("expected one invited user"));
         };
+        if !keys
+            .iter()
+            .all(|m| matches!(m, Mutation::Create(Entity::UserKey(k)) if k.id == 0))
+        {
+            return Err(Error::Invalid("expected the keys of the invited user"));
+        }
         if user.unredacted.id != 0
             || user.unredacted.status != UserStatus::UnapprovedLocked
             || user
@@ -140,9 +152,20 @@ impl WriteContext<'_> {
             link.unredacted.revoked_at,
             Some(link.unredacted.expires_at),
             self.now,
+            Error::Invalid("invite closed"),
         )?;
 
         self.assign_ids(&mut op.changes)?;
+        let Mutation::Create(user) = &op.changes[0] else {
+            unreachable!()
+        };
+        let user = user.id();
+        for change in &mut op.changes[1..] {
+            let Mutation::Create(Entity::UserKey(key)) = change else {
+                unreachable!()
+            };
+            key.user_id = user;
+        }
         let delta = self.prepare_changes(op.changes)?;
         let accepted = self.apply(op.header, op.signature, delta)?;
         self.user_invite_used(link)?;
@@ -155,7 +178,7 @@ impl WriteContext<'_> {
         authorize: impl FnOnce(&Self, &Operation) -> Result<()>,
     ) -> Result<Vec<MutationHeader>> {
         let [Mutation::Create(Entity::Node(node))] = op.changes.as_slice() else {
-            return Err(Error::Invalid("expected one enrollment request"));
+            return Err(Error::Rule(Rule::NodeEnrollmentShape));
         };
         let id = invite_author(&op.header, AuthorKind::NodeInvite, node.unredacted.invite)?;
         validation::validate_enrollment(node)?;
@@ -182,6 +205,7 @@ impl WriteContext<'_> {
             link.unredacted.revoked_at,
             link.unredacted.expires_at,
             self.now,
+            Error::Rule(Rule::NodeEnrollmentInviteClosed),
         )?;
 
         self.assign_ids(&mut op.changes)?;
@@ -197,7 +221,7 @@ impl WriteContext<'_> {
         authorize: impl FnOnce(&Self, &Operation) -> Result<()>,
     ) -> Result<Vec<MutationHeader>> {
         let [Mutation::Create(Entity::AgentSession(session))] = op.changes.as_slice() else {
-            return Err(Error::Invalid("expected one agent session request"));
+            return Err(Error::Rule(Rule::AgentSessionRequestShape));
         };
         if session.unredacted.id != 0
             || session.unredacted.session_id.0.is_empty()
@@ -210,7 +234,7 @@ impl WriteContext<'_> {
             || session.unredacted.approved_at.is_some()
             || session.unredacted.token.is_some()
         {
-            return Err(Error::Invalid("invalid pending session"));
+            return Err(Error::Rule(Rule::AgentSessionRequestForm));
         }
         let id = invite_author(
             &op.header,
@@ -228,6 +252,7 @@ impl WriteContext<'_> {
             link.unredacted.revoked_at,
             Some(link.unredacted.expires_at),
             self.now,
+            Error::Rule(Rule::AgentSessionRequestInviteClosed),
         )?;
         self.check_pending_requests(session.unredacted.user_id)?;
 

@@ -60,7 +60,7 @@ pub(super) enum Step {
     Submitted,
 }
 
-fn issue(revision: Revision, key: Option<engine::account::LoginKey>) -> Result<Step> {
+fn issue(revision: Revision, key: Option<u64>) -> Result<Step> {
     let (handle, credential) = session::mint()?;
     Ok(Step::Call(
         Request::Issue {
@@ -76,7 +76,7 @@ fn issue(revision: Revision, key: Option<engine::account::LoginKey>) -> Result<S
 fn found(result: Response, versions: bool) -> Result<Step> {
     let result = result.map_err(|e| match e {
         remote::Error::RateLimited => Error::Busy,
-        remote::Error::Invalid => Error::Invalid("invalid source selection"),
+        remote::Error::Invalid => Error::Request("invalid source selection"),
         remote::Error::Missing | remote::Error::Unavailable => Error::Unavailable,
     })?;
     let reply = match result {
@@ -170,7 +170,7 @@ impl Dispatch<'_> {
                 let prepare = move || {
                     if let Some(password) = credentials.password {
                         if password.0.len() < 8 {
-                            return Err(Error::Invalid("password too short"));
+                            return Err(Error::Request("password too short"));
                         }
                         data.hash = Some(Credential(
                             auth::password::hash(&password.0)
@@ -262,7 +262,7 @@ impl Dispatch<'_> {
                         None
                     } else {
                         if next.0.len() < 8 {
-                            return Err(Error::Invalid("password too short"));
+                            return Err(Error::Request("password too short"));
                         }
                         Some(auth::password::hash(&next.0).map_err(|_| Error::Unavailable)?)
                     };
@@ -288,8 +288,8 @@ impl Dispatch<'_> {
             }
             (Task::Register, Reply::Record(Some(record))) => {
                 let rp = self.rp()?;
-                let ids = record.keys.into_iter().map(|k| k.id.0).collect();
-                let (options, state) = passkey::register(&rp, &record.handle, &record.name, ids)
+                let (options, state) =
+                    passkey::register(&rp, &record.handle, &record.name, record.keys)
                     .ok_or(Error::Unavailable)?;
                 Ok(Step::Wait(
                     Reply::RegistrationChallenge(Box::new(options)),
@@ -299,47 +299,31 @@ impl Dispatch<'_> {
             (Task::Verify(pair), Reply::Record(Some(record))) => {
                 let rp = self.rp()?;
                 let (state, proof) = *pair;
-                if let Some(key) = record.permanent {
-                    let (challenge, rp_id) = state.into_challenge().ok_or(Error::Denied)?;
-                    let origin = rp
-                        .get_allowed_origins()
-                        .first()
-                        .ok_or(Error::Denied)?
-                        .origin()
-                        .ascii_serialization();
-                    let policy = engine::verifier::AuthorityPolicy {
-                        tenant: self.tenant,
-                        rp_id,
-                        origin,
-                        verify_invites: true,
-                        allow_external_keys: false,
-                    };
-                    policy.verify_login(
-                        &key,
-                        challenge,
-                        proof.response.signature.to_vec(),
-                        datamodel::authority::WebAuthnAssertion {
-                            authenticator_data: proof.response.authenticator_data.to_vec(),
-                            client_data_json: proof.response.client_data_json.to_vec(),
-                        },
-                    )?;
-                    return issue(
-                        record.revision,
-                        Some(engine::account::LoginKey::Permanent(key.id)),
-                    );
-                }
-                let key = record
-                    .keys
-                    .into_iter()
-                    .find(|k| k.id.0 == proof.get_credential_id())
-                    .ok_or(Error::Denied)?;
-                let data = state
-                    .verify(&rp, &proof, &record.handle, &key.data.0)
-                    .ok_or(Error::Denied)?;
-                issue(
-                    record.revision,
-                    Some(engine::account::LoginKey::Embedded(key.id.0, data)),
-                )
+                let key = record.permanent.ok_or(Error::Denied)?;
+                let (challenge, rp_id) = state.into_challenge().ok_or(Error::Denied)?;
+                let origin = rp
+                    .get_allowed_origins()
+                    .first()
+                    .ok_or(Error::Denied)?
+                    .origin()
+                    .ascii_serialization();
+                let policy = engine::verifier::AuthorityPolicy {
+                    tenant: self.tenant,
+                    rp_id,
+                    origin,
+                    verify_invites: true,
+                    allow_external_keys: false,
+                };
+                policy.verify_login(
+                    &key,
+                    challenge,
+                    proof.response.signature.to_vec(),
+                    datamodel::authority::WebAuthnAssertion {
+                        authenticator_data: proof.response.authenticator_data.to_vec(),
+                        client_data_json: proof.response.client_data_json.to_vec(),
+                    },
+                )?;
+                issue(record.revision, Some(key.id))
             }
             (Task::Upload(size), Reply::Ready) => Ok(Step::Transfer(Box::new(
                 crate::application::transfer::Plan::Upload(size),
@@ -375,13 +359,13 @@ impl Dispatch<'_> {
             )),
             (Waiting::Register(revision, state), Registration(proof)) => {
                 let rp = self.rp()?;
-                let (key, data) = state.verify(&rp, &proof).ok_or(Error::Denied)?;
+                let key = state.verify(&rp, &proof).ok_or(Error::Denied)?;
                 Ok(Step::Call(
-                    Request::Change(Change::Register(revision, key, data)),
+                    Request::Change(Change::Register(revision, key)),
                     None,
                 ))
             }
-            _ => Err(Error::Invalid("unexpected continuation")),
+            _ => Err(Error::Request("unexpected continuation")),
         }
     }
 }

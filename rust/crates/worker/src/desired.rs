@@ -1,7 +1,7 @@
 //! Decode the projection's typed leaves once at the process boundary. The child
 //! receives complete assignments, including their pinned deployment version.
 //! A full snapshot also finalizes any previous assignments that disappeared.
-use crate::{Result, VERSION, store::Store};
+use crate::{Result, store::Store};
 use client::cluster::NodeProjection;
 use datamodel::{Record, codec::Malformed, entities::core::*, projections::*, wire::ApiEndpoint};
 use openssl::base64::encode_block;
@@ -20,11 +20,22 @@ pub(crate) fn self_node(p: &NodeProjection, node: u64) -> Result<NodeEntityLeaf>
     NodeEntityLeaf::decode(bytes).map_err(|_| "invalid node entity".into())
 }
 
+/// The leaves the node keeps of itself.
+pub(crate) fn self_leaves(p: &NodeProjection, node: u64) -> Result<crate::state::Leaves> {
+    let leaf = |path: &[u64]| p.leaves.get(path).cloned();
+    Ok(crate::state::Leaves {
+        prefix: leaf(&[1]).ok_or("projection has no cluster prefix")?,
+        node: leaf(&[2, node, 5]).ok_or("missing node entity")?,
+        profile: leaf(&[2, node, 6]),
+    })
+}
+
 pub(crate) fn build(
     p: &NodeProjection,
     api: &ApiEndpoint,
     store: &Store,
     logs: &worker_logs::Store,
+    proxy: Value,
 ) -> Result<Value> {
     let mut builds = BTreeMap::new();
     let mut network = vec![];
@@ -40,7 +51,6 @@ pub(crate) fn build(
     )
     .map_err(|_| "invalid cluster prefix")?
     .ula_prefix;
-    let mut profile = Value::Null;
     let own = self_node(p, store.node)?;
     let bad = |_: Malformed| "invalid projection leaf";
     // The Go reconciler uses its own network tree numbering. Translate at the process boundary.
@@ -62,9 +72,9 @@ pub(crate) fn build(
                 let status = store.latest(*id)?;
                 let active = status
                     .as_ref()
-                    .map(crate::status::pending_build)
+                    .map(crate::status::activity)
                     .transpose()?
-                    .unwrap_or(false);
+                    .unwrap_or_default();
                 builds.insert(*id, (a.config.unredacted.id, version, active));
                 instances.push(assignment(a, status, ula));
                 continue;
@@ -85,16 +95,7 @@ pub(crate) fn build(
                 json!({"path":[3,*id,7],"peer":peer(*id,entry.peer_node,publish)})
             }
             [2, _, 5] => continue,
-            [2, _, 6] => {
-                let held = NodeProfileLeaf::decode(bytes).map_err(bad)?;
-                let v = held.profile;
-                let ssh=v.redacted.ssh.map(|s|json!({"mode":s.mode as u32,"password_authentication":s.password_authentication,
-                    "access":list(&s.access,|a|json!({"users":a.users.iter().map(|u|&u.0).collect::<Vec<_>>(),
-                    "authorized_keys":list(&a.authorized_keys,|k|json!({"key":k.key.0,"comment":k.comment}))}))}));
-                let sudo=v.redacted.sudo.map(|s|json!({"passwordless_users":s.passwordless_users.iter().map(|u|&u.0).collect::<Vec<_>>()}));
-                profile = json!({"version":held.version,"profile":{"id":v.unredacted.id,"name":v.redacted.name.0,"ssh":ssh,"sudo":sudo}});
-                continue;
-            }
+            [2, _, 6] => continue,
             [2, id, 7, ingress_id] if *id == store.node => {
                 let held = NodeIngress::decode(bytes).map_err(bad)?;
                 if held.ingress.id != *ingress_id {
@@ -140,10 +141,10 @@ pub(crate) fn build(
     let prefix = encode_block(&ula);
     Ok(json!({
         "api":{"scheme":api.scheme,"host":api.host,"port":api.port,"ca_pem":api.ca_pem},
-        "proxy":VERSION,
+        "proxy":store.proxy(proxy)?,
         "network":network,
         "state":{"snapshot":true,"node_id":store.node,"node_version":own.version,
-            "block_seq":p.block_seq,"prefix":prefix,"instances":instances,"live":{"live":live},"profile":profile,
+            "block_seq":p.block_seq,"prefix":prefix,"instances":instances,"live":{"live":live},
             "ingress":ingress,"acme":{"live":true,"attempts":attempts}}
     }))
 }

@@ -29,6 +29,30 @@ fn custody_suite(name: &str) -> Result<CustodySuite, String> {
     }
 }
 
+fn parse_trust(name: &str) -> Result<datamodel::entities::core::WriteTrust, String> {
+    use datamodel::entities::core::WriteTrust::*;
+    match name {
+        "trusted-primary" => Ok(TrustedPrimary),
+        "verified-writes" => Ok(VerifiedWrites),
+        _ => Err("expected trusted-primary or verified-writes".into()),
+    }
+}
+
+pub use engine::control::ControlVerification;
+pub fn parse_verification(name: &str) -> Result<ControlVerification, String> {
+    use engine::control::ControlVerification::*;
+    match name {
+        "required" => Ok(Required),
+        "warn" => Ok(Warn),
+        "disabled" => Ok(Disabled),
+        _ => Err("expected required, warn or disabled".into()),
+    }
+}
+
+fn enabled() -> bool {
+    true
+}
+
 #[derive(clap::Args, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Options {
     #[arg(long, default_value = "/var/lib/opendeploy")]
@@ -38,6 +62,14 @@ pub struct Options {
     #[arg(long,value_parser=custody_suite)]
     #[serde(skip)]
     pub custody: Option<CustodySuite>,
+    /// Initial policy only. Subsequent changes require a control decision.
+    #[arg(long, value_parser = parse_trust)]
+    #[serde(skip)]
+    pub write_trust: Option<datamodel::entities::core::WriteTrust>,
+    /// Check control signatures in local history. Live decisions always require proof.
+    #[arg(long, value_parser = parse_verification, default_value = "required")]
+    #[serde(skip)]
+    pub control_verification: ControlVerification,
     #[arg(long)]
     pub web: Option<PathBuf>,
     #[arg(long)]
@@ -70,13 +102,17 @@ pub struct Options {
     pub root_key_file: Option<PathBuf>,
     #[arg(long)]
     pub backup_directory: Option<PathBuf>,
-    /// Install the primary without a local worker.
+    /// Found the cluster with a node that has no containers capability.
+    /// The capabilities of a node are fixed, so later starts read them from
+    /// the node.
     #[arg(long = "no-local-worker", action = clap::ArgAction::SetFalse)]
+    #[serde(skip, default = "enabled")]
     pub local_worker: bool,
 }
 
 #[derive(Default)]
 struct LocalHost {
+    trusted_anchor: Option<datamodel::entities::core::BlockReference>,
     signing_origin: Option<(String, String)>,
     vault: Vault,
     archive: Arc<archive::Archive>,
@@ -120,10 +156,13 @@ impl Host for LocalHost {
     fn verify(&self, id: &TenantId, block: &Block) -> engine::Result<()> {
         let master = self.vault.current().unwrap();
         let reference = engine::control::reference(block.epoch, block.block_seq, &block.seal);
+        if block.seal.signature.is_empty() && self.trusted_anchor.as_ref() == Some(&reference) {
+            return Ok(());
+        }
         engine::control::verify(
             &master.signing_public_key(),
             &engine::control::seal_digest(id, &reference),
-            &block.seal.signature,
+            &NonEmptyBytes(block.seal.signature.clone()),
         )
     }
 }
@@ -275,12 +314,17 @@ async fn serve<F: Future<Output = Result<()>>>(
         || host.take().unwrap(),
     )?;
     let site = Arc::new(web::Site {
-        web: options.web.unwrap_or_else(|| "frontend-rust/dist".into()),
+        web: options.web.or_else(|| {
+            web::EMBEDDED
+                .is_empty()
+                .then(|| "frontend-rust/dist".into())
+        }),
         releases: options.releases,
+        published: installer::PUBLISHED,
     });
     let mut tasks = JoinSet::new();
     let mut endpoint = cluster.local_addr()?;
-    println!("Cluster listening on {endpoint}");
+    log::info!(target: "opendeploy", "Cluster listening on {endpoint}");
     if endpoint.ip().is_unspecified() {
         endpoint.set_ip(if endpoint.is_ipv4() {
             std::net::Ipv4Addr::LOCALHOST.into()
@@ -289,16 +333,16 @@ async fn serve<F: Future<Output = Result<()>>>(
         });
     }
     tasks.spawn(cluster::serve(cluster, names, directory, runtime.gateway()));
-    println!("Listening on {scheme}://{address}");
+    log::info!(target: "opendeploy", "Listening on {scheme}://{address}");
     tasks.spawn(web::serve(listener, tls, runtime.gateway(), id, site));
     let result = tokio::select! {
         result = companion(endpoint,signer) => result,
         _ = changed.notified() => {
-            println!("Listener addresses changed, restarting");
+            log::info!(target: "opendeploy", "Listener addresses changed, restarting");
             Ok(())
         }
         _ = tokio::time::sleep(renew_in) => {
-            println!("Cluster certificate renewal due, restarting");
+            log::info!(target: "opendeploy", "Cluster certificate renewal due, restarting");
             Ok(())
         }
         done = tasks.join_next() => done.unwrap().map_err(anyhow::Error::from).and_then(|r| Ok(r?)),

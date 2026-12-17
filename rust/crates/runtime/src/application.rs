@@ -668,11 +668,10 @@ impl Runtime {
         let mut routes = HashMap::new();
         for (engine, tenants) in assignments.iter().enumerate() {
             for tenant in tenants {
-                if routes.insert(tenant.id, engine).is_some() {
-                    return Err(engine::Error::Invalid(
-                        "tenant assigned to multiple engines",
-                    ));
-                }
+                assert!(
+                    routes.insert(tenant.id, engine).is_none(),
+                    "assign a tenant to one engine"
+                );
             }
         }
         // A host can enter its existing runtime before starting the primary.

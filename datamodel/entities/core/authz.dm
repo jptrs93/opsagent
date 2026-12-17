@@ -377,7 +377,7 @@ enum AuthzNodePermission {
     /// rename a node, drain it
     Update@4
     Evict@5
-    /// change the software of a node
+    /// change the release or the proxy of a node
     Upgrade@6
 }
 

@@ -15,10 +15,10 @@ see [primary networking](primary-networking.md).
    and changes. Its [desired state builder](../../rust/crates/worker/src/desired.rs)
    resolves the inputs handed to the reconciler. A persisted block number
    alone gives no evidence that a route was installed.
-3. The [machine network manager](../../backend/lib/network/manager.go)
-   programs the host. Inspect [address derivation](../../backend/lib/network/addr.go),
-   [filters](../../backend/lib/network/filter.go) and
-   [published ports](../../backend/lib/network/hostports.go) here.
+3. The [machine network manager](../../rust/reconciler/lib/network/manager.go)
+   programs the host. Inspect [address derivation](../../rust/reconciler/lib/network/addr.go),
+   [filters](../../rust/reconciler/lib/network/filter.go) and
+   [published ports](../../rust/reconciler/lib/network/hostports.go) here.
    Use the [network policy tests](network-policy-e2e-coverage.md) to
    distinguish name resolution and connectivity failures from a policy denial.
 
@@ -53,7 +53,7 @@ sharing a port on one node need identical address selectors because
 destination NAT hides the original local address from the proxy.
 Settings listeners and TCP forwards reserve their sockets.
 
-The [reconciler bridge](../../backend/cmd/reconciler/ingress.go) passes
+The [reconciler bridge](../../rust/reconciler/cmd/reconciler/ingress.go) passes
 the current routes with the DNS catalogue. The legacy Go primary still
 derives its routes from deployment assignments.
 
@@ -86,15 +86,15 @@ workloads on the machine. A deployment-specific policy can widen the
 map to a whole space while still permitting a single destination.
 
 Compare the [name calculation](../../rust/crates/datamodel/src/lib.rs)
-with the [DNS catalogue](../../backend/app/netproxy/netstate.go) and
-[resolver tests](../../backend/app/netproxy/dns_test.go). Check the
+with the [DNS catalogue](../../rust/reconciler/app/netproxy/netstate.go) and
+[resolver tests](../../rust/reconciler/app/netproxy/dns_test.go). Check the
 serving ordinals independently of the run status. A known name with
 no endpoints and an absent name have different answers. For a traffic
 failure after successful resolution, follow the [policy checks](network-policy-e2e-coverage.md).
 
 ## UDP reply source
 
-The [Linux network manager](../../backend/lib/network/manager_linux.go)
+The [Linux network manager](../../rust/reconciler/lib/network/manager_linux.go)
 assigns the stable inbound address with a zero preferred lifetime.
 The run address is preferred for new outbound traffic. A wildcard UDP
 socket can therefore reply from the run address to a request sent to
@@ -124,7 +124,7 @@ defines the target behaviour. The following implementation work remains.
 
 - The [scheduler](../../rust/crates/engine/src/operators/scheduler.rs)
   currently uses ordinal zero. Before supporting replicas, reserve 4095
-  in the scheduler and [address helpers](../../backend/lib/network/addr.go).
+  in the scheduler and [address helpers](../../rust/reconciler/lib/network/addr.go).
   Reject it for instance addresses and routes. A service address must
   never enter a peer's allowed prefixes or a workload's source set.
 - Feed the sender's selection from the projected serving ordinals.

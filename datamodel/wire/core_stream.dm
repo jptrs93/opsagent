@@ -3,7 +3,7 @@ import "block"
 /// One frame per committed block. A reported-only block carries no
 /// events and repeats the previous core head. The reported stream
 /// contributes its head digest. Time participates in the stream hash.
-/// The signature is the stored block seal signature.
+/// The signature is the stored block seal signature, empty in TrustedPrimary.
 type CoreStreamFrame@M1 {
     block_seq@1: u64
     epoch@2: u64
@@ -26,9 +26,7 @@ type CoreStreamFrame@M1 {
 type CoreEvent@C6 {
     header@1: block.StreamBlock.WriteEvent.EventHeader
     mutations@2: []CoreMutation
-    /// Authenticated replay decodes a WriteProof for independently signed
-    /// events. An eligible pending request can omit the invitation proof.
-    /// Primary-authored consequences rely on the block seal.
+    /// Exact WriteEvent.signature bytes, including any custody signature.
     signature@3: ?bytes
     laws value {
         mutations_match_operation@1 {
@@ -40,13 +38,14 @@ type CoreEvent@C6 {
     }
 }
 
-/// Full and redacted replay share the same canonical entity commitment.
-/// payload is the unredacted partition, even when its encoding is empty.
-/// A deletion has no payload. For a split value parts starts with the
-/// digest of the redacted partition. See block.dm for custody evidence.
+/// Replay derives the body commitment from unredacted and commitments
+/// using the rules in block.dm. Tag 2 used to carry that digest.
 type CoreMutation {
     header@1: block.StreamBlock.WriteEvent.Mutation.MutationHeader
-    body_hash@2: [32]u8
-    payload@3: ?bytes
-    parts@4: [][32]u8
+    /// Entire unsplit record or the unredacted partition of a split record.
+    /// Present even for an empty encoding. Absent only on delete.
+    unredacted@3: ?bytes
+    /// For a split record, SHA-256 of the redacted partition (even if empty)
+    /// followed by any custody digests in order. Empty for unsplit and delete.
+    commitments@4: [][32]u8
 }

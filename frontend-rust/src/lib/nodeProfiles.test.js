@@ -15,22 +15,21 @@ test("a profile is summed up by its accounts, its keys, its mode and its sudo se
         "1 account · 1 key · added to own keys · passwords allowed · passwordless sudo for 2 accounts");
 });
 
-test("the state of a profile on a node follows the status the node states", () => {
+test("the state of a profile on a node follows the status the node states of its version", () => {
     const profiles = [{id: 3, name: "ops", version: 2}];
+    const node = {profileId: 3, profileVersion: 2, settled: true};
+    assert.equal(profileState({profileId: 0, settled: true}, profiles).state, "none");
     assert.equal(profileState({profileId: 0}, profiles).state, "none");
-    assert.equal(profileState({profileId: 0, appliedProfile: {profileId: 3, version: 2}}, profiles).state, "removing");
-    assert.deepEqual(profileState({profileId: 3}, profiles), {state: "applying", text: "ops v2, applying"});
-    assert.deepEqual(profileState({profileId: 3, appliedProfile: {profileId: 3, version: 1}}, profiles).state, "applying");
-    assert.deepEqual(profileState({profileId: 3, appliedProfile: {profileId: 3, version: 2}}, profiles), {state: "applied", text: "ops v2"});
-    assert.deepEqual(profileState({profileId: 3, appliedProfile: {profileId: 3, version: 2}, sshFailure: "no Include"}, profiles),
-        {state: "failed", text: "ops v2: SSH: no Include"});
-    assert.deepEqual(profileState({profileId: 3, appliedProfile: {profileId: 3, version: 2}, sshFailure: "no Include", sudoFailure: "visudo refuses the file"}, profiles),
+    assert.deepEqual(profileState({...node, settled: false}, profiles), {state: "applying", text: "ops v2, applying"});
+    assert.deepEqual(profileState(node, profiles), {state: "applied", text: "ops v2"});
+    assert.deepEqual(profileState({...node, sshFailure: "no Include"}, profiles), {state: "failed", text: "ops v2: SSH: no Include"});
+    assert.deepEqual(profileState({...node, sshFailure: "no Include", sudoFailure: "visudo refuses the file"}, profiles),
         {state: "failed", text: "ops v2: SSH: no Include; sudo: visudo refuses the file"});
-    assert.equal(profileState({profileId: 3, appliedProfile: {profileId: 3, version: 1}, sshFailure: "no Include"}, profiles).state, "applying", "the failure is of another version");
-    assert.deepEqual(profileState({profileId: 0, sshFailure: "sshd -t failed"}, profiles), {state: "failed", text: "removing the profile: SSH: sshd -t failed"});
-    assert.deepEqual(profileState({profileId: 3, appliedProfile: {profileId: 3, version: 2, missingAccounts: ["deploy"]}}, profiles),
-        {state: "missing", text: "ops v2: the machine has no account deploy"});
-    assert.deepEqual(profileState({profileId: 3, appliedProfile: {profileId: 3, version: 2}}, []), {state: "applied", text: "profile #3 v2"});
+    assert.deepEqual(profileState({profileId: 0, settled: true, sshFailure: "sshd -t failed"}, profiles), {state: "failed", text: "removing the profile: SSH: sshd -t failed"});
+    assert.deepEqual(profileState({...node, missingAccounts: ["deploy"]}, profiles), {state: "missing", text: "ops v2: the machine has no account deploy"});
+    assert.deepEqual(profileState(node, []), {state: "applied", text: "profile #3 v2"});
+    assert.deepEqual(profileState({...node, profileVersion: 1}, profiles), {state: "applied", text: "ops v1"}, "the node names the version it references");
+    assert.deepEqual(profileState({profileId: 0, inlineProfile: true, settled: true}, profiles), {state: "applied", text: "its own profile"});
 });
 
 test("the laws the page names are in the law table", () => {

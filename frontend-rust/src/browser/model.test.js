@@ -29,7 +29,7 @@ test('system secrets omit the space and use the ordinary flat file shape', () =>
     assert.deepEqual(record('secret', {...form, spaceId: 3}), {...secret, spaceId: 3});
 });
 
-test('settings retain independent archive and asset destinations with backup off', () => {
+test('settings retain independent archive and asset destinations and the retention policy with backup off', () => {
     const bucket = {bucket: literal('test'), endpoint: literal('endpoint'), region: literal('region'),
         accessKeyId: literal('key'), secretAccessKey: {secretId: 2, version: 1}, path: literal('assets')};
     const archive = choice('archiveOn', {store: choice('s3Target', {...bucket, path: literal('logs')})});
@@ -39,7 +39,9 @@ test('settings retain independent archive and asset destinations with backup off
             cluster: {listen: {address: choice('anyAddress'), port: 9443}},
             backup: choice('backupOff'), keepLocalCopy: literal(true),
         });
-        const config = {settings: {host, assets: choice('s3Target', bucket), archive, auth: {}, repo: {}}};
+        const forever = {keep: choice('forever')};
+        const retention = {configuration: forever, instances: forever, statuses: forever, logs: forever, metrics: {keep: choice('days', {days: 30})}};
+        const config = {settings: {host, assets: choice('s3Target', bucket), archive, auth: {}, repo: {}, retention}};
         assert.deepEqual(record('systemConfig', editor('systemConfig', config)), config);
     }
 });

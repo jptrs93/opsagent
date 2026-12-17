@@ -33,6 +33,8 @@ fn case(name: &str) -> String {
         "AnyNode" => "any",
         "SpecificNode" => "specific",
         "DedicatedNodesScheduling" => "dedicatedNodes",
+        "NodeProfileReference" => "reference",
+        "InlineNodeProfile" => "inline",
         "LiteralEnv" | "String" | "Bool" => "literal",
         "SecretEnv" | "SecretCertSource" => "secret",
         "PlainValueEnv" => "plainValue",
@@ -85,10 +87,12 @@ fn generate(path: &Path, namespace: &str, code: &mut String) {
                 if !s.generics.params.is_empty() {
                     continue;
                 }
-                if s.fields
-                    .iter()
-                    .any(|f| f.ident.as_ref().is_some_and(|id| id == "unredacted"))
-                {
+                let has = |field: &str| {
+                    s.fields
+                        .iter()
+                        .any(|f| f.ident.as_ref().is_some_and(|id| id == field))
+                };
+                if has("unredacted") && has("redacted") {
                     let logical = quote::format_ident!("Logical{}", name);
                     (
                         name,

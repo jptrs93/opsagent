@@ -396,8 +396,9 @@ for a single element. See [verification and checkpoints](../future-work/write-lo
   a receiver authenticates the version table. Replaying the log can
   reconstruct that table. A snapshot receiver needs an independent check.
 - Determine when a redacted holder can reproduce an element hash from
-  headers and a body hash. A patch or a restated value may not match
-  one mutation body. A hash can also reveal a value with few possibilities.
+  mutation headers and derived body commitments. A patch or a restated
+  value may not match one mutation body. A hash can also reveal a value
+  with few possibilities.
 - Decide how a columnar scheme reconstructs original bytes across model
   versions, when conversion occurs, and whether a later write can retire
   the last use of an old encoding.

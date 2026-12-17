@@ -16,69 +16,76 @@ permissions:
 jobs:
   build:
     name: Build linux/${{ matrix.arch }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
     strategy:
       matrix:
         include:
           - arch: amd64
+            runner: ubuntu-24.04
           - arch: arm64
+            runner: ubuntu-24.04-arm
+    env:
+      VERSION: ${{ github.event.inputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@v5
 
-      - uses: pnpm/action-setup@v6
-        with:
-          package_json_file: frontend/package.json
-
-      - uses: actions/setup-node@v5
-        with:
-          node-version-file: frontend/.nvmrc
-          cache: pnpm
-          cache-dependency-path: frontend/pnpm-lock.yaml
-
-      - uses: actions/setup-go@v6
-        with:
-          go-version: '1.27'
-          check-latest: true
-          cache-dependency-path: backend/go.sum
-
-      - name: Build frontend
-        working-directory: frontend
-        run: |
-          pnpm install --frozen-lockfile
-          pnpm run build
-
-      - name: Check for reachable vulnerabilities
-        working-directory: backend
-        env:
-          TARGET_GOARCH: ${{ matrix.arch }}
-        run: |
-          go install golang.org/x/vuln/cmd/govulncheck@v1.8.0
-          GOOS=linux GOARCH="$TARGET_GOARCH" "$(go env GOPATH)/bin/govulncheck" ./...
-
-      - name: Build backend
-        working-directory: backend
-        env:
-          CGO_ENABLED: 0
-          GOOS: linux
-          GOARCH: ${{ matrix.arch }}
-          VERSION: ${{ github.event.inputs.tag || github.ref_name }}
+      - name: Check the version
         run: |
           if [[ ! "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "invalid version tag: $VERSION" >&2
             exit 1
           fi
-          go build -trimpath -ldflags="-s -w -X github.com/jptrs93/opsagent/backend/util/version.Version=${VERSION}" -o "opendeploy-linux-${GOARCH}" .
-          if ! file "opendeploy-linux-${GOARCH}" | grep -q 'statically linked'; then
-            echo "opendeploy-linux-${GOARCH} is dynamically linked; release binaries must be static" >&2
-            exit 1
-          fi
+
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: frontend-rust/package.json
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: frontend-rust/.nvmrc
+          cache: pnpm
+          cache-dependency-path: frontend-rust/pnpm-lock.yaml
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27'
+          check-latest: true
+          cache-dependency-path: rust/reconciler/go.sum
+
+      # The toolchain the workspace pins, for the browser code. The node
+      # itself is built in a container.
+      - name: Install the Rust toolchain
+        working-directory: rust
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          # ring compiles C for the browser target, which needs clang.
+          command -v clang || (sudo apt-get update && sudo apt-get install -y clang)
+
+      - name: Check for reachable vulnerabilities
+        working-directory: rust/reconciler
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@v1.8.0
+          GOOS=linux "$(go env GOPATH)/bin/govulncheck" ./...
+
+      # The script builds the browser code, the reconciler and, in the
+      # container of the oldest supported glibc, the node that holds the
+      # browser code. It checks the linkage and the version of each binary.
+      - name: Build the release
+        env:
+          OPD_SELF_VERSION: ${{ env.VERSION }}
+          OPD_STAGE: ${{ github.workspace }}/dist/opendeploy-${{ env.VERSION }}-linux-${{ matrix.arch }}
+        run: |
+          [[ "$(go env GOARCH)" == "${{ matrix.arch }}" ]]
+          rust/scripts/build-linux.sh
 
       - uses: actions/upload-artifact@v7
         with:
           name: opendeploy-linux-${{ matrix.arch }}
-          path: backend/opendeploy-linux-${{ matrix.arch }}
+          path: |
+            dist/opendeploy-${{ env.VERSION }}-linux-${{ matrix.arch }}/releases/*
+            dist/opendeploy-${{ env.VERSION }}-linux-${{ matrix.arch }}.tar.gz
           if-no-files-found: error
 
   release:
@@ -87,22 +94,26 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      VERSION: ${{ github.event.inputs.tag || github.ref_name }}
     steps:
       - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
 
-      - name: Generate checksums
-        working-directory: dist
-        run: sha256sum opendeploy-linux-* > sha256sums.txt
+      - name: Collect the files
+        run: |
+          mkdir out
+          find dist -type f -exec mv -t out {} +
+          ls -l out
+          [[ $(ls out | wc -l) == 10 ]]
 
+      # A node reads the binaries by these names and checks them against the
+      # hashes its release states. The archive is what an installer extracts.
       - uses: softprops/action-gh-release@v3
         with:
-          tag_name: ${{ github.event.inputs.tag || github.ref_name }}
-          files: |
-            dist/opendeploy-linux-amd64
-            dist/opendeploy-linux-arm64
-            dist/sha256sums.txt
+          tag_name: ${{ env.VERSION }}
+          files: out/*
           fail_on_unmatched_files: true
           generate_release_notes: true

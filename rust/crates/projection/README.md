@@ -91,7 +91,7 @@ Pending and finalised instances have no assignment. Terminating ones
 continue to pin their version. The node and its assigned profile are
 included at their current versions.
 
-Ingress is available in the common core partition. A worker can select
+Core replay sends Ingress records in full. A worker can select
 its own publications without requesting the full deployment of an
 unassigned target.
 
@@ -105,16 +105,16 @@ rebuilds from current and pinned inputs and diffs the result locally.
 This first implementation favours comparison against the primary over
 incremental indexing on the worker. Large-cluster cost remains unmeasured.
 
-Deployment pins, peer addresses and volume targets travel in the common
-record. The builder compares it with the public half of the assigned
-version and checks every private index against its declared list. Only
+Deployment pins, peer addresses and volume targets travel in `unredacted`.
+The builder compares them with the assigned version's unredacted partition
+and checks every private index against its declared list. Only
 the full deployment discloses the environment bindings and mount paths.
 
 The [worker subscription](../worker/src/subscription.rs) checks
 [core state transitions](../engine/README.md#redacted-core-state) before
 passing frames to the builder. A structural mismatch ends the subscription.
-The builder checks both partitions of each supplied full version against
-the core commitment. The [authenticated verifier](../../../docs/engineering/signed-core.md)
+The builder checks each supplied full version against the body commitment
+derived from `unredacted` and `commitments`. The [authenticated verifier](../../../docs/engineering/signed-core.md)
 can check author signatures and visible permissions before rendering.
 Freshness remains external. The
 [replay comparison](src/tests/entity_replay.rs) checks each member's

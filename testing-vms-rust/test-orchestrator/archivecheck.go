@@ -11,24 +11,15 @@ import (
 // so this test can run at any wall time.
 const archiveSeedScript = `
 set -eu
-python3 - <<'PY'
-import os, sqlite3, time
-db = sqlite3.connect('/var/lib/opendeploy/observations.sqlite', timeout=10)
-for table in os.environ['ARCHIVE_SEED_TABLES'].split():
-    kind = {'run': 2, 'node': 3}[table]
-    for _ in range(45):
-        rows = db.execute('SELECT kind,deployment,time,data FROM observations WHERE kind=? ORDER BY time DESC LIMIT 3', (kind,)).fetchall()
-        if rows:
-            break
-        time.sleep(2)
-    if not rows:
-        raise RuntimeError('missing samples for ' + table)
-    with db:
-        for k, dep, stamp, data in rows:
-            db.execute('INSERT INTO observations(kind,deployment,time,data) VALUES (?,?,?,?)',
-                       (k, dep, stamp - 2 * 86400000, data))
-    print(table, len(rows), 'samples seeded')
-PY
+dir=/var/lib/opendeploy
+chmod 755 /tmp/worker-state
+for i in $(seq 45); do
+    if /tmp/worker-state ready "$dir" $ARCHIVE_SEED_TABLES; then break; fi
+    sleep 2
+done
+systemctl stop opendeploy-node.service
+trap 'systemctl start opendeploy-node.service' EXIT
+/tmp/worker-state seed "$dir" $ARCHIVE_SEED_TABLES
 `
 
 const archiveVerifyScript = `
@@ -40,6 +31,7 @@ while [[ $(date +%s) -lt $deadline ]]; do
     run=0
     machine=0
     missing=0
+    inventory=$(/tmp/worker-state chunks /var/lib/opendeploy) || { sleep 2; continue; }
     while read -r kind digest; do
         [[ -n "$digest" ]] || continue
         case "$kind" in
@@ -49,13 +41,7 @@ while [[ $(date +%s) -lt $deadline ]]; do
         url="$ARCHIVE_S3_ENDPOINT/$ARCHIVE_S3_BUCKET/$ARCHIVE_S3_PREFIX/$ARCHIVE_TENANT/$node/$digest"
         remote=$(curl -fsS --aws-sigv4 "aws:amz:$ARCHIVE_S3_REGION:s3" --user "$ARCHIVE_S3_ACCESS_KEY_ID:$ARCHIVE_S3_SECRET_ACCESS_KEY" "$url" 2>/dev/null | sha256sum | cut -d' ' -f1) || remote=
         [[ $digest == "$remote" ]] || missing=$((missing+1))
-    done < <(python3 - <<'PY'
-import hashlib, sqlite3
-db = sqlite3.connect('/var/lib/opendeploy/observations.sqlite', timeout=10)
-for kind, data in db.execute('SELECT kind,data FROM chunks WHERE kind in (2,3)'):
-    print(kind, hashlib.sha256(data).hexdigest())
-PY
-)
+    done <<< "$inventory"
     echo "node=$node deployment_metrics=$run node_metrics=$machine missing=$missing"
     if (( run > 0 && machine > 0 && missing == 0 )); then exit 0; fi
     sleep 5
@@ -64,6 +50,9 @@ exit 1
 `
 
 func (c *config) seedSealedMetrics(name, tables string) error {
+	if err := run("limactl", "copy", filepath.Join(c.stage(), "worker-state"), name+":/tmp/worker-state"); err != nil {
+		return err
+	}
 	out, err := c.vmEnvSudoOutput(name, map[string]string{"ARCHIVE_SEED_TABLES": tables}, archiveSeedScript)
 	if err != nil {
 		return fmt.Errorf("seeding a past-day metric sample on %s failed: %w\n%s", name, err, out)
@@ -71,11 +60,14 @@ func (c *config) seedSealedMetrics(name, tables string) error {
 	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
 		logf("Archive seed on %s: %s", name, line)
 	}
-	return nil
+	return c.waitForService(name, "opendeploy-node.service")
 }
 
 func (c *config) seedPrimaryNodeMetrics() error {
-	return c.seedSealedMetrics(c.PrimaryName, "node")
+	if err := c.seedSealedMetrics(c.PrimaryName, "node"); err != nil {
+		return err
+	}
+	return c.waitForHealthz(c.PrimaryName)
 }
 
 func (c *config) archiveChecks() error {
@@ -100,13 +92,7 @@ func (c *config) archiveChecks() error {
 		names := []string{c.PrimaryName, c.SecondaryName}
 		for _, name := range names {
 			if err := c.substep("seed "+name, "past-day run and node metric samples, then an agent restart to seal them", func() error {
-				if err := c.seedSealedMetrics(name, "run node"); err != nil {
-					return err
-				}
-				if err := c.vmRun(name, "sudo", "systemctl", "restart", "opendeploy-node.service"); err != nil {
-					return err
-				}
-				return c.waitForService(name, "opendeploy-node.service")
+				return c.seedSealedMetrics(name, "run node")
 			}); err != nil {
 				return err
 			}

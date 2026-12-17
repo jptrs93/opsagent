@@ -133,10 +133,38 @@ export const acceptEnrollment = (id, name) => write(update(NODE, id, entity => {
     entity.operator.enrolledTime = new Date();
 }));
 
-// moveNodeSoftware states the software a member is to run, as next gives it
-// from the node the tree holds. A release of another version than the node
-// held states its hash.
-export const moveNodeSoftware = (id, next) => write(update(NODE, id, entity => { entity.software = next(entity); }));
+// moveNodeRelease states the release a member is to run and, for a node
+// that runs containers, its proxy release. A part that is left out is not
+// stated: the node keeps the release it runs, and runs the proxy of that
+// release.
+export const moveNodeRelease = (id, {release, proxy}) => write(update(NODE, id, entity => {
+    if (release) entity.release = release;
+    else delete entity.release;
+    const containers = entity.capabilities?.containers;
+    if (!containers) return;
+    if (proxy) containers.proxy = proxy;
+    else delete containers.proxy;
+}));
+
+// setNodeProfile makes a node reference the shared profile at its current
+// version, or state no profile.
+export const setNodeProfile = (id, profile) => write(update(NODE, id, entity => {
+    if (profile) entity.profile = {value: {reference: {profileId: Number(profile.id), version: Number(profile.version)}}};
+    else delete entity.profile;
+}));
+
+// updateNodeProfile changes a shared profile. A node references a profile
+// at a version, so the same write moves every node that references the
+// profile to the new version. nodes is the ids of the nodes the state holds.
+export const updateNodeProfile = (id, nodes, change) => {
+    const profile = update(NODE_PROFILE, id, change);
+    if (!profile) return;
+    const follow = nodes.map(node => update(NODE, node, entity => {
+        const reference = entity.profile?.value?.reference;
+        if (reference && Number(reference.profileId) === Number(id)) reference.version = profile.header.version;
+    }));
+    return write(profile, ...follow);
+};
 
 // rejectEnrollment closes the request for enrolment of a node.
 export const rejectEnrollment = id => write(update(NODE, id, entity => { entity.status = NODE_ENROLLMENT_CANCELLED; }));

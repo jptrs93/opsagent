@@ -311,7 +311,7 @@ mod tests {
     use datamodel::block::{
         BlockSeal, EventHeader, Mutation, MutationBody, MutationHeader, WriteEvent,
     };
-    use datamodel::entities::core::{NonEmptyBytes, PositiveU64};
+    use datamodel::entities::core::PositiveU64;
 
     use super::*;
 
@@ -357,7 +357,7 @@ mod tests {
                     state_root: [0; 32],
                 },
                 reported: empty_head(),
-                signature: NonEmptyBytes(vec![1]),
+                signature: vec![1],
             },
         }
     }

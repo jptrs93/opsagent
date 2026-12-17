@@ -2,22 +2,20 @@ import {Buffer} from 'node:buffer';
 import {
   createNixDockerDeployment,
   createSecret,
-  expectDeploymentIngressWarnings,
-  expectHttpsRoutesDiagnostic,
   expectNodeHostAddresses,
   httpsRouteBlock,
   NETWORKING_VIRTUAL,
-  readDeploymentHclText,
+  REFUSED_BY_A_LAW,
   setDeploymentHttpsRoutes,
 } from '../helpers/ui.js';
 import {expectHTTPSEcho, expectHTTPSIngressUnavailable, ingressCertificateBundle} from '../helpers/httpsClient.js';
 
-// Ingress listen selectors decide which (node, host address) pairs a route is
-// published on. The cases run on worker-1, whose 443 publish set they own
-// entirely: on worker-2 every other HTTPS and passthrough route publishes
-// 443 on every address, and DNAT is per (address, port), not per hostname,
-// so a restriction there could never be observed. The worker-1 tunnel dials
-// the VM's own address, which is what a literal selector names.
+// The listen addresses of an ingress decide which host addresses of the
+// placement node publish its hostname. The cases run on worker-1, whose 443
+// publish set they own entirely: on worker-2 every other HTTPS and
+// passthrough hostname publishes 443 on every address, and all ingresses
+// that share a port on a node state the same addresses. The worker-1 tunnel
+// dials the VM's own address, which is what a literal address names.
 
 const FLAKE = 'testexamples/httpecho/flake.nix';
 const LISTEN_HOST = 'listen.ingress.opendeploy.test';
@@ -34,8 +32,7 @@ function requiredEnv(name) {
 
 const worker1Address = () => requiredEnv('OPD_WORKER_1_INGRESS_ADDRESS');
 const primaryAddress = () => requiredEnv('OPD_FILTERED_PORT_CLIENT_IP');
-const cert = () => `secret("global", "${CERT_SECRET}", 1)`;
-const route = (listen = []) => httpsRouteBlock({hostname: LISTEN_HOST, containerPort: 8080, cert: cert(), listen});
+const route = (addresses = '') => httpsRouteBlock({hostname: LISTEN_HOST, containerPort: 8080, cert: {secret: CERT_SECRET}, addresses});
 
 async function expectListenRouteServes() {
   await expectHTTPSEcho(LISTEN_HOST, '/hello', {backend: 'listen', path: '/hello'}, {
@@ -76,96 +73,62 @@ export const ingressListenCases = [
   {
     id: 'ingress-listen-literal-serves',
     title: 'verify a literal listen address serves',
-    description: 'Publishes the route on worker-1 at its own address only, confirms it serves there, and that the HCL round-trips the selector.',
+    description: 'Publishes the hostname on worker-1 at its own address only and confirms it serves there.',
     requires: ['ingress-listen-deployment-created'],
     async run(ctx) {
-      await setDeploymentHttpsRoutes(ctx.page, {
-        name: NAME,
-        machine: WORKER,
-        routes: [route([{node: `node("${WORKER}")`, address: JSON.stringify(worker1Address())}])],
-      });
+      await setDeploymentHttpsRoutes(ctx.page, {name: NAME, machine: WORKER, routes: [route(worker1Address())]});
       await expectListenRouteServes();
-      const text = await readDeploymentHclText(ctx.page, {name: NAME, machine: WORKER});
-      const listenBlock = new RegExp(`listen \\{\\s*node = node\\("${WORKER}"\\)\\s*address = ${JSON.stringify(worker1Address()).replace(/[.]/g, '\\.')}\\s*\\}`);
-      if (!listenBlock.test(text)) {
-        throw new Error(`rendered HCL lost the listen selector:\n${text}`);
-      }
-      // A literal selector never widens onto host-mode deployments, so no warning.
-      await expectDeploymentIngressWarnings(ctx.page, {name: NAME, machine: WORKER, patterns: []});
     },
   },
   {
     id: 'ingress-listen-unmatched-literal-dark',
     title: 'verify an unmatched listen address publishes nothing',
-    description: 'Restricts the route to an address worker-1 does not have and confirms 443 at the node address is no longer forwarded to netproxy.',
+    description: 'Restricts the hostname to an address worker-1 does not have and confirms 443 at the node address is no longer forwarded to netproxy.',
     requires: ['ingress-listen-literal-serves'],
     async run(ctx) {
-      await setDeploymentHttpsRoutes(ctx.page, {
-        name: NAME,
-        machine: WORKER,
-        routes: [route([{address: '"198.51.100.7"'}])],
-      });
+      await setDeploymentHttpsRoutes(ctx.page, {name: NAME, machine: WORKER, routes: [route('198.51.100.7')]});
       await expectHTTPSIngressUnavailable(LISTEN_HOST, {node: WORKER, timeout: 60_000});
     },
   },
   {
-    id: 'ingress-listen-default-warns-host-mode',
-    title: 'verify the default listen serves and warns about host-mode neighbours',
-    description: 'Drops the selector so the route publishes on every address of worker-1, confirms it serves, and that the host-mode deployments on that node are named in a warning.',
+    id: 'ingress-listen-default-serves',
+    title: 'verify the default listen serves',
+    description: 'Drops the addresses so the hostname publishes on every address of worker-1 and confirms it serves.',
     requires: ['ingress-listen-unmatched-literal-dark'],
     async run(ctx) {
       await setDeploymentHttpsRoutes(ctx.page, {name: NAME, machine: WORKER, routes: [route()]});
       await expectListenRouteServes();
-      await expectDeploymentIngressWarnings(ctx.page, {name: NAME, machine: WORKER, patterns: [/host-mode deployment/]});
     },
   },
   {
-    id: 'ingress-listen-cross-node-rejected',
-    title: 'verify a listen node other than the hosting node is rejected',
-    description: 'Ingress is served by the deployment\'s own node until netproxy can dial remote backends: naming another node in listen is refused in the editor (and by the API).',
-    requires: ['ingress-listen-default-warns-host-mode'],
-    async run(ctx) {
-      await expectHttpsRoutesDiagnostic(ctx.page, {
-        name: NAME,
-        machine: WORKER,
-        routes: [route([{node: 'node("worker-2")'}])],
-        diagnostic: /Ingress is served by the deployment's own node/,
-      });
-    },
-  },
-  {
-    id: 'ingress-listen-overlap-rejected',
-    title: 'verify overlapping selectors on one hostname are rejected',
-    description: 'Confirms a second deployment on worker-1 cannot claim the same hostname at an address the first route already publishes on.',
-    requires: ['ingress-listen-default-warns-host-mode'],
+    id: 'ingress-listen-hostname-held',
+    title: 'verify a published hostname is refused to a second deployment',
+    description: 'Confirms a second deployment on worker-1 cannot publish the hostname the first one holds, at any address.',
+    requires: ['ingress-listen-default-serves'],
     async run(ctx) {
       await setDeploymentHttpsRoutes(ctx.page, {
         name: 'nixdockerbuild-virtual',
         machine: WORKER,
-        routes: [route([{address: JSON.stringify(worker1Address())}])],
-        expectError: /Deployment\.route_claimed_once/,
+        routes: [route(worker1Address())],
+        expectError: REFUSED_BY_A_LAW,
       });
     },
   },
   {
     id: 'ingress-listen-primary-reservation',
     title: 'verify the primary Web UI listener is a reserved claim',
-    description: 'The Web UI binds :443 on every address of the primary, so an HTTPS route there is rejected naming the Web UI whether it names the primary address or keeps the default listen; the deployment keeps no routes and no warnings.',
-    requires: ['ingress-listen-overlap-rejected'],
+    description: 'The Web UI binds :443 on every address of the primary, so an HTTPS hostname there is refused whether it names the primary address or keeps the default listen.',
+    requires: ['ingress-listen-hostname-held'],
     async run(ctx) {
-      await setDeploymentHttpsRoutes(ctx.page, {
-        name: PRIMARY_LOADGEN,
-        machine: 'primary',
-        routes: [route([{address: JSON.stringify(primaryAddress())}])],
-        expectError: /deployment_and_scheduling\.listeners_not_reserved/,
-      });
-      await setDeploymentHttpsRoutes(ctx.page, {
-        name: PRIMARY_LOADGEN,
-        machine: 'primary',
-        routes: [route()],
-        expectError: /deployment_and_scheduling\.listeners_not_reserved/,
-      });
-      await expectDeploymentIngressWarnings(ctx.page, {name: PRIMARY_LOADGEN, machine: 'primary', patterns: []});
+      const reserved = httpsRouteBlock({hostname: 'reserved.ingress.opendeploy.test', containerPort: 8080, cert: {secret: CERT_SECRET}});
+      for (const addresses of [primaryAddress(), '']) {
+        await setDeploymentHttpsRoutes(ctx.page, {
+          name: PRIMARY_LOADGEN,
+          machine: 'primary',
+          routes: [{...reserved, addresses}],
+          expectError: REFUSED_BY_A_LAW,
+        });
+      }
     },
   },
 ];

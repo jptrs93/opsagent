@@ -3,6 +3,7 @@
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct InstanceSessionRequest {
     pub secret_sha256: [u8; 32],
+    pub signing_public_key: Option<[u8; 32]>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -22,6 +23,7 @@ pub struct InstanceSessionGranted {
     pub renew_after_seconds: u32,
     pub api_origin: String,
     pub api_ca_pem: String,
+    pub tenant: Option<[u8; 32]>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

@@ -1,8 +1,9 @@
 use crate::{
     Config, PROTOCOL, Result, VERSION, desired,
     enrollment::{self, Identity},
+    machine::{Event, Machine},
     now,
-    pipe::{Child, Frame},
+    state::SelfState,
     status,
     store::Store,
     subscription::Subscription,
@@ -27,7 +28,7 @@ pub(crate) async fn connect(
     cfg: &Config,
     identity: &Identity,
     store: &mut Store,
-    child: &mut Option<Child>,
+    machine: &mut Machine,
     logs: &worker_logs::Store,
 ) -> Result<()> {
     let custody = crate::custodian::Custodian::default();
@@ -69,7 +70,7 @@ pub(crate) async fn connect(
             let logs = queries.clone();
             tokio::spawn(async move {
                 if let Err(e) = logs.respond(request).await {
-                    eprintln!("Worker query failed: {e}")
+                    log::warn!(target: "opendeploy", "Worker query failed: {e}")
                 }
             });
         },
@@ -77,10 +78,10 @@ pub(crate) async fn connect(
     .await;
     let (member, driver) = match connection {
         Ok(pair) => pair,
-        Err(err) if client::http2::is_evicted(&err) => return evict(cfg, store, child).await,
+        Err(err) if client::http2::is_evicted(&err) => return evict(cfg, store, machine).await,
         Err(err) => return Err(err.into()),
     };
-    let run = session(cfg, identity, member.clone(), store, child, logs, custody);
+    let run = session(cfg, identity, member.clone(), store, machine, logs, custody);
     let archive = logs.archive(&member.client);
     let renew = async {
         loop {
@@ -110,13 +111,14 @@ pub(crate) async fn connect(
     }
 }
 
-async fn evict(cfg: &Config, store: &mut Store, child: &mut Option<Child>) -> Result<()> {
+async fn evict(cfg: &Config, store: &mut Store, machine: &mut Machine) -> Result<()> {
     let dir = cfg.data.join("member");
     application::local::persist(&dir.join("evicted"), b"evicted\n")?;
-    let teardown = match child {
-        Some(c) => c.evict().await,
-        None => Ok(()),
+    let held = match store.kept_self()? {
+        Some(leaves) => SelfState::resolve(&leaves, true)?.containers(),
+        None => false,
     };
+    let teardown = machine.evict(cfg, store, held).await;
     store.evict()?;
     for name in [
         "ca.pem",
@@ -136,19 +138,12 @@ async fn evict(cfg: &Config, store: &mut Store, child: &mut Option<Child>) -> Re
     teardown
 }
 
-pub(crate) async fn next(child: &mut Option<Child>) -> Result<Option<Frame>> {
-    match child {
-        Some(c) => c.next().await,
-        None => pending().await,
-    }
-}
-
 async fn session(
     cfg: &Config,
     identity: &Identity,
     member: Member,
     store: &mut Store,
-    child: &mut Option<Child>,
+    machine: &mut Machine,
     logs: &worker_logs::Store,
     custody: crate::custodian::Custodian,
 ) -> Result<()> {
@@ -170,52 +165,58 @@ async fn session(
         return Err("unsupported cluster protocol version".into());
     }
     let mut subscription = Subscription::open(store, welcome.mode, welcome.head)?;
-    store.resume(welcome.opening)?;
+    store.resume(welcome.opening);
     use crate::custodian::State;
     store.inventory = None;
     store.sent_version = 0;
     let mut state = State::Unassigned;
     let mut changed = false;
     let mut reconcile = false;
-    let release = enrollment::release()?;
+    let mut instance_signer = None;
     loop {
+        // A containers half that started on stored state has no live one.
+        changed |= subscription.live && machine.fresh;
         if changed {
             changed = false;
             let projection = &subscription.projection;
-            if let Some(c) = child.as_mut() {
-                let state = desired::build(projection, &welcome.api, store, logs)?;
-                store.snapshot(&state)?;
-                store.activated = true;
-                c.send("desired", state).await?;
-                c.upgrade.want(
-                    desired::self_node(projection, identity.id)?
-                        .node
-                        .unredacted
-                        .software,
-                    release.sha256,
-                    c.reconciler_hash,
-                );
+            let leaves = desired::self_leaves(projection, identity.id)?;
+            let state = SelfState::resolve(&leaves, false)?;
+            if machine.told().as_ref() != Some(&state) {
+                store.save_self(&leaves)?;
+                machine.tell(state.clone()).await?;
+            }
+            store.activated = true;
+            machine.ready(cfg, store).await?;
+            if let Some(c) = machine.child.as_mut() {
+                c.proxies.want(state.node.proxy().cloned());
+                let proxy = c.proxies.desired();
+                let desired = desired::build(projection, &welcome.api, store, logs, proxy)?;
+                store.snapshot(&desired)?;
+                c.send("desired", desired).await?;
+                machine.fresh = false;
                 for path in projection.leaves.keys() {
                     if let [2, _, 2, id] = path.as_slice() {
                         status::flush(client, store, *id).await?;
                     }
                 }
-                status::flush(client, store, 0).await?;
             }
+            status::settle(store, machine)?;
+            status::flush(client, store, 0).await?;
+            let release = machine.release.borrow().running.clone();
             status::send_facts(client, store, projection, &release).await?;
         }
         tokio::select! {
             biased;
             v = control.next() => match v? {
                 msg::Connect::Resets(items) => {
-                    if let Some(c) = child.as_ref() {
+                    if let Some(c) = machine.child.as_ref() {
                         let resets = items.into_iter().map(|r| json!({
                             "Repo": r.repo, "Time": r.requested_at, "Version": r.version,
                         })).collect();
                         c.send("resets", Value::Array(resets)).await?;
                     }
                 }
-                msg::Connect::Evicted(_) => return evict(cfg, store, child).await,
+                msg::Connect::Evicted(_) => return evict(cfg, store, machine).await,
                 msg::Connect::Closed(_) => return Err("primary closed the session".into()),
                 message => {
                     let was_live = subscription.live;
@@ -224,7 +225,7 @@ async fn session(
                         if let Some(signer) = &store.signer {
                             subscription.check_member(identity, signer)?;
                         }
-                        println!("Following node {} at block {}", identity.id, subscription.projection.block_seq);
+                        log::info!(target: "opendeploy", "Following node {} at block {}", identity.id, subscription.projection.block_seq);
                     }
                     changed = changes.desired;
                     reconcile |= changes.custody && cfg.primary.is_none();
@@ -242,21 +243,46 @@ async fn session(
             } => {
                 reconcile = false;
                 let next = custody.reconcile(client, store, &state).await?;
+                let release = machine.release.borrow().running.clone();
                 status::send_facts(client, store, &subscription.projection, &release).await?;
                 if next == State::Ready && state != State::Ready {
-                    println!("Custody ready on node {}", store.node);
+                    log::info!(target: "opendeploy", "Custody ready on node {}", store.node);
                 }
                 state = next;
             }
-            frame = next(child), if subscription.live => {
-                let Some(frame) = frame? else { return Ok(()) };
-                if frame.id != 0 {
-                    let remote = (member.clone(), custody.clone());
-                    child.as_ref().unwrap().request(frame, Some(remote), store.node,store.signer.clone());
-                } else {
-                    let action = status::ingest(store, frame, logs).await?;
-                    status::send(client, store, action, &subscription.projection, &release).await?;
-                }
+            event = machine.next(), if subscription.live => {
+                let release = machine.release.borrow().running.clone();
+                let frame = match event? {
+                    Event::Restart => return Ok(()),
+                    Event::Release => {
+                        status::settle(store, machine)?;
+                        status::flush(client, store, 0).await?;
+                        status::send_facts(client, store, &subscription.projection, &release).await?;
+                        continue;
+                    }
+                    Event::Containers(frame) if frame.kind == "proxy" => {
+                        changed = true;
+                        continue;
+                    }
+                    Event::Containers(frame) if frame.id != 0 => {
+                        let remote = (member.clone(), custody.clone());
+                        let child = machine.child.as_ref().unwrap();
+                        let signer = if frame.kind == "instance_session" {
+                            if instance_signer.is_none() {
+                                instance_signer = Some(store.instance_signer(cfg)?);
+                            }
+                            instance_signer.clone()
+                        } else {
+                            store.signer.clone()
+                        };
+                        child.request(frame, Some(remote), store.node, signer);
+                        continue;
+                    }
+                    Event::Host(frame) | Event::Containers(frame) => frame,
+                };
+                let action = status::ingest(store, machine, frame, logs).await?;
+                changed |= machine.ready(cfg, store).await?;
+                status::send(client, store, action, &subscription.projection, &release).await?;
             }
         }
     }

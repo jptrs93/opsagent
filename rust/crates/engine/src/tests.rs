@@ -180,18 +180,22 @@ fn rejection_releases_the_user_name_and_email_but_keeps_the_credential_claim() {
         status: UserStatus::UnapprovedLocked,
         invite: Some(8),
         password_hash: None,
-        authentication: UserAuthentication {
-            web_authn_id: vec![1],
-            credentials: vec![WebAuthnCredential {
-                id: NonEmptyBytes(vec![2]),
-                data: NonEmptyBytes(vec![3]),
-                label: "key".into(),
-                created_at: 10,
-                last_used_at: None,
-            }],
-        },
+        web_authn_id: vec![1],
     });
     laws.insert(&user.clone().into());
+    laws.insert(
+        &UserKey {
+            id: 1,
+            user_id: 7,
+            material: UserKeyMaterial::WebAuthnKey(WebAuthnKey {
+                credential_id: NonEmptyBytes(vec![2]),
+                public_key: NonEmptyBytes(vec![3]),
+            }),
+            revoked_at: None,
+            label: "key".into(),
+        }
+        .into(),
+    );
     assert_eq!(laws.access.users.len(), 1);
     assert_eq!(laws.access.emails.len(), 1);
     assert!(laws.access.approved_users.is_empty());
@@ -721,12 +725,13 @@ fn a_redacted_move_reconstructs_the_author_digest_and_binds_private_deployment_f
     assert_eq!(redacted.custodial_digest(), Some(expected));
     let accepted = &redacted.mutations[1];
     let authored = &frame(0, "example").mutations[1];
-    assert_eq!(accepted.parts.len(), 1);
-    assert_eq!(accepted.parts, authored.parts);
-    assert_ne!(accepted.payload, authored.payload);
-    let public =
-        datamodel::partitions::unredacted::Deployment::decode(accepted.payload.as_deref().unwrap())
-            .unwrap();
+    assert_eq!(accepted.commitments.len(), 1);
+    assert_eq!(accepted.commitments, authored.commitments);
+    assert_ne!(accepted.unredacted, authored.unredacted);
+    let public = datamodel::partitions::unredacted::Deployment::decode(
+        accepted.unredacted.as_deref().unwrap(),
+    )
+    .unwrap();
     assert_eq!(
         public.dependencies.secrets,
         [SecretRef {
@@ -737,9 +742,12 @@ fn a_redacted_move_reconstructs_the_author_digest_and_binds_private_deployment_f
     let mut tampered = redacted.clone();
     let mut wrong = public;
     wrong.dependencies.secrets[0].secret_id = 13;
-    tampered.mutations[1].payload = Some(wrong.encoded());
+    tampered.mutations[1].unredacted = Some(wrong.encoded());
     assert_ne!(tampered.custodial_digest(), Some(expected));
     let changed = frame(12, "other");
-    assert_eq!(changed.mutations[1].payload, redacted.mutations[1].payload);
+    assert_eq!(
+        changed.mutations[1].unredacted,
+        redacted.mutations[1].unredacted
+    );
     assert_ne!(changed.custodial_digest(), Some(expected));
 }

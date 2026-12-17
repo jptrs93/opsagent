@@ -1,10 +1,9 @@
 //! Full-stream follower. The log appender owns fsync. There is at most one
 //! verified block in flight for this tenant, and no leader operators run.
-use crate::{Engine, Error, Result, commit::BLOCK_VERSION, control};
-use blocklog::{Appender, Notices, Record, TenantId};
+use crate::{Engine, Error, Result, control};
+use blocklog::{Appender, Notices, TenantId};
 use datamodel::{
     block::Block,
-    block_codec::encode_block,
     entities::core::*,
     protocols::{ControlProposal, NodeHello, messages::Connect},
 };
@@ -28,9 +27,10 @@ pub struct Standby {
 
 impl Standby {
     pub fn open(tenant: TenantId, node: u64, mut engine: Engine, log: Appender) -> Result<Self> {
-        if engine.scheduler.is_some() {
-            return Err(Error::Invalid("standby requires a passive engine"));
-        }
+        assert!(
+            engine.scheduler.is_none(),
+            "a standby takes a passive engine"
+        );
         engine.recover_controlled(&log.reader, tenant)?;
         let durable = log.reader.head(&tenant);
         Ok(Self {
@@ -63,9 +63,7 @@ impl Standby {
         self.engine.authenticate(&self.tenant, &block)?;
         self.engine.verify_next(&block)?;
         let seq = block.block_seq.0;
-        let record = Record::encode(self.tenant, seq, BLOCK_VERSION, |out| {
-            encode_block(&block, out)
-        })?;
+        let record = crate::commit::record(self.tenant, &block)?;
         self.log.submit(record, &self.notices)?;
         self.pending = Some(block);
         self.received = seq;
@@ -144,9 +142,10 @@ impl Standby {
         let mut writer = crate::Committer::new(self.log);
         let previous = self.engine.control()?.unwrap().statement;
         writer.attach(id, self.engine, |id, b| {
-            control::verify(
-                &previous.leader.signing_public_key,
-                &control::seal_digest(id, &control::reference(b.epoch, b.block_seq, &b.seal)),
+            control::verify_seal(
+                &previous,
+                id,
+                &control::reference(b.epoch, b.block_seq, &b.seal),
                 &b.seal.signature,
             )
         })?;

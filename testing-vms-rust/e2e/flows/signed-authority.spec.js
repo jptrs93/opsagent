@@ -1,11 +1,18 @@
 import {expect, test} from '@playwright/test';
 import {join} from 'node:path';
-import {DatabaseSync} from 'node:sqlite';
-import {spawn} from 'node:child_process';
+import {spawn, spawnSync} from 'node:child_process';
 import {once} from 'node:events';
 import {createInterface} from 'node:readline';
 import {createNodeInvite, acceptWaitingWorker, revokeNodeInvite, createSecret, selectExplorerRow} from '../helpers/ui.js';
 import {installVirtualAuthenticator} from '../helpers/webauthn.js';
+
+// A copy can race a root publication. Poll again if no valid snapshot
+// was available while the worker was updating its file.
+function replay(data, credential) {
+  const probe = spawnSync(process.env.OPD_WORKER_PROBE, ['head', data, credential?.toString('hex') || ''], {encoding: 'utf8'});
+  if (probe.error) throw probe.error;
+  return probe.status === 0 ? JSON.parse(probe.stdout) : {};
+}
 
 test('root admission, passkey sign-in, signed write and explicit logout', async ({page}) => {
   test.setTimeout(60000);
@@ -65,12 +72,7 @@ test('root admission, passkey sign-in, signed write and explicit logout', async 
       expect((await lines.next()).value).toBe('Enrollment requested');
       await acceptWaitingWorker(page, {machineID, workerName: 'signed-worker', expectNoPending: true});
       await revokeNodeInvite(page, {label, expectedUses: 1, members: ['signed-worker']});
-      const db = new DatabaseSync(join(data, 'worker.sqlite'), {readOnly: true});
-      try {
-        await expect.poll(() => db.prepare('SELECT count(*) AS n FROM core_frames').get().n).toBeGreaterThan(0);
-      } finally {
-        db.close();
-      }
+      await expect.poll(() => replay(data).head).toBeGreaterThan(0);
     } finally {
       worker.kill();
       await closed;
@@ -172,21 +174,18 @@ test('root admission, passkey sign-in, signed write and explicit logout', async 
   await expect(credentials).toHaveCount(1);
   // The pinned worker persists frames only after accepting them. Check
   // the specific credential's registration and revocation, then logout.
-  const file = join(process.env.OPD_SELF_HOSTED_DIR, 'primary', 'worker.sqlite');
-  const db = new DatabaseSync(file, {readOnly: true});
+  const data = join(process.env.OPD_SELF_HOSTED_DIR, 'primary');
   const bearer = await page.evaluate(() => localStorage.getItem('opendeploy.session'));
   expect(Boolean(bearer)).toBe(true);
-  try {
-    const matches = db.prepare('SELECT count(*) AS n FROM core_frames WHERE instr(frame, ?) > 0');
-    await expect.poll(() => matches.get(newId).n).toBe(2);
-    const cursor = db.prepare('SELECT max(seq) AS seq FROM core_frames');
-    const before = cursor.get().seq;
-    await page.getByTestId('nav-sign-out').click();
-    await expect(page.getByTestId('login-passkey-button')).toBeVisible();
-    await expect.poll(() => cursor.get().seq).toBeGreaterThan(before);
-  } finally {
-    db.close();
-  }
+  let before;
+  await expect.poll(() => {
+    const state = replay(data, newId);
+    before = state.head;
+    return state.matches;
+  }).toBe(2);
+  await page.getByTestId('nav-sign-out').click();
+  await expect(page.getByTestId('login-passkey-button')).toBeVisible();
+  await expect.poll(() => replay(data).head).toBeGreaterThan(before);
   expect(errors).toEqual([]);
   await page.evaluate(value => localStorage.setItem('opendeploy.session', value), bearer);
   await page.goto('/');

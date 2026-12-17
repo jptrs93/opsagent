@@ -107,7 +107,7 @@ impl Engine {
 
     pub fn node_inputs(&self, node: u64, refs: InputRefs) -> Result<Inputs> {
         if refs.secrets.is_empty() && refs.plain_values.is_empty() {
-            return Err(Error::Invalid("empty input batch"));
+            return Err(Error::Request("empty input batch"));
         }
         let mut allowed = self.resources(node)?.pins;
         let mut certificates = std::collections::BTreeMap::new();

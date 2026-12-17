@@ -1,3 +1,4 @@
+use crate::law;
 use std::{collections::BTreeMap, io, mem};
 
 use crate::{
@@ -9,7 +10,7 @@ use crate::{
 use datamodel::{
     block::{self, *},
     block_codec::{CORE_FIELD, REPORTED_FIELD, stream_hash},
-    entities::core::{NonEmptyBytes, PositiveU32, PositiveU64},
+    entities::core::{ControlRecord, NonEmptyBytes, PositiveU32, PositiveU64, WriteTrust},
     materialised::{Acceptance, Authorship, AuthorshipSession, WriteMetadata},
     storage::EntitySeriesFacts,
 };
@@ -314,7 +315,7 @@ impl<'a> WriteContext<'a> {
         delta: Delta,
     ) -> Result<Vec<MutationHeader>> {
         if signature.as_ref().is_some_and(|s| s.0.is_empty()) {
-            return Err(Error::Invalid("empty signature"));
+            return Err(Error::Law(&law::NON_EMPTY_BYTES_NOT_EMPTY));
         }
         self.check_session_signature(&header, signature.as_ref(), &delta)?;
         let nonce =
@@ -507,9 +508,10 @@ impl<'a> WriteContext<'a> {
     }
 
     fn prepare(&mut self) -> Result<(Proposal, BTreeMap<u32, Group>)> {
-        if self.pending.versions.is_empty() {
-            return Err(Error::Invalid("empty block"));
-        }
+        assert!(
+            !self.pending.versions.is_empty(),
+            "seal a block with writes"
+        );
         let mut groups = BTreeMap::new();
         for event in self.pending.core.iter().chain(&self.pending.reported) {
             for mutation in &event.mutations {
@@ -543,10 +545,15 @@ impl<'a> WriteContext<'a> {
         sign: impl FnOnce(&Proposal) -> io::Result<NonEmptyBytes>,
     ) -> Result<Sealed> {
         let (proposal, groups) = self.prepare()?;
-        let signature = sign(&proposal)?;
-        if signature.0.is_empty() {
-            return Err(Error::Invalid("missing block signature"));
-        }
+        let signature = if self
+            .view()
+            .latest::<ControlRecord>(self.epoch)?
+            .is_some_and(|c| c.statement.policy.write_trust == WriteTrust::TrustedPrimary)
+        {
+            Vec::new()
+        } else {
+            sign(&proposal)?.0
+        };
         let block = Block {
             block_seq: proposal.block_seq,
             epoch: proposal.epoch,
@@ -576,11 +583,27 @@ impl<'a> WriteContext<'a> {
         check: impl FnOnce(&Block) -> Result<()>,
     ) -> Result<Block> {
         let Sealed { block, groups } = self.seal(|p| log.sign(p))?;
+        if let Some(c) = self.view().latest::<ControlRecord>(block.epoch)? {
+            let tenant = self.view().require::<ControlRecord>(1)?.statement.digest();
+            let reference = crate::control::reference(block.epoch, block.block_seq, &block.seal);
+            crate::control::verify_seal(&c.statement, &tenant, &reference, &block.seal.signature)?;
+        }
         check(&block)?;
         self.engine.recovery_required = true;
         log.append(&block)?;
         self.engine.publish(&block, groups)?;
         self.submitted();
+        Ok(block)
+    }
+
+    pub(crate) fn finish_restated(mut self) -> Result<Block> {
+        let Sealed { block, groups } = self.seal(|_| {
+            Err(io::Error::other(
+                "a restated history takes the trusted-primary policy",
+            ))
+        })?;
+        self.engine.publish(&block, groups)?;
+        self.engine.scheduler = None;
         Ok(block)
     }
 
@@ -707,10 +730,10 @@ pub(crate) fn check_version(
         if id == 0 && s != series::SPACE
             || id == 1 && matches!(s, series::INSTANCE | series::DEPLOYMENT)
         {
-            return Err(Error::Invalid("reserved entity ID"));
+            return Err(Error::Form(crate::Form::Header));
         }
         id.checked_add(1)
-            .ok_or(Error::Invalid("ID space exhausted"))?;
+            .ok_or(Error::Exhausted("ID space exhausted"))?;
     }
     Ok(())
 }

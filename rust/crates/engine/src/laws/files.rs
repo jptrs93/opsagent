@@ -1,4 +1,5 @@
 use super::{Entity, Result, Staged, Staging};
+use crate::{Error, law};
 use datamodel::entities::core::*;
 use std::collections::HashMap;
 
@@ -123,17 +124,50 @@ impl Files {
     }
 
     pub(crate) fn check_vault_names(&self) -> Result<()> {
-        self.vault_changes
-            .check_unique(|k| self.vault.contains_key(k))
+        use VaultEntry::*;
+        self.vault_changes.check_unique(
+            |k| self.vault.get(k).copied(),
+            |_, claim, holder| {
+                Error::Law(match (claim, holder) {
+                    (Secret(_), Secret(_)) => &law::SECRET_SECRET_SIBLING_KEY,
+                    (PlainValue(_), PlainValue(_)) => &law::PLAIN_VALUE_PLAIN_VALUE_SIBLING_KEY,
+                    (Directory(_), Directory(_)) => {
+                        &law::VAULT_DIRECTORY_VAULT_DIRECTORY_SIBLING_KEY
+                    }
+                    (Secret(_), PlainValue(_)) | (PlainValue(_), Secret(_)) => {
+                        &law::FILESYSTEM_KEYS_SECRET_PLAIN_VALUE_KEYS
+                    }
+                    (Secret(_), Directory(_)) | (Directory(_), Secret(_)) => {
+                        &law::FILESYSTEM_KEYS_SECRET_DIRECTORY_KEYS
+                    }
+                    (PlainValue(_), Directory(_)) | (Directory(_), PlainValue(_)) => {
+                        &law::FILESYSTEM_KEYS_PLAIN_VALUE_DIRECTORY_KEYS
+                    }
+                })
+            },
+        )
     }
     pub(crate) fn check_asset_names(&self) -> Result<()> {
-        self.asset_changes
-            .check_unique(|k| self.assets.contains_key(k))
+        use AssetEntry::*;
+        self.asset_changes.check_unique(
+            |k| self.assets.get(k).copied(),
+            |_, claim, holder| {
+                Error::Law(match (claim, holder) {
+                    (Asset(_), Asset(_)) => &law::ASSET_ASSET_SIBLING_KEY,
+                    (Directory(_), Directory(_)) => {
+                        &law::ASSET_DIRECTORY_ASSET_DIRECTORY_SIBLING_KEY
+                    }
+                    _ => &law::ASSET_NAMES_ASSET_DIRECTORY_KEYS,
+                })
+            },
+        )
     }
 
     pub(crate) fn check_content_keys(&self) -> Result<()> {
-        self.content_changes
-            .check_unique(|k| self.content_keys.contains_key(k))
+        self.content_changes.check_unique(
+            |k| self.content_keys.get(k).copied(),
+            |_, _, _| Error::Law(&law::ASSET_CONTENT_DISTINCT_OBJECTS),
+        )
     }
     pub(super) fn apply(&mut self) {
         self.content_changes.apply_map(&mut self.content_keys);

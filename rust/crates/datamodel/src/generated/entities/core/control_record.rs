@@ -43,6 +43,7 @@ pub struct ControlPolicy {
     pub root_signing_public_key: NonEmptyBytes,
     pub authorities: Vec<ControlAuthority>,
     pub promotion_quorum: Option<PromotionQuorum>,
+    pub write_trust: WriteTrust,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -88,6 +89,13 @@ pub struct WeightedVoter {
 pub struct PromotionQuorum {
     pub voters: Vec<WeightedVoter>,
     pub required_weight: PositiveU64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u32)]
+pub enum WriteTrust {
+    TrustedPrimary = 1,
+    VerifiedWrites = 2,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

@@ -196,3 +196,9 @@ export function historyItem(record, history) {
 // the version that deleted it, read as its last document. The state tree
 // holds a deleted deployment the same way.
 export const deletedRecord = (item) => deploymentRecordOf({metadata: item?.deleted}, item?.last?.deployment);
+
+// A history answer holds the versions that have a document, so it ends before
+// the version that deleted the deployment. The record of the delete stands
+// first: entries are newest first.
+export const historyOfDeleted = (history, record) =>
+    ({...history, entries: [{value: {deployment: record}}, ...(history?.entries || [])]});

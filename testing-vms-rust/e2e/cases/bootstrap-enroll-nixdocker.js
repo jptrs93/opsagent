@@ -256,7 +256,7 @@ export const orderedCases = [
       await createNixDockerDeployment(ctx.page, {
         name: 'jnotes-primary',
         machine: 'primary',
-        repo: 'github.com/jptrs93/jnotes',
+        repo: 'https://github.com/jptrs93/jnotes',
         flake: 'flake.nix',
         env: {
           JNOTES_BIND_PORT: '8081',
@@ -408,7 +408,7 @@ export const orderedCases = [
   {
     id: 'local-large-asset-deployment-created',
     title: 'create local large asset deployment',
-    description: 'Creates a deployment that consumes one large asset before S3 migration.',
+    description: 'Creates a deployment that consumes one large asset while the primary stores content on its disk.',
     requires: ['pre-migration-large-assets-uploaded'],
     async run(ctx) {
       await createLargeAssetDeployment(ctx.page, {
@@ -420,7 +420,7 @@ export const orderedCases = [
   {
     id: 'local-large-asset-output-verified',
     title: 'verify local large asset output',
-    description: 'Verifies the pre-migration deployment reads the locally stored asset.',
+    description: 'Verifies the deployment reads the locally stored asset.',
     requires: ['local-large-asset-deployment-created'],
     async run(ctx) {
       await expectLargeAssetDeploymentOutput(ctx.page, {
@@ -432,7 +432,7 @@ export const orderedCases = [
   {
     id: 'large-asset-storage-configured',
     title: 'configure large asset backup',
-    description: 'Enables Backup and shared large-asset S3, then waits for all local assets to migrate.',
+    description: 'Enables Backup with the asset prefix in the backup bucket and waits for the write log to be in sync. Content the primary already holds stays on its disk: the Rust primary moves none.',
     requires: ['local-large-asset-output-verified'],
     async run(ctx) {
       await configureLargeAssetStorage(ctx.page);
@@ -442,7 +442,7 @@ export const orderedCases = [
   {
     id: 'migrated-large-asset-deployment-created',
     title: 'create migrated large asset deployment',
-    description: 'Creates a fresh deployment using a pre-existing asset after its migration to S3.',
+    description: 'Creates a fresh deployment using an asset uploaded before the bucket became the store.',
     requires: ['large-asset-storage-configured'],
     async run(ctx) {
       await createLargeAssetDeployment(ctx.page, {
@@ -454,7 +454,7 @@ export const orderedCases = [
   {
     id: 'migrated-large-asset-output-verified',
     title: 'verify migrated large asset output',
-    description: 'Verifies a fresh deployment can read the migrated asset from S3.',
+    description: 'Verifies a fresh deployment reads the asset the primary still holds on its disk.',
     requires: ['migrated-large-asset-deployment-created'],
     async run(ctx) {
       await expectLargeAssetDeploymentOutput(ctx.page, {
@@ -466,7 +466,7 @@ export const orderedCases = [
   {
     id: 'post-migration-large-asset-uploaded',
     title: 'upload post-migration large asset',
-    description: 'Creates and uploads a new large asset while S3-backed storage is active.',
+    description: 'Creates and uploads a new large asset while the bucket is the store.',
     requires: ['migrated-large-asset-output-verified'],
     async run(ctx) {
       ctx.postMigrationLargeAsset = generateLargeAsset(POST_MIGRATION_LARGE_ASSET);
@@ -480,7 +480,7 @@ export const orderedCases = [
   {
     id: 'post-migration-large-asset-deployment-created',
     title: 'create post-migration large asset deployment',
-    description: 'Creates a deployment using the large asset uploaded directly to S3-backed storage.',
+    description: 'Creates a deployment using the large asset uploaded to the bucket.',
     requires: ['post-migration-large-asset-uploaded'],
     async run(ctx) {
       await createLargeAssetDeployment(ctx.page, {
@@ -492,7 +492,7 @@ export const orderedCases = [
   {
     id: 'post-migration-large-asset-output-verified',
     title: 'verify post-migration large asset output',
-    description: 'Verifies the newly uploaded S3-backed asset is available to deployments.',
+    description: 'Verifies the asset the bucket holds is available to deployments.',
     requires: ['post-migration-large-asset-deployment-created'],
     async run(ctx) {
       await expectLargeAssetDeploymentOutput(ctx.page, {
@@ -566,7 +566,7 @@ export const orderedCases = [
   {
     id: 'opendeploy-agents-upgraded',
     title: 'upgrade opendeploy agents',
-    description: 'Upgrades both worker binaries on the remote nodes, keeping the primary on its initial release.',
+    description: 'Moves the worker release and the proxy release of the remote nodes together, keeping the primary on its initial release.',
     requires: ['nix-docker-virtual-network', 'virtual-network-rollover', 'virtual-port-forwarding', 'tls-ingress-route-restored', 'https-routes-restored', 'protostream-routes-added', 'wsecho-route-added'],
     async run(ctx) {
       const virtualWorkloads = [
@@ -671,8 +671,8 @@ export const orderedCases = [
   },
   {
     id: 'opendeploy-net-upgraded-on-worker-1',
-    title: 'upgrade the pair on worker-1 again',
-    description: 'Moves worker-1 to a second release and verifies its virtual-network containers remain running.',
+    title: 'upgrade the proxy on worker-1 alone',
+    description: 'Moves the proxy of worker-1 to a second release, keeps its worker release and verifies its virtual-network containers remain running.',
     requires: ['postgres-address-client-deployment-created', 'postgres-cross-node-client-deployment-created'],
     async run(ctx) {
       const virtualWorkloads = ['nixdockerbuild-virtual', 'rollover-virtual', 'port-forward-virtual', 'postgres18', 'postgresclient', 'postgresclient-address'];
@@ -680,8 +680,28 @@ export const orderedCases = [
       for (const name of virtualWorkloads) {
         restartCounts.set(name, await deploymentRestartCount(ctx.page, {name, machine: 'worker-1'}));
       }
-      await upgradeNodeSoftware(ctx.page, {version: 'v1.0.1', machines: ['worker-1']});
-      await expectNodeSoftware(ctx.page, {machine: 'worker-1', version: 'v1.0.1'});
+      await upgradeNodeSoftware(ctx.page, {version: 'keep', proxy: 'v1.0.1', machines: ['worker-1']});
+      await expectNodeSoftware(ctx.page, {machine: 'worker-1', version: requiredEnv('OPD_UPGRADE_VERSION'), proxy: 'v1.0.1'});
+      for (const name of virtualWorkloads) {
+        await expectDeploymentRunning(ctx.page, {name, machine: 'worker-1'});
+        await expectDeploymentRestartCount(ctx.page, {name, machine: 'worker-1', count: restartCounts.get(name)});
+      }
+      await expectDeploymentRunning(ctx.page, {name: 'postgresclient-worker-2', machine: 'worker-2'});
+    },
+  },
+  {
+    id: 'opendeploy-worker-upgraded-on-worker-1',
+    title: 'upgrade the worker release on worker-1 alone',
+    description: 'Moves the agent and reconciler of worker-1 to a third release, keeps its proxy release and verifies its virtual-network containers remain running.',
+    requires: ['opendeploy-net-upgraded-on-worker-1'],
+    async run(ctx) {
+      const virtualWorkloads = ['nixdockerbuild-virtual', 'rollover-virtual', 'port-forward-virtual', 'postgres18', 'postgresclient', 'postgresclient-address'];
+      const restartCounts = new Map();
+      for (const name of virtualWorkloads) {
+        restartCounts.set(name, await deploymentRestartCount(ctx.page, {name, machine: 'worker-1'}));
+      }
+      await upgradeNodeSoftware(ctx.page, {version: 'v1.0.2', proxy: 'keep', machines: ['worker-1']});
+      await expectNodeSoftware(ctx.page, {machine: 'worker-1', version: 'v1.0.2', proxy: 'v1.0.1'});
       for (const name of virtualWorkloads) {
         await expectDeploymentRunning(ctx.page, {name, machine: 'worker-1'});
         await expectDeploymentRestartCount(ctx.page, {name, machine: 'worker-1', count: restartCounts.get(name)});
@@ -691,4 +711,15 @@ export const orderedCases = [
   },
   ...pgBackRestCases,
   ...archiveVerifyCases,
+  {
+    id: 'opendeploy-primary-upgraded',
+    title: 'upgrade the primary from the Nodes page',
+    description: 'Moves the node that hosts the cluster to a release its directory does not hold, which it reads from the published releases, and verifies the node runs it after the restart.',
+    requires: ['opendeploy-worker-upgraded-on-worker-1'],
+    async run(ctx) {
+      await upgradeNodeSoftware(ctx.page, {version: 'v1.0.2', proxy: 'keep', machines: ['primary']});
+      await expectNodeSoftware(ctx.page, {machine: 'primary', version: 'v1.0.2', proxy: requiredEnv('OPD_INSTALL_VERSION')});
+      await expectDeploymentRunning(ctx.page, {name: 'postgresclient-worker-2', machine: 'worker-2'});
+    },
+  },
 ];

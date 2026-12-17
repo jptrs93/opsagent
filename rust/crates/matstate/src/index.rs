@@ -142,6 +142,25 @@ impl KeyIndex {
         self.read_numbers(state, &numbers)
     }
 
+    /// Read a set of exact keys, visiting each selected chunk once.
+    /// Missing keys are skipped. Results follow record number order.
+    pub fn get_many(&self, state: &MatState, keys: &[Vec<u8>]) -> Result<Vec<Record>, Error> {
+        let mut numbers = Vec::with_capacity(keys.len());
+        for key in keys {
+            assert_eq!(
+                key.len(),
+                state.key_lengths[&self.series] as usize,
+                "an exact key of the series"
+            );
+            if let Some((_, number)) = self.find(key).next() {
+                numbers.push(number);
+            }
+        }
+        numbers.sort_unstable();
+        numbers.dedup();
+        self.read_numbers(state, &numbers)
+    }
+
     pub(crate) fn read_numbers(
         &self,
         state: &MatState,

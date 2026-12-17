@@ -101,7 +101,15 @@ pub(super) fn attach(
             .map_err(|_| anyhow::anyhow!("cannot generate master"))?;
             let code = Master::generate_code().context("generating root")?;
             let root = Master::derive_root(1, &code).context("deriving root")?;
-            let record = genesis::control(&master, &code, id, &root.root);
+            let record = genesis::control(
+                &master,
+                &code,
+                id,
+                &root.root,
+                options
+                    .write_trust
+                    .unwrap_or(datamodel::entities::core::WriteTrust::VerifiedWrites),
+            );
             let tenant = record.statement.digest();
             founding = Some((master, record, code, root));
             tenant
@@ -116,8 +124,13 @@ pub(super) fn attach(
     } else {
         Engine::create(&path, page)?
     };
-    engine.recover_controlled(&log.reader, id)?;
+    engine.recover_history(&log.reader, id, options.control_verification)?;
     let control = engine.control()?;
+    if control.as_ref().is_some_and(|c| {
+        c.statement.policy.write_trust == datamodel::entities::core::WriteTrust::TrustedPrimary
+    }) {
+        host.trusted_anchor = engine.block_reference();
+    }
     let node_id = control.as_ref().map_or(1, |r| r.statement.leader.node_id);
     let mut creation = None;
     let key_file = data.join("master.key");
@@ -268,6 +281,9 @@ pub(super) fn attach(
         writer.wait()?.context("no startup block")?;
         writer.detach(&id).close()?;
         engine = Engine::open(path, page)?;
+        if engine.head().unwrap().seal.signature.is_empty() {
+            host.trusted_anchor = engine.block_reference();
+        }
     }
     let material = enrollment::load(&engine, id, host)?;
     // Restart two weeks before expiry to renew with the same CA and node key.
@@ -289,27 +305,22 @@ pub(super) fn attach(
             master.sweep(&live)?;
         }
     }
-    let local_worker = node.unredacted.operator.worker;
-    ensure!(
-        local_worker == options.local_worker,
-        "local worker role differs from the installed cluster"
-    );
-    if local_worker {
-        let dir = data.join("member");
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&dir)?;
-        let csr = pki::NodeKey::from_request(&member.request).context("invalid local CSR")?;
-        let cert = material
-            .ca
-            .issue(&csr, now)
-            .context("issuing local member certificate")?;
-        persist(&dir.join("ca.pem"), &cert.ca_pem)?;
-        persist(&dir.join("key.pem"), &member.key.0)?;
-        persist(&dir.join("cert.pem"), &cert.certificate_pem)?;
-        persist(&dir.join("node.id"), node_id.to_string().as_bytes())?;
-    }
+    // The agent of this node reads the feed over the cluster listener, as
+    // the agent of any other node does.
+    let dir = data.join("member");
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)?;
+    let csr = pki::NodeKey::from_request(&member.request).context("invalid local CSR")?;
+    let cert = material
+        .ca
+        .issue(&csr, now)
+        .context("issuing local member certificate")?;
+    persist(&dir.join("ca.pem"), &cert.ca_pem)?;
+    persist(&dir.join("key.pem"), &member.key.0)?;
+    persist(&dir.join("cert.pem"), &cert.certificate_pem)?;
+    persist(&dir.join("node.id"), node_id.to_string().as_bytes())?;
     if let Some(code) = root_code.filter(|_| installing) {
         use std::io::Write;
         let mut stdout = std::io::stdout().lock();

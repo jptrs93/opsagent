@@ -20,8 +20,8 @@ type InstanceSession@R33 {
         never_updated@1 on update {
             forbid true
         }
-        never_deleted@2 on delete {
-            forbid true
+        end_on_upgrade@2 on delete {
+            prose "Only System.ApplyControl entering VerifiedWrites can delete an instance session."
         }
     }
 }

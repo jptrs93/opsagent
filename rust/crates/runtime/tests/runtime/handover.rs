@@ -95,6 +95,7 @@ fn run(suite: CustodySuite) -> Result<()> {
         },
         standbys: vec![],
         policy: ControlPolicy {
+            write_trust: WriteTrust::TrustedPrimary,
             root_signing_public_key: founder.public_key(),
             authorities: vec![ControlAuthority {
                 id: PositiveU64(1),
@@ -278,7 +279,7 @@ fn run(suite: CustodySuite) -> Result<()> {
     let mut destination = primary;
     destination.unredacted.id = 3;
     destination.unredacted.operator.name = Label("standby".into());
-    destination.unredacted.operator.worker = false;
+    destination.unredacted.capabilities = NodeCapabilities::of(false);
     destination.unredacted.reported.identifier = "replica".into();
     destination.unredacted.signing_public_key = standby_machine().public_key();
     let mut add = genesis.clone();
@@ -309,7 +310,7 @@ fn run(suite: CustodySuite) -> Result<()> {
     let fourth = writer.wait()?.unwrap().block;
     let mut bnode = Standby::open(id, 3, Engine::create(&path, page)?, blog.clone())?;
     let mut bad = first.clone();
-    bad.seal.signature.0[0] ^= 1;
+    bad.seal.signature.push(1);
     assert!(bnode.begin(Arc::new(bad)).is_err());
     assert_eq!(blog.reader.head(&id), 0);
     bnode.receive(Connect::Replay(ReplayBatch {
@@ -591,7 +592,7 @@ impl runtime::Host for SignedHost {
         control::verify(
             &self.0.current().unwrap().signing_public_key(),
             &control::seal_digest(id, &control::reference(b.epoch, b.block_seq, &b.seal)),
-            &b.seal.signature,
+            &NonEmptyBytes(b.seal.signature.clone()),
         )
     }
 }
@@ -625,6 +626,7 @@ fn control_only_standby_bootstraps_over_http2() -> Result<()> {
             signing_public_key: destination.public_key(),
         }],
         policy: ControlPolicy {
+            write_trust: datamodel::entities::core::WriteTrust::VerifiedWrites,
             root_signing_public_key: founder.public_key(),
             authorities: vec![],
             promotion_quorum: None,
@@ -633,7 +635,7 @@ fn control_only_standby_bootstraps_over_http2() -> Result<()> {
     let id = statement.digest();
     let mut primary = primary();
     primary.unredacted.id = 7;
-    primary.unredacted.operator.worker = false;
+    primary.unredacted.capabilities = NodeCapabilities::of(false);
     primary.unredacted.signing_public_key = leader.signing_public_key();
     let mut replica = primary.clone();
     replica.unredacted.id = 8;

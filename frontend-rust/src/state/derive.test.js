@@ -59,7 +59,7 @@ test('enrollments are the nodes that are no members, with the invite and what th
     applyMessage(tree, frame(4, [
         put(NODE, 2, {status: 3, invite: 9}, {blockSeq: 2}),
         put(NODE, 3, {status: 2, invite: 9, reported: {identifier: 'rejected'}}, {blockSeq: 2, createdTime: 100}),
-        put(NODE, 1, {status: 1, invite: 9, reported: {identifier: 'waiting', underlayAddress: v4, hostAddresses: [v4], agent: {version: 'v0.0.700'}}}, {blockSeq: 4, createdTime: 123}),
+        put(NODE, 1, {status: 1, invite: 9, reported: {identifier: 'waiting', underlayAddress: v4, hostAddresses: [v4], release: {version: 'v0.0.700'}}}, {blockSeq: 4, createdTime: 123}),
         put(NODE_OBSERVED_STATUS, 1, {nodeId: 1, updatedAt: new Date(10), isConnected: false, remoteAddress: '203.0.113.7'}),
     ]));
     const result = deriveEnrollments(tree);
@@ -144,29 +144,45 @@ test('node views render reported addresses in their text form', () => {
     assert.equal(node.enrolledAt.getTime(), 50);
 });
 
-test('the software and the profile of a node are read from the status it stated of its version', () => {
+test('the release and the profile of a node are read from the status it stated of its version', () => {
     const tree = createTree();
-    const node = {status: 4, profile: 3, software: {agent: {version: 'v2'}, reconciler: {version: 'v2'}}, reported: {identifier: 'n', agent: {version: 'v1'}}};
+    const node = {status: 4, profile: {value: {reference: {profileId: 3, version: 2}}}, release: {version: 'v2', time: 100},
+        capabilities: {containers: {proxy: {version: 'v1'}}}, reported: {identifier: 'n', release: {version: 'v1'}}};
     applyMessage(tree, frame(1, [put(NODE, 1, node, {blockSeq: 1, written: 5})]));
     publishDerived(tree, new Set(['nodes']));
     let machine = machinesS.val.find(m => m.id === 1);
-    assert.deepEqual([machine.agentVersion, machine.agentWanted, machine.netVersion, machine.settled], ['v1', 'v2', '', false]);
+    assert.deepEqual([machine.agentVersion, machine.agentWanted, machine.proxyWanted, machine.netVersion, machine.settled], ['v1', 'v2', 'v1', '', false]);
+    assert.deepEqual([machine.containers, machine.profileId, machine.profileVersion, machine.inlineProfile, machine.held], [true, 3, 2, false, false]);
 
     const stated = {nodeId: 1, nodeVersion: 4, proxy: {version: 'v1'}, failures: [{part: 1, reason: 'hash differs'}, {part: 3, reason: 'no Include'}, {part: 4, reason: 'no includedir'}],
-        profile: {profileId: 3, version: 2}, runtimeVersions: 'containerd 2.1',
+        missingAccounts: ['deploy'], runtimeVersions: 'containerd 2.1',
         nvidiaDriverVersion: '570.86.16', nvidiaContainerToolkitVersion: '1.20.1'};
     applyMessage(tree, frame(2, status(NODE_REPORTED_STATUS, 1, stated, {version: 1})));
     publishDerived(tree, new Set(['nodeReportedStatuses']));
     machine = machinesS.val.find(m => m.id === 1);
     assert.deepEqual([machine.settled, machine.agentFailure, machine.proxyFailure, machine.netVersion, machine.runtimeVersions], [false, null, null, 'v1', 'containerd 2.1'],
-        'a failure of the software of an earlier version of the node is not stated');
-    assert.deepEqual([machine.appliedProfile.version, machine.sshFailure, machine.sudoFailure], [2, 'no Include', 'no includedir'], 'the outcome of a profile names its own version');
+        'a failure of an earlier version of the node is not stated');
+    assert.deepEqual([machine.sshFailure, machine.sudoFailure, machine.missingAccounts], [null, null, []], 'the outcome of the profile is of the version of the node');
     assert.deepEqual([machine.nvidiaDriverVersion, machine.nvidiaToolkitVersion], ['570.86.16', '1.20.1']);
 
     applyMessage(tree, frame(3, [gone(NODE_REPORTED_STATUS, 1, {version: 1}), ...status(NODE_REPORTED_STATUS, 1, {...stated, nodeVersion: 5, proxy: {version: 'v2'}, failures: [{part: 2, reason: 'the proxy crashed'}]}, {version: 2})]));
     publishDerived(tree, new Set(['nodeReportedStatuses']));
     machine = machinesS.val.find(m => m.id === 1);
     assert.deepEqual([machine.settled, machine.agentFailure, machine.proxyFailure, machine.sshFailure], [true, null, 'the proxy crashed', null]);
+    assert.deepEqual(machine.missingAccounts, ['deploy']);
+});
+
+test('a node states an install made on the machine and keeps it over an earlier release', () => {
+    const tree = createTree();
+    const node = held => ({status: 3, release: {version: 'v2', time: held ? 100 : 300}, capabilities: {}, reported: {identifier: 'n', release: {version: 'v3', externalTime: 200}}});
+    applyMessage(tree, frame(1, [put(NODE, 1, node(true), {blockSeq: 1, written: 1})]));
+    publishDerived(tree, new Set(['nodes']));
+    let machine = machinesS.val.find(m => m.id === 1);
+    assert.deepEqual([machine.externalTime, machine.held, machine.containers, machine.proxyWanted], [200, true, false, '']);
+    applyMessage(tree, frame(2, [put(NODE, 1, node(false), {blockSeq: 2, written: 2})]));
+    publishDerived(tree, new Set(['nodes']));
+    machine = machinesS.val.find(m => m.id === 1);
+    assert.equal(machine.held, false, 'a later statement of the cluster ends the hold');
 });
 
 // A value is one entry for each version. The newest carries the last write

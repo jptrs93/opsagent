@@ -1,0 +1,371 @@
+<!doctype html>
+<!-- Generated from spec.md and template.html by build.mjs. Edit those, not index.html. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenDeploy Protocol Specification</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="topbar">
+  <button class="menu" type="button" aria-controls="toc" aria-expanded="false">Contents</button>
+  <span class="topbar-title">OpenDeploy Protocol Specification</span>
+</div>
+
+<nav class="sidebar" id="toc" aria-label="Contents">
+  <a class="brand" href="#top">
+    <span class="brand-kicker">OpenDeploy</span>
+    <span class="brand-title">Protocol Specification</span>
+  </a>
+  <div class="brand-meta"><span class="pill">Draft</span> Version 0.1</div>
+  <ol class="toc">
+<li><a href="#abstract"><span class="n"></span><span class="t">Abstract</span></a></li>
+<li><a href="#status-of-this-document"><span class="n"></span><span class="t">Status of this document</span></a></li>
+<li><a href="#introduction"><span class="n">1</span><span class="t">Introduction</span></a><ol><li><a href="#goals"><span class="n">1.1</span><span class="t">Goals</span></a></li><li><a href="#scope"><span class="n">1.2</span><span class="t">Scope</span></a></li><li><a href="#prerequisites"><span class="n">1.3</span><span class="t">Prerequisites</span></a></li><li><a href="#terminology"><span class="n">1.4</span><span class="t">Terminology</span></a></li><li><a href="#conformance"><span class="n">1.5</span><span class="t">Conformance</span></a></li><li><a href="#relationship-to-the-data-model"><span class="n">1.6</span><span class="t">Relationship to the data model</span></a></li></ol></li>
+<li><a href="#system-overview"><span class="n">2</span><span class="t">System overview</span></a><ol><li><a href="#participants"><span class="n">2.1</span><span class="t">Participants</span></a></li><li><a href="#core-and-reported-state"><span class="n">2.2</span><span class="t">Core and reported state</span></a></li><li><a href="#trust-modes"><span class="n">2.3</span><span class="t">Trust modes</span></a></li></ol></li>
+<li><a href="#data-representation"><span class="n">3</span><span class="t">Data representation</span></a><ol><li><a href="#canonical-encoding"><span class="n">3.1</span><span class="t">Canonical encoding</span></a></li><li><a href="#identifiers"><span class="n">3.2</span><span class="t">Identifiers</span></a></li><li><a href="#time-and-ordering"><span class="n">3.3</span><span class="t">Time and ordering</span></a></li><li><a href="#cryptographic-primitives"><span class="n">3.4</span><span class="t">Cryptographic primitives</span></a></li></ol></li>
+<li><a href="#entities"><span class="n">4</span><span class="t">Entities</span></a><ol><li><a href="#identity-and-versions"><span class="n">4.1</span><span class="t">Identity and versions</span></a></li><li><a href="#field-partitions"><span class="n">4.2</span><span class="t">Field partitions</span></a></li><li><a href="#references"><span class="n">4.3</span><span class="t">References</span></a></li><li><a href="#spaces"><span class="n">4.4</span><span class="t">Spaces</span></a></li><li><a href="#catalogue"><span class="n">4.5</span><span class="t">Catalogue</span></a></li></ol></li>
+<li><a href="#laws"><span class="n">5</span><span class="t">Laws</span></a><ol><li><a href="#levels"><span class="n">5.1</span><span class="t">Levels</span></a></li><li><a href="#evaluation"><span class="n">5.2</span><span class="t">Evaluation</span></a></li><li><a href="#refusals"><span class="n">5.3</span><span class="t">Refusals</span></a></li></ol></li>
+<li><a href="#access"><span class="n">6</span><span class="t">Access</span></a><ol><li><a href="#permissions"><span class="n">6.1</span><span class="t">Permissions</span></a></li><li><a href="#grants"><span class="n">6.2</span><span class="t">Grants</span></a></li><li><a href="#access-evaluation"><span class="n">6.3</span><span class="t">Evaluation</span></a></li><li><a href="#authentication-boundary"><span class="n">6.4</span><span class="t">Authentication boundary</span></a></li></ol></li>
+<li><a href="#writes"><span class="n">7</span><span class="t">Writes</span></a><ol><li><a href="#operations"><span class="n">7.1</span><span class="t">Operations</span></a></li><li><a href="#authors"><span class="n">7.2</span><span class="t">Authors</span></a></li><li><a href="#proposals-and-id-assignment"><span class="n">7.3</span><span class="t">Proposals and ID assignment</span></a></li><li><a href="#consequences"><span class="n">7.4</span><span class="t">Consequences</span></a></li><li><a href="#acknowledgement"><span class="n">7.5</span><span class="t">Acknowledgement</span></a></li></ol></li>
+<li><a href="#blocks"><span class="n">8</span><span class="t">Blocks</span></a><ol><li><a href="#structure"><span class="n">8.1</span><span class="t">Structure</span></a></li><li><a href="#stream-heads"><span class="n">8.2</span><span class="t">Stream heads</span></a></li><li><a href="#state-roots"><span class="n">8.3</span><span class="t">State roots</span></a></li><li><a href="#seal"><span class="n">8.4</span><span class="t">Seal</span></a></li><li><a href="#genesis"><span class="n">8.5</span><span class="t">Genesis</span></a></li><li><a href="#pruning"><span class="n">8.6</span><span class="t">Pruning</span></a></li></ol></li>
+<li><a href="#authority"><span class="n">9</span><span class="t">Authority</span></a><ol><li><a href="#key-chain"><span class="n">9.1</span><span class="t">Key chain</span></a></li><li><a href="#write-proofs"><span class="n">9.2</span><span class="t">Write proofs</span></a></li><li><a href="#control-chain"><span class="n">9.3</span><span class="t">Control chain</span></a></li><li><a href="#mode-changes"><span class="n">9.4</span><span class="t">Mode changes</span></a></li></ol></li>
+<li><a href="#verification"><span class="n">10</span><span class="t">Verification</span></a><ol><li><a href="#inputs"><span class="n">10.1</span><span class="t">Inputs</span></a></li><li><a href="#procedure"><span class="n">10.2</span><span class="t">Procedure</span></a></li><li><a href="#redacted-verification"><span class="n">10.3</span><span class="t">Redacted verification</span></a></li><li><a href="#guarantees-limits"><span class="n">10.4</span><span class="t">Guarantees &amp; limits</span></a></li></ol></li>
+<li><a href="#secret-custody"><span class="n">11</span><span class="t">Secret custody</span></a><ol><li><a href="#seals"><span class="n">11.1</span><span class="t">Seals</span></a></li><li><a href="#suites"><span class="n">11.2</span><span class="t">Suites</span></a></li><li><a href="#key-epochs"><span class="n">11.3</span><span class="t">Key epochs</span></a></li></ol></li>
+<li><a href="#communication"><span class="n">12</span><span class="t">Communication</span></a><ol><li><a href="#connections"><span class="n">12.1</span><span class="t">Connections</span></a></li><li><a href="#exchanges"><span class="n">12.2</span><span class="t">Exchanges</span></a></li></ol></li>
+<li><a href="#state-distribution"><span class="n">13</span><span class="t">State distribution</span></a><ol><li><a href="#viewer-state"><span class="n">13.1</span><span class="t">Viewer state</span></a></li><li><a href="#node-projection"><span class="n">13.2</span><span class="t">Node projection</span></a></li><li><a href="#history-modes"><span class="n">13.3</span><span class="t">History modes</span></a></li></ol></li>
+<li><a href="#node-obligations"><span class="n">14</span><span class="t">Node obligations</span></a><ol><li><a href="#execution"><span class="n">14.1</span><span class="t">Execution</span></a></li><li><a href="#disconnected-operation"><span class="n">14.2</span><span class="t">Disconnected operation</span></a></li><li><a href="#networking"><span class="n">14.3</span><span class="t">Networking</span></a></li></ol></li>
+<li><a href="#compatibility-and-evolution"><span class="n">15</span><span class="t">Compatibility and evolution</span></a><ol><li><a href="#editions"><span class="n">15.1</span><span class="t">Editions</span></a></li><li><a href="#historical-interpretation"><span class="n">15.2</span><span class="t">Historical interpretation</span></a></li></ol></li>
+<li><a href="#security-considerations"><span class="n">16</span><span class="t">Security considerations</span></a></li>
+<li><a href="#appendices"><span class="n"></span><span class="t">Appendices</span></a></li>
+  </ol>
+</nav>
+
+<main>
+  <div class="content">
+    <header id="top">
+      <p class="kicker">OpenDeploy</p>
+      <h1>Protocol Specification</h1>
+      <p class="subtitle">Draft, 17 December 2026</p>
+      <dl class="meta">
+        <dt>Version</dt><dd>0.1</dd>
+        <dt>Status</dt><dd>Draft</dd>
+        <dt>Companion</dt><dd><a href="../datamodel/README.md">OpenDeploy data model</a></dd>
+        <dt>Source</dt><dd><a href="spec.md">spec.md</a></dd>
+      </dl>
+    </header>
+<section class="front">
+<h2 id="abstract"><span class="title">Abstract</span><a class="self" href="#abstract" aria-label="Link to this section">§</a></h2>
+<p>OpenDeploy is a system for orchestrating and securing what runs on a cluster of machines. What should be running is declared as state, and machines reconcile what they run against it. Every mutation to the state is recorded in an append-only log of hash-linked blocks, starting from a founding block that identifies the cluster. A verifier with access to the blocks can replay them and check that every change obeyed the protocol's rules and that the cluster's current and past state results from them. When the cluster runs in its strictest mode, the founding block is the only anchor of trust. Every change is signed by a key whose authority traces back to it, so a replay proves who made each change and where their authority to make it came from. This document specifies the protocol: what the log contains, how state is allowed to change, how authority is derived and what each participant must check.</p>
+</section>
+<section class="front">
+<h2 id="status-of-this-document"><span class="title">Status of this document</span><a class="self" href="#status-of-this-document" aria-label="Link to this section">§</a></h2>
+<p>This draft is short on purpose. A section marked <em>To be written</em> has its requirements only in the data model or in engineering notes for now.</p>
+</section>
+<section class="chapter">
+<h2 id="introduction"><span class="secno">1</span><span class="title">Introduction</span><a class="self" href="#introduction" aria-label="Link to this section">§</a></h2>
+<h3 id="goals"><span class="secno">1.1</span><span class="title">Goals</span><a class="self" href="#goals" aria-label="Link to this section">§</a></h3>
+<p>The goal of the protocol is to make the history of a cluster independently verifiable. A verifier with access to that history can establish the audit and integrity guarantees described in <a class="ref" href="#guarantees-limits">§10.4 Guarantees &amp; limits</a>.</p>
+<h3 id="scope"><span class="secno">1.2</span><span class="title">Scope</span><a class="self" href="#scope" aria-label="Link to this section">§</a></h3>
+<p>This specification defines what independent implementations of OpenDeploy must agree on to interoperate and verify the same history. It covers data representation, state transitions, authority, verification, communication and participant obligations.</p>
+<p>Internal implementation details, including storage layouts, indexes, compaction, caching and concurrency, are outside its scope.</p>
+<h3 id="prerequisites"><span class="secno">1.3</span><span class="title">Prerequisites</span><a class="self" href="#prerequisites" aria-label="Link to this section">§</a></h3>
+<p>This specification assumes familiarity with:</p>
+<ul><li>cryptographic hash functions and digital signatures, including Ed25519, ECDSA P-256 and WebAuthn;</li>
+<li>TLS, including mutual authentication with client certificates;</li>
+<li>append-only logs, leaders and replicas, snapshots and replay;</li>
+<li>tagged binary encodings such as Protocol Buffers;</li>
+<li>clusters of machines and the deployment of software to them.</li></ul>
+<h3 id="terminology"><span class="secno">1.4</span><span class="title">Terminology</span><a class="self" href="#terminology" aria-label="Link to this section">§</a></h3>
+<div class="table"><table><thead><tr><th>Term</th><th>Meaning</th></tr></thead><tbody>
+<tr><td>Cluster</td><td>The machines OpenDeploy manages together and their shared state</td></tr>
+<tr><td>Tenant</td><td>One cluster's history. The hash of its founding control statement, the tenant ID, identifies it.</td></tr>
+<tr><td>Primary</td><td>The role that accepts writes and builds the log. The leader holds it. A standby keeps a full copy and can be promoted.</td></tr>
+<tr><td>Verifier</td><td>A participant that replays the log and checks it</td></tr>
+<tr><td>Block</td><td>One step of the log. It holds accepted writes and seals the state they produce.</td></tr>
+<tr><td>Core, reported</td><td>The two streams of state. Core holds desired state and authority. Reported holds observations.</td></tr>
+<tr><td>Entity</td><td>A record in the state, identified by its type and ID, that changes through numbered versions</td></tr>
+<tr><td>Operation</td><td>A kind of request the protocol defines, identified by an operation ID, for example <code>EntityWrites</code></td></tr>
+<tr><td>Write</td><td>One use of an operation by one author. It is accepted or refused as a whole and recorded in the log.</td></tr>
+<tr><td>Author</td><td>The principal responsible for a write: a user, node, root key, service account or link</td></tr>
+<tr><td>Mutation</td><td>One create, update, delete or clone of one entity</td></tr>
+<tr><td>Consequence</td><td>A write the leader adds in the same block as a result of an accepted write, for example scheduling instances</td></tr>
+<tr><td><code>TrustedPrimary</code>, <code>VerifiedWrites</code></td><td>The two trust modes, see <a class="ref" href="#trust-modes">§2.3 Trust modes</a></td></tr>
+</tbody></table></div>
+<p>A block holds writes, and a write holds mutations. An operation is a kind of request and a write is one use of it. A consequence is a write the leader makes in response to another write.</p>
+<p>Other participants are listed in <a class="ref" href="#participants">§2.1 Participants</a>. Further terms follow the <a href="../docs/ubiquitous-language.md">ubiquitous language</a>.</p>
+<h3 id="conformance"><span class="secno">1.5</span><span class="title">Conformance</span><a class="self" href="#conformance" aria-label="Link to this section">§</a></h3>
+<p>The participants are the client, worker, standby, verifier and primary. Each requirement binds a named participant. A requirement is <strong>verifiable</strong> when a verifier can check it from history. Otherwise it is an <strong>obligation</strong>. Statements are requirements unless marked informative.</p>
+<p>This edition is written for the verifier and client first, then the worker, then the primary.</p>
+<h3 id="relationship-to-the-data-model"><span class="secno">1.6</span><span class="title">Relationship to the data model</span><a class="self" href="#relationship-to-the-data-model" aria-label="Link to this section">§</a></h3>
+<p>A client, worker, verifier or primary can be built from this specification and the data model without reading any implementation.</p>
+<p>The data model owns declarations, tags, entity laws, permissions, operations, messages and transitions. This specification owns rules that span entities or participants, and every procedure. Each rule has one home. The other document links to it. A contradiction is a defect.</p>
+<p>The <code>storage</code> and <code>proposed</code> modules are not part of the contract.</p>
+</section>
+<section class="chapter">
+<h2 id="system-overview"><span class="secno">2</span><span class="title">System overview</span><a class="self" href="#system-overview" aria-label="Link to this section">§</a></h2>
+<h3 id="participants"><span class="secno">2.1</span><span class="title">Participants</span><a class="self" href="#participants" aria-label="Link to this section">§</a></h3>
+<div class="table"><table><thead><tr><th>Participant</th><th>Role</th></tr></thead><tbody>
+<tr><td>Leader</td><td>Accepts writes, adds consequences, builds and seals blocks</td></tr>
+<tr><td>Standby</td><td>Receives full history. The control chain can promote it.</td></tr>
+<tr><td>Worker</td><td>Runs instances from its node projection</td></tr>
+<tr><td>Distributor</td><td>Serves a node projection in place of the primary</td></tr>
+<tr><td>Custodian</td><td>A node that takes part in secret release</td></tr>
+<tr><td>Verifier</td><td>Replays history and checks it</td></tr>
+<tr><td>Client</td><td>A browser, CLI or agent acting for a principal</td></tr>
+</tbody></table></div>
+<h3 id="core-and-reported-state"><span class="secno">2.2</span><span class="title">Core and reported state</span><a class="self" href="#core-and-reported-state" aria-label="Link to this section">§</a></h3>
+<p>Core holds desired state and authority. Reported holds observations, metrics and read sessions. A block may carry both streams. They commit atomically, with no order between them. Author proofs cover core only.</p>
+<h3 id="trust-modes"><span class="secno">2.3</span><span class="title">Trust modes</span><a class="self" href="#trust-modes" aria-label="Link to this section">§</a></h3>
+<p>The control chain selects one mode for each epoch.</p>
+<div class="table"><table><thead><tr><th>Mode</th><th>Core writes</th><th>Block seal</th></tr></thead><tbody>
+<tr><td><code>TrustedPrimary</code></td><td>The primary authenticates authors and enforces access and laws</td><td>Stream heads, no signature required</td></tr>
+<tr><td><code>VerifiedWrites</code></td><td>Independent authors supply proofs</td><td>Stream heads and the leader's signature</td></tr>
+</tbody></table></div>
+</section>
+<section class="chapter">
+<h2 id="data-representation"><span class="secno">3</span><span class="title">Data representation</span><a class="self" href="#data-representation" aria-label="Link to this section">§</a></h2>
+<h3 id="canonical-encoding"><span class="secno">3.1</span><span class="title">Canonical encoding</span><a class="self" href="#canonical-encoding" aria-label="Link to this section">§</a></h3>
+<p>Every record has numbered fields. A union selects its case by tag. Each value has exactly one encoding, with fields in increasing tag order. A decoder rejects unknown, repeated or unordered tags, an explicit zero where omission is canonical, and unknown enum cases.</p>
+<p class="todo"><span class="todo-label">To be written</span>The encoding of each primitive type.</p>
+<h3 id="identifiers"><span class="secno">3.2</span><span class="title">Identifiers</span><a class="self" href="#identifiers" aria-label="Link to this section">§</a></h3>
+<ul><li>An entity type is a global <code>u32</code> tag. An entity ID is a <code>u64</code> that the leader assigns consecutively within each type.</li>
+<li>An operation ID is a <code>u32</code>. The high 16 bits select the partition: Client 1, Cluster 2, System 3, Internal 4. The low 16 bits select the operation. Zero is unspecified.</li></ul>
+<h3 id="time-and-ordering"><span class="secno">3.3</span><span class="title">Time and ordering</span><a class="self" href="#time-and-ordering" aria-label="Link to this section">§</a></h3>
+<p>Blocks are ordered by <code>block_seq</code>. Writes are ordered by <code>write_seq</code> within each stream. Block time is the leader's acceptance time in Unix milliseconds and applies to every write in the block. Author time is the author's clock.</p>
+<h3 id="cryptographic-primitives"><span class="secno">3.4</span><span class="title">Cryptographic primitives</span><a class="self" href="#cryptographic-primitives" aria-label="Link to this section">§</a></h3>
+<div class="table"><table><thead><tr><th>Primitive</th><th>Use</th></tr></thead><tbody>
+<tr><td>SHA-256, written <code>H</code></td><td>All commitments</td></tr>
+<tr><td>Ed25519</td><td>Seals, node keys, signing keys</td></tr>
+<tr><td>ES256 through WebAuthn</td><td>Passkey credentials</td></tr>
+</tbody></table></div>
+<p>Each hashed structure has a domain prefix, for example <code>OpenDeploy/control/v1</code>. Custody suites are in <a class="ref" href="#secret-custody">§11 Secret custody</a>.</p>
+</section>
+<section class="chapter">
+<h2 id="entities"><span class="secno">4</span><span class="title">Entities</span><a class="self" href="#entities" aria-label="Link to this section">§</a></h2>
+<h3 id="identity-and-versions"><span class="secno">4.1</span><span class="title">Identity and versions</span><a class="self" href="#identity-and-versions" aria-label="Link to this section">§</a></h3>
+<p>An entity is identified by its type and ID. A mutation creates, updates, deletes or clones it. Create and clone start at version 1. Update and delete add one. A clone names its source. Each entity type belongs to exactly one stream.</p>
+<h3 id="field-partitions"><span class="secno">4.2</span><span class="title">Field partitions</span><a class="self" href="#field-partitions" aria-label="Link to this section">§</a></h3>
+<p>Each field of a root starts unredacted. <code>[redact]</code> moves a field and its branch to the redacted record. Inside that branch <code>[unredact]</code> moves a field back. The nearest annotation wins. Both records keep the original tags and nesting. A list, array or map is never split. An optional record or union that spans both records carries the same presence or case in each.</p>
+<p>A reader without the redacted record receives its digest. A partition decides disclosure to a holder of redacted history. It grants no access.</p>
+<h3 id="references"><span class="secno">4.3</span><span class="title">References</span><a class="self" href="#references" aria-label="Link to this section">§</a></h3>
+<p>A reference is a typed ID, not a foreign key. A lifetime rule sits on the delete of the target or on the referencing field.</p>
+<h3 id="spaces"><span class="secno">4.4</span><span class="title">Spaces</span><a class="self" href="#spaces" aria-label="Link to this section">§</a></h3>
+<p>An entity's space is fixed for life. A move clones the entity into the target space and deletes the source in one write.</p>
+<h3 id="catalogue"><span class="secno">4.5</span><span class="title">Catalogue</span><a class="self" href="#catalogue" aria-label="Link to this section">§</a></h3>
+<p>The <a href="../datamodel/entities/">entity catalogue</a> lists every entity, its fields, partitions and laws.</p>
+</section>
+<section class="chapter">
+<h2 id="laws"><span class="secno">5</span><span class="title">Laws</span><a class="self" href="#laws" aria-label="Link to this section">§</a></h2>
+<h3 id="levels"><span class="secno">5.1</span><span class="title">Levels</span><a class="self" href="#levels" aria-label="Link to this section">§</a></h3>
+<div class="table"><table><thead><tr><th>Level</th><th>Reads</th></tr></thead><tbody>
+<tr><td>Value</td><td>One record</td></tr>
+<tr><td>Instance</td><td>One entity before and after a mutation</td></tr>
+<tr><td>Entity</td><td>All live entities of one type</td></tr>
+<tr><td>Global</td><td>Several types or the log</td></tr>
+<tr><td>Access</td><td>The author and the state before the write, see <a class="ref" href="#access">§6 Access</a></td></tr>
+</tbody></table></div>
+<h3 id="evaluation"><span class="secno">5.2</span><span class="title">Evaluation</span><a class="self" href="#evaluation" aria-label="Link to this section">§</a></h3>
+<p>Access is checked against the state before the write. Other laws check the state the write produces. A write is accepted whole or refused whole.</p>
+<h3 id="refusals"><span class="secno">5.3</span><span class="title">Refusals</span><a class="self" href="#refusals" aria-label="Link to this section">§</a></h3>
+<p>A refused write changes nothing. The refusal names the law that refused it.</p>
+<p class="todo"><span class="todo-label">To be written</span>Refusal classes and law identities.</p>
+</section>
+<section class="chapter">
+<h2 id="access"><span class="secno">6</span><span class="title">Access</span><a class="self" href="#access" aria-label="Link to this section">§</a></h2>
+<h3 id="permissions"><span class="secno">6.1</span><span class="title">Permissions</span><a class="self" href="#permissions" aria-label="Link to this section">§</a></h3>
+<p>Each root has one <code>permissions</code> access law. It names the permissions a viewer or author needs.</p>
+<h3 id="grants"><span class="secno">6.2</span><span class="title">Grants</span><a class="self" href="#grants" aria-label="Link to this section">§</a></h3>
+<p>A grant selects users and holds rules. A rule allows or denies permissions within one scope, either spaces or deployments. A grant applies only to approved users.</p>
+<h3 id="access-evaluation"><span class="secno">6.3</span><span class="title">Evaluation</span><a class="self" href="#access-evaluation" aria-label="Link to this section">§</a></h3>
+<p class="todo"><span class="todo-label">To be written</span>How allows and denies combine, and how visibility follows from what remains.</p>
+<h3 id="authentication-boundary"><span class="secno">6.4</span><span class="title">Authentication boundary</span><a class="self" href="#authentication-boundary" aria-label="Link to this section">§</a></h3>
+<p>An access law starts from the author. It reads no connection, credential or proof. Authentication establishes the author, see <a class="ref" href="#authority">§9 Authority</a> and <a class="ref" href="#communication">§12 Communication</a>.</p>
+</section>
+<section class="chapter">
+<h2 id="writes"><span class="secno">7</span><span class="title">Writes</span><a class="self" href="#writes" aria-label="Link to this section">§</a></h2>
+<h3 id="operations"><span class="secno">7.1</span><span class="title">Operations</span><a class="self" href="#operations" aria-label="Link to this section">§</a></h3>
+<p>Each write is one operation. The data model declares its messages, transitions and permitted mutations.</p>
+<h3 id="authors"><span class="secno">7.2</span><span class="title">Authors</span><a class="self" href="#authors" aria-label="Link to this section">§</a></h3>
+<p>The <a href="../datamodel/block/block.dm">author kind</a> names the principal: user, node, root key, service account, or a link (invite, recovery, agent session invite). Agents write as the user they act for.</p>
+<h3 id="proposals-and-id-assignment"><span class="secno">7.3</span><span class="title">Proposals and ID assignment</span><a class="self" href="#proposals-and-id-assignment" aria-label="Link to this section">§</a></h3>
+<p>The author signs a proposal. In it every leader-allocated create or clone ID is 0. A reference to an earlier create in the same write uses 2⁵² plus its position, where the operation allows it. The leader assigns consecutive IDs per type in order and resolves those references. A verifier checks the assignments and reverses them before checking the signature. See <a href="../datamodel/protocols/common.dm"><code>AuthoredWrite</code></a>.</p>
+<h3 id="consequences"><span class="secno">7.4</span><span class="title">Consequences</span><a class="self" href="#consequences" aria-label="Link to this section">§</a></h3>
+<p>The leader adds consequences as System writes after the whole accepted write, in the same block, for example <code>ScheduleInstances</code>. Laws define which consequences are valid. Choosing among valid ones is left to the leader. A verifier checks consequences against laws and does not re-run the scheduler.</p>
+<h3 id="acknowledgement"><span class="secno">7.5</span><span class="title">Acknowledgement</span><a class="self" href="#acknowledgement" aria-label="Link to this section">§</a></h3>
+<p class="todo"><span class="todo-label">To be written</span>When a primary may acknowledge and publish a write.</p>
+</section>
+<section class="chapter">
+<h2 id="blocks"><span class="secno">8</span><span class="title">Blocks</span><a class="self" href="#blocks" aria-label="Link to this section">§</a></h2>
+<h3 id="structure"><span class="secno">8.1</span><span class="title">Structure</span><a class="self" href="#structure" aria-label="Link to this section">§</a></h3>
+<p>A <a href="../datamodel/block/block.dm">block</a> has a sequence number, an epoch, a core part, a reported part, a time and a seal. At least one part is present.</p>
+<p>A write that touches both streams has a part in each. Both parts repeat the write's header and proof, and they commit together.</p>
+<h3 id="stream-heads"><span class="secno">8.2</span><span class="title">Stream heads</span><a class="self" href="#stream-heads" aria-label="Link to this section">§</a></h3>
+<p>For each stream, informative summary of the block declaration. <code>E</code> covers one write's part in that stream.</p>
+<pre><code>M    = H(H(mutation header), body commitment)
+E    = H(H(write header), M..., H(signature or empty))
+head = H(previous head, stream tag, block_seq, time, E...)</code></pre>
+<p>For each <a href="../datamodel/wire/core_stream.dm">core mutation</a>, replay derives the body commitment from <code>unredacted</code> and the ordered <code>commitments</code> list using the <a href="../datamodel/block/block.dm">block rules</a>. An absent stream keeps its previous head.</p>
+<h3 id="state-roots"><span class="secno">8.3</span><span class="title">State roots</span><a class="self" href="#state-roots" aria-label="Link to this section">§</a></h3>
+<p>Each stream head carries a state root over the <a href="../datamodel/materialised/min_materialised_state.dm">minimum materialised state</a>. The root commits to retained versions, write metadata, next IDs and prune counts. Projections and indexes do not contribute.</p>
+<p class="todo"><span class="todo-label">To be written</span>The hash scheme. A provisional scheme is in the <a href="../docs/engineering/refining-the-engine.md#the-hash-of-the-minimum-materialised-state">engine notes</a>.</p>
+<h3 id="seal"><span class="secno">8.4</span><span class="title">Seal</span><a class="self" href="#seal" aria-label="Link to this section">§</a></h3>
+<p>The leader signs <code>H(tenant, epoch, block_seq, H(core head), H(reported head))</code> with Ed25519. <code>VerifiedWrites</code> requires the signature.</p>
+<h3 id="genesis"><span class="secno">8.5</span><span class="title">Genesis</span><a class="self" href="#genesis" aria-label="Link to this section">§</a></h3>
+<p>Block 1 opens epoch 1. Its first core write is <code>System.ApplyControl</code> by root key 0, which creates the founding control record. The founding statement hash is the tenant ID.</p>
+<h3 id="pruning"><span class="secno">8.6</span><span class="title">Pruning</span><a class="self" href="#pruning" aria-label="Link to this section">§</a></h3>
+<p>Only a prune block removes versions from the minimum materialised state. It holds one leader-signed <code>System.Prune</code> per stream and no mutations. The <a href="../datamodel/materialised/retention.dm">retention rules</a> select what it removes.</p>
+</section>
+<section class="chapter">
+<h2 id="authority"><span class="secno">9</span><span class="title">Authority</span><a class="self" href="#authority" aria-label="Link to this section">§</a></h2>
+<h3 id="key-chain"><span class="secno">9.1</span><span class="title">Key chain</span><a class="self" href="#key-chain" aria-label="Link to this section">§</a></h3>
+<p>A permanent key authorises a temporary signing key. A signing key expires or is revoked. A link pre-signs a copy key that its redemption names.</p>
+<div class="table"><table><thead><tr><th>Principal</th><th>Permanent</th><th>Signs writes with</th></tr></thead><tbody>
+<tr><td>User</td><td><code>UserKey</code></td><td><code>UserSigningKey</code></td></tr>
+<tr><td>Agent</td><td>Owner approval</td><td><code>AgentSigningKey</code></td></tr>
+<tr><td>Service account</td><td></td><td>The key of its <code>InstanceSession</code></td></tr>
+<tr><td>Node</td><td>Node signing key</td><td>The same key</td></tr>
+<tr><td>Root</td><td><code>RootKey</code></td><td>The same key</td></tr>
+<tr><td>Link</td><td><code>UserInvite</code>, <code>NodeInvite</code>, <code>UserRecovery</code></td><td>Its copy key</td></tr>
+</tbody></table></div>
+<h3 id="write-proofs"><span class="secno">9.2</span><span class="title">Write proofs</span><a class="self" href="#write-proofs" aria-label="Link to this section">§</a></h3>
+<p>A <a href="../datamodel/wire/authority.dm">write proof</a> names a key, a nonce and a signature. The key resolves against the state before the write. The signature covers the tenant, core stream tag, key ID, nonce, write header, optional admission digest and the ordered proposed core mutations. It is Ed25519, or ES256 within a WebAuthn assertion.</p>
+<p class="todo"><span class="todo-label">To be written</span>The exact challenge, the author-time window and replay protection.</p>
+<h3 id="control-chain"><span class="secno">9.3</span><span class="title">Control chain</span><a class="self" href="#control-chain" aria-label="Link to this section">§</a></h3>
+<p>A <a href="../datamodel/entities/core/control_record.dm">control record</a> holds a signed statement. The statement sequence is the epoch. Each successor names the previous statement hash and the exact block it resumes from. Its record is the first core write of the new epoch. The previous policy governs every change.</p>
+<h3 id="mode-changes"><span class="secno">9.4</span><span class="title">Mode changes</span><a class="self" href="#mode-changes" aria-label="Link to this section">§</a></h3>
+<p>An upgrade to <code>VerifiedWrites</code> revokes all user and agent signing keys and ends instance sessions. Permanent keys and read sessions survive.</p>
+</section>
+<section class="chapter">
+<h2 id="verification"><span class="secno">10</span><span class="title">Verification</span><a class="self" href="#verification" aria-label="Link to this section">§</a></h2>
+<h3 id="inputs"><span class="secno">10.1</span><span class="title">Inputs</span><a class="self" href="#inputs" aria-label="Link to this section">§</a></h3>
+<p>A verifier starts from the tenant ID, obtained independently, and the log from block 1.</p>
+<h3 id="procedure"><span class="secno">10.2</span><span class="title">Procedure</span><a class="self" href="#procedure" aria-label="Link to this section">§</a></h3>
+<p>Outline. Order and failure handling are <em>to be written</em>.</p>
+<ol><li>Check that block 1 holds the founding control record and that its statement hash equals the tenant ID.</li>
+<li>For each block, check the sequence and the epoch of the active statement.</li>
+<li>Decode every write and check value laws.</li>
+<li>For each signed core write, resolve the key, reverse ID assignments and check the proof and access laws.</li>
+<li>Apply the mutations and check instance, entity and global laws.</li>
+<li>Recompute both stream heads and state roots and compare them with the seal.</li>
+<li>In <code>VerifiedWrites</code>, check the seal signature with the leader key of the active statement.</li>
+<li>At a control change, check its authorisation under the preceding policy.</li></ol>
+<h3 id="redacted-verification"><span class="secno">10.3</span><span class="title">Redacted verification</span><a class="self" href="#redacted-verification" aria-label="Link to this section">§</a></h3>
+<p>For a split record, <code>unredacted</code> carries the unredacted partition and <code>commitments</code> starts with the digest of the redacted partition, even if that partition is empty. Any custody digests follow in order. For an unsplit record, <code>unredacted</code> carries the whole record. A delete omits <code>unredacted</code>. Both have an empty <code>commitments</code> list.</p>
+<p>The verifier checks heads, signatures and the laws it can evaluate.</p>
+<p class="todo"><span class="todo-label">To be written</span>Which laws a redacted verifier can evaluate.</p>
+<h3 id="guarantees-limits"><span class="secno">10.4</span><span class="title">Guarantees &amp; limits</span><a class="self" href="#guarantees-limits" aria-label="Link to this section">§</a></h3>
+<p>Successful verification of the full, unredacted history establishes that every change obeyed the protocol's rules. The stated author held the permissions the change required at that point in history. Replaying the changes reproduces the cluster's state at each block, including the last block supplied.</p>
+<p>In <code>VerifiedWrites</code>, the verifier also checks each core write's signature and traces the author's authority back to the founding block. The log therefore provides an audit of what changed in core state, who made each change and what permitted it.</p>
+<p>Verification cannot establish whether the supplied history is current. A newer head may have been withheld. Nor can it establish whether workers ran what was assigned, whether reported observations are true or why the leader chose one valid consequence over another.</p>
+</section>
+<section class="chapter">
+<h2 id="secret-custody"><span class="secno">11</span><span class="title">Secret custody</span><a class="self" href="#secret-custody" aria-label="Link to this section">§</a></h2>
+<h3 id="seals"><span class="secno">11.1</span><span class="title">Seals</span><a class="self" href="#seals" aria-label="Link to this section">§</a></h3>
+<p>A <code>PrimarySealed</code> secret is encrypted by the primary. A <code>CustodialSealed</code> secret is encrypted by the writer with a fresh data key, which is wrapped under the custodial public key and sealed by the keeper.</p>
+<h3 id="suites"><span class="secno">11.2</span><span class="title">Suites</span><a class="self" href="#suites" aria-label="Link to this section">§</a></h3>
+<p>The cluster selects its custody suite at genesis: Standard or TDH2a.</p>
+<h3 id="key-epochs"><span class="secno">11.3</span><span class="title">Key epochs</span><a class="self" href="#key-epochs" aria-label="Link to this section">§</a></h3>
+<p>Genesis reserves the system and global key epochs. Creating a space reserves its first epoch in the same block.</p>
+<p class="todo"><span class="todo-label">To be written</span>Establishment, release, rotation and recovery.</p>
+</section>
+<section class="chapter">
+<h2 id="communication"><span class="secno">12</span><span class="title">Communication</span><a class="self" href="#communication" aria-label="Link to this section">§</a></h2>
+<h3 id="connections"><span class="secno">12.1</span><span class="title">Connections</span><a class="self" href="#connections" aria-label="Link to this section">§</a></h3>
+<p>Members connect over HTTP/2 with cluster mTLS. Browsers use WebSocket. Bodies use binary encoding.</p>
+<h3 id="exchanges"><span class="secno">12.2</span><span class="title">Exchanges</span><a class="self" href="#exchanges" aria-label="Link to this section">§</a></h3>
+<p>Each exchange runs one operation through the messages and transitions it declares. A failure reason is stable. Its detail is safe to disclose.</p>
+<p class="todo"><span class="todo-label">To be written</span>Framing, termination and version negotiation.</p>
+</section>
+<section class="chapter">
+<h2 id="state-distribution"><span class="secno">13</span><span class="title">State distribution</span><a class="self" href="#state-distribution" aria-label="Link to this section">§</a></h2>
+<h3 id="viewer-state"><span class="secno">13.1</span><span class="title">Viewer state</span><a class="self" href="#viewer-state" aria-label="Link to this section">§</a></h3>
+<p>A client subscribes to scoped state and receives a snapshot followed by frames. A connection holds one subscription. A reconnect starts a fresh view.</p>
+<h3 id="node-projection"><span class="secno">13.2</span><span class="title">Node projection</span><a class="self" href="#node-projection" aria-label="Link to this section">§</a></h3>
+<p>A worker receives a projection snapshot and updates with signed control evidence.</p>
+<h3 id="history-modes"><span class="secno">13.3</span><span class="title">History modes</span><a class="self" href="#history-modes" aria-label="Link to this section">§</a></h3>
+<p>A member requests history with its durable cursors. The primary selects Redacted, Entities or Full. Standbys always take Full. A cursor on a superseded branch receives a rebase with signed control history.</p>
+<p class="todo"><span class="todo-label">To be written</span>Replay to live without a gap, and resumption.</p>
+</section>
+<section class="chapter">
+<h2 id="node-obligations"><span class="secno">14</span><span class="title">Node obligations</span><a class="self" href="#node-obligations" aria-label="Link to this section">§</a></h2>
+<p>These requirements are obligations. A verifier cannot check them from history.</p>
+<h3 id="execution"><span class="secno">14.1</span><span class="title">Execution</span><a class="self" href="#execution" aria-label="Link to this section">§</a></h3>
+<p>A worker runs the instances its projection assigns and reports their status in reported.</p>
+<h3 id="disconnected-operation"><span class="secno">14.2</span><span class="title">Disconnected operation</span><a class="self" href="#disconnected-operation" aria-label="Link to this section">§</a></h3>
+<p>A worker keeps its last projection and the secrets it depends on, and keeps running without the primary.</p>
+<h3 id="networking"><span class="secno">14.3</span><span class="title">Networking</span><a class="self" href="#networking" aria-label="Link to this section">§</a></h3>
+<p class="todo"><span class="todo-label">To be written</span>Address derivation, name resolution, network policy enforcement and ingress. Workers must agree on all four.</p>
+</section>
+<section class="chapter">
+<h2 id="compatibility-and-evolution"><span class="secno">15</span><span class="title">Compatibility and evolution</span><a class="self" href="#compatibility-and-evolution" aria-label="Link to this section">§</a></h2>
+<h3 id="editions"><span class="secno">15.1</span><span class="title">Editions</span><a class="self" href="#editions" aria-label="Link to this section">§</a></h3>
+<p>Each edition pins a data model version and its test vectors.</p>
+<h3 id="historical-interpretation"><span class="secno">15.2</span><span class="title">Historical interpretation</span><a class="self" href="#historical-interpretation" aria-label="Link to this section">§</a></h3>
+<p>A block is interpreted under the rules of its time. Hashes use the original encoding, so a schema change leaves them unchanged. A changed built-in definition is a migration.</p>
+<p class="todo"><span class="todo-label">To be written</span>Protocol and encoding versions.</p>
+</section>
+<section class="chapter">
+<h2 id="security-considerations"><span class="secno">16</span><span class="title">Security considerations</span><a class="self" href="#security-considerations" aria-label="Link to this section">§</a></h2>
+<p class="todo"><span class="todo-label">To be written</span></p>
+</section>
+<section class="front">
+<h2 id="appendices"><span class="title">Appendices</span><a class="self" href="#appendices" aria-label="Link to this section">§</a></h2>
+<ul><li><strong>A. Entity catalogue:</strong> <a href="../datamodel/entities/">entities</a></li>
+<li><strong>B. Operation registry:</strong> <a href="../datamodel/wire/operation_ids.dm">operation IDs</a> and <a href="../datamodel/protocols/">protocols</a></li>
+<li><strong>C. Law index:</strong> <em>to be generated</em></li>
+<li><strong>D. Test vectors:</strong> <em>planned</em></li>
+<li><strong>E. Worked example:</strong> <em>planned</em>. A user creates a deployment in <code>VerifiedWrites</code>, from proposal to stream heads, with the redacted view and one refused assignment.</li></ul>
+</section>
+    <footer>OpenDeploy Protocol Specification · Version 0.1 · 17 December 2026</footer>
+  </div>
+</main>
+
+<script>
+(() => {
+  const links = [...document.querySelectorAll('.toc a')];
+  const linkById = new Map(links.map((a) => [a.hash.slice(1), a]));
+  const headings = [...document.querySelectorAll('main h2[id], main h3[id]')];
+  const sidebar = document.getElementById('toc');
+  const menu = document.querySelector('.menu');
+  let current = null;
+
+  function update() {
+    let active = headings[0];
+    for (const h of headings) {
+      if (h.getBoundingClientRect().top > 120) break;
+      active = h;
+    }
+    if (active === current) return;
+    current = active;
+    for (const a of links) a.classList.remove('active');
+    for (const li of document.querySelectorAll('.toc > li.open')) li.classList.remove('open');
+    const link = linkById.get(active.id);
+    link.classList.add('active');
+    link.closest('.toc > li').classList.add('open');
+    const top = link.offsetTop - sidebar.clientHeight / 3;
+    if (link.offsetTop < sidebar.scrollTop || link.offsetTop > sidebar.scrollTop + sidebar.clientHeight - 40) {
+      sidebar.scrollTo({ top, behavior: 'smooth' });
+    }
+  }
+
+  let queued = false;
+  addEventListener('scroll', () => {
+    if (queued) return;
+    queued = true;
+    requestAnimationFrame(() => { queued = false; update(); });
+  }, { passive: true });
+  addEventListener('hashchange', update);
+  update();
+
+  function setOpen(open) {
+    document.body.classList.toggle('toc-open', open);
+    menu.setAttribute('aria-expanded', String(open));
+  }
+  menu.addEventListener('click', () => setOpen(!document.body.classList.contains('toc-open')));
+  sidebar.addEventListener('click', (e) => { if (e.target.closest('a')) setOpen(false); });
+})();
+</script>
+</body>
+</html>

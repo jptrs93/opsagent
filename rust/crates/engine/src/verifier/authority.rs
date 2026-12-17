@@ -15,7 +15,7 @@ mod sessions;
 fn body(m: &CoreMutation) -> Result<Value> {
     Ok(Value::decode(
         m.header.entity_type,
-        m.payload.as_deref().ok_or(Error::Malformed)?,
+        m.unredacted.as_deref().ok_or(Error::Malformed)?,
     )?)
 }
 
@@ -74,13 +74,51 @@ impl CoreVerifier {
                 let Value::Whole(Entity::ControlRecord(record)) = body(first)? else {
                     return Err(Error::Denied);
                 };
+                let prior = self
+                    .anchor
+                    .as_ref()
+                    .map(|a| self.control(a.epoch.0))
+                    .transpose()?;
+                let upgrade = crate::control::upgrading(prior, &record.statement);
+                let mut revoke = BTreeSet::new();
+                if upgrade {
+                    for (&key, row) in &self.rows {
+                        if match &row.value {
+                            Some(Value::Whole(Entity::UserSigningKey(k))) => k.revoked_at.is_none(),
+                            Some(Value::Whole(Entity::AgentSigningKey(k))) => {
+                                k.revoked_at.is_none()
+                            }
+                            Some(Value::InstanceSession(_)) => true,
+                            _ => false,
+                        } {
+                            revoke.insert(key);
+                        }
+                    }
+                }
                 for m in &e.mutations[1..] {
+                    if matches!(
+                        m.header.entity_type,
+                        USER_SIGNING_KEY | AGENT_SIGNING_KEY | INSTANCE_SESSION
+                    ) {
+                        require(revoke.remove(&(m.header.entity_type, m.header.entity_id)))?;
+                        if m.header.entity_type != INSTANCE_SESSION {
+                            require(match body(m)? {
+                                Value::Whole(Entity::UserSigningKey(k)) => {
+                                    k.revoked_at == Some(f.time)
+                                }
+                                Value::Whole(Entity::AgentSigningKey(k)) => {
+                                    k.revoked_at == Some(f.time)
+                                }
+                                _ => false,
+                            })?;
+                        }
+                    }
                     if m.header.entity_type == NODE && m.header.kind == Create {
                         let Value::Node(n) = body(m)? else {
                             return Err(Error::Denied);
                         };
                         require(
-                            (f.block_seq == 1 || !n.operator.worker)
+                            (f.block_seq == 1 || !n.worker())
                                 && crate::control::members(&record.statement).any(|a| {
                                     a.node_id == n.id
                                         && a.signing_public_key == n.signing_public_key
@@ -88,7 +126,7 @@ impl CoreVerifier {
                         )?;
                     }
                 }
-                Ok(())
+                require(revoke.is_empty())
             }
             system::BOOTSTRAP_ACCESS | system::PROVISION_SETTINGS => require(
                 f.block_seq == 1

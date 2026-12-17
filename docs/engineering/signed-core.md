@@ -1,12 +1,37 @@
 # Signed core replay
 
-**Opt-in Rust implementation.** On a primary with WebAuthn configured,
+## Trust by epoch
+
+The [control policy](../../datamodel/entities/core/control_record.dm)
+selects one mode for each epoch. Custody is independent.
+
+| Mode | Ordinary core writes | Block seal |
+| --- | --- | --- |
+| `TrustedPrimary` | The primary authenticates callers and enforces permissions and laws. Author proofs are optional. | Both stream heads, no signature required |
+| `VerifiedWrites` | Independent authors supply proofs. Primary consequences are covered by the leader's seal. | Both stream heads and the leader's Ed25519 signature |
+
+Every live successor, including a downgrade, requires authorisation under
+the preceding policy. Only its control root can change modes. The first
+block of the new epoch uses the incoming policy. Its exact parent fixes the
+accepted prefix. An upgrade trusts the existing permanent credentials and
+member keys, including migrated passkeys. It cannot establish who made
+earlier writes. Review the accepted head and its keys before signing.
+
+An upgrade revokes user and agent signing keys, invalidating their link
+copies, and ends instance sessions. User and agent read sessions remain.
+Fresh proof is required to establish write authority again. Custody contributions and primary material
+transfers retain their own checks in both modes.
+
+## Credentials
+
+On a primary with WebAuthn configured,
 choose **Create a passkey administrator with a local root signature** on
 the root key page. The [browser](../../frontend-rust/core/src/signing.rs)
 checks the founding public key, signs a new user, administrator grant and
 ES256 credential locally and submits `AdmitAdmin`. Sign in separately.
-The normal root list, reset, password and embedded passkey paths still
-exist. They cannot bootstrap independently verifiable write authority.
+The normal root list, reset and password paths still exist, and so does
+the passkey a session registers. They cannot bootstrap independently
+verifiable write authority.
 For an end-to-end check, run [the signed browser fixture](../../testing-vms-rust/README.md#native-and-browser-checks).
 It includes a worker pinned before serving starts and checks that the
 worker accepts the real browser's history through logout. A second worker
@@ -24,9 +49,12 @@ also preflights and replays whole frames for experiments.
 User and agent read sessions live in reported. Their numeric IDs serve
 as public handles in core. Bearer hashes, pickup secrets and the read
 session records play no part in independent signature verification.
-Accounts with permanent keys require signatures for core changes. Legacy
-accounts still have unsigned routes. Authenticated replay rejects a history
-containing unsupported or unsigned author events, including legacy bootstrap.
+Every passkey is a permanent key: sign-in verifies the assertion against
+the [UserKey](../../datamodel/entities/core/user_key.dm) of the credential,
+and the user record holds no passkey. An account with only a password
+must register a passkey before it can sign. The
+[converter of a Go primary](go-primary-migration.md) converts existing
+ES256 passkeys without accessing authenticators.
 See the [signature input](../future-work/entity-partitions-and-write-acceptance.md#signature-input)
 and the [Chromium test](../../testing-vms-rust/e2e/flows/signed-authority.spec.js).
 
@@ -34,10 +62,12 @@ and the [Chromium test](../../testing-vms-rust/e2e/flows/signed-authority.spec.j
 
 Start with a trusted digest of the founding control statement obtained
 independently. Each control successor must resume at the preceding accepted
-block. The preceding policy authorises the successor. The incoming leader
-signs the block seal. The worker checks the chain of core event hashes,
-the supplied commitments and the binding of the initial administrative
-root to genesis. It keeps the reported head digest for seal checking.
+block. The preceding policy authorises the successor. In VerifiedWrites the incoming leader
+signs the block seal. For each [core mutation](../../datamodel/wire/core_stream.dm)
+the worker derives the body commitment from `unredacted` and the ordered
+`commitments` list. It checks the chain of core event hashes and the
+binding of the initial administrative root to genesis. It keeps the
+reported head digest for seal checking.
 
 A signed write uses [WriteProof](../../datamodel/wire/authority.dm) in the
 event signature slot. The [challenge](../../rust/crates/datamodel/src/authority.rs)
@@ -218,8 +248,10 @@ Legacy bearer enrolment remains available for unsigned histories.
   five-minute submission window. Reopening a materialised checkpoint
   rejects ordinary proofs authored at or before the checkpoint time. Reissue
   an in-flight proposal with a new nonce after reconnecting.
-- Legacy links and the old reset path cannot replace admitted credentials.
-  A keyed candidate needs signed approval. The browser uses the candidate
+- In VerifiedWrites a link the primary redeems and the root reset cannot
+  replace the keys of a user, because each is an unsigned core change. In
+  TrustedPrimary they revoke every live key of the user.
+  A keyed candidate needs signed approval in VerifiedWrites. The browser uses the candidate
   keys returned by the primary. Independent confirmation of the recipient's
   fingerprint remains a separate step. Keep spare recovery credentials.
 - A pinned [worker](../../rust/crates/worker/src/store.rs) signs node
@@ -227,17 +259,19 @@ Legacy bearer enrolment remains available for unsigned histories.
   member key. A co-located worker receives an in-memory signer from the
   primary. A standby signs inventory and the replacement keyslot.
   Custody minting retains its dedicated signed offer and recovery digest.
-  Only a full reader can compare the hidden wrap to that digest.
-- A service account needs a signing key in its instance session for
-  independently verifiable writes. The reconciler can supply that public
-  key. Provisioning it and signing in every workload client remain open.
-  Unpinned machines still have transport-authenticated routes. Some
-  auxiliary browser operations also still use legacy handlers. A keyed
-  account cannot use those to submit unsigned core changes.
+  Only a full reader can compare the wrap in the redacted partition
+  with that digest.
+- The [Rust workload client](../../rust/crates/client/README.md#service-account-writes)
+  requests a fresh session with an Ed25519 public key and bearer digest.
+  The node signs the creation of that session. The workload uses its private
+  key to sign each subsequent core write. A bearer alone still supports
+  authorised reads. Unpinned machines still have transport-authenticated routes. Some
+  auxiliary browser operations also still use legacy handlers. In VerifiedWrites
+  these routes cannot submit unsigned core changes.
 - [Entities mode](../../rust/crates/worker/README.md#core-history-and-custody)
   checks the supplied full node, profile and assigned deployment versions
-  against their commitments. This includes superseded versions still pinned
-  by instances. An ordinary supplied projection remains trusted.
+  against the body commitments derived from core history. This includes
+  superseded versions still pinned by instances. An ordinary supplied projection remains trusted.
 - The block clock bounds the author time and determines expiry. A malicious
   leader can withhold, backdate or fork history. A valid prefix gives no
   independent evidence of current time, global agreement or completeness.

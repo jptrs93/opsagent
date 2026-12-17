@@ -31,7 +31,7 @@ pub struct Enrollment {
     pub name: Option<String>,
     pub handle: Vec<u8>,
     pub hash: Option<Credential>,
-    pub key: Option<(Vec<u8>, Vec<u8>)>,
+    pub key: Option<WebAuthnKey>,
 }
 
 #[derive(Debug)]
@@ -146,7 +146,7 @@ fn lookup(engine: &Engine, now: i64, link: &Credential) -> Result<(Option<String
                 .ok_or(Error::Denied)?;
             Ok((
                 user.redacted.name.map(|n| n.0),
-                user.redacted.authentication.web_authn_id,
+                user.redacted.web_authn_id,
             ))
         }
         _ => Err(Error::Denied),
@@ -222,13 +222,6 @@ pub(super) fn execute(
             let password_hash = data
                 .hash
                 .map(|v| NonEmptyString(String::from_utf8(v.0.clone()).unwrap()));
-            let credential = data.key.map(|(id, bytes)| WebAuthnCredential {
-                id: NonEmptyBytes(id),
-                data: NonEmptyBytes(bytes),
-                label: String::new(),
-                created_at: now,
-                last_used_at: None,
-            });
             let user = match kind {
                 "i" => {
                     let invite = engine
@@ -243,15 +236,12 @@ pub(super) fn execute(
                         password_hash,
                         status: UserStatus::UnapprovedLocked,
                         invite: Some(id),
-                        authentication: UserAuthentication {
-                            web_authn_id: data.handle,
-                            credentials: credential.into_iter().collect(),
-                        },
+                        web_authn_id: data.handle,
                     });
-                    engine.accept_credentials(now, id, user)?
+                    engine.accept_credentials(now, id, user, data.key)?
                 }
                 "r" => {
-                    engine.replace_link_credentials(now, id, password_hash, credential, |r| {
+                    engine.replace_link_credentials(now, id, password_hash, data.key, |r| {
                         verify(key, &r.redacted.link_key)
                     })?
                 }

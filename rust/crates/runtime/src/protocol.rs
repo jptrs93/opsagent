@@ -117,7 +117,7 @@ pub enum Request {
         revision: account::Revision,
         handle: String,
         hash: [u8; 32],
-        key: Option<account::LoginKey>,
+        key: Option<u64>,
     },
     Account,
     Change(account::Change),

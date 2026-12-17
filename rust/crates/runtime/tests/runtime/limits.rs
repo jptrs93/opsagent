@@ -314,8 +314,9 @@ fn a_listener_refuses_a_socket_over_the_count_of_its_address() -> Result<()> {
     };
     let (dir, rt, worker) = single("limits-sockets", services)?;
     let site = Arc::new(edge::web::Site {
-        web: dir.0.clone(),
+        web: Some(dir.0.clone()),
         releases: None,
+        published: "",
     });
     let gateway = rt.gateway();
     io_runtime().block_on(async {

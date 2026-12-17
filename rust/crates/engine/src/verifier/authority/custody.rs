@@ -1,4 +1,4 @@
-//! Minting binds the public contribution and the digest of the hidden wrap.
+//! Minting binds the public contribution and the digest of the redacted wrap.
 //! Standby replacement signs the new machine slot and implies its predecessors.
 use super::*;
 
@@ -40,8 +40,8 @@ impl CoreVerifier {
         require(
             recovery.next().is_none() && r.key_id == terms.key_id && r.root_key_id == terms.root_id,
         )?;
-        // The public reader cannot compare the hidden recovery ciphertext
-        // to recovery_hash. Full replay performs that additional check.
+        // Only full replay can compare the recovery ciphertext in the
+        // redacted partition with recovery_hash.
         proof.id = 0;
         let request = datamodel::protocols::AuthoredWrite {
             author_kind: h.author_kind,

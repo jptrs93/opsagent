@@ -1,3 +1,4 @@
+use crate::{Error, law};
 use crate::{
     Result,
     series::*,
@@ -58,7 +59,10 @@ impl DeploymentNames {
     }
 
     pub(crate) fn check_unique(&self) -> Result<()> {
-        self.staged.check_unique(|k| self.committed.contains_key(k))
+        self.staged.check_unique(
+            |k| self.committed.get(k).copied(),
+            |_, _, _| Error::Law(&law::DEPLOYMENT_DEPLOYMENT_IDENTITY),
+        )
     }
     fn apply(&mut self) {
         self.staged.apply_map(&mut self.committed);
@@ -212,16 +216,28 @@ impl Deployments {
     }
 
     pub(crate) fn check_volumes(&self) -> Result<()> {
-        self.volume_changes
-            .check_unique(|k| self.volumes.contains_key(k))
+        self.volume_changes.check_unique(
+            |k| self.volumes.get(k).copied(),
+            |_, _, _| Error::Law(&law::DEPLOYMENT_VOLUME_HELD_ONCE),
+        )
     }
     pub(crate) fn check_forwards(&self) -> Result<()> {
-        self.forward_changes
-            .check_unique(|k| self.forwards.contains_key(k))
+        self.forward_changes.check_unique(
+            |k| self.forwards.get(k).copied(),
+            |_, claim, holder| {
+                Error::Law(if claim == holder {
+                    &law::NETWORKING_CONFIG_PORT_FORWARDS_DISTINCT
+                } else {
+                    &law::DEPLOYMENT_HOST_PORT_FORWARDED_ONCE
+                })
+            },
+        )
     }
     pub(crate) fn check_serving_ordinals(&self) -> Result<()> {
-        self.serving_changes
-            .check_unique(|k| self.serving.contains_key(k))
+        self.serving_changes.check_unique(
+            |k| self.serving.get(k).copied(),
+            |_, _, _| Error::Law(&law::INSTANCE_SERVING_SLOT),
+        )
     }
     pub(crate) fn apply(&mut self) {
         self.names.apply();

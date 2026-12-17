@@ -20,6 +20,8 @@ pub mod stream;
 pub mod viewer;
 #[cfg(feature = "websocket")]
 pub mod websocket;
+#[cfg(all(feature = "workload", unix))]
+pub mod workload;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Error {

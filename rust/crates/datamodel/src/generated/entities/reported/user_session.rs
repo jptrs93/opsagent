@@ -18,4 +18,5 @@ pub struct LogicalUserSession {
     pub requesting_address: String,
     pub user_agent: String,
     pub token_hash: Option<core::NonEmptyBytes>,
+    pub user_key_id: Option<u64>,
 }

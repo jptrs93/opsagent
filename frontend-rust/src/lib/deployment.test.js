@@ -10,6 +10,7 @@ import {
     deploymentBlockSeq,
     deploymentSpecsEqual,
     describeDeploymentChange,
+    historyOfDeleted,
     historyRecords,
     placementNodeId,
     statusWithRunningVersion,
@@ -132,4 +133,7 @@ test("a recently deleted deployment reads as the version that deleted it over it
     assert.deepEqual(got.meta, {createdTime: 1000, updatedTime: 50000, blockSeq: 50, author: {user: 3, agent: false}, version: 5, deleted: true});
     assert.equal(deploymentDeleted(got), true);
     assert.equal(deletedRecord({}).deployment, undefined);
+    const history = historyOfDeleted(historyRecords({instances: [], entries: [{value: {version: wrapper(4, 40, last)}}]}), got);
+    assert.deepEqual(history.entries.map(e => e.value.deployment.meta.version), [5, 4]);
+    assert.equal(describeDeploymentChange(history.entries[0].value.deployment, history.entries[1].value.deployment), 'deleted');
 });

@@ -20,6 +20,11 @@ const kindOf = (kind) => {
     return found;
 };
 
+// A deployment pins a value or an asset of its own space or of the default
+// space.
+const DEFAULT_SPACE_ID = 1;
+const reaches = (deploymentSpace, valueSpace) => Number(valueSpace) === DEFAULT_SPACE_ID || Number(valueSpace) === Number(deploymentSpace);
+
 // Build a plan entirely from the signed-in admin's current view. The engine
 // checks the submitted rewrites and rejects stale or incomplete plans.
 export function planMove({kind, id}, target, {deployments, ingresses = [], networkPolicies, grants, templates, clusterAdmin}, w) {
@@ -31,11 +36,14 @@ export function planMove({kind, id}, target, {deployments, ingresses = [], netwo
         refusals.push({message: "Only a cluster admin can move items between spaces."});
         return plan;
     }
-    const older = [];
-    for (const {config} of deployments) {
+    const older = [], outside = [], running = [];
+    for (const {config, instances = []} of deployments) {
         if (!config?.deployment || deploymentDeleted(config)) continue;
         const deploymentId = config.deployment.id;
         if (kind === "deployment" && deploymentId === id) continue;
+        if (kind !== "deployment" && instances.some(i => pinsValue(kind, i.config?.deployment, id))) {
+            running.push({entityType: DEPLOYMENT, entityId: deploymentId});
+        }
         const copy = structuredClone(config.deployment);
         const checkPin = pin => {
             if (pin !== source.version) older.push({entityType: DEPLOYMENT, entityId: deploymentId});
@@ -43,8 +51,12 @@ export function planMove({kind, id}, target, {deployments, ingresses = [], netwo
         rewriteReferrer(kind, copy, id, w.PLACEHOLDER, target.spaceId, checkPin);
         if (JSON.stringify(copy) !== JSON.stringify(config.deployment)) {
             referencingDeployments.push({deploymentId, expectedBlockSeq: config.meta.blockSeq});
+            if (kind !== "deployment" && !reaches(config.deployment.spaceId, target.spaceId)) {
+                outside.push({entityType: DEPLOYMENT, entityId: deploymentId});
+            }
         }
     }
+    if (outside.length) refusals.push({code: "move_references_outside_space", entities: outside});
     for (const i of ingresses) {
         if (kind === "deployment" && targetId(i) === id) {
             refusals.push({message: `Retarget or delete the ingress for ${i.hostname} before moving this deployment.`});
@@ -56,6 +68,7 @@ export function planMove({kind, id}, target, {deployments, ingresses = [], netwo
         }
     }
     if (older.length) refusals.push({code: "move_pins_old_version", entities: older});
+    if (running.length) refusals.push({code: "move_pinned_by_instance", entities: running});
     if (kind !== "deployment") return plan;
     if (source.entity.scheduling?.running) refusals.push({code: "deployment_move_not_stopped"});
     for (const policy of networkPolicies) {
@@ -98,6 +111,17 @@ export function movedClone(kind, entity, {spaceId, directoryId} = {}) {
     else out.fs = {...entity.fs, directoryId: Number(directoryId || 0) || undefined};
     return out;
 }
+
+// pinsValue says whether a version of a deployment pins the value, at any
+// version of the value. The move deletes the value it is made from, and the
+// primary refuses that delete while an instance that has not ended names
+// such a version of its deployment. A row holds those instances, each with
+// the version it names.
+const pinsValue = (kind, deployment, id) => {
+    let pinned = false;
+    if (deployment) rewriteReferrer(kind, structuredClone(deployment), id, 0, 0, () => { pinned = true; });
+    return pinned;
+};
 
 // rewriteReferrer changes every reference of a deployment to the moved
 // entity into a reference to the clone. A reference to a value pins version
@@ -233,6 +257,8 @@ const REFUSAL_TEXT = {
         `Deployments outside ${destination} reference this ${noun}. A deployment can only reference a ${noun} of its own space or of the global space. Change these deployments first, or move to the global space:`,
     move_pins_old_version: ({noun}) =>
         `Deployments pin a version of this ${noun} that is not the current one. The new ${noun} holds only the current version. Roll these deployments to the current version first:`,
+    move_pinned_by_instance: ({noun}) =>
+        `Instances of these deployments run with this ${noun}, and the move deletes it. Stop these deployments and wait until every instance has ended first:`,
     deployment_move_not_stopped: () => "The deployment is not stopped. Stop it and wait until every instance has stopped.",
     deployment_move_system_space: () => "A deployment cannot be moved into the _system space.",
     secret_reserved_name: () => "This secret has a reserved name and cannot be moved.",
@@ -249,7 +275,7 @@ const REFUSAL_TEXT = {
     asset_directory_not_found: ({destination}) => `The destination folder is not in ${destination}.`,
 };
 
-const LIST_CODES = new Set(["move_references_outside_space", "move_pins_old_version"]);
+const LIST_CODES = new Set(["move_references_outside_space", "move_pins_old_version", "move_pinned_by_instance"]);
 
 const sentence = (text) => /[.:]$/.test(text) ? text : `${text}.`;
 

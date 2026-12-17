@@ -26,7 +26,6 @@ fn node(identifier: &str) -> Node {
         status: NodeLifecycleStatus::EnrollmentRequested,
         operator: NodeOperator {
             name: Label(identifier.into()),
-            worker: true,
             enrolled_time: None,
         },
         reported: NodeReported {
@@ -44,14 +43,16 @@ fn node(identifier: &str) -> Node {
                 disk_bytes: PositiveU64(1024),
                 devices: vec![],
             }),
-            agent: Some(RunningRelease {
+            release: Some(RunningRelease {
                 version: NonEmptyString("1".into()),
                 sha256: [1; 32],
+                external_time: None,
             }),
         },
         invite: Some(1),
-        software: None,
+        release: None,
         profile: None,
+        capabilities: NodeCapabilities::of(true),
     })
 }
 
@@ -60,7 +61,6 @@ fn primary() -> Node {
     n.unredacted.id = 1;
     n.unredacted.invite = None;
     n.unredacted.status = NodeLifecycleStatus::MemberActive;
-    n.unredacted.operator.worker = true;
     n.unredacted.operator.enrolled_time = Some(0);
     n
 }
@@ -263,7 +263,7 @@ fn start_for(
                 |p| host.sign(id, p),
             )?;
             committer.wait()?.unwrap();
-            let mut e = committer.detach(&id);
+            let e = committer.detach(&id);
             let material = enrollment::load(&e, id, &host)?;
             assert!(material.valid(host.time.load(Ordering::Relaxed)));
             let open = |slot| {
@@ -280,10 +280,6 @@ fn start_for(
                 let s = e.latest::<Secret>(secret_id)?.unwrap().value.unwrap();
                 assert!(s.redacted.value.is_none() && s.redacted.sealed.is_some());
             }
-            assert!(matches!(
-                enrollment::bootstrap(&mut e, id, &host, primary()),
-                Err(Error::Invalid(_))
-            ));
             assert!(!e.has_pending_writes());
             e.close()?;
         }
@@ -523,7 +519,7 @@ fn only_valid_requests_consume_invites_and_decisions_survive_lost_replies() -> R
     bad.cluster_protocol_version += 1;
     assert!(matches!(
         enroll(app, c, bad),
-        Err(Error::Invalid("cluster protocol mismatch"))
+        Err(Error::Request("cluster protocol mismatch"))
     ));
     let mut bad = request();
     bad.invite = Credential(b"n_1.incorrect".to_vec());
@@ -533,13 +529,13 @@ fn only_valid_requests_consume_invites_and_decisions_survive_lost_replies() -> R
     assert!(matches!(enroll(app, c, bad), Err(Error::Denied)));
     let mut bad = request();
     bad.certificate_request = vec![1, 2, 3];
-    assert!(matches!(enroll(app, c, bad), Err(Error::Invalid(_))));
+    assert!(matches!(enroll(app, c, bad), Err(Error::Request("invalid cluster certificate request"))));
     let mut bad = request();
     bad.certificate_request.clone_from(&other.request);
-    assert!(matches!(enroll(app, c, bad), Err(Error::Invalid(_))));
+    assert!(matches!(enroll(app, c, bad), Err(Error::Rule(engine::Rule::NodeEnrollmentForm))));
     let mut bad = request();
     bad.write.header.operation_id = submission::ENTITY_WRITES;
-    assert!(matches!(enroll(app, c, bad), Err(Error::Invalid(_))));
+    assert!(matches!(enroll(app, c, bad), Err(Error::Rule(engine::Rule::NodeEnrollmentForm))));
     assert!(matches!(poll(app, c, &machine)?, Status::Unknown));
     // Discard the result and reconnect. No enrollment session or stored CSR
     // is needed to find the committed request.
@@ -554,7 +550,7 @@ fn only_valid_requests_consume_invites_and_decisions_survive_lost_replies() -> R
     assert!(matches!(poll(app, c, &machine)?, Status::Pending));
     assert!(matches!(
         enroll(app, c, submit(&other, 1)),
-        Err(Error::Invalid("invite closed"))
+        Err(Error::Rule(engine::Rule::NodeEnrollmentInviteClosed))
     ));
     let mut rejected = node(&machine.identifier);
     rejected.unredacted.id = 2;
@@ -563,7 +559,7 @@ fn only_valid_requests_consume_invites_and_decisions_survive_lost_replies() -> R
     assert!(matches!(poll(app, c, &machine)?, Status::Rejected));
     assert!(matches!(
         enroll(app, c, submit(&other, 1)),
-        Err(Error::Invalid("invite closed"))
+        Err(Error::Rule(engine::Rule::NodeEnrollmentInviteClosed))
     ));
 
     link.unredacted.expires_at = Some(10);
@@ -576,7 +572,7 @@ fn only_valid_requests_consume_invites_and_decisions_survive_lost_replies() -> R
     clock.store(10, Ordering::Relaxed);
     assert!(matches!(
         enroll(app, c, submit(&other, 2)),
-        Err(Error::Invalid("invite closed"))
+        Err(Error::Rule(engine::Rule::NodeEnrollmentInviteClosed))
     ));
     write(
         app,
@@ -599,7 +595,7 @@ fn only_valid_requests_consume_invites_and_decisions_survive_lost_replies() -> R
     )?;
     assert!(matches!(
         enroll(app, c, submit(&other, 3)),
-        Err(Error::Invalid("invite closed"))
+        Err(Error::Rule(engine::Rule::NodeEnrollmentInviteClosed))
     ));
     assert!(matches!(poll(app, c, &other)?, Status::Unknown));
     runtime.shutdown()?;

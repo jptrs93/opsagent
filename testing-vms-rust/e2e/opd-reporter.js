@@ -10,6 +10,14 @@ function line(indent, text) {
   console.log(`[opd-pw] ${'  '.repeat(indent)}${text}`);
 }
 
+// The orchestrator keeps prefixed lines only, so an error is printed line by line.
+function errorLines(indent, error) {
+  const text = String(error.message || error).replace(/\u001b\[[0-9;]*m/g, '');
+  const lines = text.split('\n').filter(l => l.trim());
+  line(indent, `error=${lines[0]}`);
+  for (const l of lines.slice(1, 30)) line(indent + 1, l);
+}
+
 function key(value) {
   return value.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'unnamed';
 }
@@ -52,7 +60,7 @@ export default class OpenDeployReporter {
     const start = this.steps.get(step) || Date.now();
     const status = step.error ? 'failed' : 'finished';
     line(stepIndent(step), `step=${stepPath(step)} ${status} - took: ${duration(Date.now() - start)}`);
-    if (step.error) line(stepIndent(step) + 1, `error=${step.error.message || step.error}`);
+    if (step.error && !step.steps?.some(child => child.error && child.category === 'test.step')) errorLines(stepIndent(step) + 1, step.error);
   }
 
   onStdOut(chunk) {
@@ -65,6 +73,6 @@ export default class OpenDeployReporter {
     const start = this.tests.get(test.id) || Date.now();
     const status = result.status === 'passed' ? 'finished' : 'failed';
     line(1, `step=flows.test ${status} - took: ${duration(Date.now() - start)}`);
-    if (result.status !== 'passed' && result.error) line(2, `error=${result.error.message || result.error}`);
+    if (result.status !== 'passed' && result.error) errorLines(2, result.error);
   }
 }

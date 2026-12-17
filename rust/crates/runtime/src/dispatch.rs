@@ -6,6 +6,7 @@ use crate::{
 use blocklog::TenantId;
 use datamodel::{entities::core::*, operation_id::client};
 use engine::{Engine, Entity, Error, Mutation, QueryReply, Result};
+use engine::{Rule, law};
 
 fn is_write(c: &Queued) -> bool {
     let Queued::Request(command) = c else {
@@ -120,6 +121,8 @@ pub(super) fn batch(
             }),
             _ => false,
         };
+        let stated = writes(&request).then(|| Stated::of(&request));
+        let author = *identity;
         let result = (|| match (*identity, request) {
             (_, Request::NetworkStatus(_)) => unreachable!("processed on receipt"),
             (_, Request::MemberHello(hello)) => {
@@ -313,12 +316,14 @@ pub(super) fn batch(
                     .custody
                     .key
                     .space_id
-                    .ok_or(Error::Invalid("expected a space key"))?;
-                if operation.custody_origin() != Some(parts.wrap.origin)
-                    || crate::secrets::current(engine, tenant_id, Some(space), &master)?
-                        != parts.custody
+                    .ok_or(Error::Law(&law::SECRET_PROTECTION))?;
+                if operation.custody_origin() != Some(parts.wrap.origin) {
+                    return Err(Error::Invalid("key wrap made for another write"));
+                }
+                if crate::secrets::current(engine, tenant_id, Some(space), &master)?
+                    != parts.custody
                 {
-                    return Err(Error::Invalid("wrong custody key"));
+                    return Err(Error::Law(&law::SECRET_KEY_EPOCH));
                 }
                 let seal = |id| {
                     master
@@ -330,15 +335,25 @@ pub(super) fn batch(
                         engine.submit_protected(now, session.caller, operation, space, seal)?
                     }
                     client::SECRET_MOVE => {
-                        if !matches!(operation.changes.first(),Some(Mutation::Clone{entity:Entity::Secret(v),..}) if v.unredacted.space_id==Some(space))
-                        {
-                            return Err(Error::Invalid("wrong move destination"));
+                        let Some(Mutation::Clone {
+                            entity: Entity::Secret(v),
+                            ..
+                        }) = operation.changes.first()
+                        else {
+                            return Err(Error::Rule(Rule::MoveShape));
+                        };
+                        match v.unredacted.space_id {
+                            None => return Err(Error::Rule(Rule::MoveToSystemSecret)),
+                            Some(to) if to != space => {
+                                return Err(Error::Law(&law::SECRET_PROTECTION));
+                            }
+                            Some(_) => {}
                         }
                         engine.submit_secret_move(now, session.caller, operation, |_, id, _| {
                             seal(id)
                         })?
                     }
-                    _ => return Err(Error::Invalid("unexpected encrypted parts")),
+                    _ => unreachable!(),
                 };
                 Ok(Reply::Written {
                     frame: None,
@@ -449,17 +464,24 @@ pub(super) fn batch(
                         engine.credential_write(now, caller, &policy, nonce, operation)
                     }
                     client::SECRET_VALUE => {
-                        if !matches!(operation.changes.first(),Some(Mutation::Create(Entity::Secret(s))|Mutation::Update{entity:Entity::Secret(s),..}) if s.unredacted.space_id.is_none())
-                        {
-                            return Err(Error::Invalid("space secret requires encrypted parts"));
+                        let Some(
+                            Mutation::Create(Entity::Secret(s))
+                            | Mutation::Update {
+                                entity: Entity::Secret(s),
+                                ..
+                            },
+                        ) = operation.changes.first()
+                        else {
+                            return Err(Error::Rule(Rule::SecretValueShape));
+                        };
+                        if s.unredacted.space_id.is_some() {
+                            return Err(Error::Law(&law::SECRET_PROTECTION));
                         }
                         engine.submit_secret(now, caller, operation, |id, bytes| {
                             host.seal(tenant_id, id, bytes)
                         })
                     }
-                    client::SECRET_MOVE => {
-                        Err(Error::Invalid("expected encrypted destination value"))
-                    }
+                    client::SECRET_MOVE => Err(Error::Law(&law::SECRET_PROTECTION)),
                     _ => engine.submit(now, caller, operation),
                 }?;
                 Ok(Reply::Written {
@@ -470,6 +492,18 @@ pub(super) fn batch(
             }
         })();
         let seal = eviction && result.is_ok();
+        if let (Err(error), Some(stated)) = (&result, stated)
+            && !matches!(error, Error::Busy)
+        {
+            log::warn!(target: "opendeploy",
+                "Refused write: tenant {}, {}, {stated}: {error}",
+                hex::encode(tenant_id),
+                match author {
+                    Some(session) => format!("{:?}", session.caller),
+                    None => "no session".into(),
+                }
+            );
+        }
         match result {
             Ok(_)
             | Err(
@@ -477,6 +511,12 @@ pub(super) fn batch(
                 | Error::Unavailable
                 | Error::Version { .. }
                 | Error::Invalid(_)
+                | Error::Request(_)
+                | Error::Exhausted(_)
+                | Error::Stale
+                | Error::Form(_)
+                | Error::Law(_)
+                | Error::Rule(_)
                 | Error::Referenced { .. }
                 | Error::Missing { .. },
             ) => {
@@ -489,6 +529,80 @@ pub(super) fn batch(
         }
     }
     Ok(replies)
+}
+
+/// What a write stated, for the log of its refusal: the operation and the
+/// header of each mutation. It holds no value of an entity.
+struct Stated {
+    operation: u32,
+    mutations: Vec<Header>,
+}
+
+enum Header {
+    Create(engine::EntityType),
+    Clone(engine::EntityType, u64),
+    Update(engine::EntityType, u64, u32),
+    Delete(engine::EntityType, u64, u32),
+}
+
+impl Stated {
+    fn of(request: &Request) -> Self {
+        let (operation, changes) = match request {
+            Request::Write(op) | Request::Protected(op, _) => {
+                (op.header.operation_id, op.changes.as_slice())
+            }
+            Request::Node(call) => (
+                call.operation_id(),
+                call.written().map_or([].as_slice(), |op| &op.changes),
+            ),
+            // The step that writes at the end of an upload.
+            Request::RegisterAsset(..) => (client::UPLOAD_ASSET, [].as_slice()),
+            other => (other.operation_id(), [].as_slice()),
+        };
+        let mutations = changes
+            .iter()
+            .map(|change| match change {
+                Mutation::Create(e) => Header::Create(e.entity_type()),
+                Mutation::Clone { entity, source_id } => {
+                    Header::Clone(entity.entity_type(), *source_id)
+                }
+                Mutation::Update { entity, version } => {
+                    Header::Update(entity.entity_type(), entity.id(), *version)
+                }
+                Mutation::Delete {
+                    entity_type,
+                    id,
+                    version,
+                } => Header::Delete(*entity_type, *id, *version),
+            })
+            .collect();
+        Self {
+            operation,
+            mutations,
+        }
+    }
+}
+
+impl std::fmt::Display for Stated {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match datamodel::operation_id::name(self.operation) {
+            Some(name) => f.write_str(name)?,
+            None => write!(f, "internal step {:#x}", self.operation)?,
+        }
+        for header in &self.mutations {
+            match header {
+                Header::Create(entity) => write!(f, ", create {entity:?}")?,
+                Header::Clone(entity, source) => write!(f, ", clone {entity:?} {source}")?,
+                Header::Update(entity, id, version) => {
+                    write!(f, ", update {entity:?} {id} to v{version}")?
+                }
+                Header::Delete(entity, id, version) => {
+                    write!(f, ", delete {entity:?} {id} at v{version}")?
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 fn asset_bucket(

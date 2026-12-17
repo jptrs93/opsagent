@@ -1,7 +1,9 @@
 //! Translate the machine reports from the Go reconciler. Node facts use
 //! optimistic updates of the node itself. Status streams have independent
 //! durable version sequences, resumed from the primary's opening message.
-use crate::{Result, desired, enrollment, now, pipe::Frame, session::write, store::Store};
+use crate::{
+    Result, desired, enrollment, machine::Machine, now, pipe::Frame, session::write, store::Store,
+};
 use client::{ClusterClient, cluster::NodeProjection, payload::NetworkProgress};
 use datamodel::{
     entities::{core::*, reported::*},
@@ -48,10 +50,22 @@ pub(crate) fn preparing(p: &PreparerStatus) -> bool {
         && !matches!(p.image, Some(ImageStatus::Failed | ImageStatus::Ready))
 }
 
-pub(crate) fn pending_build(v: &Value) -> Result<bool> {
-    Ok(optional(&v["preparer"], preparer)?
-        .as_ref()
-        .is_some_and(preparing))
+fn output_activity(
+    build: Option<&PreparerStatus>,
+    run: Option<RunningStatus>,
+) -> worker_logs::Activity {
+    use RunningStatus::*;
+    worker_logs::Activity {
+        preparing: build.is_some_and(preparing),
+        producing: matches!(run, Some(Starting | Running | Crashed)),
+    }
+}
+
+pub(crate) fn activity(v: &Value) -> Result<worker_logs::Activity> {
+    Ok(output_activity(
+        optional(&v["preparer"], preparer)?.as_ref(),
+        optional(&v["runner"], runner)?.map(|r| r.status),
+    ))
 }
 
 fn preparer(v: &Value) -> Result<PreparerStatus> {
@@ -111,7 +125,10 @@ fn node_status(node: u64, v: &Value) -> Result<NodeReportedStatus> {
     let mut failures = vec![];
     for failure in list(&v["failures"]) {
         failures.push(ReconcileFailure {
-            part: choice(&failure["part"], &[Agent, Proxy, ProfileSsh, ProfileSudo])?,
+            part: choice(
+                &failure["part"],
+                &[Release, Proxy, ProfileSsh, ProfileSudo, Dependencies],
+            )?,
             reason: text(&failure["reason"]),
         });
     }
@@ -119,13 +136,7 @@ fn node_status(node: u64, v: &Value) -> Result<NodeReportedStatus> {
         datamodel::entities::reported::LogicalNodeReportedStatus {
             node_id: node,
             node_version: positive(&v["node_version"])?,
-            profile: optional(&v["profile"], |p| {
-                Ok(AppliedProfile {
-                    profile_id: number(&p["profile_id"])?,
-                    version: number(&p["version"])?,
-                    missing_accounts: strings(&p["missing_accounts"]),
-                })
-            })?,
+            missing_accounts: strings(&v["missing_accounts"]),
             failures,
             proxy: optional(&v["proxy"], |p| {
                 Ok(ProxyStatus {
@@ -168,11 +179,11 @@ pub(crate) async fn flush(client: &ClusterClient, store: &mut Store, instance: u
             client.instance_statuses(write(store.node, change)).await
         };
         match report {
-            Ok(_) => store.accepted(instance, version)?,
+            Ok(_) => store.accepted(instance, version),
             // An assignment can be finalized between the observation and
             // the write. The next projection will no longer include it.
             Err(client::Error::Refused(e)) if instance != 0 => {
-                eprintln!("Instance {instance} status refused: {e:?}");
+                log::warn!(target: "opendeploy", "Instance {instance} status refused: {e:?}");
                 break;
             }
             Err(e) => return Err(e.into()),
@@ -247,8 +258,8 @@ fn facts(
     if let Some(cap) = optional(&v["capacity"], capacity)? {
         n.capacity = Some(cap)
     }
-    // The agent is the Rust service, not the child that collected the facts.
-    n.agent = Some(release.clone());
+    // The release is the Rust service, not the child that collected the facts.
+    n.release = Some(release.clone());
     Ok(())
 }
 
@@ -259,9 +270,20 @@ pub(crate) enum Action {
     None,
 }
 
+/// Record the status of the version the node is told once every part of
+/// the machine has an outcome of it.
+pub(crate) fn settle(store: &Store, machine: &Machine) -> Result<()> {
+    if let Some(v) = machine.outcome() {
+        node_status(store.node, &v)?;
+        store.record(0, &v)?;
+    }
+    Ok(())
+}
+
 // Preserve the same durable report stream even during a disconnection.
 pub(crate) async fn ingest(
     store: &mut Store,
+    machine: &mut Machine,
     frame: Frame,
     logs: &worker_logs::Store,
 ) -> Result<Action> {
@@ -275,14 +297,25 @@ pub(crate) async fn ingest(
                 .map(String::from),
         ),
         "node_status" => {
-            node_status(store.node, &v)?;
-            store.record(0, &v)?;
+            machine.child_status(v);
+            settle(store, machine)?;
+            Action::Status(0)
+        }
+        "host_status" => {
+            machine.host_status(v);
+            settle(store, machine)?;
             Action::Status(0)
         }
         "instance" => {
             let id = number(&v["instance_id"])?;
             let status = instance_status(id, &v)?;
-            logs.preparing(id, status.redacted.preparer.as_ref().is_some_and(preparing));
+            logs.activity(
+                id,
+                output_activity(
+                    status.redacted.preparer.as_ref(),
+                    status.unredacted.runner.as_ref().map(|r| r.status),
+                ),
+            );
             store.record(id, &v)?;
             Action::Status(id)
         }
@@ -300,7 +333,7 @@ pub(crate) async fn ingest(
         }
         "metrics" | "node_metrics" => {
             if let Err(e) = logs.ingest(&frame.kind, v).await {
-                eprintln!("Worker metric ingestion failed: {e}")
+                log::warn!(target: "opendeploy", "Worker metric ingestion failed: {e}")
             }
             Action::None
         }

@@ -44,7 +44,8 @@ continues to seal just core and reported. An index on statement sequence
 can return the entire control history without replaying tenant data.
 Retain all statements and their authorising signatures across compaction.
 
-The founder signs statement 1. A fresh nonce distinguishes two clusters
+The founder signs statement 1 unless a TrustedPrimary cluster starts
+from an independently pinned unsigned founding statement. A fresh nonce distinguishes two clusters
 founded with the same keys. The statement digest is the permanent tenant
 ID. Each successor signs over its sequence, previous statement digest,
 exact resume point, leader, standbys and policy. The sequence is also the
@@ -85,8 +86,10 @@ Treat that delegation as sensitive.
 
 The prospective leader chooses its latest durable, verified prefix and
 supplies a [proposal](../../datamodel/protocols/cluster/primary.dm) with
-the previous leader's seal signature. Approvers can verify this evidence
-without keeping the tenant log. A signed head proves what the previous
+the previous leader's seal signature in VerifiedWrites. Approvers can
+verify this evidence without keeping the tenant log. In TrustedPrimary
+they must independently accept the proposed prefix. The exact parent
+remains mandatory. Only the previous control root can change [write trust](../engineering/signed-core.md#trust-by-epoch). A signed head proves what the previous
 leader signed. It cannot prove that a later block does not exist.
 
 Suppose A stops after block 1005. Standby B has 1004, the controller

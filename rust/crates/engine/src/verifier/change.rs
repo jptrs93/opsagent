@@ -1,5 +1,6 @@
 //! Checks that use the predecessor and the event, before staging references.
 use super::*;
+use crate::{Rule, law};
 use datamodel::block::MutationKind::*;
 use deployments::host;
 
@@ -16,16 +17,16 @@ impl CoreVerifier {
         let before = self.rows.get(&key);
         let old = before.and_then(|r| r.value.as_ref());
         crate::writer::check_version(h, before.map(|r| r.version), old.is_some())?;
-        if (h.kind == Clone) != (h.source_id != 0) || (h.kind == Delete) != m.payload.is_none() {
+        if (h.kind == Clone) != (h.source_id != 0) || (h.kind == Delete) != m.unredacted.is_none() {
             return Err(Error::Malformed);
         }
         let value = m
-            .payload
+            .unredacted
             .as_deref()
             .map(|b| Value::decode(key.0, b))
             .transpose()?;
         if value.as_ref().is_some_and(|v| v.id() != key.1)
-            || m.parts.len() != part_count(value.as_ref())
+            || m.commitments.len() != part_count(value.as_ref())
         {
             return Err(Error::Malformed);
         }
@@ -52,7 +53,7 @@ impl CoreVerifier {
                 ))
             && key.1 != self.next_id(key.0)
         {
-            return Err(Error::Invalid("incorrect assigned ID"));
+            return Err(Error::Chain("incorrect assigned ID"));
         }
         let previous = match old {
             Some(Value::Whole(e)) => Some(e),
@@ -66,14 +67,14 @@ impl CoreVerifier {
         if op == client::DEPLOYMENT_MOVE && matches!(key.0, GRANT | GRANT_TEMPLATE) {
             let source = event.mutations.last().unwrap().header.entity_id;
             if !before.unwrap().references.contains(&(DEPLOYMENT, source)) {
-                return Err(Error::Invalid("unrelated grant in deployment move"));
+                return Err(Error::Rule(Rule::MoveReferrersDiffer));
             }
         }
         let mut row = Row {
             version: h.version,
             created_at: before.map_or(time, |r| r.created_at),
             value,
-            parts: m.parts.clone(),
+            parts: m.commitments.clone(),
             references: BTreeSet::new(),
             claims: vec![],
             account: None,
@@ -82,12 +83,12 @@ impl CoreVerifier {
             if let Some(Value::Deployment(d)) = old
                 && d.scheduling.running
             {
-                return Err(Error::Invalid("deployment must be stopped"));
+                return Err(Error::Law(&law::DEPLOYMENT_DELETE_NEEDS_STOPPED));
             }
             if let Some(Value::Secret(s)) = old
                 && internal(s)
             {
-                return Err(Error::Invalid("cannot delete internal secret"));
+                return Err(Error::Denied);
             }
             return Ok(row);
         };
@@ -96,7 +97,7 @@ impl CoreVerifier {
             && prior.parts == row.parts
             && !matches!(v, Value::Whole(_))
         {
-            return Err(Error::Invalid("unchanged entity"));
+            return Err(Error::Rule(datamodel::wire::OperationRule::Unchanged));
         }
         if matches!(
             op,
@@ -122,13 +123,14 @@ impl CoreVerifier {
                             row.references.clone_from(&prev.references);
                         } else {
                             let d = self.deployment(pin.deployment_id)?;
-                            if self.rows[&(DEPLOYMENT, pin.deployment_id)].version != pin.version.0
-                                || host(d) != i.node_id
-                            {
-                                return Err(Error::Invalid(
-                                    "invalid instance placement or version",
-                                ));
+                            if host(d) != i.node_id {
+                                return Err(Error::Invalid("instance on wrong node"));
                             }
+                            crate::hold(
+                                self.rows[&(DEPLOYMENT, pin.deployment_id)].version
+                                    == pin.version.0,
+                                &law::INSTANCE_DEPLOYMENT_LIVE_AT_CREATION,
+                            )?;
                             row.account = d.spec.as_container().service_account;
                             deployments::pins(&d.dependencies, |s, id, _| {
                                 row.references.insert((s, id));
@@ -159,7 +161,7 @@ impl CoreVerifier {
                                 }
                             };
                             if prior.space_id != next.space_id {
-                                return Err(Error::Invalid("ingress space is fixed"));
+                                return Err(Error::Law(&law::INGRESS_SPACE_FIXED));
                             }
                         }
                     }
@@ -167,14 +169,16 @@ impl CoreVerifier {
                         if c.id != c.statement.sequence.0
                             || c.id != self.next_id(CONTROL_RECORD) =>
                     {
-                        return Err(Error::Invalid("control sequence mismatch"));
+                        return Err(Error::Chain("control sequence mismatch"));
                     }
                     Entity::AuthzGrant(g) if op == client::USER_APPROVAL => {
                         let id = event.mutations[0].header.entity_id;
+                        crate::hold(
+                            g.builtin == AuthzGrantBuiltin::None,
+                            &law::AUTHZ_GRANT_BUILTIN_RESERVED,
+                        )?;
                         if !crate::submission::approval_grant(g, id) {
-                            return Err(Error::Invalid(
-                                "approval grants must target this user alone",
-                            ));
+                            return Err(Error::Rule(Rule::UserApprovalChangesMore));
                         }
                     }
                     _ if h.kind == Create && op == client::ENTITY_WRITES => {
@@ -190,7 +194,7 @@ impl CoreVerifier {
                 };
                 validation::deployment::visible_change(d, previous)?;
                 if !d.dependencies.distinct() {
-                    return Err(Error::Invalid("duplicate deployment dependency"));
+                    return Err(Error::Law(&law::DEPLOYMENT_EXACT_DEPENDENCIES));
                 }
             }
             Value::Node(n) => {
@@ -198,34 +202,44 @@ impl CoreVerifier {
                 if let Some(Value::Node(p)) = old {
                     match op {
                         client::ENTITY_WRITES => {
-                            validation::operator_update(p, n)?;
-                            if before.unwrap().parts != row.parts {
-                                return Err(Error::Invalid("operator changes node inventory"));
+                            validation::operator_update(p, n, time)?;
+                            // Only the profile can affect the redacted partition
+                            // in an operator update. It includes the profile
+                            // choice and inline SSH and sudo settings.
+                            let inline = |n: &public::Node| {
+                                matches!(
+                                    n.profile,
+                                    Some(public::NodeProfileChoice::InlineNodeProfile(_))
+                                )
+                            };
+                            let profile = p.profile.is_some() != n.profile.is_some()
+                                || inline(p)
+                                || inline(n);
+                            if before.unwrap().parts != row.parts && !profile {
+                                return Err(Error::Rule(Rule::NodeFieldsFixed));
                             }
                         }
                         cluster::NODE_REPORT => {
                             if !validation::report_update(p, n) {
-                                return Err(Error::Invalid(
-                                    "node report changes identity or operator fields",
-                                ));
+                                return Err(Error::Rule(Rule::NodeReportChangesMore));
                             }
                         }
                         crate::control::APPLY_CONTROL => {
                             let mut expected = p.clone();
                             expected.status = NodeLifecycleStatus::MemberEvicted;
-                            if expected != *n || p.operator.worker {
-                                return Err(Error::Invalid("invalid control-only eviction"));
+                            if expected != *n || p.worker() {
+                                return Err(Error::Law(&law::NODE_PRIMARY_NOT_DRAINED));
                             }
                         }
                         _ if p != n => {
-                            return Err(Error::Invalid("inventory changes visible node fields"));
+                            return Err(Error::Chain("inventory changes visible node fields"));
                         }
                         _ => {}
                     }
                 } else if op == client::ENROLLMENT_REQUEST {
                     validation::visible_enrollment(n)?;
                 } else if n.status != NodeLifecycleStatus::MemberActive {
-                    return Err(Error::Invalid("invalid initial member"));
+                    return Err(Error::Chain("invalid initial member"));
                 }
             }
             Value::SystemConfig(c) => {
@@ -243,43 +257,64 @@ impl CoreVerifier {
                     Some(Value::Secret(p)) => Some(p.as_ref()),
                     _ => None,
                 };
-                validation::validate_file_change(&s.key, s.space_id, previous.map(|p| p.space_id))?;
-                if s.space_id.is_none() && s.directory_id.is_some()
-                    || matches!(op, client::SECRET_VALUE | client::SECRET_PLACEMENT)
-                        && (internal(s) || previous.is_some_and(internal))
+                validation::validate_file_change(
+                    &s.key,
+                    s.space_id,
+                    previous.map(|p| p.space_id),
+                    &crate::law::SECRET_FIXED_AFTER_CREATION,
+                )?;
+                crate::hold(
+                    s.space_id.is_some() || s.directory_id.is_none(),
+                    &law::SECRET_SYSTEM_SECRET_HAS_NO_DIRECTORY,
+                )?;
+                if matches!(op, client::SECRET_VALUE | client::SECRET_PLACEMENT)
+                    && (internal(s) || previous.is_some_and(internal))
                 {
-                    return Err(Error::Invalid("invalid secret scope"));
+                    return Err(Error::Denied);
                 }
                 if op == client::SECRET_PLACEMENT && before.unwrap().parts != row.parts {
-                    return Err(Error::Invalid("secret placement changed sealed value"));
+                    return Err(Error::Rule(Rule::SecretPlacementShape));
                 }
             }
             Value::PlainValue(_)
             | Value::Asset(_)
             | Value::AssetDirectory(_)
             | Value::VaultDirectory(_) => {
-                if let Some(prev) = old
-                    && proposal::directory(v).0 != proposal::directory(prev).0
-                {
-                    return Err(Error::Invalid("file space is fixed"));
+                if let Some(prev) = old {
+                    crate::hold(
+                        proposal::directory(v).0 == proposal::directory(prev).0,
+                        match v {
+                            Value::PlainValue(_) => &law::PLAIN_VALUE_FIXED_AFTER_CREATION,
+                            Value::Asset(_) => &law::ASSET_FIXED_AFTER_CREATION,
+                            Value::AssetDirectory(_) => &law::ASSET_DIRECTORY_FIXED_AFTER_CREATION,
+                            _ => &law::VAULT_DIRECTORY_FIXED_AFTER_CREATION,
+                        },
+                    )?;
                 }
             }
             Value::InstanceSession(s) => {
+                if s.signing_public_key
+                    .as_ref()
+                    .is_some_and(|key| !super::proof::valid_public(key))
+                {
+                    return Err(Error::Denied);
+                }
                 let k = (INSTANCE, s.instance_id);
                 let Value::Whole(Entity::Instance(i)) = self.get(k)? else {
                     unreachable!()
                 };
-                if s.node_id != i.node_id
-                    || s.node_id != event.header.author
-                    || !crate::resources::wants_running(i.state)
+                if s.node_id != event.header.author
                     || self.rows[&k].account != Some(s.service_account_id)
                 {
-                    return Err(Error::Invalid("session does not match instance"));
+                    return Err(Error::Rule(Rule::InstanceSessionAccount));
+                }
+                if s.node_id != i.node_id || !crate::resources::wants_running(i.state) {
+                    return Err(Error::Denied);
                 }
                 self.get((SERVICE_ACCOUNT, s.service_account_id))?;
             }
             Value::SecretKeyslot(s) if s.key_version.0 == 0 => {
-                return Err(Error::Invalid("invalid key version"));
+                return Err(Error::Law(&law::POSITIVE_U32_POSITIVE));
             }
             Value::AssetContent(content) => {
                 let prior = match old {
@@ -288,7 +323,7 @@ impl CoreVerifier {
                 };
                 crate::assets::visible_transition(content, prior)?;
                 if before.is_some_and(|r| r.parts != row.parts) {
-                    return Err(Error::Invalid("asset storage changed"));
+                    return Err(Error::Law(&law::ASSET_CONTENT_FIXED_CONTENT));
                 }
             }
             Value::User(_)
@@ -346,7 +381,7 @@ impl CoreVerifier {
             let (old, new) = match (&mut expected, v) {
                 (Value::Deployment(p), Value::Deployment(n)) => {
                     if p.scheduling.running {
-                        return Err(Error::Invalid("deployment must be stopped"));
+                        return Err(Error::Rule(Rule::MoveNotStopped));
                     }
                     p.volume_id = Some(p.volume_id.unwrap_or(p.id));
                     p.id = n.id;
@@ -368,20 +403,20 @@ impl CoreVerifier {
                     (
                         p.space_id
                             .as_mut()
-                            .ok_or(Error::Invalid("system secret move"))?,
-                        n.space_id.ok_or(Error::Invalid("system secret move"))?,
+                            .ok_or(Error::Rule(Rule::MoveOfSystemSecret))?,
+                        n.space_id.ok_or(Error::Rule(Rule::MoveToSystemSecret))?,
                     )
                 }
                 _ => return Err(Error::Malformed),
             };
             if *old == new {
-                return Err(Error::Invalid("move within one space"));
+                return Err(Error::Rule(Rule::MoveSameSpace));
             }
             *old = new;
-            // Secret resealing changes its hidden bytes. Other clones
-            // retain their predecessor's opaque commitment.
-            if expected != *v || from.0 != SECRET && self.rows[&from].parts != m.parts {
-                return Err(Error::Invalid("move changed clone content"));
+            // Resealing a secret changes its redacted partition. Other
+            // clones must preserve the entire commitments list.
+            if expected != *v || from.0 != SECRET && self.rows[&from].parts != m.commitments {
+                return Err(Error::Rule(Rule::MoveMutationsDiffer));
             }
         } else {
             let k = (h.entity_type, h.entity_id);
@@ -401,8 +436,8 @@ impl CoreVerifier {
                 other => proposal::directory(other).0,
             };
             rewrite_target(target, from.0, from.1, self.rows[&from].version, id, space)?;
-            if expected != *v || self.rows[&k].parts != m.parts {
-                return Err(Error::Invalid("move changes unrelated fields"));
+            if expected != *v || self.rows[&k].parts != m.commitments {
+                return Err(Error::Rule(Rule::MoveMutationsDiffer));
             }
         }
         Ok(())

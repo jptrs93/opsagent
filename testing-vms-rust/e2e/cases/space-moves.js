@@ -50,6 +50,9 @@ const VALUES_SEARCH = 'Search secrets / plain values';
 const ASSETS_SEARCH = 'Search assets';
 const REFERENCED_OUTSIDE = 'move_references_outside_space';
 const NOT_STOPPED = 'deployment_move_not_stopped';
+const PINNED_BY_INSTANCE = 'move_pinned_by_instance';
+// The version cell of a deployment row, which reads none once nothing runs.
+const VERSION_COLUMN = 3;
 
 // The crasher keeps its crash count in a file on its default volume and stays
 // alive once the file says 3, so its first line after a start says whether the
@@ -141,7 +144,7 @@ export const spaceMoveCases = [
   {
     id: 'space-move-blocked-by-references',
     title: 'a move is refused while references live outside the destination, and rewrites them otherwise',
-    description: 'The move dialog refuses to move the globally referenced secret into the restricted space and names the reason. The secret the restricted deployment pins moves into global and back; each move rewrites the pin to the clone, so the deployment gets a new version and keeps running.',
+    description: 'The move dialog refuses to move the globally referenced secret into the restricted space and names the reason. The secret the restricted deployment pins moves into global and back once that deployment is stopped, since a version in use holds the secret it pins. Each move rewrites the pin to the clone, which makes a new version of the deployment, and the deployment starts again with the value of the clone.',
     requires: ['asset-backed-nix-docker-deployment', 'access-restricted-deployment-created'],
     async run(ctx) {
       const admin = ctx.page;
@@ -152,6 +155,14 @@ export const spaceMoveCases = [
         await expectExplorerPath(admin, 'global/e2e.secret.message');
         await expectMoveToSpaceBlocked(admin, {space: RESTRICTED_SPACE, code: REFERENCED_OUTSIDE});
         await expectExplorerPath(admin, 'global/e2e.secret.message');
+      });
+
+      await test.step('the restricted deployment stops, so no version in use pins its secret', async () => {
+        // A secret cannot be deleted while a deployment version in use pins
+        // it, and a move deletes the secret it clones.
+        await stopDeployment(admin, {name: RESTRICTED_DEPLOYMENT, machine: WORKER});
+        await expect(deploymentRows(admin, RESTRICTED_DEPLOYMENT).locator('td').nth(VERSION_COLUMN))
+          .toHaveText('none', {timeout: LONG_UI_TIMEOUT});
       });
 
       const version = await deploymentConfigVersion(admin, {name: RESTRICTED_DEPLOYMENT, machine: WORKER});
@@ -171,7 +182,6 @@ export const spaceMoveCases = [
           deploymentName: RESTRICTED_DEPLOYMENT, space: RESTRICTED_SPACE, machine: WORKER,
         });
         await expectDeploymentConfigVersion(admin, {name: RESTRICTED_DEPLOYMENT, machine: WORKER, version: version + 1});
-        await expectDeploymentRunning(admin, {name: RESTRICTED_DEPLOYMENT, machine: WORKER});
       });
 
       await test.step('the secret moves home again, into its folder', async () => {
@@ -188,7 +198,7 @@ export const spaceMoveCases = [
           deploymentName: RESTRICTED_DEPLOYMENT, space: RESTRICTED_SPACE, machine: WORKER,
         });
         await expectDeploymentConfigVersion(admin, {name: RESTRICTED_DEPLOYMENT, machine: WORKER, version: version + 2});
-        await expectDeploymentRunning(admin, {name: RESTRICTED_DEPLOYMENT, machine: WORKER});
+        await startDeployment(admin, {name: RESTRICTED_DEPLOYMENT, machine: WORKER});
         await expectDeploymentOutput(admin, RESTRICTED_DEPLOYMENT, [
           'nixdockerbuild1 env OPENDEPLOY_E2E_COLOR=restricted-secret-value',
         ]);
@@ -201,7 +211,7 @@ export const spaceMoveCases = [
   {
     id: 'space-move-toward-references',
     title: 'a value moves toward its referencing space, and back to global',
-    description: 'A global plain value referenced only by a restricted-space deployment moves into that space and back to global. Each move rewrites the pin of the deployment to the clone at version 1, which is one new version of the deployment, and the deployment comes back up with the same value.',
+    description: 'The move dialog refuses to move a global plain value while the restricted-space deployment that pins it runs, and names that deployment. Once the deployment is stopped the value moves into that space and back to global. Each move rewrites the pin of the deployment to the clone at version 1, which is one new version of the deployment, and the deployment then starts with the value.',
     requires: ['access-restricted-space-granted', 'worker-enrolled'],
     async run(ctx) {
       const admin = ctx.page;
@@ -222,6 +232,24 @@ export const spaceMoveCases = [
         });
       });
 
+      await test.step('the running deployment pins the value, so the move dialog refuses and names it', async () => {
+        await admin.getByTestId('nav-secrets').click();
+        await searchExplorerAndSelect(admin, VALUES_SEARCH, MOVE_PLAIN_VALUE);
+        await expectExplorerPath(admin, `global/${MOVE_PLAIN_VALUE}`);
+        await expectMoveToSpaceBlocked(admin, {
+          space: RESTRICTED_SPACE, code: PINNED_BY_INSTANCE, entities: [REFHOST_DEPLOYMENT],
+        });
+        await expectExplorerPath(admin, `global/${MOVE_PLAIN_VALUE}`);
+      });
+
+      await test.step('the deployment stops, so no version in use pins the value', async () => {
+        // A value cannot be deleted while a deployment version in use pins
+        // it, and a move deletes the value it clones.
+        await stopDeployment(admin, {name: REFHOST_DEPLOYMENT, machine: WORKER});
+        await expect(deploymentRows(admin, REFHOST_DEPLOYMENT).locator('td').nth(VERSION_COLUMN))
+          .toHaveText('none', {timeout: LONG_UI_TIMEOUT});
+      });
+
       const version = await deploymentConfigVersion(admin, {name: REFHOST_DEPLOYMENT, machine: WORKER});
 
       await test.step('the plain value moves into the referencing space', async () => {
@@ -234,10 +262,9 @@ export const spaceMoveCases = [
           resourceType: 'plainValue', resourceName: MOVE_PLAIN_VALUE,
           deploymentName: REFHOST_DEPLOYMENT, space: RESTRICTED_SPACE, machine: WORKER,
         });
-        // The pin is rewritten to the clone, so the deployment gets a new
-        // version and is replaced through its upgrade strategy.
+        // The pin is rewritten to the clone, which is one new version of the
+        // deployment.
         await expectDeploymentConfigVersion(admin, {name: REFHOST_DEPLOYMENT, machine: WORKER, version: version + 1});
-        await expectDeploymentRunning(admin, {name: REFHOST_DEPLOYMENT, machine: WORKER});
       });
 
       await test.step('moving it back to global rewrites the pin again', async () => {
@@ -248,7 +275,10 @@ export const spaceMoveCases = [
         await moveExplorerSelectionToSpace(admin, {space: 'global', referrers: [REFHOST_DEPLOYMENT]});
         await expectExplorerPath(admin, `global/${MOVE_PLAIN_VALUE}`);
         await expectDeploymentConfigVersion(admin, {name: REFHOST_DEPLOYMENT, machine: WORKER, version: version + 2});
-        await expectDeploymentRunning(admin, {name: REFHOST_DEPLOYMENT, machine: WORKER});
+      });
+
+      await test.step('the deployment starts with the value of the clone', async () => {
+        await startDeployment(admin, {name: REFHOST_DEPLOYMENT, machine: WORKER});
         await expectDeploymentOutput(admin, REFHOST_DEPLOYMENT, [
           'nixdockerbuild1 env OPENDEPLOY_E2E_MESSAGE=space-move-config-value',
         ]);

@@ -171,13 +171,11 @@ export const accessEnforcementCases = [
 
       await expectHiddenAdminContent(page);
 
-      await test.step('only the _system space row is visible', async () => {
-        // The seeded roster rule touches space 0, and any rule a user holds
-        // makes its spaces' rows visible, so _system shows even here.
+      await test.step('no space row is visible', async () => {
+        // A space is visible by what the user holds in it, and the built-in
+        // grant for all users names no space.
         await page.getByTestId('nav-spaces').click();
-        await expect(spaceRow(page, '_system')).toBeVisible({timeout: LONG_UI_TIMEOUT});
-        await expect(spaceRow(page, 'global')).toHaveCount(0);
-        await expect(spaceRow(page, RESTRICTED_SPACE)).toHaveCount(0);
+        await expect(page.locator('[data-testid^="space-row-"]')).toHaveCount(0, {timeout: LONG_UI_TIMEOUT});
       });
 
       await test.step('no nodes are visible without a grant touching their spaces', async () => {
@@ -231,7 +229,6 @@ export const accessEnforcementCases = [
       await test.step('granted space appears, global space stays hidden', async () => {
         await page.getByTestId('nav-spaces').click();
         await expect(spaceRow(page, RESTRICTED_SPACE)).toBeVisible({timeout: LONG_UI_TIMEOUT});
-        await expect(spaceRow(page, '_system')).toBeVisible();
         await expect(spaceRow(page, 'global')).toHaveCount(0);
       });
 
@@ -486,13 +483,13 @@ export const accessEnforcementCases = [
     },
   },
   {
-    id: 'access-restricted-network-policy-consent',
-    title: 'verify network policy visibility and destination consent for a space admin',
-    description: 'Policies are visible only to sessions that can see a peer, and writing one requires update access on the destination space — so the space admin can see and remove a rule pointed at its own space, which is the consent the authorization model is built on.',
+    id: 'access-restricted-network-policy-hidden',
+    title: 'verify a space admin sees no network policy',
+    description: 'The network policy permissions cover the cluster and name no space. A space admin holds neither, so a rule the admin points at its space stays hidden from it.',
     requires: ['access-restricted-space-visible', 'network-policy-kernel-check-state'],
     async run(ctx) {
       const page = restrictedPage(ctx);
-      await test.step('policies with no visible peer are hidden', () => expectNetworkPolicyCount(page, 0));
+      await test.step('no policy is visible', () => expectNetworkPolicyCount(page, 0));
 
       const policyId = await test.step('admin writes a rule into the restricted space', () => createNetworkPolicy(ctx.page, {
         sourceKind: 'space',
@@ -502,10 +499,9 @@ export const accessEnforcementCases = [
         ports: 'tcp/8080',
       }));
 
-      // The destination is visible to this session, so the rule is — even
-      // though its source space is not.
-      await test.step('the rule becomes visible through its destination', () => expectNetworkPolicyCount(page, 1));
-      await test.step('the destination space admin may remove it', () => deleteNetworkPolicy(page, policyId));
+      await test.step('the admin sees the rule', () => expectNetworkPolicyCount(ctx.page, 1));
+      await test.step('the space admin still sees none', () => expectNetworkPolicyCount(page, 0));
+      await test.step('the admin removes it', () => deleteNetworkPolicy(ctx.page, policyId));
       await test.step('the admin session sees the deletion', () => expectNetworkPolicyCount(ctx.page, 0));
     },
   },

@@ -1,13 +1,13 @@
 # Node software and profiles
 
 See the [node reference](../../user-docs/src/routes/reference/node/+page.svelte),
-[software and status contract](../../datamodel/entities/core/node.dm),
+[release and status contract](../../datamodel/entities/core/node.dm),
 [profile laws](../../datamodel/entities/core/node_profile.dm) and
 [worker](../../rust/crates/worker/README.md) for the current design.
 
 ## Upgrade and reporting questions
 
-- A software change requires `node.upgrade` in addition to the node
+- A change of the release or the proxy release requires `node.upgrade` in addition to the node
   update permission. How should the machine restore a working agent
   and reconciler if the new pair cannot start?
 - Distinguish an upgrade in progress from a node that stopped reporting.

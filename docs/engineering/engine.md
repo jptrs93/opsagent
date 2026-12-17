@@ -4,13 +4,13 @@
 and the [deployment reference](../../user-docs/src/routes/reference/deployment/+page.svelte)
 describe product behaviour. This supplement covers the **Go reconciler
 that runs as the Rust worker's child**. Paths under `lib/` are relative
-to [backend](../../backend/).
+to the [reconciler module](../../rust/reconciler/).
 
 The [worker](../../rust/crates/worker/README.md#process-boundary) translates
 the node projection into reconciler inputs. Follow the
 [desired state builder](../../rust/crates/worker/src/desired.rs) and
-[reconciler entry point](../../backend/cmd/reconciler/) for the process
-boundary. The [operator](../../backend/lib/engine/operator.go) coordinates
+[reconciler entry point](../../rust/reconciler/cmd/reconciler/) for the process
+boundary. The [operator](../../rust/reconciler/lib/engine/operator.go) coordinates
 preparation, runner adoption, readiness and stopping.
 
 ## Runner recovery
@@ -172,7 +172,7 @@ A volume directory is named by a volume id: `{dataDir}-volumes/{volumeID}`.
 
 Follow the [deployment volume law](../../datamodel/entities/core/deployment.dm)
 through [worker translation](../../rust/crates/worker/src/desired.rs) to
-`Deployment.ResolvedVolumeID()` in the [reconciler model](../../backend/apigen/model_ext.go).
+`Deployment.ResolvedVolumeID()` in the [reconciler model](../../rust/reconciler/apigen/model_ext.go).
 The directory and mount checks must resolve the same identifier after
 a move to another space.
 

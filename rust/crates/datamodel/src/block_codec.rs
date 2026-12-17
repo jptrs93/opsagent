@@ -126,8 +126,12 @@ fn encoded_log_body(m: &Mutation) -> std::borrow::Cow<'_, [u8]> {
 }
 
 pub fn encoded_mutation_body(body: &MutationBody) -> Vec<u8> {
+    encoded_payload(body.payload.as_deref())
+}
+
+pub(crate) fn encoded_payload(payload: Option<&[u8]>) -> Vec<u8> {
     let mut out = Vec::new();
-    if let Some(payload) = &body.payload {
+    if let Some(payload) = payload {
         codec::put_len_field(&mut out, 1, payload);
     }
     out

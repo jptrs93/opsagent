@@ -1,5 +1,10 @@
 /// A node profile is the configuration of the machine that a node applies
-/// when the node references the profile. See docs/engineering/engine.md,
+/// when the node references the profile. A node may instead state the same
+/// sections inline (Node, InlineNodeProfile).
+///
+/// - A node references a profile by id and version. A write that updates a
+/// profile also updates every node that references it to the new version,
+/// in the same block (Node, profile_reference_current). See docs/engineering/engine.md,
 /// Node profiles.
 ///
 /// - A profile is in no space. A cluster admin writes it.

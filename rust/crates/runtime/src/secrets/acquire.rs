@@ -143,7 +143,7 @@ impl Acquisitions {
             let transfer = custody::transfer_request(key, node, &request, h.source);
             let result = share
                 .transfer(&transfer)
-                .ok_or(Error::Invalid("invalid transfer recipient"))?;
+                .ok_or(Error::Request("invalid transfer recipient"))?;
             return self.join(session, deadline, request, transfer, h, result);
         }
         // A stale report from one donor must not strand all later joins.
@@ -215,7 +215,7 @@ impl Acquisitions {
             &request,
             result,
         )
-        .ok_or(Error::Invalid("invalid custody transfer"))?;
+        .ok_or(Error::Request("invalid custody transfer"))?;
         self.active.insert(
             session,
             Attempt {

@@ -209,7 +209,7 @@ mod tests {
                     hash: [0; 32],
                     state_root: [0; 32],
                 },
-                signature: NonEmptyBytes(vec![2; 64]),
+                signature: vec![2; 64],
             },
         }
     }

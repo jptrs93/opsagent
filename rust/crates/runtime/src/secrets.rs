@@ -189,7 +189,7 @@ impl Holder {
             .as_ref()
             .map(|p| {
                 p.contribute(ShareRole::Primary, self.source, request, parts)
-                    .ok_or(Error::Invalid("invalid release request"))
+                    .ok_or(Error::Request("invalid release request"))
             })
             .transpose()
     }
@@ -219,7 +219,7 @@ fn bootstrap(
         .share(local.public)
         .ok_or(Error::Unavailable)?
         .contribute(ShareRole::Custodian, local.source, request, &parts)
-        .ok_or(Error::Invalid("invalid release request"))?;
+        .ok_or(Error::Request("invalid release request"))?;
     Ok(CustodialRelease {
         parts,
         primary,

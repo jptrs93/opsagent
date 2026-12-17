@@ -84,7 +84,12 @@ impl Log {
                 if let Err(error) = run(requests, group_bytes, self) {
                     // The outcome of an append is unknown. No tenant may continue
                     // with a different view of this shared log.
-                    eprintln!("fatal block log error, recovery required: {error}");
+                    let message = format!("fatal block log error, recovery required: {error}");
+                    if log::log_enabled!(target: "opendeploy", log::Level::Error) {
+                        log::error!(target: "opendeploy", "{message}");
+                    } else {
+                        eprintln!("{message}");
+                    }
                     std::process::abort();
                 }
             })?;

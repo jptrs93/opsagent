@@ -111,8 +111,7 @@ impl State<'_> {
                     matches!(
                         u.unredacted.status,
                         UserStatus::Active | UserStatus::RecoveringLocked
-                    ) && u.redacted.authentication.credentials.is_empty()
-                        && u.redacted.password_hash.is_none(),
+                    ) && u.redacted.password_hash.is_none(),
                 )?;
                 let refs: Vec<_> = match self {
                     Self::Committed(e) => {
@@ -222,7 +221,7 @@ impl Engine {
             let (name, handle) = match changes.first() {
                 Some(Mutation::Create(Entity::User(u))) => (
                     u.redacted.name.clone(),
-                    u.redacted.authentication.web_authn_id.clone(),
+                    u.redacted.web_authn_id.clone(),
                 ),
                 Some(Mutation::Update {
                     entity: Entity::User(_),

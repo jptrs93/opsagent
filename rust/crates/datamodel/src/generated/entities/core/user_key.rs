@@ -8,6 +8,7 @@ pub struct UserKey {
     pub user_id: u64,
     pub material: UserKeyMaterial,
     pub revoked_at: Option<i64>,
+    pub label: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

@@ -9,6 +9,7 @@ use datamodel::{
     entities::core::{AuthzNodePermission, Node, NodeInvite},
     operation_id::{INTERNAL, client, cluster},
 };
+use engine::Rule;
 use engine::{
     Caller, Engine, Entity, Error, Mutation, Operation, Result,
     cluster::{EnrollmentState, Slot},
@@ -197,7 +198,7 @@ impl Call {
             _ if binding.is_some() => Err(Error::Denied),
             Prepare { version, invite } => {
                 if version != PROTOCOL_VERSION {
-                    return Err(Error::Invalid("cluster protocol mismatch"));
+                    return Err(Error::Request("cluster protocol mismatch"));
                 }
                 let Some(token) = invite else {
                     return Ok(Reply::Done);
@@ -278,7 +279,7 @@ fn authorize(purpose: Purpose, key: pki::NodeKey) -> Step {
 }
 
 fn verify_request(csr: &[u8]) -> Result<pki::NodeKey> {
-    pki::NodeKey::from_request(csr).ok_or(Error::Invalid("invalid cluster certificate request"))
+    pki::NodeKey::from_request(csr).ok_or(Error::Request("invalid cluster certificate request"))
 }
 
 impl Action {
@@ -295,7 +296,7 @@ impl Action {
             }
             (Self::Submit(write, csr, worker_signature), Reply::NodeInvite(invite)) => {
                 let [Mutation::Create(Entity::Node(node))] = write.changes.as_slice() else {
-                    return Err(Error::Invalid("expected one enrollment request"));
+                    return Err(Error::Rule(Rule::NodeEnrollmentShape));
                 };
                 let key = if let Some(signature) = worker_signature {
                     let public = &node.unredacted.signing_public_key.0;
@@ -309,7 +310,7 @@ impl Action {
                 if write.header.operation_id != client::ENROLLMENT_REQUEST
                     || node.unredacted.reported.identifier != key.identifier()
                 {
-                    return Err(Error::Invalid("enrollment identity mismatch"));
+                    return Err(Error::Rule(Rule::NodeEnrollmentForm));
                 }
                 Ok(Step::Call(
                     Command::Submit(invite, write, source).request(),

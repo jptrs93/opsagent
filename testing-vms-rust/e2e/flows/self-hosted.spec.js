@@ -120,7 +120,7 @@ test('self-hosted primary, browser WASM, durable resources and member tunnel', a
     await page.getByTestId('node-software-open').click();
     const dialog = page.getByTestId('node-software-dialog');
     await expect(dialog.getByTestId('node-software-version')).toHaveValue('0.1.1');
-    await expect(dialog.getByTestId('node-software-row-primary')).toHaveCount(0);
+    await expect(dialog.getByTestId('node-software-row-primary')).toHaveCount(1);
     await expect(dialog.getByTestId('node-software-select-worker-1')).toBeChecked();
     await dialog.getByTestId('node-software-submit').click();
     await expect(dialog.getByTestId('node-software-status-worker-1')).toHaveText('waiting for node');

@@ -16,12 +16,14 @@ topic slug, for example `/design/networking/`.
 | [Networking](../user-docs/src/routes/design/networking/+page.svelte) | [Network policy](../user-docs/src/routes/reference/network-policy/+page.svelte) | [Network implementation](engineering/networking.md), [planned workload features](engineering/networking.md#planned-workload-networking), [policy coverage](engineering/network-policy-e2e-coverage.md) |
 | [Access control](../user-docs/src/routes/design/access-control/+page.svelte) | [Users and rules](../user-docs/src/routes/reference/user-and-access-rule/+page.svelte) | [Authentication guarantees](engineering/auth.md), [signed core replay](engineering/signed-core.md) |
 | [Values and assets](../user-docs/src/routes/design/values-and-assets/+page.svelte) | [Secret](../user-docs/src/routes/reference/secret/+page.svelte), [config value](../user-docs/src/routes/reference/config-value/+page.svelte), [asset](../user-docs/src/routes/reference/asset/+page.svelte) | [Key custody](engineering/secrets.md), [asset transfer and recovery](engineering/primary-asset-content.md) |
-| [Logging](../user-docs/src/routes/design/logging/+page.svelte) | [Node](../user-docs/src/routes/reference/node/+page.svelte) | [Worker storage and queries](../rust/crates/worker-logs/README.md), [metric sampling](engineering/metrics.md) |
+| [Logging](../user-docs/src/routes/design/logging/+page.svelte) | [Node](../user-docs/src/routes/reference/node/+page.svelte) | [Worker storage and queries](../rust/crates/worker-logs/README.md), [log storage](engineering/log-storage.md), [metrics](engineering/metrics.md), [chunk archive](engineering/chunk-archive.md) |
 
 ## Shared references
 
 - [Project Ubiquitous Language Definitions](ubiquitous-language.md) gives
   the meanings of terms shared across topics.
+- The [protocol specification](../spec/spec.md) (draft) owns
+  the rules shared across entities and participants.
 - The [system specification](../datamodel/README.md) owns the formal
   contracts. The [design principles](design-principles.md) explain recurring choices.
 - Follow [coding style](engineering/coding-style.md), [reconciler logging
@@ -32,6 +34,11 @@ topic slug, for example `/design/networking/`.
   covers the release that collects the founding key material.
   [The storage migration of a Go cluster](engineering/go-storage-migration.md)
   covers the release that rewrites the history and keeps it level.
+  [The worker migration of a Go node](engineering/go-worker-migration.md)
+  covers what the Rust worker takes over from a Go worker.
+  [The migration of a Go primary](engineering/go-primary-migration.md)
+  covers the offline tool that turns the store of a Go primary into the
+  data directory of a Rust primary.
 - [Severity guidance](engineering/security-severity.md), the [security
   report](security-reviews/opendeploy-security-report.html) and its
   [evidence](security-reviews/evidence/findings.py) describe the reviewed code.
@@ -57,6 +64,8 @@ topic slug, for example `/design/networking/`.
 
 The [documentation review](future-work/documentation-review.md) identifies
 where the agreed design, specification and Rust implementation differ.
+The [System Specification proposal](future-work/system-specification.md)
+outlines how to publish the shared rules alongside the data model.
 
 Check [Rust implementation gaps](future-work/rust-primary-remaining-work.md)
 and [deferred decisions](future-work/areas-of-work.md) before relying on a

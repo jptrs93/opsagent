@@ -178,3 +178,129 @@ fn remote_mint_recovers_both_suites_without_the_holder_or_pending_epochs() {
         }
     }
 }
+
+// backend/lib/founding/founding_test.go holds the same constants: the Go
+// release before the migration prepares this material for the Rust primary.
+#[test]
+fn founding_material_of_the_go_preparation_opens() {
+    use ring::signature::KeyPair;
+    fn h(s: &str) -> Vec<u8> {
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
+    }
+    let code =
+        Credential(b"AAAAA-BBBBB-CCCCC-DDDDD-EEEEE-FFFFF-GGGGG-HHHHH-IIIII-JJJJJ-KK".to_vec());
+    let salt: Vec<u8> = (1..=16).collect();
+    let secret = root_secret(&code.0, &salt).unwrap();
+    assert_eq!(
+        secret.to_vec(),
+        h("f08a76657b280d7a93eb1006a7120a421aa00bba5f6e3d38e9f221df228bd2f7")
+    );
+    let root = RootKey {
+        id: 1,
+        kdf_salt: NonEmptyBytes(salt),
+        recovery_public_key: WrapKey {
+            scheme: RecoveryScheme::HpkeX25519,
+            public_key: NonEmptyBytes(h(
+                "a735fb21b601090034867263fbe027d50df176655930b067e6e73cffd3591038",
+            )),
+        },
+        smk_recovery: SmkRecovery::Symmetric,
+        revoked_at: None,
+        signing_public_key: h("7e8ec3c54ce04ac0fb8421729caa3eb45f086881311d30c6d35e93b6d89cf4ea")
+            .try_into()
+            .unwrap(),
+    };
+    assert!(Master::verifies(&root, &code));
+    assert_eq!(
+        root.encoded(),
+        h(
+            "080112100102030405060708090a0b0c0d0e0f101a2408021220a735fb21b601090034867263fbe027d50df176655930b067e6e73cffd3591038200132207e8ec3c54ce04ac0fb8421729caa3eb45f086881311d30c6d35e93b6d89cf4ea"
+        )
+    );
+    assert_eq!(
+        root.initial_commitment().to_vec(),
+        h("39d5b0bbe354db3b1ec706ad99bd457f533c3a91742ac8eb191887def03c6a9e")
+    );
+    let founder_key = h("108fdc02578e95e2b21ea3305fab7630d9b79e51ddb860da6d6363c848f3b889");
+    assert_eq!(founder(&code).public_key().as_ref(), founder_key);
+    assert_eq!(
+        node_public_key(&Credential(vec![0x88; 32])).0,
+        h("9d5a3b9112312c0b3c0c8188fa560acde63f309b7256d4325df7ebf9fe49661f")
+    );
+    let leader = h("4d657f4b58b5e220cfa4449355953be6de375987a4d8b6595c7cc232e9caadab");
+    let statement = ControlStatement {
+        sequence: PositiveU64(1),
+        parent: ControlStatementParent::ControlGenesis(ControlGenesis {
+            nonce: [0x55; 32],
+            root_commitment: root.initial_commitment(),
+        }),
+        leader: ControlMember {
+            node_id: 2,
+            signing_public_key: NonEmptyBytes(leader.clone()),
+        },
+        standbys: vec![],
+        policy: ControlPolicy {
+            write_trust: WriteTrust::TrustedPrimary,
+            root_signing_public_key: NonEmptyBytes(founder_key),
+            authorities: vec![],
+            promotion_quorum: None,
+        },
+    };
+    let tenant = statement.digest();
+    assert_eq!(
+        tenant.to_vec(),
+        h("2c6d09acab7d3b2b6045c510600f331bcd4e7aeafec2cf78705a52038d4c740a")
+    );
+    let slot = |purpose, nonce: u8, ciphertext: &str| {
+        SecretKeyslot::from(LogicalSecretKeyslot {
+            id: 0,
+            purpose,
+            key_version: PositiveU32(1),
+            recipient: SecretKeyslotRecipient::Recovery(Recovery {
+                root_key_id: 1,
+                wrap: RecoveryWrap::SymmetricWrap(SymmetricWrap {
+                    nonce: NonEmptyBytes(vec![nonce; 24]),
+                    ciphertext: NonEmptyBytes(h(ciphertext)),
+                }),
+            }),
+        })
+    };
+    let copies = datamodel::protocols::PreparedRoot {
+        root,
+        slots: vec![
+            slot(
+                KeyPurpose::PrimaryMaster,
+                0x66,
+                "974820ccd2b4d19bdafc3931f320a93b15b52162c5c44c54580b1593721de4547aa5d2da06438e18dff2f40a3e63e7449c7f0ad6616237b89818e1783884de5abb0f5505f384104dfa89fb4b3952f3ba",
+            ),
+            slot(
+                KeyPurpose::Keeper,
+                0x77,
+                "7b6127d6b9c3d02d882706fcf20ade13b3e8f4a6adba0fe3d605cdfa4e3572bc248bde679698ffe89291f350bf468fca",
+            ),
+        ],
+        custody: vec![],
+    };
+    let assignment = CustodyAssignment {
+        id: 1,
+        holder: CustodyAssignmentHolder::NodeId(2),
+        spaces: CustodyAssignmentSpaces::AllSpaces(AllSpaces {}),
+        system: true,
+    };
+    let (master, _) = Master::restore(
+        tenant,
+        CustodySuite::Standard,
+        &copies,
+        &code,
+        &[],
+        &assignment,
+    )
+    .unwrap();
+    assert_eq!(master.key.0, vec![0x11; 32]);
+    assert_eq!(master.keeper.0, vec![0x22; 32]);
+    assert_eq!(master.identity.0, vec![0x44; 32]);
+    assert_eq!(master.signing_public_key().0, leader);
+}

@@ -28,8 +28,10 @@ record!(wire::NodeAccess, node_id: 1, run_deployment_spaces: 2, leader: 3, stand
 record!(wire::NodeAccessList, items: 1);
 record!(wire::CoreStreamFrame, block_seq: 1, epoch: 2, events: 3, core_head: 4, reported_head_hash: 5, signature: 6, time: 7);
 record!(wire::CoreEvent, header: 1, mutations: 2, signature: 3);
-record!(wire::CoreMutation, header: 1, body_hash: 2, payload: 3, parts: 4);
+record!(wire::CoreMutation, header: 1, unredacted: 3, commitments: 4);
+record!(wire::InstanceSessionRequest, secret_sha256: 1, signing_public_key: 2);
 record!(wire::ApiEndpoint, scheme: 1, host: 2, port: 3, ca_pem: 4);
+record!(wire::InstanceSessionGranted, session_id: 1, renew_after_seconds: 2, api_origin: 3, api_ca_pem: 4, tenant: 5);
 record!(wire::ProjectionFrame, block_seq: 1, snapshot: 2, entries: 3, control: 4);
 record!(wire::ProjectionPath, elements: 1);
 record!(wire::ProjectionEntry, path: 1, removed: 2, node: 3);
@@ -99,7 +101,7 @@ enumeration!(
     DeploymentNotStopped,
     NodeInviteForm,
     NodeHasDeployments,
-    NodeSoftware,
+    NodeRelease,
     AgentSessionInviteForm,
     MoveShape,
     MoveSameSpace,
@@ -168,7 +170,7 @@ record!(p::SignedIn, session: 1, credential: 2);
 record!(p::AdminContext, tenant: 1, salt: 2, public_key: 3, relying_party_id: 4, issued_at: 5);
 record!(p::LoginMethods, passkey_enabled: 1, passkey_required: 2, local_ca_available: 3, admin: 4);
 record!(p::PasswordCredentials, username: 1, password: 2);
-record!(p::SigningContext, tenant: 1, nonce: 2, relying_party_id: 3, credentials: 4, signing_keys: 5, issued_at: 6, agent_keys: 7, pending_keys: 8, user_version: 9, invite: 10, user_handle: 11);
+record!(p::SigningContext, tenant: 1, nonce: 2, relying_party_id: 3, credentials: 4, signing_keys: 5, issued_at: 6, agent_keys: 7, pending_keys: 8, user_version: 9, invite: 10, user_handle: 11, write_trust: 12);
 record!(p::AccountView, user_id: 1, name: 2, email: 3, has_password: 4, passkeys: 5, status: 6, cluster_admin: 7, signing: 8);
 record!(p::PasswordChange, current: 1, next: 2);
 record!(p::AccountPasskey, id: 1, label: 2, created_at: 3, last_used_at: 4);

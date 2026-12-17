@@ -165,8 +165,14 @@ fn refusal(op: u32, e: Error) -> io::Result<M> {
     let reason = match e {
         Error::Denied => p::Reason::Denied,
         Error::Missing { .. } => p::Reason::Missing,
-        Error::Version { .. } | Error::Referenced { .. } => p::Reason::Conflict,
-        Error::Malformed | Error::Invalid(_) => p::Reason::Invalid,
+        Error::Version { .. } | Error::Stale | Error::Referenced { .. } => p::Reason::Conflict,
+        Error::Malformed
+        | Error::Form(_)
+        | Error::Invalid(_)
+        | Error::Request(_)
+        | Error::Exhausted(_)
+        | Error::Law(_)
+        | Error::Rule(_) => p::Reason::Invalid,
         Error::Busy => p::Reason::Busy,
         _ => p::Reason::Unavailable,
     };
@@ -186,18 +192,37 @@ fn refusal(op: u32, e: Error) -> io::Result<M> {
     // Engine errors currently identify the class, without per-mutation paths.
     let rejection = match e {
         Error::Denied => R::AccessRejection(wire::AccessRejection { items: vec![] }),
-        Error::Version { .. } => R::Stale(wire::Stale { mutations: vec![] }),
+        Error::Version { .. } | Error::Stale => R::Stale(wire::Stale { mutations: vec![] }),
         Error::Busy => R::Busy(wire::Busy {}),
+        Error::Rule(rule) => R::RuleRejection(wire::RuleRejection {
+            operation_id: op,
+            rule,
+            mutations: vec![],
+            entities: vec![],
+        }),
+        // The engine stops at the first law and does not state the mutation.
+        Error::Law(law) => R::LawViolations(wire::LawViolations {
+            mutations: vec![wire::MutationViolations {
+                violations: vec![wire::Violation {
+                    law: law.identity.clone(),
+                    paths: vec![],
+                }],
+            }],
+            truncated: true,
+        }),
         Error::Malformed => R::Malformed(wire::Malformed {
             reason: wire::MalformedReason::Body,
             at: vec![],
         }),
-        Error::Invalid(_) | Error::Missing { .. } | Error::Referenced { .. } => {
-            R::LawViolations(wire::LawViolations {
-                mutations: vec![],
-                truncated: true,
-            })
-        }
+        Error::Form(reason) => R::Malformed(wire::Malformed { reason, at: vec![] }),
+        Error::Invalid(_)
+        | Error::Request(_)
+        | Error::Exhausted(_)
+        | Error::Missing { .. }
+        | Error::Referenced { .. } => R::LawViolations(wire::LawViolations {
+            mutations: vec![],
+            truncated: true,
+        }),
         _ => return Err(io::ErrorKind::ConnectionAborted.into()),
     };
     M::rejected(op, wire::OperationError { rejection }).ok_or(io::ErrorKind::InvalidData.into())
@@ -223,5 +248,29 @@ fn busy_has_a_refusal_of_its_own_for_a_request_and_for_a_write() {
     assert_eq!(
         error.rejection,
         wire::OperationErrorRejection::Busy(wire::Busy {})
+    );
+}
+
+#[test]
+fn an_unchanged_entity_is_refused_by_the_rule_of_its_operation() {
+    let unchanged = Error::Rule(wire::OperationRule::Unchanged);
+    let message = refusal(c::ENTITY_WRITES, unchanged).unwrap();
+    let frame = Frame {
+        id: ExchangeId(1),
+        message,
+    };
+    let M::EntityWrites(m::EntityWrites::Refused(error)) =
+        Frame::decode(&frame.encode()).unwrap().message
+    else {
+        panic!()
+    };
+    assert_eq!(
+        error.rejection,
+        wire::OperationErrorRejection::RuleRejection(wire::RuleRejection {
+            operation_id: c::ENTITY_WRITES,
+            rule: wire::OperationRule::Unchanged,
+            mutations: vec![],
+            entities: vec![],
+        })
     );
 }

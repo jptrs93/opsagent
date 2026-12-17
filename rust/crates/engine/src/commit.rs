@@ -16,8 +16,15 @@ use std::{
 };
 type Receipt = (TenantId, Result<NonEmptyBytes>);
 
-// Version 3 stores split entity bodies and commits both partitions.
-pub(crate) const BLOCK_VERSION: u16 = 3;
+// Version 4 records the epoch's write policy and allows unsigned seals.
+pub(crate) const BLOCK_VERSION: u16 = 4;
+
+/// The log record of a sealed block.
+pub fn record(id: TenantId, block: &Block) -> io::Result<Record> {
+    Record::encode(id, block.block_seq.0, BLOCK_VERSION, |out| {
+        encode_block(block, out)
+    })
+}
 
 #[derive(Debug)]
 struct Tenant<R> {
@@ -98,11 +105,10 @@ impl<R> Committer<R> {
         mut engine: Engine,
         verify: impl FnMut(&TenantId, &Block) -> Result<()>,
     ) -> Result<()> {
-        if self.tenants.contains_key(&id) || engine.scheduler.is_some() {
-            return Err(Error::Invalid(
-                "attach a recovered tenant once, before primary startup",
-            ));
-        }
+        assert!(
+            !self.tenants.contains_key(&id) && engine.scheduler.is_none(),
+            "attach a recovered tenant once, before primary startup"
+        );
         engine.recover_log(&self.appender.reader, id, verify)?;
         if let Some(head) = engine.head()
             && self.appender.reader.fenced(&id, head.epoch)?
@@ -164,23 +170,19 @@ impl<R> Committer<R> {
                     .iter()
                     .any(|m| m.node_id == route.node && m.signing_public_key == *key)
             {
-                return Err(Error::Invalid(
+                return Err(Error::Host(
                     "replace the durability peer before removing it",
                 ));
             }
             let b = &sealed.block;
-            crate::control::verify(
-                &s.leader.signing_public_key,
-                &crate::control::seal_digest(
-                    &id,
-                    &crate::control::reference(b.epoch, b.block_seq, &b.seal),
-                ),
+            crate::control::verify_seal(
+                &s,
+                &id,
+                &crate::control::reference(b.epoch, b.block_seq, &b.seal),
                 &b.seal.signature,
             )?;
         }
-        let record = Record::encode(id, sealed.block.block_seq.0, BLOCK_VERSION, |out| {
-            encode_block(&sealed.block, out)
-        })?;
+        let record = record(id, &sealed.block)?;
         let size = record.encoded_len() as u64;
         self.appender.submit(record, &self.notices)?;
         writer.submitted();
@@ -306,18 +308,36 @@ impl Engine {
     }
 
     pub fn recover_controlled(&mut self, log: &blocklog::Reader, id: TenantId) -> Result<()> {
+        self.recover_history(log, id, crate::control::ControlVerification::Required)
+    }
+
+    pub fn recover_history(
+        &mut self,
+        log: &blocklog::Reader,
+        id: TenantId,
+        mode: crate::control::ControlVerification,
+    ) -> Result<()> {
         if let Some(head) = self.head() {
-            let c = self
-                .control()?
-                .ok_or(Error::Chain("missing control record"))?;
-            let genesis = self
-                .latest::<datamodel::entities::core::ControlRecord>(1)?
-                .and_then(|v| v.value)
-                .ok_or(Error::Chain("missing control genesis"))?;
-            crate::control::verify_record(&id, None, &genesis)?;
-            crate::control::verify(
-                &c.statement.leader.signing_public_key,
-                &crate::control::seal_digest(&id, &self.block_reference().unwrap()),
+            let mut prior = None;
+            for epoch in 1..=head.epoch {
+                let record = self
+                    .latest::<datamodel::entities::core::ControlRecord>(epoch)?
+                    .and_then(|v| v.value)
+                    .ok_or(Error::Chain("missing control record"))?;
+                datamodel::control::verify_history(
+                    &id,
+                    prior.as_ref(),
+                    &record,
+                    mode,
+                    |key, hash, sig| crate::control::verify(key, hash, sig).is_ok(),
+                )
+                .map_err(Error::Chain)?;
+                prior = Some(record.statement);
+            }
+            crate::control::verify_seal(
+                &prior.ok_or(Error::Chain("missing control genesis"))?,
+                &id,
+                &self.block_reference().unwrap(),
                 &head.seal.signature,
             )?;
         }
@@ -325,7 +345,7 @@ impl Engine {
             if e.head().is_some_and(|h| h.block_seq == b.block_seq) {
                 Ok(())
             } else {
-                e.authenticate(id, b)
+                e.authenticate_history(id, b, mode)
             }
         })
     }

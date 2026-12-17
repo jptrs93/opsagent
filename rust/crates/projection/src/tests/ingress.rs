@@ -57,7 +57,7 @@ fn head(seq: u64) -> BlockMeta {
         seal: BlockSeal {
             core: stream.clone(),
             reported: stream,
-            signature: NonEmptyBytes(vec![1]),
+            signature: vec![1],
         },
     }
 }
@@ -72,16 +72,14 @@ fn retarget_rechecks_deployment_view_and_removes_attempts_in_the_same_block() ->
     let user = User::from(LogicalUser {
         id: 1,
         name: None,
-        authentication: UserAuthentication {
-            web_authn_id: vec![1],
-            credentials: vec![],
-        },
+        web_authn_id: vec![1],
         email: None,
         password_hash: None,
         status: UserStatus::Active,
         invite: None,
     });
     let session = UserSession::from(LogicalUserSession {
+        user_key_id: None,
         id: 1,
         session_id: NonEmptyString("session".into()),
         user_id: 1,

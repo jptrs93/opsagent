@@ -9,7 +9,7 @@ custody = { path = "../rust/crates/custody" }
 base64 = "0.22"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
 tokio-tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }
-client = { path = "../rust/crates/client", features = ["websocket"] }
+client = { path = "../rust/crates/client", features = ["websocket", "workload"] }
 datamodel = { path = "../rust/crates/datamodel" }
 hex = "0.4"
 reqwest = { version = "0.12", default-features = false }

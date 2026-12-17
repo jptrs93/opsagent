@@ -58,7 +58,7 @@ export const networkPolicyInteractionCases = [
   {
     id: 'network-policy-ingress-into-isolated-space',
     title: 'verify terminated ingress reaches an isolated-space backend',
-    description: 'The netproxy runs in the system space and dials the backend across a space boundary: an HTTPS route into the dedicated space works with no override rule, which is the only end-to-end exercise of the system-space default.',
+    description: 'The netproxy belongs to no space and dials the backend across a space boundary: an HTTPS route into the dedicated space works with no override rule, which is the only end-to-end exercise of the system-space default.',
     requires: ['network-policy-server-created', 'https-ingress-certificates-created'],
     async run(ctx) {
       await createSecret(ctx.page, {
@@ -68,7 +68,7 @@ export const networkPolicyInteractionCases = [
       await setDeploymentHttpsRoutes(ctx.page, {
         name: SERVER,
         machine: WORKER,
-        routes: [httpsRouteBlock({hostname: INGRESS_HOST, containerPort: SERVER_PORT, cert: `secret("global", "${INGRESS_CERT_SECRET}", 1)`})],
+        routes: [httpsRouteBlock({hostname: INGRESS_HOST, containerPort: SERVER_PORT, cert: {secret: INGRESS_CERT_SECRET}})],
       });
       await expect.poll(async () => {
         try {

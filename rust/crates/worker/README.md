@@ -3,22 +3,38 @@
 The [installer](../node/src/install.rs) activates a matching pair of
 binaries. Systemd starts `opendeploy-node`. This process owns the node
 identity, the Rust client connection, the durable projection and the report
-streams. Its [Go child](../../../backend/cmd/reconciler) runs the machine
-reconciler, including networks, container management, profiles and ACME.
-Both processes run as part of the same systemd service. If the child exits
-unexpectedly the parent exits too, so systemd can restart the pair.
+streams. Its [Go children](../../reconciler/cmd/reconciler) run the machine
+reconciler: one for the host, with the profile and the container runtime,
+and one for networks, container management and ACME on a node that runs
+containers. All run as part of the same systemd service. If a child exits
+unexpectedly the parent exits too, so systemd can restart them together.
 
-Build a matching pair from the repository root on Linux. The
-[VM build script](../../../testing-vms-rust/build-linux.sh) also stages
-both files and their checksums for each configured release.
+Build a matching Linux pair from the repository root with
+[build-linux.sh](../../scripts/build-linux.sh). The script links OpenSSL
+statically, checks the node's dependencies against the
+[Linux host requirements](../node#linux-host-requirements) and verifies
+that the Go reconciler is fully static. The
+[VM build script](../../../testing-vms-rust/build-linux.sh) uses the same
+packaging path. Ordinary native Cargo builds use the host's defaults.
 
 ```sh
-export OPENDEPLOY_VERSION=0.1.0
-(cd rust && cargo build --locked --release --bin opendeploy-node)
-(cd backend && CGO_ENABLED=0 go build -trimpath \
-  -ldflags="-X github.com/jptrs93/opsagent/backend/util/version.Version=$OPENDEPLOY_VERSION" \
-  -o ../rust/target/release/opendeploy-reconciler ./cmd/reconciler)
+OPD_SELF_VERSION=0.1.0 rust/scripts/build-linux.sh
 ```
+
+## Local storage
+
+The worker opens one [MatDB](../worker-store) file per node identity in
+the data directory. The observation store receives a clone of that handle.
+Core replay, custody, inputs, snapshots and reports have separate series
+from the [observation store](../worker-logs). Each batch commits and syncs
+before the worker acknowledges it. Reports use the instance ID and version
+as their key, with instance zero reserved for node status. The primary's
+watermarks select pending versions on reconnect. Acknowledged versions
+remain in the file. Worker MatDB compaction is deferred.
+
+The development SQLite files have no migration path. Startup refuses
+a directory containing either old database to avoid silently losing
+custody material, control pins or report history.
 
 ## Joining and reconnecting
 
@@ -42,16 +58,23 @@ valid local certificate needs no invite.
 The installer keeps the invite only in `member/invite` until enrollment
 succeeds. Subsequent restarts use the assigned node ID and certificate.
 
-A worker on the primary shares the process and the data directory
-with the primary. It reads the host-provisioned member identity and connects
-as node 1 over the same HTTP/2 listener as other workers.
+The agent of the node that hosts the cluster shares the process and the
+data directory with the primary. It reads the host-provisioned member
+identity and connects as node 1 over the same HTTP/2 listener as other
+nodes.
 
 `--enroll-only` exits after obtaining credentials. `--observe-only` connects
-and follows the projection without starting the child or applying machine
+and follows the projection without starting a child or applying machine
 changes. These modes are useful when testing enrollment and the tunnel on
 a development machine.
 
 ## Core history and custody
+
+In cluster protocol 29 the worker derives the body commitment from
+`unredacted` and `commitments` for each [core mutation](../../../datamodel/wire/core_stream.dm).
+Upgrade primaries and workers together. The [cache reader](../datamodel/src/records/cached.rs)
+checks the stored digest when loading a protocol 28 frame. New frames
+omit it.
 
 By default the primary supplies a projection snapshot and deltas. A custody
 assignment selects Redacted for a remote worker, adding core history.
@@ -64,8 +87,8 @@ its profile and the exact deployment versions assigned to it. The worker
 replays redacted core and combines it with those records to build the
 projection locally. It rejects a different subscription mode and skips
 offline snapshots originally built from a supplied projection. Unset the
-variable or set it to `0` to use the default. Full versions must match
-their core commitments.
+variable or set it to `0` to use the default. Each full version must match
+the body commitment derived from core history.
 
 **Experimental authenticated replay** requires a signed history.
 [Signed node invites](../../../docs/engineering/signed-core.md#node-invitations)
@@ -95,11 +118,8 @@ that batch or update. Redacted still trusts the supplied projection.
 Projection mode receives no core history and skips these checks.
 
 Both modes with replay commit core frames, relevant membership and custody
-records and the cursor together in `worker.sqlite`. Every block has a frame,
-including reported-only blocks. The first launch after upgrading from the
-older sparse feed resets the replay cache and cursor so the next replay
-starts at genesis. It preserves control pins, local key material, sealed
-inputs and reports. Projection-only snapshots carry control history and
+records and the cursor together in MatDB. Every block has a frame,
+including reported-only blocks. Projection-only snapshots carry control history and
 deltas carry signed changes. Workers pin genesis at first contact over
 enrolled mTLS, check successor signatures and retain accepted decisions
 across mode changes. Full validation of redacted block history remains
@@ -127,6 +147,10 @@ protects the stored bytes. Reconnects reuse surviving material. See the
    HTTP 410 on the member tunnel triggers the same teardown. The worker
    marks the installation as evicted, asks the reconciler to stop the
    workloads and removes its cached snapshot, inputs and member keys.
+   A node that held the containers capability starts the containers half
+   for this teardown when it is not running yet. The node then exits
+   with status 3, which the service unit does not restart after, and the
+   marker keeps the unit from starting at boot.
    A generic access denial leaves the local identity intact.
 2. Redacted and Entities consume `Connect.Replay` up to a snapshot at the
    same block. Projection goes straight to `Connect.Snapshot`. Redacted
@@ -136,8 +160,8 @@ protects the stored bytes. Reconnects reuse surviving material. See the
    core frame with matching additions and removals. Empty updates advance
    the sequence without entering the machine reconciler.
 3. The parent assembles a full machine snapshot from the current view,
-   including pinned deployments and the node's assigned profile. It saves
-   that snapshot in `worker.sqlite` before sending it to the child. Only a
+   including pinned deployments. It saves that snapshot in MatDB before
+   sending it to the containers child. Only a
    successful network application releases the corresponding drain waits.
 4. Node and instance statuses are recorded locally before submission.
    After reconnecting, the worker skips versions the primary has already
@@ -146,10 +170,10 @@ protects the stored bytes. Reconnects reuse surviving material. See the
    use its last local snapshot. This disables volume sweeping and ACME
    orders until a live snapshot arrives. The Go reconciler seals cached
    secret and plain value pins with `member/inputs.key` and controls their
-   retention. The Rust process stores the sealed rows in SQLite. A cache
+   retention. The Rust process stores the sealed rows in MatDB. A cache
    miss needs a live primary.
 6. The [worker logs crate](../worker-logs) handles live reverse queries,
-   log and metric compaction and archive sync. The worker polls for archive
+   log and metric chunk sealing and archive sync. The worker polls for archive
    work every 30 seconds.
 
 ## Process boundary
@@ -178,23 +202,64 @@ that ID and either `data` or `error`. Requests can complete in any order.
 Asset transfers stream into private temporary files. The child opens the
 file and unlinks it before consuming the bytes.
 
-The node and reconciler share a release version. The node prepares the
-requested release through the [shared installer](../installer), using the
-version and both SHA-256 values from the projection. It switches `current`
-and exits. Systemd restarts the entire node, including a colocated primary.
-A failure is reported as an agent failure.
-The worker retries after five minutes or on a change to either release.
-The proxy image uses the installed Go binary for this release. The proxy
-cannot yet be upgraded independently.
+## The parts of the agent
+
+Every node runs the agent, whatever its capabilities. Each part is a task
+that follows the latest state of the node's own entity: the node with its
+version, the cluster prefix and the profile, resolved from the projection
+to the content the node applies. The state is saved in MatDB. A node that
+gets no live state within about 15 seconds of its start acts on the saved
+one.
+
+| Part | Runs on | What it does |
+| --- | --- | --- |
+| Release | Every node | Installs the release the node states and restarts the node. |
+| Host | Every node | The `host` child: facts, the profile and what the capabilities run on. |
+| Containers | A node with the containers capability | The `containers` child, started once the host reports the machine ready. |
+| Reporter | Every node | States one status of a version of the node once every part has an outcome of it. |
+
+The facts of the machine are reported apart from the status, when they
+change. A part that fails ends the process, and systemd restarts the node.
+
+The [release of a node](../../../datamodel/entities/core/node.dm) pins the
+node binary and its reconciler. The node prepares it through the
+[shared installer](../installer), using the version and both SHA-256 values
+from its entity. It switches `current` and exits. Systemd restarts the
+entire node, including a primary in the same process. A failure is
+reported as a failure of the release. The node keeps
+[an install made on the machine](../node#an-install-made-on-the-machine)
+over a release stated at an earlier time.
+
+The profile is a reference to a shared profile at a version, or a profile
+held by the node itself. A change of a shared profile is one write that
+also moves every node referencing it to the new version, so the version of
+a node covers the profile it applies.
+
+The containers capability may state a proxy release. With none, the node
+runs the proxy of the release it runs. The node stores the proxy release's
+reconciler binary in `proxy/<version>`. On first use it copies its own
+reconciler there. For another release it downloads the binary, checks its
+SHA-256 and moves the `proxy/current` link. It sends the path and digest
+to the reconciler, which checks the bytes again before building the proxy
+image. A failed download leaves the running proxy in place.
+
+When the desired proxy version matches the latest node report in MatDB,
+the worker includes the saved runner and preparer status in the desired
+state. This lets a restarted reconciler reattach to the running proxy
+after a change of the release alone.
+
+The node retries a failed release or proxy after five minutes or on a
+change to what it states, and the host child retries the container
+runtime after a minute.
 
 ## Checks
 
 Run these from the repository root. The Rust and Go tests both check
-the same [projection fixture](../../../backend/cmd/reconciler/testdata/desired.json).
+the same [projection fixture](../../reconciler/cmd/reconciler/testdata/desired.json).
 
 ```sh
 (cd rust && cargo test -p worker -p client -p projection -p runtime --all-features)
-(cd backend && go test ./cmd/reconciler ./app/netproxy ./app/secondary/core ./app/secondary/reconciler)
+(cd rust/reconciler && go test ./...)
 ```
 
 Run [testing-vms-rust/remote.sh](../../../testing-vms-rust/remote.sh) for
@@ -203,6 +268,7 @@ Linux VM with Lima. The guest downloads both binaries over HTTPS using a
 temporary web CA, enrolls over the public tunnel and runs a real container.
 The test checks invite removal, upgrades the node service and verifies that the same workload
 survives and its logs can still be read over the cluster tunnel. It then
-evicts the stopped worker and checks teardown on reconnect. With an
+evicts the stopped worker, checks teardown on reconnect and checks that
+the service comes to rest. With an
 existing Linux release stage, set `OPD_PREBUILT=true` to skip rebuilding
 the guest binaries.

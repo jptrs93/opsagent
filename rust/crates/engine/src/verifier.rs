@@ -1,6 +1,7 @@
-//! State laws for the disclosed core history. The subscriber supplies the
+//! State laws for redacted core history. The subscriber supplies the
 //! history in order. Authenticated replay also checks control and the
 //! authority of signed operations. It never reruns the scheduler.
+use crate::Form;
 use crate::{
     Entity, Error, Result, deployments, operations::system, references, series::*, validation,
 };
@@ -34,6 +35,7 @@ struct Row {
     created_at: i64,
     // Tombstones retain the last version and prevent ID reuse.
     value: Option<Value>,
+    // Preserve CoreMutation.commitments in order for comparisons across versions.
     parts: Vec<[u8; 32]>,
     references: BTreeSet<Key>,
     claims: Vec<proposal::Claim>,
@@ -114,14 +116,23 @@ impl CoreVerifier {
             });
         for (i, event) in frame.events.iter().enumerate() {
             operation::shape(event)?;
-            if let Some(p) = strict.as_ref().or(self.policy.as_ref()) {
+            if let Some(p) = strict.as_ref().or(self.policy.as_ref())
+                && (matches!(
+                    event.header.operation_id,
+                    crate::control::APPLY_CONTROL | cluster::ACQUIRE_CUSTODY
+                ) || self.control(frame.epoch)?.policy.write_trust
+                    == WriteTrust::VerifiedWrites)
+            {
                 self.authenticate(p, frame, i)?;
             }
             self.event(event, frame.time, undo)?;
         }
         if self.policy.is_some() {
             self.check_control_members(frame.epoch)?;
-            if frame.block_seq == 1 {
+            if frame.block_seq == 1
+                && (self.control(1)?.policy.write_trust == WriteTrust::VerifiedWrites
+                    || self.rows.contains_key(&(ROOT_KEY, 1)))
+            {
                 self.check_root()?;
             }
         }
@@ -137,7 +148,7 @@ impl CoreVerifier {
             // The scheduler records an ordered run of decisions as one
             // event. A single instance can transition more than once.
             if !changed.insert(key) && op != system::SCHEDULE_INSTANCES {
-                return Err(Error::Invalid("entity named twice"));
+                return Err(Error::Form(Form::EntityTwice));
             }
             let row = self.change(event, m, &undo[first..], time)?;
             undo.push((key, self.replace(key, Some(row))));
@@ -196,4 +207,9 @@ impl CoreVerifier {
         };
         Ok(d)
     }
+}
+
+/// Whether an event holds the mutations its operation makes.
+pub fn shape(event: &CoreEvent) -> Result<()> {
+    operation::shape(event)
 }

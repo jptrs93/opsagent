@@ -563,7 +563,7 @@ fn read_database(
                     hash: row.get(6)?,
                     state_root: [0; 32],
                 },
-                signature: NonEmptyBytes(Vec::new()),
+                signature: Vec::new(),
             },
         })
     })?;

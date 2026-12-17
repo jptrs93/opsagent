@@ -16,7 +16,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/jptrs93/opsagent/backend/lib/instancesession"
+	"github.com/jptrs93/opsagent/rust/reconciler/lib/instancesession"
 )
 
 func main() {

@@ -60,9 +60,10 @@ impl Scheduler {
 impl Engine {
     /// Enter the live writer role after log catch-up. Times are Unix milliseconds.
     pub fn start_primary(&mut self, node_id: u64, epoch: u64, time: i64) -> Result<()> {
-        if self.has_pending_writes() {
-            return Err(Error::Invalid("cannot change primary during a block"));
-        }
+        assert!(
+            !self.has_pending_writes(),
+            "start the primary between blocks"
+        );
         if let Some(c) = self.control()?
             && (c.statement.leader.node_id != node_id || c.statement.sequence.0 != epoch)
         {
@@ -205,7 +206,7 @@ impl Pass<'_, '_> {
         entry.version = entry
             .version
             .checked_add(1)
-            .ok_or(Error::Invalid("instance version exhausted"))?;
+            .ok_or(Error::Exhausted("instance version exhausted"))?;
         self.block.schedule_instance(
             &mut self.event,
             Mutation::Update {

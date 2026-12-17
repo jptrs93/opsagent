@@ -39,7 +39,7 @@ function settingsForm(s) {
             ...(archive?.store.value.s3Target && storeForm(archive.store.value.s3Target))},
         backup: {enabled: literal(!!backup), ...(backup && storeForm(backup.target)),
             assetsPath: backup?.assetsPath, archivePath: backup?.archivePath},
-        host: s.host,
+        host: s.host, retention: s.retention,
     };
     if (host) {
         const {listen, tls, hostnames} = host.public;
@@ -58,7 +58,7 @@ function settings(s) {
     const ownArchive = text(s.archive.useSeparateS3);
     const archive = text(s.archive.enabled) ? choice('archiveOn', {store: ownArchive
         ? choice('s3Target', store(s.archive)) : choice('hostStore')}) : choice('archiveOff');
-    const result = {assets, archive, host: s.host, auth: s.auth, repo: s.repo};
+    const result = {assets, archive, host: s.host, auth: s.auth, repo: s.repo, retention: s.retention};
     if (s.host.value.managedHost) return result;
     const web = s.httpsWeb;
     const plain = !text(web.enabled);
