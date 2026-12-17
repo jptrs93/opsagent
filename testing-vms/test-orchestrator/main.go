@@ -474,6 +474,9 @@ func (c *config) run() error {
 	if err := c.archiveChecks(); err != nil {
 		return err
 	}
+	if err := c.migrationPreparationChecks(); err != nil {
+		return err
+	}
 	if c.usesSelfBootstrap() {
 		if err := c.step("cli upgrade restart", "opendeploy upgrade restarts a worker and the agent reconciles to the expected release", c.verifyUpgradeRestart); err != nil {
 			return err

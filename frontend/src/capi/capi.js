@@ -26,6 +26,7 @@ import {
   decodeLoginResponse,
   decodeMetricsLatestResponse,
   decodeMetricsQueryResponse,
+  decodeMigrationReadiness,
   decodeMovePreview,
   decodeMsgToSecondary,
   decodeNodeCertificateReply,
@@ -68,6 +69,7 @@ import {
   encodeLogQueryRequest,
   encodeMetricsLatestRequest,
   encodeMetricsQueryRequest,
+  encodeMigrationPrepareRequest,
   encodeMovePreviewRequest,
   encodeMsgToPrimary,
   encodeNixStoreResetRequest,
@@ -289,6 +291,31 @@ export class Capi {
       return this.errorHandler(response);
     }
     return decodeRootKeyResponse(await response.arrayBuffer());
+  }
+
+  /**
+   * @param {{ signal?: AbortSignal }} [options={}]
+   * @returns {Promise<MigrationReadiness>}
+   */
+  async getV1MigrationReadiness(options = {}) {
+    const response = await this.#request("/v1/migration/readiness", { method: 'GET', signal: options.signal });
+    if (!response.ok) {
+      return this.errorHandler(response);
+    }
+    return decodeMigrationReadiness(await response.arrayBuffer());
+  }
+
+  /**
+   * @param {MigrationPrepareRequest} payload
+   * @param {{ signal?: AbortSignal }} [options={}]
+   * @returns {Promise<MigrationReadiness>}
+   */
+  async postV1MigrationPrepare(payload, options = {}) {
+    const response = await this.#request("/v1/migration/prepare", { method: 'POST', body: encodeMigrationPrepareRequest(payload), signal: options.signal });
+    if (!response.ok) {
+      return this.errorHandler(response);
+    }
+    return decodeMigrationReadiness(await response.arrayBuffer());
   }
 
   /**

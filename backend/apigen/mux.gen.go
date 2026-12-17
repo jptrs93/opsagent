@@ -77,6 +77,8 @@ type ApiServerHandler interface {
 	PostV1RootAdminsCreate(Context, *RootAdminCreateRequest) (*LoginResponse, error)
 	PostV1RootAdminsRecover(Context, *RootAdminRecoverRequest) (*LoginResponse, error)
 	PostV1RootKeyRotate(Context) (*RootKeyResponse, error)
+	GetV1MigrationReadiness(Context) (*MigrationReadiness, error)
+	PostV1MigrationPrepare(Context, *MigrationPrepareRequest) (*MigrationReadiness, error)
 	GetV1AuthMethods(Context) (*AuthMethodsResponse, error)
 	PostV1AuthPasswordLogin(Context, *PasswordLoginRequest) (*LoginResponse, error)
 	GetV1TlsCaCert(Context, *http.Request, http.ResponseWriter) error
@@ -245,6 +247,27 @@ func CreateApiServerMux(h ApiServerHandler, config *MuxConfig) *http.ServeMux {
 		Respond(authCtx, r, w, res, err)
 	}
 	m.HandleFunc("POST /v1/root-key/rotate", buildHandlerFunc(config, verifyAuth, postV1RootKeyRotateAccessPolicy, postAuthHandlerPostV1RootKeyRotate, compressionModeAuto, false))
+	getV1MigrationReadinessAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full", "account"}}
+	postAuthHandlerGetV1MigrationReadiness := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
+		res, err := h.GetV1MigrationReadiness(authCtx)
+		Respond(authCtx, r, w, res, err)
+	}
+	m.HandleFunc("GET /v1/migration/readiness", buildHandlerFunc(config, verifyAuth, getV1MigrationReadinessAccessPolicy, postAuthHandlerGetV1MigrationReadiness, compressionModeAuto, false))
+	postV1MigrationPrepareAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full"}}
+	postAuthHandlerPostV1MigrationPrepare := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
+		req, err := decodeWithMaxBodySize(r, config.MaxRequestBodySize, DecodeMigrationPrepareRequest)
+		if err != nil {
+			HandleReqErr(authCtx, err, r, w)
+			return
+		}
+		if err := req.Validate(); err != nil {
+			HandleReqErr(authCtx, err, r, w)
+			return
+		}
+		res, err := h.PostV1MigrationPrepare(authCtx, req)
+		Respond(authCtx, r, w, res, err)
+	}
+	m.HandleFunc("POST /v1/migration/prepare", buildHandlerFunc(config, verifyAuth, postV1MigrationPrepareAccessPolicy, postAuthHandlerPostV1MigrationPrepare, compressionModeAuto, false))
 	getV1AuthMethodsAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_NO_AUTH}
 	postAuthHandlerGetV1AuthMethods := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
 		res, err := h.GetV1AuthMethods(authCtx)

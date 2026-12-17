@@ -236,6 +236,11 @@ protocol versions together when maintaining an existing cluster. Some
 clusters predate creation of the workload CA at bootstrap. Check for an
 existing key pair before provisioning one.
 
+## Preparation for the storage migration
+
+The release before the migration collects the founding key material of
+the new format. See [preparing a Go cluster](engineering/go-migration-preparation.md).
+
 ## Go format 7 to 8
 
 This release upgrade only applies to existing Go databases. It leaves the

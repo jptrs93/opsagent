@@ -544,7 +544,11 @@ func (m *Manager) RotateRootKey(author apigen.Author) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := replaceRootKeys(m.store, apigen.RootKey{SmkVersion: m.version, WrappedSmk: wrapped, Nonce: nonce, KdfSalt: salt}, author); err != nil {
+	prepared, err := m.prepareLocked(code)
+	if err != nil {
+		return "", err
+	}
+	if err := replaceRootKeys(m.store, apigen.RootKey{SmkVersion: m.version, WrappedSmk: wrapped, Nonce: nonce, KdfSalt: salt}, prepared, author); err != nil {
 		return "", err
 	}
 	return code, nil

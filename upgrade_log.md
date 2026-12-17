@@ -4,6 +4,42 @@ Notes for operators upgrading a cluster, newest release first. Each entry
 covers what changes on disk and on the wire, what to check before upgrading,
 and what to expect during and after the rollout.
 
+## v0.0.657 (released 2026-12-17)
+
+This release prepares a cluster for the storage migration of a later
+release. The storage formats and the cluster protocol are unchanged. It
+starts on a cluster that runs v0.0.656.
+
+### What changes
+
+- **A worker makes a signing key.** At its first start a worker writes
+  `/var/lib/opendeploy/member/signing.key` and states the public key when
+  it connects. The node keeps this key after the migration. Back the file
+  up with the machine key of the node.
+- **The primary records the founding material.** The open of the primary
+  database adds two empty tables, `migration_founding` and
+  `migration_node_keys`. A root key rotation fills the first, in the
+  browser and with `opendeploy primary new-root-key`.
+- **Settings shows the readiness.** The section **Storage migration**
+  lists the root key, each worker and what blocks. A cluster admin
+  prepares the current root key there by typing it.
+- **`opendeploy primary founding-material`** prints the public founding
+  material while the primary is stopped.
+
+### Rollout
+
+Upgrade the nodes in any order. A worker on this release connects to a
+v0.0.656 primary, and its key is recorded once the primary runs this
+release. No container restarts.
+
+After the rollout, follow [preparing a Go cluster](docs/engineering/go-migration-preparation.md)
+until the section reads **Ready for the storage migration**. A rotation
+ends the old root key, so store the new one before closing the dialog.
+
+### Rollback
+
+Start v0.0.656 again. It ignores the two tables and the key files.
+
 ## v0.0.656 (released 2026-12-15)
 
 The agent now retries container lookups after transient failures during

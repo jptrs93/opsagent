@@ -1,6 +1,7 @@
 package clusterhandler
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/netip"
@@ -223,4 +224,54 @@ func nodeAddresses(t *testing.T, store *state.Engine, nodeID uint64) []string {
 	}
 	t.Fatalf("node %d not found", nodeID)
 	return nil
+}
+
+func TestAHelloStatesTheSigningKeyOfAWorker(t *testing.T) {
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
+	defer store.Close()
+	worker := nodestest.EnsureNode(store, "secondary", "secondary-cn", netip.MustParseAddr("10.0.0.2"), "")
+	sess := newSession(context.Background(), func() {}, worker.ID, worker.Identifier, instancePredicateForNode(worker.ID), store, &sessionNetMapProvider{})
+	hello := func(protocol uint32, key []byte) {
+		h := apigen.ClusterHello{ClusterProtocolVersion: protocol}
+		if key != nil {
+			h.SigningPublicKey = apigen.Some(key)
+		}
+		sess.handleIncoming(&apigen.MsgToPrimary{ClusterHello: apigen.Some(h)})
+	}
+	held := func() []byte {
+		keys, err := store.Queries().ListMigrationNodeKeys(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(keys) > 1 {
+			t.Fatalf("keys of %d nodes are held, want those of the worker alone", len(keys))
+		}
+		return keys[worker.ID]
+	}
+	first, second := bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32)
+	hello(apigen.ClusterProtocolVersion, nil)
+	if held() != nil {
+		t.Fatal("a hello that states no key recorded one")
+	}
+	hello(apigen.ClusterProtocolVersion-1, first)
+	if held() != nil {
+		t.Fatal("a hello of another protocol recorded a key")
+	}
+	hello(apigen.ClusterProtocolVersion, first)
+	hello(apigen.ClusterProtocolVersion, first)
+	if !bytes.Equal(held(), first) {
+		t.Fatalf("held %x, want the key the worker stated", held())
+	}
+	hello(apigen.ClusterProtocolVersion, second)
+	if !bytes.Equal(held(), second) {
+		t.Fatalf("held %x, want the key the worker stated last", held())
+	}
+	hello(apigen.ClusterProtocolVersion, nil)
+	if !bytes.Equal(held(), second) {
+		t.Fatal("a hello that states no key removed the one held")
+	}
+	short := apigen.MsgToPrimary{ClusterHello: apigen.Some(apigen.ClusterHello{SigningPublicKey: apigen.Some(first[:31])})}
+	if short.Validate() == nil {
+		t.Fatal("a frame with a signing key of 31 bytes is valid")
+	}
 }

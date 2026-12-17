@@ -28,6 +28,8 @@ topic slug, for example `/design/networking/`.
   conventions](engineering/logging.md) and [documentation conventions](documentation.md).
 - [Go divergences](go-divergences.md) records compatibility, migration
   risks and the mapping from legacy RPCs to the target contract.
+  [Preparing a Go cluster](engineering/go-migration-preparation.md)
+  covers the release that collects the founding key material.
 - [Severity guidance](engineering/security-severity.md), the [security
   report](security-reviews/opendeploy-security-report.html) and its
   [evidence](security-reviews/evidence/findings.py) describe the reviewed code.

@@ -16,6 +16,13 @@ const MIN = 60e3, HOUR = 3600e3, DAY = 86400e3;
 export const rt = (name, value) => model[`decode${name}`](model[`encode${name}`](value).buffer);
 const clone = (value) => structuredClone(value);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const migration = {rootPrepared: false};
+const migrationReadiness = () => {
+    const nodes = [{nodeId: 2, name: "worker-a", keyStated: true}, {nodeId: 3, name: "worker-b", keyStated: false}];
+    const blockers = [{kind: 1, id: 4, name: "priya"}, {kind: 4, id: 12, name: "edge-proxy"}];
+    return {ready: false, rootPrepared: migration.rootPrepared, nodes, blockers};
+};
 const refuse = (status, displayErr) => Object.assign(new Error(displayErr), {status, apiErr: {displayErr}});
 const abortError = () => new DOMException("The operation was aborted.", "AbortError");
 
@@ -1424,8 +1431,17 @@ export function installServer(capi, {log = console} = {}) {
             const notAfter = new Date(Date.now() + 60 * 24 * 3600 * 1000);
             return rt("SecretCertificateCheck", {result: /(^|\.)example\.com$/.test(String(hostname)) ? 1 : 3, notAfter});
         },
+        async getV1MigrationReadiness() {
+            return rt("MigrationReadiness", migrationReadiness());
+        },
+        async postV1MigrationPrepare() {
+            await sleep(400);
+            migration.rootPrepared = true;
+            return rt("MigrationReadiness", migrationReadiness());
+        },
         async postV1RootKeyRotate() {
             await sleep(400);
+            migration.rootPrepared = true;
             store.publishSidecar("secretsStatus", {unlocked: true, rootKeyConfigured: true, rootKeyRotationDue: false});
             return rt("RootKeyResponse", {rootKey: "orbit candle maple vessel harbor crisp lantern quiet velvet ember glide summit"});
         },

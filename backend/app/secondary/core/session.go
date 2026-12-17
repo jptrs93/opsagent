@@ -204,12 +204,17 @@ type session struct {
 	err      error
 }
 
-// hello is the protocol of the node and its release.
-func hello() *apigen.MsgToPrimary {
-	return &apigen.MsgToPrimary{ClusterHello: apigen.Some(apigen.ClusterHello{
+// hello is the protocol of the node, its release and the signing key of a
+// worker.
+func (c *Core) hello() *apigen.MsgToPrimary {
+	hello := apigen.ClusterHello{
 		ClusterProtocolVersion: apigen.ClusterProtocolVersion,
 		OpendeployVersion:      version.Version,
-	})}
+	}
+	if c.signingPublicKey != nil {
+		hello.SigningPublicKey = apigen.Some(c.signingPublicKey)
+	}
+	return &apigen.MsgToPrimary{ClusterHello: apigen.Some(hello)}
 }
 
 func (c *Core) currentFacts() apigen.NodeFacts {
@@ -246,7 +251,7 @@ func (c *Core) runSession(ctx context.Context, capi *apigen.OpsagentClusterV1Cap
 
 	// Until the primary confirms the protocol, only the hello may leave
 	// this node. An upgraded secondary can reconnect to the old primary.
-	out.ch <- hello()
+	out.ch <- c.hello()
 
 	// reqs drains the outbox into the request stream until teardown. The
 	// closure is assignable to iter.Seq2[*MsgToPrimary, error].

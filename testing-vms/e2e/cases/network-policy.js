@@ -313,7 +313,7 @@ export const networkPolicyCases = [
       });
       // The inspector only offers Delete once the deployment is stopped.
       await stopDeployment(ctx.page, {name: GHOST, machine: WORKER});
-      await deleteDeployment(ctx.page, {name: GHOST, machine: WORKER, expectError: /DeploymentPeer@C24\.deployment_id@1\.exists/});
+      await deleteDeployment(ctx.page, {name: GHOST, machine: WORKER, expectError: /Deployment\.delete_needs_unnamed/});
       await deleteNetworkPolicy(ctx.page, policyId);
       await deleteDeployment(ctx.page, {name: GHOST, machine: WORKER});
       await expectProbeDenied(ctx.page, {deployment: PROBE, label: 'p8080'});

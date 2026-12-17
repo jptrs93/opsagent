@@ -235,6 +235,18 @@ func (s *Session) handleClusterHello(hello *apigen.ClusterHello) {
 	if hello.ClusterProtocolVersion != apigen.ClusterProtocolVersion {
 		slog.WarnContext(s.sessCtx, fmt.Sprintf("secondary cluster protocol mismatch got=%v want=%v", hello.ClusterProtocolVersion, apigen.ClusterProtocolVersion))
 		s.cancel()
+		return
+	}
+	if !hello.SigningPublicKey.Present {
+		return
+	}
+	changed, err := s.store.Queries().SetMigrationNodeKey(s.sessCtx, s.NodeID, hello.SigningPublicKey.Value)
+	if err != nil {
+		slog.ErrorContext(s.sessCtx, "recording the signing key of the node failed", "err", err)
+		return
+	}
+	if changed {
+		slog.InfoContext(s.sessCtx, "the node stated a signing key the primary did not hold")
 	}
 }
 

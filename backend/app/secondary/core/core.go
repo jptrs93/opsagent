@@ -24,6 +24,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/secondary/core/localinputs"
 	"github.com/jptrs93/opsagent/backend/lib/chunkarchive"
+	"github.com/jptrs93/opsagent/backend/lib/founding"
 	"github.com/jptrs93/opsagent/backend/lib/inproc"
 	"github.com/jptrs93/opsagent/backend/lib/log"
 	"github.com/jptrs93/opsagent/backend/lib/log/logmanager"
@@ -105,6 +106,8 @@ type Core struct {
 
 	reconciler Reconciler
 
+	signingPublicKey []byte
+
 	// factsHeld is closed once the reconciler has reported the facts of the
 	// node: a session states them in its hello.
 	factsHeld chan struct{}
@@ -170,6 +173,11 @@ func Open(ctx context.Context, cfg Config) *Core {
 		}
 		c.client, c.url = newPrimaryHTTPClient(cfg.TLS, certu.PrimaryServerName), "https://"+cfg.PrimaryClusterAddr
 		machineKey = &machinekey.File{Path: filepath.Join(cfg.DataDir, machinekey.FileName)}
+		if seed, err := founding.EstablishNodeKey(cfg.DataDir); err != nil {
+			slog.ErrorContext(ctx, "establishing the signing key of the node failed; the node states none and cannot be migrated", "err", err)
+		} else {
+			c.signingPublicKey = founding.NodeSigningPublicKey(seed)
+		}
 	}
 	c.provided = Provided{
 		Assets:            NewPrimaryAssetProvider(c.url, c.client),

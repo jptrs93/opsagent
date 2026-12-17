@@ -390,6 +390,18 @@ const SHOTS = {
     "state": {steps: async (p) => { await nav(p, "state"); await p.getByTestId("state-bars-chart").waitFor(); }},
     "state-replication": {steps: async (p) => { await nav(p, "state"); await tab(p, "state-tab-replication"); await p.getByTestId("backup-replication-status").waitFor(); }},
     "settings": {steps: async (p) => { await nav(p, "settings"); await p.getByTestId("settings-page").waitFor(); await p.locator("[data-testid^='setting-row-']").first().waitFor(); }},
+    "settings-migration": {steps: async (p) => {
+        await nav(p, "settings");
+        await p.getByTestId("migration-summary").scrollIntoViewIfNeeded();
+        await p.getByTestId("migration-blockers").waitFor();
+    }},
+    "settings-migration-prepared": {steps: async (p) => {
+        await nav(p, "settings");
+        await p.getByTestId("migration-summary").scrollIntoViewIfNeeded();
+        await p.getByTestId("migration-root-key").fill("AAAAA-BBBBB-CCCCC");
+        await p.getByTestId("migration-prepare").click();
+        await p.getByTestId("migration-root-prepared").waitFor();
+    }},
     "shell-stream-card": {clip: (w, h) => ({x: 0, y: h - 300, width: 520, height: 300}), steps: async (p) => {
         await p.getByTestId("stream-status").hover();
         await p.getByTestId("stream-status-card").waitFor();

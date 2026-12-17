@@ -190,6 +190,20 @@ const (
 	CertificateCheckResult_CERTIFICATE_CHECK_RESULT_EXPIRED                   CertificateCheckResult = 4
 )
 
+type MigrationBlockerKind int32
+
+const (
+	MigrationBlockerKind_MIGRATION_BLOCKER_KIND_UNSPECIFIED MigrationBlockerKind = 0
+	// A passkey of the user is not an ES256 key.
+	MigrationBlockerKind_MIGRATION_BLOCKER_KIND_PASSKEY_ALGORITHM MigrationBlockerKind = 1
+	// The Web UI is served over HTTP and over HTTPS at once.
+	MigrationBlockerKind_MIGRATION_BLOCKER_KIND_HTTP_BESIDE_HTTPS MigrationBlockerKind = 2
+	// The listen address of the setting names a host, not an IP address.
+	MigrationBlockerKind_MIGRATION_BLOCKER_KIND_LISTEN_HOSTNAME MigrationBlockerKind = 3
+	// An ingress of the deployment listens on any node.
+	MigrationBlockerKind_MIGRATION_BLOCKER_KIND_ANY_NODE_LISTENER MigrationBlockerKind = 4
+)
+
 // LawLevel is what a law reads, which is part of its identity.
 type LawLevel int32
 
@@ -2197,6 +2211,42 @@ type SecretUnlockRequest struct {
 	RootKey       string `json:"root_key,omitempty"`
 }
 
+// MigrationReadiness is what the cluster holds of the preparation for the
+// migration to the next storage format, and what stands in its way. The
+// cluster is ready when the root is prepared, every worker has stated its
+// signing key and nothing blocks.
+type MigrationReadiness struct {
+	unknownFields []byte
+	Ready         bool `json:"ready"`
+	// The founding material is held, made with the current root key.
+	RootPrepared bool `json:"root_prepared"`
+	// Every member that is a worker.
+	Nodes    []MigrationNode    `json:"nodes,omitempty"`
+	Blockers []MigrationBlocker `json:"blockers,omitempty"`
+}
+
+type MigrationNode struct {
+	unknownFields []byte
+	NodeID        uint64 `json:"node_id"`
+	Name          string `json:"name,omitempty"`
+	KeyStated     bool   `json:"key_stated"`
+}
+
+// MigrationBlocker is one thing of the cluster the next storage format
+// cannot hold. id is the user or the deployment, and 0 for a setting; name
+// is its name, or the path of the setting.
+type MigrationBlocker struct {
+	unknownFields []byte
+	Kind          MigrationBlockerKind `json:"kind"`
+	ID            uint64               `json:"id"`
+	Name          string               `json:"name,omitempty"`
+}
+
+type MigrationPrepareRequest struct {
+	unknownFields []byte
+	RootKey       string `json:"root_key,omitempty"`
+}
+
 type PlainValue struct {
 	unknownFields []byte
 	ID            uint64       `json:"id"`
@@ -4080,6 +4130,9 @@ type ClusterHello struct {
 	unknownFields          []byte
 	OpendeployVersion      string `json:"opendeploy_version,omitempty"`
 	ClusterProtocolVersion uint32 `json:"cluster_protocol_version"`
+	// The Ed25519 key the node signs with after the migration to the next
+	// storage format. A worker states it; the node of the primary states none.
+	SigningPublicKey Maybe[[]byte] `json:"signing_public_key,omitzero"`
 }
 
 // StatusVersion is a status of an instance as the version the node states

@@ -3,6 +3,7 @@ import {written, SECRET, SYSTEM_CONFIG} from "../state/tree.js";
 import {createSecret, setSecret, update, write} from "../state/write.js";
 import {capi} from "../capi/index.js";
 import {rootKeyDialog} from "../components/rootKeyRotate.js";
+import {migrationReadiness} from "../components/migrationReadiness.js";
 import {codeBlock} from "../components/codeBlock.js";
 import {referencePicker} from "../components/referencePicker.js";
 import {spinnerButton} from "../components/spinnerbutton.js";
@@ -486,10 +487,13 @@ export function settingsPage() {
         }
     };
 
+    const migration = migrationReadiness();
+
     const rotateRootKey = async () => {
         try {
             error.val = null;
             newRootKey.val = (await capi.postV1RootKeyRotate()).rootKey;
+            migration.reload();
         } catch (e) {
             error.val = e.message;
         }
@@ -795,6 +799,12 @@ export function settingsPage() {
         section: recoverySection,
         rows: recoveryRows.map(([key, label, content, opts]) => actionRow(recoverySection, key, label, content, opts)),
         shownCount: () => recoveryRows.filter(([, label]) => matchesSearch(recoverySection, label)).length,
+    });
+    const migrationSection = {key: "migration", title: "Storage migration"};
+    groups.push({
+        section: migrationSection,
+        rows: migration.rows.map(([key, label, content, opts]) => actionRow(migrationSection, key, label, content, opts)),
+        shownCount: () => migration.isAdmin() ? migration.rows.filter(([, label]) => matchesSearch(migrationSection, label)).length : 0,
     });
     const firstShown = () => groups.findIndex((group) => group.shownCount() > 0);
     const sections = groups.map((group, index) => groupEl(group.section, group.rows, group.shownCount, () => index > firstShown()));

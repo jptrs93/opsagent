@@ -956,6 +956,29 @@
  * @property {string} rootKey
  */
 /**
+ * @typedef {Object} MigrationReadiness
+ * @property {boolean} ready
+ * @property {boolean} rootPrepared
+ * @property {MigrationNode[]} nodes
+ * @property {MigrationBlocker[]} blockers
+ */
+/**
+ * @typedef {Object} MigrationNode
+ * @property {number} nodeId
+ * @property {string} name
+ * @property {boolean} keyStated
+ */
+/**
+ * @typedef {Object} MigrationBlocker
+ * @property {number} kind
+ * @property {number} id
+ * @property {string} name
+ */
+/**
+ * @typedef {Object} MigrationPrepareRequest
+ * @property {string} rootKey
+ */
+/**
  * @typedef {Object} PlainValue
  * @property {number} id
  * @property {PlainValueFs} fs
@@ -2416,6 +2439,7 @@
  * @typedef {Object} ClusterHello
  * @property {string} opendeployVersion
  * @property {number} clusterProtocolVersion
+ * @property {Uint8Array} signingPublicKey
  */
 /**
  * @typedef {Object} StatusVersion
@@ -13471,6 +13495,287 @@ function decodeSecretUnlockRequestMessage(reader, length) {
 export function decodeSecretUnlockRequest(buffer) {
     const reader = Reader.create(new Uint8Array(buffer));
     return decodeSecretUnlockRequestMessage(reader);
+}
+
+
+
+/**
+ * @param {MigrationReadiness} message
+ * @param {Writer} writer
+ */
+export function writeMigrationReadiness(message, writer) {
+    if (message.ready === true) {
+        writer.uint32(tag(1, WIRE.VARINT)).bool(message.ready);
+    }
+    if (message.rootPrepared === true) {
+        writer.uint32(tag(2, WIRE.VARINT)).bool(message.rootPrepared);
+    }
+    if (message.nodes && message.nodes.length > 0) {
+        for (const item of message.nodes) {
+            writer.uint32(tag(3, WIRE.LDELIM)).fork();
+            writeMigrationNode(item, writer);
+            writer.ldelim();
+        }
+    }
+    if (message.blockers && message.blockers.length > 0) {
+        for (const item of message.blockers) {
+            writer.uint32(tag(4, WIRE.LDELIM)).fork();
+            writeMigrationBlocker(item, writer);
+            writer.ldelim();
+        }
+    }
+}
+
+
+/**
+ * @param {MigrationReadiness} message
+ * @returns {Uint8Array}
+ */
+export function encodeMigrationReadiness(message) {
+    const writer = Writer.create();
+    writeMigrationReadiness(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {MigrationReadiness}
+ */
+function decodeMigrationReadinessMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {ready: false, rootPrepared: false, nodes: [], blockers: [] };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                message.ready = reader.bool();
+                break;
+            }
+            case 2: {
+                message.rootPrepared = reader.bool();
+                break;
+            }
+            case 3: {
+                message.nodes.push(decodeMigrationNodeMessage(reader, reader.uint32()));
+                break;
+            }
+            case 4: {
+                message.blockers.push(decodeMigrationBlockerMessage(reader, reader.uint32()));
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {MigrationReadiness}
+ */
+export function decodeMigrationReadiness(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeMigrationReadinessMessage(reader);
+}
+
+
+
+/**
+ * @param {MigrationNode} message
+ * @param {Writer} writer
+ */
+export function writeMigrationNode(message, writer) {
+    if (message.nodeId !== undefined && message.nodeId !== null && message.nodeId !== 0) {
+        writer.uint32(tag(1, WIRE.VARINT)).uint64(Math.trunc(message.nodeId));
+    }
+    if (message.name !== undefined && message.name !== null && message.name !== "") {
+        writer.uint32(tag(2, WIRE.LDELIM)).string(message.name);
+    }
+    if (message.keyStated === true) {
+        writer.uint32(tag(3, WIRE.VARINT)).bool(message.keyStated);
+    }
+}
+
+
+/**
+ * @param {MigrationNode} message
+ * @returns {Uint8Array}
+ */
+export function encodeMigrationNode(message) {
+    const writer = Writer.create();
+    writeMigrationNode(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {MigrationNode}
+ */
+function decodeMigrationNodeMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {nodeId: 0, name: "", keyStated: false };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                message.nodeId = readInt64(reader, "uint64");
+                break;
+            }
+            case 2: {
+                message.name = reader.string();
+                break;
+            }
+            case 3: {
+                message.keyStated = reader.bool();
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {MigrationNode}
+ */
+export function decodeMigrationNode(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeMigrationNodeMessage(reader);
+}
+
+
+
+/**
+ * @param {MigrationBlocker} message
+ * @param {Writer} writer
+ */
+export function writeMigrationBlocker(message, writer) {
+    if (message.kind !== undefined && message.kind !== null && message.kind !== 0) {
+        writer.uint32(tag(1, WIRE.VARINT)).int32(message.kind);
+    }
+    if (message.id !== undefined && message.id !== null && message.id !== 0) {
+        writer.uint32(tag(2, WIRE.VARINT)).uint64(Math.trunc(message.id));
+    }
+    if (message.name !== undefined && message.name !== null && message.name !== "") {
+        writer.uint32(tag(3, WIRE.LDELIM)).string(message.name);
+    }
+}
+
+
+/**
+ * @param {MigrationBlocker} message
+ * @returns {Uint8Array}
+ */
+export function encodeMigrationBlocker(message) {
+    const writer = Writer.create();
+    writeMigrationBlocker(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {MigrationBlocker}
+ */
+function decodeMigrationBlockerMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {kind: 0, id: 0, name: "" };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                message.kind = reader.int32();
+                break;
+            }
+            case 2: {
+                message.id = readInt64(reader, "uint64");
+                break;
+            }
+            case 3: {
+                message.name = reader.string();
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {MigrationBlocker}
+ */
+export function decodeMigrationBlocker(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeMigrationBlockerMessage(reader);
+}
+
+
+
+/**
+ * @param {MigrationPrepareRequest} message
+ * @param {Writer} writer
+ */
+export function writeMigrationPrepareRequest(message, writer) {
+    if (message.rootKey !== undefined && message.rootKey !== null && message.rootKey !== "") {
+        writer.uint32(tag(1, WIRE.LDELIM)).string(message.rootKey);
+    }
+}
+
+
+/**
+ * @param {MigrationPrepareRequest} message
+ * @returns {Uint8Array}
+ */
+export function encodeMigrationPrepareRequest(message) {
+    const writer = Writer.create();
+    writeMigrationPrepareRequest(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {MigrationPrepareRequest}
+ */
+function decodeMigrationPrepareRequestMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {rootKey: "" };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                message.rootKey = reader.string();
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {MigrationPrepareRequest}
+ */
+export function decodeMigrationPrepareRequest(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeMigrationPrepareRequestMessage(reader);
 }
 
 
@@ -30841,6 +31146,9 @@ export function writeClusterHello(message, writer) {
     if (message.clusterProtocolVersion !== undefined && message.clusterProtocolVersion !== null && message.clusterProtocolVersion !== 0) {
         writer.uint32(tag(2, WIRE.VARINT)).uint32(message.clusterProtocolVersion);
     }
+    if (message.signingPublicKey !== undefined && message.signingPublicKey !== null) {
+        writer.uint32(tag(6, WIRE.LDELIM)).bytes(message.signingPublicKey);
+    }
 }
 
 
@@ -30862,7 +31170,7 @@ export function encodeClusterHello(message) {
  */
 function decodeClusterHelloMessage(reader, length) {
     const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {opendeployVersion: "", clusterProtocolVersion: 0 };
+    const message = {opendeployVersion: "", clusterProtocolVersion: 0, signingPublicKey: undefined };
     while (reader.pos < end) {
         const tag = reader.uint32();
         switch (tag >>> 3) {
@@ -30872,6 +31180,10 @@ function decodeClusterHelloMessage(reader, length) {
             }
             case 2: {
                 message.clusterProtocolVersion = reader.uint32();
+                break;
+            }
+            case 6: {
+                message.signingPublicKey = reader.bytes();
                 break;
             }
             default:

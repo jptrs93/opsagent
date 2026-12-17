@@ -184,6 +184,24 @@ export async function passwordLoginRoundTrip(page, {username = 'E2E Operator', p
   await signOutAndLoginWithPasskey(page);
 }
 
+export async function expectMigrationReady(page, {workers}) {
+  await byTestId(page, 'nav-settings', page.getByText('Settings')).click();
+  const summary = page.getByTestId('migration-summary');
+  await summary.scrollIntoViewIfNeeded();
+  await expect(async () => {
+    await page.getByTestId('migration-check').click();
+    await expect(summary).toHaveAttribute('data-ready', 'true', {timeout: 2_000});
+  }).toPass({timeout: LONG_UI_TIMEOUT});
+  await expect(summary).toHaveText('Ready for the storage migration.');
+  await expect(page.getByTestId('migration-root-prepared')).toBeVisible();
+  const rows = page.getByTestId('migration-workers').locator('li');
+  await expect(rows).toHaveCount(workers.length);
+  for (const name of workers) {
+    await expect(rows.filter({hasText: name})).toHaveAttribute('data-stated', 'true');
+  }
+  await expect(page.getByTestId('migration-no-blockers')).toBeVisible();
+}
+
 export async function configureGithubToken(page, token) {
   if (!token) return;
   await byTestId(page, 'nav-settings', page.getByText('Settings')).click();

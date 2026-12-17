@@ -12,6 +12,7 @@ import (
 	"github.com/jptrs93/goutil/logu"
 	"github.com/jptrs93/opsagent/backend/ainit"
 	"github.com/jptrs93/opsagent/backend/apigen"
+	"github.com/jptrs93/opsagent/backend/lib/founding"
 	"github.com/jptrs93/opsagent/backend/lib/machinekey"
 	"github.com/jptrs93/opsagent/backend/util/certu"
 )
@@ -27,7 +28,7 @@ func EvictedMarkerExists(dataDir string) bool {
 
 // evict marks the node as evicted, has the reconciler stop every workload
 // and wipe the machine, and removes what the core holds: the database, the
-// machine key and the cluster certificate.
+// machine key, the signing key and the cluster certificate.
 func (c *Core) evict(ctx context.Context) {
 	ctx = logu.AddTag(ctx, "Eviction")
 	slog.ErrorContext(ctx, "this node was evicted from the cluster; stopping workloads and wiping cached cluster data")
@@ -41,6 +42,7 @@ func (c *Core) evict(ctx context.Context) {
 	for _, path := range []string{
 		db, db + "-wal", db + "-shm",
 		filepath.Join(c.cfg.DataDir, machinekey.FileName),
+		filepath.Join(c.cfg.DataDir, founding.NodeKeyPath),
 		caPath, certPath, keyPath,
 		c.cfg.ClusterCertPath, c.cfg.ClusterKeyPath,
 	} {

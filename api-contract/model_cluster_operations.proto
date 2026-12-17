@@ -55,6 +55,9 @@ message ClusterHello {
   string opendeploy_version = 1;
   uint32 cluster_protocol_version = 2;
   reserved 3, 4, 5;
+  // The Ed25519 key the node signs with after the migration to the next
+  // storage format. A worker states it; the node of the primary states none.
+  optional bytes signing_public_key = 6 [(buf.validate.field).bytes.len = 32];
 }
 
 // StatusVersion is a status of an instance as the version the node states

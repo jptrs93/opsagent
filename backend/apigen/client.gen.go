@@ -252,6 +252,44 @@ func (c *ApiServerCapi) PostV1RootKeyRotate(ctx context.Context) (*RootKeyRespon
 	return DecodeRootKeyResponse(body)
 }
 
+func (c *ApiServerCapi) GetV1MigrationReadiness(ctx context.Context) (*MigrationReadiness, error) {
+	resp, err := c.do(ctx, "GET", "/v1/migration/readiness", nil, "application/protobuf", "application/protobuf")
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, c.ErrorHandler(ctx, resp)
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	return DecodeMigrationReadiness(body)
+}
+
+func (c *ApiServerCapi) PostV1MigrationPrepare(ctx context.Context, req *MigrationPrepareRequest) (*MigrationReadiness, error) {
+	if req == nil {
+		return nil, fmt.Errorf("PostV1MigrationPrepare request is nil")
+	}
+	if err := req.Validate(); err != nil {
+		return nil, err
+	}
+	resp, err := c.do(ctx, "POST", "/v1/migration/prepare", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, c.ErrorHandler(ctx, resp)
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	return DecodeMigrationReadiness(body)
+}
+
 func (c *ApiServerCapi) GetV1AuthMethods(ctx context.Context) (*AuthMethodsResponse, error) {
 	resp, err := c.do(ctx, "GET", "/v1/auth/methods", nil, "application/protobuf", "application/protobuf")
 	if err != nil {

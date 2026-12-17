@@ -49,6 +49,16 @@ service ApiServer {
     option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
   }
 
+  rpc GetV1MigrationReadiness(cp.Empty) returns (MigrationReadiness) {
+    option (cp.url) = "/v1/migration/readiness";
+    option (cp.policy) = { policy_type: ANY_OF scopes: "full" scopes: "account" };
+  }
+
+  rpc PostV1MigrationPrepare(MigrationPrepareRequest) returns (MigrationReadiness) {
+    option (cp.url) = "/v1/migration/prepare";
+    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
+  }
+
   rpc GetV1AuthMethods(cp.Empty) returns (AuthMethodsResponse) {
     option (cp.policy) = { policy_type: NO_AUTH };
   }

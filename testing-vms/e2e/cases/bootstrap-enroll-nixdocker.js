@@ -28,6 +28,7 @@ import {installVirtualAuthenticator} from '../helpers/webauthn.js';
 import {
   acceptWaitingWorker,
   createNodeInvite,
+  expectMigrationReady,
   revokeNodeInvite,
   bootstrapFirstUser,
   configureLargeAssetStorage,
@@ -225,6 +226,15 @@ export const orderedCases = [
     requires: ['worker-2-enrolled'],
     async run(ctx) {
       await revokeNodeInvite(ctx.page, {label: NODE_INVITE_LABEL, expectedUses: 2, members: ['worker-1', 'worker-2']});
+    },
+  },
+  {
+    id: 'migration-ready',
+    title: 'the cluster is prepared for the storage migration',
+    description: 'Checks under Settings that the root key the dashboard rotated prepared the founding material, that both workers stated their signing keys, and that nothing blocks.',
+    requires: ['node-invite-revoked'],
+    async run(ctx) {
+      await expectMigrationReady(ctx.page, {workers: ['worker-1', 'worker-2']});
     },
   },
   nixDockerBaselineCase,

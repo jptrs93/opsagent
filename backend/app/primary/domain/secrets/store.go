@@ -68,11 +68,14 @@ func unrevokedRootKeys(q *pq.Queries) []pq.RootKeyRow {
 	return out
 }
 
-func replaceRootKeys(store *state.Engine, key apigen.RootKey, author apigen.Author) error {
+func replaceRootKeys(store *state.Engine, key apigen.RootKey, prepared []byte, author apigen.Author) error {
 	ctx := context.Background()
 	return state.Write(store, author, func(q *pq.Queries, b *state.Block) error {
 		id, err := q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_ROOT_KEY)
 		if err != nil {
+			return err
+		}
+		if err := q.SetMigrationFounding(ctx, id, prepared); err != nil {
 			return err
 		}
 		ms := []pq.Mutation{pq.RootKeyMutation(pq.Create, id, key)}

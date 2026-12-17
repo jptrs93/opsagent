@@ -3981,6 +3981,73 @@ func (m *SecretUnlockRequest) validate(seen map[any]bool) error {
 	return nil
 }
 
+func (m *MigrationReadiness) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *MigrationReadiness) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	for i, item := range m.Nodes {
+		_ = i
+		if err := item.validate(seen); err != nil {
+			return wrapValidationError(err, fmt.Sprintf("nodes[%d]", i))
+		}
+	}
+	for i, item := range m.Blockers {
+		_ = i
+		if err := item.validate(seen); err != nil {
+			return wrapValidationError(err, fmt.Sprintf("blockers[%d]", i))
+		}
+	}
+	return nil
+}
+
+func (m *MigrationNode) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *MigrationNode) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	return nil
+}
+
+func (m *MigrationBlocker) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *MigrationBlocker) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	return nil
+}
+
+func (m *MigrationPrepareRequest) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *MigrationPrepareRequest) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	if utf8.RuneCountInString(m.RootKey) < 1 {
+		return newValidationError([]string{"root_key"}, "must be at least 1 character")
+	}
+	return nil
+}
+
 func (m *PlainValue) Validate() error { return m.validate(make(map[any]bool)) }
 func (m *PlainValue) validate(seen map[any]bool) error {
 	if m == nil {
@@ -10292,6 +10359,22 @@ func (m *ClusterHello) validate(seen map[any]bool) error {
 	}
 	seen[m] = true
 	defer delete(seen, m)
+	{
+		v, present := m.SigningPublicKey.Value, m.SigningPublicKey.Present
+		var value *[]byte
+		if present {
+			value = &v
+		}
+		if value != nil {
+			if len((*value)) < 32 {
+				return newValidationError([]string{"signing_public_key"}, "must be at least 32 bytes")
+			}
+			if len((*value)) > 32 {
+				return newValidationError([]string{"signing_public_key"}, "must be at most 32 bytes")
+			}
+		}
+		_ = value
+	}
 	return nil
 }
 

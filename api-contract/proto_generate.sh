@@ -27,6 +27,7 @@ trap 'rm -f "$COMBINED_PROTO"' EXIT
                api-contract/model/logs.proto api-contract/model_logs_operations.proto \
                api-contract/model/metrics.proto api-contract/model_metrics_operations.proto \
                api-contract/model/secrets.proto api-contract/model_secrets_operations.proto \
+               api-contract/model_migration_operations.proto \
                api-contract/model/plain_values.proto \
                api-contract/model/assets.proto api-contract/model_assets_operations.proto \
                api-contract/model_spaces_operations.proto \
