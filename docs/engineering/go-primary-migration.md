@@ -216,23 +216,90 @@ what a real Go history converts to. On the flippingcopilot store:
 A history with none of these, such as the one the tests build, replays
 through the verifier with its founding, its keys and its secrets.
 
-## What is not built
+## The switch
 
-- `run.json`, which the installer of the Rust node writes.
-- The install step that puts the Rust node on the machine of a Go
-  primary.
+The Rust node runs on the data directory of the Go primary, because the
+containers, the volumes, the logs and the metrics of the machine stay where
+they are. On the machine, with the Linux bundle of the release unpacked:
+
+```bash
+systemctl stop opendeploy
+./opendeploy-primary-migration --data /var/lib/opendeploy --out /var/lib/opendeploy-migrated
+grep -Ev '^(#|$)|^OPENDEPLOY_(INITIAL_[A-Z_]+|PRIMARY_[A-Z_]+|NODE_INVITE|UNDERLAY_ADDRESS|PASSKEY_EXTRA_ORIGINS)=' \
+  /etc/opendeploy/env > /etc/opendeploy/node.env
+./opendeploy-node install primary --data /var/lib/opendeploy \
+  --migrated /var/lib/opendeploy-migrated \
+  --origin https://<public hostname> --underlay-address <address of the node>
+```
+
+- The tool refuses an `--out` that exists or that lies inside the Go data
+  directory. Put it beside the data directory, on the same file system:
+  the installer moves the files and does not copy them.
+- The third command carries the settings of the Go unit to the Rust unit.
+  The reconciler reads the same `OPENDEPLOY_NIX_BUILD_*` and
+  `OPENDEPLOY_ACME_DIRECTORY` variables. It leaves out what the Go
+  installer wrote for the first start and the addresses of the primary,
+  which the Rust node reads from its options. A Go unit with no other
+  variable gives an empty file.
+- The installer moves what the tool made into the data directory, the
+  master key last. It refuses a data directory that holds a master key. A
+  run that stopped part way is run again with the same options.
+- The installer then attaches to the migrated history and founds no
+  cluster. It writes the member files of the node, `run.json` and the unit,
+  stops and disables `opendeploy.service` and starts
+  `opendeploy-node.service`.
+- The listen addresses come from the migrated settings.
+
+The files of the Go primary stay in the data directory and are not
+changed.
+
+### The certificate of the web UI
+
+A Go primary that obtained its own certificate keeps it in
+`/var/lib/opendeploy/.certs/<hostname>`, the key and the chain in one file.
+The migrated settings then state ACME, and the Rust primary [takes that
+certificate at launch](../future-work/rust-primary-remaining-work.md#web-ui-tls)
+and does not renew it. Split the file before the install and add
+`--cert /etc/opendeploy/web-cert.pem --key /etc/opendeploy/web-key.pem`:
+
+```bash
+sed -n '/BEGIN CERTIFICATE/,/END CERTIFICATE/p' /var/lib/opendeploy/.certs/<hostname> > /etc/opendeploy/web-cert.pem
+install -m 600 /dev/null /etc/opendeploy/web-key.pem
+sed -n '/PRIVATE KEY/,/PRIVATE KEY/p' /var/lib/opendeploy/.certs/<hostname> > /etc/opendeploy/web-key.pem
+```
+
+A primary with a certificate secret in its settings needs neither option.
+
+### After the switch
+
+- Switch each worker as [the worker migration](go-worker-migration.md#the-switch)
+  describes. A worker takes its release from the Rust primary.
+- Passwords carry over. The web UI asks an administrator to rotate the root
+  key, because the history has no record that a user made it.
+- The containers of the node keep running. The proxy restarts with the
+  release of the Rust node.
+
+### Returning to the Go primary
+
+```bash
+systemctl disable --now opendeploy-node
+systemctl enable --now opendeploy
+```
+
+The Go primary starts on its own store, so every write the Rust primary
+accepted is lost. Return the workers as well. A second switch needs the
+data directory without the files of the Rust primary.
 
 ## Running it
 
-On the machine of a stopped Go primary:
-
-```bash
-primary-migration --data /var/lib/opendeploy --out /var/lib/opendeploy-next
-```
-
-To rehearse on a running primary, take a copy of the store with
+The bundle holds the tool as `opendeploy-primary-migration`. To rehearse
+on a running primary, take a copy of the store with
 `sqlite3 primary.db ".backup copy.db"` and pass it as `--db`. The
 machine key is read where it is.
+
+```bash
+./opendeploy-primary-migration --data /var/lib/opendeploy --db copy.db --out /var/tmp/rehearsal
+```
 
 To convert the history of a copy elsewhere, with no keys:
 

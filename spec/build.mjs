@@ -1,8 +1,34 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
+
+function countDeclarations(module, pattern) {
+  const dir = join(here, '../datamodel', module);
+  let count = 0;
+  for (const file of readdirSync(dir)) {
+    if (!file.endsWith('.dm')) continue;
+    const declarations = readFileSync(join(dir, file), 'utf8');
+    count += [...declarations.matchAll(pattern)].length;
+  }
+  return count;
+}
+
+function operationCount() {
+  const operation = /^\s*operation\s+\w+@\d+\b/gm;
+  const registry = readFileSync(join(here, '../datamodel/wire/operation_ids.dm'), 'utf8');
+  const system = registry.match(/enum SystemOperation \{([^}]+)\}/)[1];
+  return countDeclarations('protocols/client', operation)
+    + countDeclarations('protocols/cluster', operation)
+    + [...system.matchAll(/^\s*\w+@\d+\b/gm)].length;
+}
+
+const examples = readFileSync(join(here, 'block-examples.html'), 'utf8');
+const figures = new Map();
+for (const [html, id] of examples.matchAll(/<figure id="([^"]+)">[\s\S]*?<\/figure>/g)) {
+  figures.set(id, html);
+}
 
 const escapeHtml = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const slugify = (s) => s.toLowerCase().replace(/`/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
@@ -117,6 +143,11 @@ function renderBlock(block, ids) {
     case 'ol':
       return `<${block.type}>${block.items.map((item) => `<li>${inline(item, ids)}</li>`).join('\n')}</${block.type}>`;
     case 'p': {
+      const figure = block.text.match(/^\{\{figure ([\w-]+)\}\}$/);
+      if (figure) {
+        if (!figures.has(figure[1])) throw new Error(`Unknown figure ${figure[1]}`);
+        return figures.get(figure[1]);
+      }
       const todo = block.text.match(/^\*To be written[.:]\*\s*(.*)$/);
       if (todo) {
         const rest = todo[1] ? inline(todo[1].charAt(0).toUpperCase() + todo[1].slice(1), ids) : '';
@@ -155,7 +186,15 @@ function renderToc(blocks, ids) {
 }
 
 const { meta, body } = splitFrontMatter(readFileSync(join(here, 'spec.md'), 'utf8'));
-const blocks = parseBlocks(body.split('\n'));
+const entity = /^type\s+\w+@R\d+\b/gm;
+const coreTypes = countDeclarations('entities/core', entity);
+const reportedTypes = countDeclarations('entities/reported', entity);
+const blocks = parseBlocks(body
+  .replaceAll('{{operationCount}}', String(operationCount()))
+  .replaceAll('{{entityTypes}}', String(coreTypes + reportedTypes))
+  .replaceAll('{{coreTypes}}', String(coreTypes))
+  .replaceAll('{{reportedTypes}}', String(reportedTypes))
+  .split('\n'));
 const ids = assignHeadings(blocks);
 const template = readFileSync(join(here, 'template.html'), 'utf8');
 const fill = {

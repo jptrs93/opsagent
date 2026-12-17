@@ -13,6 +13,7 @@ use std::{
 };
 
 const UNIT: &str = "opendeploy-node.service";
+const GO_UNIT: &str = "opendeploy.service";
 const CONFIG: &str = "/etc/opendeploy";
 
 #[derive(clap::Args)]
@@ -29,7 +30,14 @@ pub(super) struct Install {
 #[derive(clap::Subcommand)]
 enum Node {
     /// Install a bundled primary whose node, by default, runs containers.
-    Primary(primary::Options),
+    Primary {
+        #[command(flatten)]
+        options: Box<primary::Options>,
+        /// The directory the migration of a Go primary made. Its files move
+        /// into the data directory, which is the one of the Go primary.
+        #[arg(long)]
+        migrated: Option<PathBuf>,
+    },
     /// Install a worker from a primary's release directory.
     Worker {
         #[arg(long, default_value = DATA)]
@@ -172,6 +180,27 @@ WantedBy=multi-user.target
     ))
 }
 
+/// Moves what the migration of a Go primary made into the data directory of
+/// that primary. The master key makes the primary, so it moves last, and a
+/// run that stopped part way is run again.
+fn adopt(migrated: &Path, data: &Path) -> Result<()> {
+    ensure!(
+        !data.join("master.key").try_exists()?,
+        "the data directory holds a primary already"
+    );
+    let mut names = fs::read_dir(migrated)?
+        .map(|entry| entry.map(|entry| entry.file_name()))
+        .collect::<std::io::Result<Vec<_>>>()?;
+    names.sort_by_key(|name| name == "master.key");
+    for name in names {
+        fs::rename(migrated.join(&name), data.join(&name))
+            .with_context(|| format!("moving {} into the data directory", name.display()))?;
+    }
+    fs::File::open(data)?.sync_all()?;
+    fs::remove_dir(migrated)?;
+    Ok(())
+}
+
 pub(super) async fn install(cmd: Install) -> Result<()> {
     let base = Path::new(BASE);
     let bundle = env::current_exe()?.parent().unwrap().to_owned();
@@ -180,7 +209,7 @@ pub(super) async fn install(cmd: Install) -> Result<()> {
         node: cmd,
     } = cmd;
     let data = match &cmd {
-        Node::Primary(opts) => opts.data.clone(),
+        Node::Primary { options, .. } => options.data.clone(),
         Node::Worker { data, .. } => data.clone(),
     };
     let unit = service(&data)?;
@@ -189,8 +218,11 @@ pub(super) async fn install(cmd: Install) -> Result<()> {
         .mode(0o700)
         .create(&data)?;
     fs::create_dir_all(CONFIG)?;
+    let mut adopted = None;
     let (prepared, feed, version) = match cmd {
-        Node::Primary(mut opts) => {
+        Node::Primary { options, migrated } => {
+            let mut opts = *options;
+            adopted = migrated;
             let releases = opts.releases.unwrap_or_else(|| bundle.join("releases"));
             let prepared = Source::Directory(releases.clone())
                 .prepare(base, VERSION, None)
@@ -216,6 +248,10 @@ pub(super) async fn install(cmd: Install) -> Result<()> {
             version,
         } => {
             let invite = invite.or_else(|| env::var("OPENDEPLOY_NODE_INVITE").ok());
+            // The worker of a Go node is the member already.
+            if invite.is_none() {
+                worker_migration::adopt_identity(&data).map_err(anyhow::Error::from_boxed)?;
+            }
             ensure!(
                 invite.is_some() || data.join("member/node.id").is_file(),
                 "provide a node invite"
@@ -257,6 +293,10 @@ pub(super) async fn install(cmd: Install) -> Result<()> {
     {
         systemctl(&["stop", UNIT])?;
     }
+    // The node takes over the containers, volumes and logs of a Go node.
+    if Path::new("/etc/systemd/system").join(GO_UNIT).exists() {
+        systemctl(&["disable", "--now", GO_UNIT])?;
+    }
     // The archives of the container runtime, for a node that installs it
     // without reaching the network.
     let runtime = env::var_os("OPENDEPLOY_RUNTIME_DIR")
@@ -264,6 +304,9 @@ pub(super) async fn install(cmd: Install) -> Result<()> {
         .unwrap_or_else(|| bundle.join("runtime"));
     if runtime.is_dir() {
         copy_tree(&runtime, &base.join("runtime"))?;
+    }
+    if let Some(migrated) = adopted {
+        adopt(&migrated, &data)?;
     }
     match feed {
         Feed::Host { options } => initialize(*options)?,

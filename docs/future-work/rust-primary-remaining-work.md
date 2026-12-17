@@ -64,8 +64,6 @@ Only `https://github.com/` remotes are accepted
 
 ### Releases and installer
 
-- The release workflow has not run: the first tag it builds is the test
-  of it.
 - A release carries no signature. A node checks a binary against the
   hash its release states, and the primary reads the hash of a published
   binary from the publisher.

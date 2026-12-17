@@ -1544,6 +1544,41 @@ fn repeated_invites(
 }
 
 #[test]
+fn under_a_trusted_primary_a_key_holder_makes_a_link_of_either_form() -> Result<()> {
+    let link = |key: &str| {
+        let mut link = invites::user_link();
+        link.redacted.link_key = key.into();
+        let mut request = op(vec![create(link)]);
+        request.header.author = 1;
+        request
+    };
+
+    let (_file, mut engine) = File::create("trusted-link-form");
+    let (founding, leader, root) = trusted_genesis()?;
+    let id = founding.statement.digest();
+    engine.apply_control(23, &id, founding, vec![leader])?;
+    engine.bootstrap_access(23, vec![root.into()])?;
+    engine.provision_defaults(23)?;
+    engine.write(24, |w| {
+        let delta = w.prepare_changes(vec![create(admin()), create(test_passkey().1)])?;
+        w.apply(
+            event(CREATE_ROOT_ADMIN, Kind::RootKey, 1, vec![]).header,
+            None,
+            delta,
+        )?;
+        Ok(())
+    })?;
+    engine.submit_fixture(25, link(&"k".repeat(32)), |_, _| Ok(()))?;
+    engine.submit_fixture(25, link(""), |_, _| Ok(()))?;
+    assert!(
+        engine
+            .submit_fixture(25, link("short"), |_, _| Ok(()))
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
 fn trust_changes_require_the_previous_root_and_reset_temporary_keys() -> Result<()> {
     use datamodel::control::{ControlVerification::*, verify_history};
     let (_file, mut engine) = File::create("trust-change");

@@ -61,6 +61,7 @@ pub struct Browser {
     client: Client,
     session: RefCell<Option<p::SessionInfo>>,
     keyed: RefCell<bool>,
+    verified: RefCell<bool>,
     viewer: RefCell<Viewer>,
 }
 
@@ -77,6 +78,7 @@ pub async fn connect(url: String, on_close: Function) -> Result<Browser> {
         client,
         session: RefCell::default(),
         keyed: RefCell::default(),
+        verified: RefCell::default(),
         viewer: RefCell::default(),
     })
 }
@@ -114,7 +116,14 @@ impl Browser {
     async fn signed_in(&self, result: p::SignedIn) -> Result<JsValue> {
         let account = self.client.account().await.map_err(failure)?;
         self.keyed.replace(account.signing.is_some());
+        // A cluster that trusts its primary keeps the links the primary
+        // makes and the password of a user who also holds a passkey.
+        let verified = account.signing.as_ref().is_some_and(|c| {
+            c.write_trust == datamodel::entities::core::WriteTrust::VerifiedWrites
+        });
+        self.verified.replace(verified);
         let info = account.js();
+        set(&info, "signedWrites", verified.into());
         set(
             &info,
             "expiry",
@@ -348,7 +357,7 @@ impl Browser {
             "copySignedLink" => self.copy_link(input, &assertion).await?,
             "signedLinkInfo" => self.signed_link(input, false, &interact).await?,
             "redeemSignedLink" => self.signed_link(input, true, &interact).await?,
-            "createInvite" | "createRecovery" if *self.keyed.borrow() => {
+            "createInvite" | "createRecovery" if *self.verified.borrow() => {
                 self.issue_link(input, operation == "createRecovery", &assertion)
                     .await?
             }

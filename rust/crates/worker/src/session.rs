@@ -13,12 +13,16 @@ use datamodel::{block::AuthorKind, operations::Mutation};
 use serde_json::{Value, json};
 use std::{future::pending, time::Duration};
 
+// The primary refuses a signed write that states a time after its own, and
+// the clocks of two machines differ. A node states a time just before now.
+const CLOCK_ALLOWANCE: i64 = 2_000;
+
 pub(crate) fn write(node: u64, change: Mutation) -> p::AuthoredWrite {
     p::AuthoredWrite {
         author_kind: AuthorKind::Node,
         author: node,
         session: None,
-        author_time: now(),
+        author_time: now() - CLOCK_ALLOWANCE,
         mutations: vec![change.into()],
         signature: None,
     }

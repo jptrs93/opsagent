@@ -39,10 +39,21 @@ fn check_open(
 
 impl WriteContext<'_> {
     pub(super) fn validate_create(&self, header: &EventHeader, entity: &Entity) -> Result<()> {
-        let signed = self
+        let keyed = self
             .view()
             .referring_to(USER, header.author)
             .any(|(ty, _)| ty == USER_KEY);
+        let trusted = self
+            .view()
+            .latest::<ControlRecord>(self.epoch)?
+            .is_some_and(|c| c.statement.policy.write_trust == WriteTrust::TrustedPrimary);
+        let form = |key: &str| {
+            if key.is_empty() {
+                keyed
+            } else {
+                (!keyed || trusted) && link_key(key)
+            }
+        };
         let (key, label, uses, max, revoked) = match entity {
             Entity::UserInvite(i) => {
                 users::human(header)?;
@@ -82,11 +93,8 @@ impl WriteContext<'_> {
             }
             Entity::UserRecovery(r) => {
                 users::human(header)?;
-                if !(if signed {
-                    r.redacted.link_key.is_empty()
-                } else {
-                    link_key(&r.redacted.link_key)
-                }) || r.unredacted.revoked_at.is_some()
+                if !form(&r.redacted.link_key)
+                    || r.unredacted.revoked_at.is_some()
                     || r.unredacted.redeemed_at.is_some()
                     || r.unredacted.expires_at <= self.now
                 {
@@ -99,9 +107,8 @@ impl WriteContext<'_> {
             }
             _ => return Ok(()),
         };
-        let valid_key = if signed && matches!(entity, Entity::UserInvite(_) | Entity::NodeInvite(_))
-        {
-            key.is_empty()
+        let valid_key = if matches!(entity, Entity::UserInvite(_) | Entity::NodeInvite(_)) {
+            form(key)
         } else {
             link_key(key)
         };

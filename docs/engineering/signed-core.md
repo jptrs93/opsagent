@@ -140,6 +140,11 @@ The URL uses `/invite/signed#…` or `/recover/signed#…`. The private seed
 and a signed `AuthoredWrite` travel in the fragment. Keep the fragment
 private. Copy and preview write nothing to core.
 
+Under `VerifiedWrites` a user who holds a key makes links of this form
+alone. Under `TrustedPrimary` the proof is optional: the engine also takes
+a link with a `link_key` from such a user, and the browser makes that
+form, so an invited user can choose a password.
+
 1. The administrator's `UserSigningKey` signs an ordinary `EntityWrites`
    create of a [UserInviteKey](../../datamodel/entities/core/user_invite_key.dm)
    or [UserRecoveryKey](../../datamodel/entities/core/user_recovery_key.dm)
@@ -248,6 +253,11 @@ Legacy bearer enrolment remains available for unsigned histories.
   five-minute submission window. Reopening a materialised checkpoint
   rejects ordinary proofs authored at or before the checkpoint time. Reissue
   an in-flight proposal with a new nonce after reconnecting.
+- A proof states an author time that is not after the block clock and at
+  most five minutes before it. A browser signs the time the primary issued.
+  A node signs a time two seconds before its own clock, because the clocks
+  of two machines differ. A node whose clock runs further ahead of the
+  primary has its signed writes refused, and it reconnects after each.
 - In VerifiedWrites a link the primary redeems and the root reset cannot
   replace the keys of a user, because each is an unsigned core change. In
   TrustedPrimary they revoke every live key of the user.

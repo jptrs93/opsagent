@@ -1726,6 +1726,7 @@ dependencies = [
  "tokio",
  "url",
  "worker",
+ "worker_migration",
 ]
 
 [[package]]

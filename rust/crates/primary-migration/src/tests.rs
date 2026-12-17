@@ -702,6 +702,40 @@ fn the_secrets_are_sealed_again_and_the_rust_primary_opens_its_master() {
     }
 }
 
+#[test]
+fn a_secret_in_the_block_that_creates_its_space_is_sealed_to_the_key_of_the_space() {
+    use datamodel::entities::core::{Secret, SecretSealed};
+    let dir = tempfile::tempdir().unwrap();
+    let (mut store, go_master) = prepared_store(dir.path());
+    store.first(vec![
+        create(1, go_secret(&go_master, 1, 2, "token", b"first")),
+        create(1, space("one")),
+        create(2, space("two")),
+    ]);
+
+    let founding = crate::prepared(&store.path).unwrap();
+    let keys =
+        crate::Keys::open(&store.path, dir.path(), crate::root(&store.path).unwrap()).unwrap();
+    let out = dir.path().join("out");
+    let report = crate::convert(&store.path, &out, &founding, Some(&keys)).unwrap();
+    crate::check(&out, &report, dir.path()).unwrap();
+    let opened = crate::check_secrets(&store.path, &out, &report, &keys).unwrap();
+    assert_eq!(
+        opened,
+        crate::Opened {
+            custodial: 1,
+            system: 0
+        }
+    );
+    let page = matstate::PageSize::new(crate::check::PAGE).unwrap();
+    let state = engine::Engine::open(crate::check::state(&out, &report.tenant), page).unwrap();
+    let secret = state.latest::<Secret>(1).unwrap().unwrap().value.unwrap();
+    let SecretSealed::CustodialSealed(sealed) = secret.redacted.sealed.unwrap() else {
+        panic!("expected a secret sealed to the key of its space");
+    };
+    assert_eq!(sealed.key_id, 3);
+}
+
 fn literal(value: &str) -> Option<old::StringSetting> {
     Some(old::StringSetting {
         value: Some(old::StringSettingValue {
@@ -941,13 +975,33 @@ mod store {
                     params![self.events, self.blocks, 1000 + self.blocks],
                 )
                 .unwrap();
+            self.mutations(self.events, 0, mutations);
+        }
+
+        /// More mutations of the first block, after the node of the primary.
+        /// The block is then the state an old store was restated as, which
+        /// the primary node wrote in no operation.
+        pub(crate) fn first(&mut self, mutations: Vec<(u32, u64, u32, i64, Option<Value>)>) {
+            self.execute(
+                "UPDATE core_write_events SET author_kind = 2, operation_group = 0 WHERE write_seq = 1",
+                [],
+            );
+            self.mutations(1, 1, mutations);
+        }
+
+        fn mutations(
+            &mut self,
+            event: i64,
+            from: i64,
+            mutations: Vec<(u32, u64, u32, i64, Option<Value>)>,
+        ) {
             for (idx, (tag, id, version, kind, value)) in mutations.into_iter().enumerate() {
                 let payload =
                     value.map(|value| old::CoreEntity { value: Some(value) }.encode_to_vec());
                 self.db
                     .execute(
                         "INSERT INTO core_write_event_mutations VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7)",
-                        params![self.events, idx as i64, tag, id as i64, kind, version, payload],
+                        params![event, from + idx as i64, tag, id as i64, kind, version, payload],
                     )
                     .unwrap();
             }

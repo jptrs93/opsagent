@@ -1,8 +1,148 @@
 OpenDeploy agent access
 
-Use the Rust client WebSocket transport at the same origin, path /tunnel.
-Pass the invite query parameter to RequestAgentSession. Show the approval
-code to the user and retain the pickup secret privately. After approval,
-collect the issued credential through CollectAgentSession and bind the
-tunnel with ResumeSession. Use SubscribeState to follow your authorized
-view. Never log the invite, pickup secret or resulting credential.
+Use the Client protocol over a binary WebSocket. There is no JSON session
+endpoint. Read the invite query parameter from the URL the user gave you.
+URL-decode it once and keep the complete ai_... value as the link.
+
+Connect to /tunnel on the same host and port, using wss for HTTPS or ws for
+local HTTP. Drop the query string. If you send Origin, use the original
+HTTP(S) origin. Keep the invite URL, pickup secret, private key and session
+credential out of logs, command lines and chat. Show only the approval code.
+
+Request a session
+
+1. Send RequestAgentSession once. Each accepted request uses up one of
+   the invite's allowed requests, even if the user later rejects it.
+   For read access, send just the link. If the task requires signed writes,
+   generate an Ed25519 key pair locally first and include the raw 32-byte
+   public key as signing_key. Keep the private key for activation and writes.
+
+2. Save pickup_secret privately. Show approval_code to the user and wait
+   for them to approve the matching request on the Sessions page. They have
+   ten minutes. You can collect on a fresh tunnel after approval.
+
+3. Within fifteen minutes of approval, send CollectAgentSession with the
+   original pickup_secret bytes and omit activation. If Pending, wait and
+   collect again. Stop on Rejected, Revoked or expiry.
+
+   For a signed session, Approved first returns pending_key. Use
+   auth::authority::activate_agent(&cluster_id, owner_id, &pickup, &key_pair)
+   with the pinned 32-byte cluster ID and the expected user ID. Obtain both
+   independently of the pickup reply. Stop if verification fails. Repeat
+   CollectAgentSession with the same pickup_secret and the returned
+   AuthoredWrite as activation.
+
+4. On Approved with issued, save issued.credential privately. It is issued
+   only once. Send ResumeSession with that Credential on the guest tunnel.
+   Check that Authenticated reports kind Agent (2) and the issued session ID.
+   Resume with the saved credential on each new connection until it expires.
+
+5. Use StateSnapshot for one authorized view or SubscribeState for a live
+   view. Only perform actions the user requested.
+
+Using the Rust client
+
+With the source tree, use rust/crates/client with the websocket feature.
+In a native Tokio task, start the driver before awaiting any requests.
+
+    let (client, driver) = client::websocket::connect(&tunnel_url).await?;
+    tokio::spawn(driver);
+    let request = client.request_agent_session(client::payload::AgentAccessRequest {
+        link, signing_key: None,
+    }).await?;
+
+After user approval, call client.collect_agent_session with a
+client::payload::AgentCollection. Pass issued.credential directly to
+client.resume_session. Await client.state_snapshot() for a snapshot.
+For a live view, await client.follow_state() and then await live.advance()
+for each update.
+The activation helper is in rust/crates/auth/src/authority.rs.
+
+Encoding a request without the Rust client
+
+OpenDeploy uses protobuf-style fields inside its own frame, without gRPC.
+The .dm files in datamodel/protocols/client define the operations. The
+following is enough to request, collect and resume a session without a
+signing key.
+
+    V(n)       = shortest unsigned base-128 varint, low 7 bits first,
+                 high bit set on every byte except the last
+    L(bytes)   = V(byte length) followed by the bytes
+    B(tag, x)  = V((tag << 3) | 2) followed by L(x)
+    message    = B(1, request_record)
+    frame      = V(exchange_id) + V(65536 + operation_number) + L(message)
+    packet     = uint32_big_endian(byte length of frame) + frame
+
+For example, request_record for RequestAgentSession without a key is
+B(1, UTF8(link)). Wrap that record in B(1, ...) for the Request message.
+
+Here + between byte strings means concatenation. Choose a fresh odd exchange
+ID (1, 3, 5, ...). Match replies by exchange ID and operation. Send the packet
+as binary, splitting it into consecutive 16384-byte WebSocket messages with
+only the last allowed to be shorter. On receive, read the four-byte length
+once and assemble exactly that many frame bytes before decoding. The frame
+size limit is 64 KiB for guest requests, 8 MiB for authenticated requests
+and 128 MiB for replies.
+
+In the records below, @N means field number N. Use B for UTF-8 strings,
+raw bytes and nested records. For integers and enums use V(tag << 3) then
+V(value). Timestamps are signed Unix milliseconds encoded with ZigZag.
+Decode their varint u as (u >> 1) ^ -(u & 1). Keep 64-bit precision.
+Write fields once in increasing tag order. Omit absent optional fields
+and ordinary zero or empty fields. Always encode the selected message,
+even an empty Request (0a 00).
+
+For the three session operations, unwrap one reply field. Tag 2 holds the
+success record below. Tag 3 holds Failure(reason@1 enum, detail@2 string).
+Reasons are Invalid=1, Denied=2, Missing=3, Conflict=4, Expired=5,
+Unavailable=6 and Busy=7. On Busy, back off before retrying. Do not repeat
+an invite request automatically after a lost reply.
+
+24  RequestAgentSession
+    Request     link@1 string, signing_key@2 optional bytes
+    Result      pickup_secret@1 bytes, approval_code@2 string,
+                status@3 enum, expires_at@4 timestamp
+
+25  CollectAgentSession
+    Request     pickup_secret@1 bytes, activation@2 optional AuthoredWrite
+    Result      status@1 enum, issued@2 optional AgentCredential,
+                pending_key@3 optional AgentSigningKey, issued_at@4 timestamp
+    AgentCredential contains session_id@1 u64, credential@2 Credential,
+    expires_at@3 timestamp. Status is Pending=1, Approved=2, Rejected=3
+    or Revoked=4.
+
+ 2  ResumeSession
+    Request     secret@1 bytes (the contents of the Credential record)
+    Authenticated  kind@1 enum, session_id@2 u64, expires_at@3 timestamp,
+                   principal_id@4 u64
+    You can reuse the encoded Credential directly as request_record.
+    Extract the bytes of field 2 of issued, excluding its tag and length.
+
+29  StateSnapshot
+    Request     empty
+    Result@2    ViewerMessage, or Refused@3 Failure
+
+30  SubscribeState
+    Request     empty
+    Read Sidecars@2 before Snapshot@3, then Update@4 messages. Handle
+    Refused@6 on opening. To stop, send B(7, empty) as the message on
+    the same exchange and drain any updates until Stopped@5.
+
+Example packets in hex (dummy values, for local encoding checks only)
+
+    RequestAgentSession, exchange 1, link ai_1.test
+    00 00 00 12 01 98 80 04 0d 0a 0b 0a 09 61 69 5f 31 2e 74 65 73 74
+
+    Result on exchange 1, pickup_secret aa bb, approval_code ABCD1234,
+    status Pending, expires_at 1700000000000 (one packet across two lines)
+    00 00 00 1e 01 98 80 04 19 12 17 0a 02 aa bb 12 08
+    41 42 43 44 31 32 33 34 18 01 20 80 a0 ab fe f9 62
+
+    CollectAgentSession, exchange 3, pickup_secret aa bb
+    00 00 00 0b 03 99 80 04 06 0a 04 0a 02 aa bb
+
+    ResumeSession, exchange 5, credential.secret cc dd
+    00 00 00 0b 05 82 80 04 06 0a 04 0a 02 cc dd
+
+    StateSnapshot, exchange 7
+    00 00 00 07 07 9d 80 04 02 0a 00

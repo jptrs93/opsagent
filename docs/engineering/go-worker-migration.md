@@ -49,8 +49,9 @@ and finds its interface in the namespace of the container.
 
 ## The identity step
 
-The step runs before the worker reads its identity, on a remote worker
-alone. It writes the four member files when all of these hold:
+The installer runs the step when it is given no invite, and the worker
+runs it before it reads its identity, on a remote worker alone. It writes
+the four member files when all of these hold:
 
 - `member/node.id` is absent;
 - `member/invite` is absent, since an invite asks for a new member;
@@ -83,7 +84,8 @@ The store is made in `.go-worker-migration` beside its place and moved
 there whole. A stop part way leaves no store, and the next start imports
 again.
 
-To import again, stop the node and remove `worker-<node>.matdb`.
+To import again, stop the node, put back the metric manifests from the
+copy and remove `worker-<node>.matdb`.
 
 ## Not converted
 
@@ -98,10 +100,44 @@ To import again, stop the node and remove `worker-<node>.matdb`.
 - The node status. The reconciler reports it anew.
 - The proxy. It restarts with the release of the Rust node.
 - Log files the Go worker writes after the import. A Go worker started
-  again writes its own index, and the Rust store does not follow it. Stop
-  the node and remove `worker-<node>.matdb` to import again.
+  again writes its own index, and the Rust store does not follow it.
+  Import again as [the store step](#the-store-step) describes.
 - The earlier Rust observation series.
 - `run.json` and the service unit, which the installer writes.
+
+## The switch
+
+Switch the primary first, as [the migration of a Go primary](go-primary-migration.md#the-switch)
+describes: a worker takes its release from the Rust primary. On the
+machine of a Go worker, with the Linux bundle of the release unpacked:
+
+```bash
+(cd / && find var/lib/opendeploy-metrics -name '*.manifest' | tar -cf /root/go-metric-manifests.tar -T -)
+grep -Ev '^(#|$)|^OPENDEPLOY_(INITIAL_[A-Z_]+|PRIMARY_[A-Z_]+|NODE_INVITE|UNDERLAY_ADDRESS|PASSKEY_EXTRA_ORIGINS)=' \
+  /etc/opendeploy/env > /etc/opendeploy/node.env
+./opendeploy-node install worker --data /var/lib/opendeploy \
+  --cluster-addr <cluster address of the primary> \
+  --release-url https://<public hostname of the primary>/releases
+```
+
+- The first command keeps the metric manifests for a return to the Go
+  worker.
+- The second carries the settings of the Go unit to the Rust unit, without
+  what the Go installer wrote for the first start and the addresses of the
+  primary. A Go unit with no other variable gives an empty file.
+- The installer is given no invite, so it runs the identity step. It takes
+  the release from the primary, writes `run.json` and the unit, stops and
+  disables `opendeploy.service` and starts `opendeploy-node.service`.
+
+The containers of the node keep running, and the proxy restarts.
+
+To return to the Go worker:
+
+```bash
+systemctl disable --now opendeploy-node
+tar -C / -xf /root/go-metric-manifests.tar
+systemctl enable --now opendeploy
+```
 
 ## Check a migration
 

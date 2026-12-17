@@ -62,11 +62,14 @@ docker run --rm --platform "linux/$arch" "${mounts[@]}" -w /src \
         sha256sum "$file" | cut -d " " -f 1 > "$file.sha256"
       done
     done
+    # The offline migration of a Go primary travels with the bundle alone.
+    cargo build --target "$target" --profile "$PROFILE" --locked -p primary_migration
+    install -m 755 "$bin/primary-migration" /out/opendeploy-primary-migration
   '
 # Install exactly the bytes advertised to remote workers, including the
 # same Cargo feature selection as the versioned download.
 install -m 0755 "$dest/releases/opendeploy-node-$version-linux-$arch" "$dest/opendeploy-node"
-files=(version opendeploy-node opendeploy-reconciler)
+files=(version opendeploy-node opendeploy-reconciler opendeploy-primary-migration)
 for v in $versions; do
   for name in opendeploy-node opendeploy-reconciler; do
     file="releases/$name-$v-linux-$arch"

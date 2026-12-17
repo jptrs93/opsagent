@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="block-figure.css">
+<title>System overview · OpenDeploy</title>
+<style>
+:root { --foreground:#1b1d21; --background:#fff; --viz-series-1:#2856c4; --viz-series-2:#087960; }
+body { margin:0 auto; max-width:850px; padding:36px clamp(12px,4vw,48px); color:var(--foreground); background:var(--background); font:16px/1.5 system-ui,sans-serif; }
+header { margin-bottom:30px }
+header small { font-size:12px; font-weight:600; color:var(--viz-series-1); letter-spacing:.08em; text-transform:uppercase }
+h1,h2 { margin:.2em 0; letter-spacing:-.025em; font-weight:620 }
+h1 { font-size:30px } h2 { font-size:21px }
+p { margin:6px 0 16px; max-width:78ch; color:#494f5b }
+section { padding:18px 0; border-top:1px solid #dce0e8; break-inside:avoid }
+@media print { body { padding:0 } * { print-color-adjust:exact } }
+</style>
+</head>
+<body>
+<header>
+<small>OpenDeploy · Protocol specification · Draft figures</small>
+<h1>System overview</h1>
+</header>
+<section id="expansion">
+<h2>From the log to a single mutation</h2>
+<p>Follow the first core write in block 42. The agent signs the proposal and the leader seals the accepted result. The mutation body shows the decoded fields of the stored record. Times are in UTC.</p>
+<figure id="od-block-detail">
+  <div class="od-layers" role="group" aria-label="Example of a signed write in block 42. The first core write updates the plain value LOG_LEVEL to info.">
+    <div class="od-log">
+      <div class="od-neighbour">…&ensp; Block 41</div>
+      <div class="od-record">
+        <h4>Block 42</h4>
+        <div class="od-group">
+          <div class="od-field">Block sequence <b>42</b></div>
+          <div class="od-field">Epoch <b>3</b></div>
+          <div class="od-field">Leader time <b>12:04:07</b></div>
+        </div>
+        <div class="od-group">
+          <div class="od-label">Core(3) stream</div>
+          <div class="od-open">Write 1</div>
+          <div class="od-field">Write 2 &nbsp; …</div>
+        </div>
+        <div class="od-group">
+          <div class="od-reported">Reported(4) stream</div>
+          <div class="od-field">Write 1, write 2 &nbsp; …</div>
+        </div>
+        <div class="od-group">
+          <div class="od-label">Block seal</div>
+          <div class="od-head">Core head <span>write_seq = 92</span></div>
+          <div class="od-field">Hash <b>32 bytes</b></div>
+          <div class="od-field">State root <b>32 bytes</b></div>
+          <div class="od-head">Reported head <span>write_seq = 57</span></div>
+          <div class="od-field">Hash <b>32 bytes</b></div>
+          <div class="od-field">State root <b>32 bytes</b></div>
+        </div>
+        <div class="od-group">
+          <div class="od-field">Leader signature <b>Ed25519</b></div>
+        </div>
+      </div>
+      <div class="od-neighbour">Block 43 &ensp; …</div>
+    </div>
+    <div class="od-write">
+      <div class="od-record">
+        <h4>Core write 1</h4>
+        <div class="od-group">
+          <div class="od-label">Write header</div>
+          <div class="od-field">Author kind <b>User(1)</b></div>
+          <div class="od-field">Author <b>User(7)</b></div>
+          <div class="od-field">Session <b>AgentSession(12)</b></div>
+          <div class="od-field">Author time <b>12:04:06</b></div>
+          <div class="od-field">Client operation <b>EntityWrites(28)</b></div>
+          <div class="od-note">Encoded as operation_id = 0x0001001c</div>
+        </div>
+        <div class="od-group">
+          <div class="od-label">Mutations</div>
+          <div class="od-open">Mutation 1</div>
+          <div class="od-field">Mutation 2 &nbsp; …</div>
+        </div>
+        <div class="od-group">
+          <div class="od-label">Write proof</div>
+          <div class="od-note">Encoded in the write’s signature field</div>
+          <div class="od-field">Key <b>AgentSigningKey(5)</b></div>
+          <div class="od-field">Nonce <b>32 bytes</b></div>
+          <div class="od-field">Agent signature <b>Ed25519</b></div>
+        </div>
+      </div>
+    </div>
+    <div class="od-mutation">
+      <div class="od-record">
+        <h4>Mutation 1</h4>
+        <div class="od-group">
+          <div class="od-label">Mutation header</div>
+          <div class="od-field">Kind <b>Update(2)</b></div>
+          <div class="od-field">Entity type <b>PlainValue(5)</b></div>
+          <div class="od-field">Entity ID <b>18</b></div>
+          <div class="od-field">Version <b>4</b></div>
+        </div>
+        <div class="od-group">
+          <div class="od-label">Mutation body</div>
+          <div class="od-partition od-unredacted">
+            <div class="od-field">ID <b>18</b></div>
+            <div class="od-field">Space ID <b>Space(2)</b></div>
+            <small>Unredacted</small>
+          </div>
+          <div class="od-partition od-redacted">
+            <div class="od-field">Key <b>LOG_LEVEL</b></div>
+            <div class="od-field">Value <b>info</b></div>
+            <small>Redacted</small>
+          </div>
+        </div>
+      </div>
+    </div>
+    <svg class="od-connectors" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+      <path/><path/>
+    </svg>
+  </div>
+  <details>
+    <summary>How to read the fields</summary>
+    <p>The header identifies the author as user 7. The agent used session 12 and signed the proposal with key 5. The client partition (1) and operation number (28) together form the operation ID.</p>
+    <p>Entity type 5 identifies <code>PlainValue</code>. This update produces version 4 of entity 18. The optional directory ID is absent.</p>
+    <p>The diagram shows the full record. In redacted history, the ID and space ID remain visible. A commitment replaces the key and value together.</p>
+    <p>Each stream head records its last write sequence number, stream hash and state root. The leader signs a digest of the cluster ID, epoch, block sequence and both stream head digests.</p>
+  </details>
+<script>
+(() => {
+  const root = document.getElementById('od-block-detail');
+  const layers = root.querySelector('.od-layers');
+  const origins = root.querySelectorAll('.od-open');
+  const destinations = root.querySelectorAll('.od-write h4, .od-mutation h4');
+  const paths = root.querySelectorAll('.od-connectors path');
+  const draw = () => {
+    const frame = layers.getBoundingClientRect();
+    origins.forEach((origin, i) => {
+      const start = origin.getBoundingClientRect();
+      const end = destinations[i].getBoundingClientRect();
+      const x = start.right - frame.left + 2;
+      const y = start.top - frame.top + start.height / 2;
+      const nextColumn = end.left > start.right;
+      const target = nextColumn ? end.left - frame.left - 4 : end.right - frame.left + 4;
+      const level = end.top - frame.top + end.height / 2;
+      const bend = nextColumn ? (x + target) / 2 : frame.width - 7;
+      const direction = nextColumn ? 1 : -1;
+      const dy = Math.sign(level - y) * 5;
+      paths[i].setAttribute('d', [
+        'M',x,y, 'H',bend-5, 'Q',bend,y,bend,y+dy,
+        'V',level-dy,'Q',bend,level,bend+5*direction,level,
+        'H',target,'m',-5*direction,-4,'l',5*direction,4,-5*direction,4
+      ].join(' '));
+    });
+    layers.classList.add('od-connected');
+  };
+  const observer = new ResizeObserver(draw);
+  observer.observe(layers);
+  root.querySelectorAll('.od-record').forEach(record => observer.observe(record));
+  draw();
+})();
+</script>
+  <figcaption><strong>Figure 1.</strong> The first core write in block 42, expanded to show one mutation. In <code>VerifiedWrites</code> mode, an agent acting for user 7 updates <code>LOG_LEVEL</code> to <code>info</code>. Times are in UTC.</figcaption>
+</figure>
+
+</section>
+<section>
+<h2>Access and projections</h2>
+<figure id="od-projections">
+  <div class="od-source">Committed cluster state</div>
+  <div class="od-branches">
+    <div class="od-viewers">
+      <h4>Viewer projections</h4>
+      <dl>
+        <dt>User 1</dt><dd>Can see Web and API</dd>
+        <dt>User 2</dt><dd>Can see API</dd>
+      </dl>
+    </div>
+    <div class="od-workers">
+      <h4>Node projections</h4>
+      <dl>
+        <dt>Worker 1</dt><dd>Web assignment and Web → API rule</dd>
+        <dt>Worker 2</dt><dd>API assignment and Web → API rule</dd>
+      </dl>
+    </div>
+  </div>
+  <figcaption><strong>Figure 2.</strong> Both users can see the API workload. The two workers have different assignments, but both need the network rule that allows Web to reach API.</figcaption>
+</figure>
+</section>
+</body>
+</html>

@@ -137,6 +137,10 @@ pub(crate) struct Converter<'a> {
     /// The events that establish a minted key, which the block after its
     /// reservation holds.
     acquired: Vec<WriteEvent>,
+    /// The events of the key of each space a block creates. The key is
+    /// minted before the block is converted, because a secret of the space
+    /// can stand in the same block.
+    minted: HashMap<u64, (WriteEvent, Vec<WriteEvent>)>,
     /// The last seal of each secret in the source, and the seal that took
     /// its place.
     pub(crate) resealed: HashMap<u64, (Vec<u8>, datamodel::entities::core::SecretSealed)>,
@@ -220,6 +224,7 @@ pub fn convert(
         keys,
         custody: HashMap::new(),
         acquired: vec![],
+        minted: HashMap::new(),
         resealed: HashMap::new(),
         primary,
         history: History::default(),
@@ -344,6 +349,19 @@ impl Converter<'_> {
             });
         }
         let time = block.time;
+        if self.keys.is_some() {
+            for m in block.core.iter().flat_map(|e| &e.mutations) {
+                let id = m.entity_id;
+                if m.entity_type == SPACE
+                    && m.kind == Kind::Create
+                    && id != 0
+                    && !self.history.dropped((SPACE, id))
+                {
+                    let minted = self.mint(id, time)?;
+                    self.minted.insert(id, minted);
+                }
+            }
+        }
         for event in block.core.into_iter().chain(block.reported) {
             let mut header = header(&event)?;
             // A move makes an entity from one it deletes. The history leaves
@@ -638,7 +656,7 @@ impl Converter<'_> {
         }
         core.extend(arrange::events(arrange::import(imported)));
         if self.keys.is_some() {
-            core = self.keyed(core, time)?;
+            core = self.keyed(core);
         }
         if core.is_empty() && reported.is_empty() {
             return Ok(());
@@ -755,9 +773,9 @@ impl Converter<'_> {
         ))
     }
 
-    /// The events of a block with the key of each space it creates, minted
-    /// after the event that creates the space.
-    fn keyed(&mut self, events: Vec<WriteEvent>, at: i64) -> Result<Vec<WriteEvent>> {
+    /// The events of a block with the key of each space it creates, after
+    /// the event that creates the space.
+    fn keyed(&mut self, events: Vec<WriteEvent>) -> Vec<WriteEvent> {
         let mut out = Vec::with_capacity(events.len());
         for event in events {
             let spaces: Vec<u64> = event
@@ -771,12 +789,13 @@ impl Converter<'_> {
                 .collect();
             out.push(event);
             for space in spaces {
-                let (pending, acquired) = self.mint(space, at)?;
+                let (pending, acquired) = self.minted.remove(&space).unwrap();
                 out.push(pending);
                 out.extend(acquired);
             }
         }
-        Ok(out)
+        assert!(self.minted.is_empty());
+        out
     }
 
     /// A node of the Go primary follows its profile, and a node of the new

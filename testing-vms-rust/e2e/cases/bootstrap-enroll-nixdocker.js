@@ -718,7 +718,8 @@ export const orderedCases = [
     requires: ['opendeploy-worker-upgraded-on-worker-1'],
     async run(ctx) {
       await upgradeNodeSoftware(ctx.page, {version: 'v1.0.2', proxy: 'keep', machines: ['primary']});
-      await expectNodeSoftware(ctx.page, {machine: 'primary', version: 'v1.0.2', proxy: requiredEnv('OPD_INSTALL_VERSION')});
+      // A node that never stated a proxy runs the proxy of its own release.
+      await expectNodeSoftware(ctx.page, {machine: 'primary', version: 'v1.0.2', proxy: 'v1.0.2'});
       await expectDeploymentRunning(ctx.page, {name: 'postgresclient-worker-2', machine: 'worker-2'});
     },
   },
