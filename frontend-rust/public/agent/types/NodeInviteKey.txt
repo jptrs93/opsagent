@@ -1,0 +1,15 @@
+NodeInviteKey: entity type 49
+@N is the tag of a field. A type named here without a module is defined below.
+
+// One copy of a NodeInvite link. The issuer signs the create with
+// ID zero at copy time. Registration assigns the ID independently of
+// redemption. Both operations require a live issuer and an open parent.
+type NodeInviteKey {
+    id@1: u64
+    invite_id@2: u64
+    issuer_signing_key_id@3: u64
+    public_key@4: [32]u8
+    // SHA-256 digest of the cluster CA public key in the install URL.
+    ca_fingerprint@5: [32]u8
+    laws: issuer, unique_copy, immutable_key, permanent
+}

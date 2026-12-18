@@ -1,0 +1,11 @@
+NixStoreGeneration: entity type 19
+@N is the tag of a field. A type named here without a module is defined below.
+
+// One record per repository. Its entity version is the desired generation.
+// Each accepted reset advances the version even when the body is unchanged.
+// A worker that reconnects can reconcile directly to the latest generation.
+type NixStoreGeneration {
+    id@1: u64
+    repo@2: string
+    laws: repo_max_length, never_deleted, fixed_after_creation, nix_store_generation_repo, permissions
+}

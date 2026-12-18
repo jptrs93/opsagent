@@ -1,0 +1,279 @@
+AuthzGrant: entity type 13
+@N is the tag of a field. A type named here without a module is defined below.
+
+// The genesis block creates one built-in grant, UserVisibility (id 1): an
+// allow of user.view with delegation, for every user.
+type AuthzGrant {
+    id@1: u64
+    name@2: ?string
+    disabled@3: bool
+    builtin@4: AuthzGrant.AuthzGrantBuiltin
+    // A grant applies to approved users alone: a user that is active or in
+    // recovery. A user who followed an invite and was not approved, a
+    // rejected one among them, holds no grant. AuthzExactUsers names
+    // approved users. AuthzAllUsers is every approved user but the ones it
+    // names, which may be of any status. A grant for service accounts
+    // applies to the accounts it names, and a grant for every user selects
+    // no service account.
+    users@5: oneof { AuthzExactUsers@1: AuthzGrant.AuthzExactUsers | AuthzAllUsers@2: AuthzGrant.AuthzAllUsers | AuthzExactServiceAccounts@3: AuthzGrant.AuthzExactServiceAccounts }
+    grant@6: oneof { AuthzRules@1: AuthzRules | AuthzTemplateGrant@2: AuthzGrant.AuthzTemplateGrant }
+    laws: builtin_always_enabled, builtin_reserved, builtin_grant_read_only, builtin_undeletable, fixed_after_creation, authz_grant_name, write, view
+}
+
+enum AuthzGrant.AuthzGrantBuiltin { None=1, UserVisibility=2 }
+
+type AuthzGrant.AuthzExactUsers {
+    users@1: []u64
+    laws: not_empty, distinct, approved
+}
+
+type AuthzGrant.AuthzAllUsers {
+    excluding@1: []u64
+    laws: distinct
+}
+
+type AuthzGrant.AuthzExactServiceAccounts {
+    service_accounts@1: []u64
+    laws: not_empty, distinct
+}
+
+// The rules of a grant that is made without a template.
+type AuthzRules {
+    rules@1: []AuthzRule
+    laws: rules_not_empty
+}
+
+// The rule types that a grant and a grant template share, and the space
+// selector that the policies use too.
+type AuthzRule {
+    effect@1: oneof { AuthzAllow@1: AuthzAllow | AuthzDeny@2: AuthzDeny }
+    kind@2: oneof { AuthzDeploymentRule@1: AuthzDeploymentRule | AuthzSecretRule@2: AuthzSecretRule | AuthzPlainValueRule@3: AuthzPlainValueRule | AuthzAssetRule@4: AuthzAssetRule | AuthzNetworkPolicyRule@5: AuthzNetworkPolicyRule | AuthzServiceAccountRule@6: AuthzServiceAccountRule | AuthzNodeRule@7: AuthzNodeRule | AuthzSpaceRule@8: AuthzSpaceRule | AuthzNodeAccessPolicyRule@9: AuthzNodeAccessPolicyRule | AuthzSpaceDomainPolicyRule@10: AuthzSpaceDomainPolicyRule | AuthzClusterRule@11: AuthzClusterRule | AuthzUserRule@12: AuthzUserRule | AuthzAccessRule@13: AuthzAccessRule }
+    laws: cannot_deny_access, permissions_stated_once
+}
+
+type AuthzAllow {
+    delegation_allowed@1: bool
+}
+
+type AuthzDeny {
+    delegated_only@1: bool
+}
+
+// The scope of a deployment rule is one of three: all spaces, the listed
+// spaces, or the listed deployments. A scope of spaces covers every
+// deployment in them, those made later too, and a create in them. A scope
+// of deployments covers those deployments alone and no create. A deployment
+// is in one space for life, so a rule that names deployments names no space.
+type AuthzDeploymentRule {
+    permissions@1: []AuthzDeploymentPermission
+    scope@2: oneof { AuthzSpaceValues@1: AuthzSpaceValues | AuthzAllSpaces@2: AuthzAllSpaces | AuthzDeploymentValues@3: AuthzDeploymentValues }
+}
+
+// The terms of the access laws (`laws access`). An access law reads the
+// author of a write, the request and the state before the write. It holds
+// once, when the write is admitted.
+//
+// An access law does not say how the author is known. That is
+// authentication: a session token, a passkey or password proof, a link key,
+// a root key proof, the certificate of a node. No law reads a connection, a
+// credential, a proof, a certificate or a token. The primary establishes the
+// author and writes it into the header of the event; the laws start from
+// there. An operation that only establishes the author (a sign-in, the
+// resume of a session, a logout) has no access law.
+//
+// An operation of the client protocol is for an author who is a user or a
+// service account. An access law states what the operation asks beyond
+// that, or names another kind of author. An operation with no access law
+// asks no permission: every user and every service account may use it. No
+// law names a session. Whether a session is valid (not revoked, not
+// expired) is how the author is known, and is authentication.
+//
+// - The author. One of the kinds of AuthorKind: a user, a service account,
+// a node, a root key, a user invite, a user recovery, a node invite or an
+// agent session invite. A user acts in a user session or through an agent
+// session, and a service account in an instance session of an instance
+// that runs as it. A user is an author only while Active. Two authors of
+// reads have no kind in the log: the requester of an agent session, who
+// made the request and collects its token, and the machine of a node
+// request, which holds the private key the request states.
+// - A permission. A right on one kind of entity, written as the kind, a dot
+// and the verb: deployment.write is Write of AuthzDeploymentPermission.
+// There are no verbs shared by every kind. A kind has the permissions it
+// needs and no others.
+// - A rule. An effect, allow or deny, and the permissions of one kind with
+// the scope that the kind has: spaces or exact deployments for a
+// deployment, spaces for a secret, a plain value and an asset, all
+// accounts or exact accounts for a service account, and nothing for the
+// other kinds, whose permissions are held for the cluster.
+// - The author holds a permission on an entity. A rule of the author allows
+// the permission for the entity and no rule of the author denies it. This
+// is the form of an access law wherever there is an entity to name. How a
+// rule comes to cover an entity is the selector of the grant, and an
+// access law does not state it: one selector may cover every deployment
+// of a space, and the author then holds the permission on each of them.
+// The target of an update or of a delete is the stored entity. A deleted
+// deployment is covered as it was before its deletion.
+// The rules of the author are those of the enabled grants that select it,
+// with each template grant expanded. A rule covers an entity when it
+// names the permission and its scope holds the entity: its spaces include
+// the space of the entity, or its exact deployments or exact service
+// accounts name the entity. Through an agent session the author is delegated: an allow
+// counts only with delegation_allowed, and a deny with delegated_only
+// counts only then. A service account holds service_account.view and
+// service_account.run_as on itself with no grant.
+// - The author holds a permission in a space. The form where there is no
+// entity to name. A create states the space of the new entity, and only a
+// rule that names no exact entities covers it: a grant on one deployment
+// lets its holder write that deployment and create none. An entity with
+// no kind of its own asks a permission of another kind: a directory one
+// of the files of its space, an instance one of its deployment. An
+// Ingress uses the permissions of each existing target deployment,
+// even when the Ingress itself is being created.
+// - The author holds a permission, with no target and no space. The form
+// for a kind whose permissions are held for the cluster, and for the
+// create of a service account, which only a rule that names no exact
+// accounts covers.
+// - A cluster admin. A user who holds access.write, in person or through
+// an agent session. Through an agent session the allow of access.write
+// counts only with delegation_allowed, as for any permission. A service
+// account is no cluster admin.
+// - A system secret. A Secret with no space, held for the cluster. No rule
+// of a secret covers it. It is under the permissions of the cluster, as
+// the access laws of Secret state. There is no space 0.
+// - A space is visible to the author when the author holds, after the
+// denies, any permission on anything in it, present or future, or holds
+// space.manage. A rule with a scope of spaces gives permissions on what
+// is in those spaces and on what is made there later. A rule with a scope
+// of deployments gives them in the space of each deployment it names. A
+// deny that leaves the author no permission in a space hides the space. A
+// deny of space.manage takes space.manage away, as for any permission. A
+// space has no view permission.
+// - A member node has status MemberActive or MemberDraining.
+// - Viewing. What an access law requires for viewing a root decides to whom
+// the state stream shows it. A stream applies it at each block, with the
+// grants of the author at that block. What a law requires for creating,
+// updating or deleting holds once, when the write is admitted.
+// - Requires a permission. The author of the write, or the reader of the
+// stream, holds it in one of the three forms above. A law that names no
+// target means the entity the law is about, and for creating, the space
+// that the new entity states.
+// - A user, themselves and not their agent. The user in a user session,
+// and not through an agent session of that user.
+// - A node is visible to the author as the permissions law of Node states.
+enum AuthzDeploymentPermission { View=1, ViewLogs=2, Write=3, Delete=4, UseHostMounts=5, UseHostNetwork=6, UsePrivilegedPorts=7, ManageIngress=8 }
+
+type AuthzSpaceValues {
+    values@1: []u64
+    laws: values_not_empty
+}
+
+// The spaces of a rule or of a policy are the listed spaces
+// (AuthzSpaceValues) or all spaces (AuthzAllSpaces).
+//
+// All spaces: those that exist and those made later. An exception is a deny
+// rule.
+type AuthzAllSpaces {
+}
+
+type AuthzDeploymentValues {
+    values@1: []u64
+    laws: values_not_empty
+}
+
+type AuthzSecretRule {
+    permissions@1: []AuthzSecretPermission
+    spaces@2: oneof { AuthzSpaceValues@1: AuthzSpaceValues | AuthzAllSpaces@2: AuthzAllSpaces }
+}
+
+enum AuthzSecretPermission { View=1, Reveal=2, Write=3, Delete=4 }
+
+type AuthzPlainValueRule {
+    permissions@1: []AuthzPlainValuePermission
+    spaces@2: oneof { AuthzSpaceValues@1: AuthzSpaceValues | AuthzAllSpaces@2: AuthzAllSpaces }
+}
+
+enum AuthzPlainValuePermission { View=1, Write=2, Delete=3 }
+
+type AuthzAssetRule {
+    permissions@1: []AuthzAssetPermission
+    spaces@2: oneof { AuthzSpaceValues@1: AuthzSpaceValues | AuthzAllSpaces@2: AuthzAllSpaces }
+}
+
+enum AuthzAssetPermission { View=1, Write=2, Delete=3 }
+
+type AuthzNetworkPolicyRule {
+    permissions@1: []AuthzNetworkPolicyPermission
+}
+
+enum AuthzNetworkPolicyPermission { View=1, Manage=2 }
+
+// All service accounts covers a create. The listed accounts cover no
+// create.
+type AuthzServiceAccountRule {
+    permissions@1: []AuthzServiceAccountPermission
+    service_accounts@2: oneof { AuthzServiceAccountValues@1: AuthzServiceAccountValues | AuthzAllServiceAccounts@2: AuthzAllServiceAccounts }
+}
+
+enum AuthzServiceAccountPermission { View=1, Manage=2, RunAs=3 }
+
+type AuthzServiceAccountValues {
+    values@1: []u64
+    laws: values_not_empty
+}
+
+// Every service account: those that exist and those made later.
+type AuthzAllServiceAccounts {
+}
+
+type AuthzNodeRule {
+    permissions@1: []AuthzNodePermission
+}
+
+enum AuthzNodePermission { View=1, ViewLogs=2, Enrol=3, Update=4, Evict=5, Upgrade=6 }
+
+type AuthzSpaceRule {
+    permissions@1: []AuthzSpacePermission
+}
+
+enum AuthzSpacePermission { Manage=1 }
+
+type AuthzNodeAccessPolicyRule {
+    permissions@1: []AuthzNodeAccessPolicyPermission
+}
+
+enum AuthzNodeAccessPolicyPermission { View=1, Manage=2 }
+
+type AuthzSpaceDomainPolicyRule {
+    permissions@1: []AuthzSpaceDomainPolicyPermission
+}
+
+enum AuthzSpaceDomainPolicyPermission { View=1, Manage=2 }
+
+type AuthzClusterRule {
+    permissions@1: []AuthzClusterPermission
+}
+
+enum AuthzClusterPermission { View=1, Configure=2 }
+
+type AuthzUserRule {
+    permissions@1: []AuthzUserPermission
+}
+
+enum AuthzUserPermission { View=1 }
+
+type AuthzAccessRule {
+    permissions@1: []AuthzAccessPermission
+}
+
+enum AuthzAccessPermission { View=1, Write=2 }
+
+type AuthzGrant.AuthzTemplateGrant {
+    template_id@1: u64
+    args@2: []AuthzGrant.AuthzTemplateGrant.AuthzArgumentBinding
+    laws: every_argument_bound_once, every_binding_declared, binding_types_match
+}
+
+type AuthzGrant.AuthzTemplateGrant.AuthzArgumentBinding {
+    argument_id@1: u32
+    values@2: oneof { AuthzSpaceValues@1: AuthzSpaceValues | AuthzDeploymentValues@2: AuthzDeploymentValues | AuthzServiceAccountValues@3: AuthzServiceAccountValues }
+}

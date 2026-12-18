@@ -1,0 +1,21 @@
+CustodialKey: entity type 37
+@N is the tag of a field. A type named here without a module is defined below.
+
+// Reserve the ID and epoch before any exchange. The highest epoch
+// is the only write target. While pending it accepts no encrypted values.
+// Older established epochs remain usable for retained ciphertext.
+// An absent space_id denotes the system scope for ingress certificates.
+type CustodialKey {
+    id@1: u64
+    space_id@2: ?u64
+    epoch@3: u64
+    state@4: oneof { Pending@1: CustodialKey.Pending | Established@2: CustodialKey.Established }
+    laws: establish_once, pending_on_create, fixed_scope, scope_epoch, atomic_establishment, rotation, retention
+}
+
+type CustodialKey.Pending {
+}
+
+type CustodialKey.Established {
+    public_key@1: [32]u8
+}

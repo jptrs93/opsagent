@@ -1,0 +1,67 @@
+NodeAccessPolicy: entity type 22
+@N is the tag of a field. A type named here without a module is defined below.
+
+// A space may run deployments on a worker when at least one enabled
+// policy allows it and no enabled policy denies it. Placement checks
+// and viewer projections apply the same rule.
+type NodeAccessPolicy {
+    id@1: u64
+    name@2: string
+    disabled@3: bool
+    builtin@4: NodeAccessPolicy.NodeAccessBuiltin
+    nodes@5: oneof { ExactNodes@1: NodeAccessPolicy.ExactNodes | AllNodes@2: NodeAccessPolicy.AllNodes }
+    rule@6: NodeAccessPolicy.NodeAccessRule
+    laws: builtin_reserved, builtin_read_only, builtin_undeletable, fixed_after_creation, node_access_policy_name, permissions
+}
+
+enum NodeAccessPolicy.NodeAccessBuiltin { Default=1, None=2 }
+
+type NodeAccessPolicy.ExactNodes {
+    nodes@1: []u64
+    laws: not_empty, max_256_values, sorted_unique
+}
+
+type NodeAccessPolicy.AllNodes {
+    // Every node, those enrolled later too, but these.
+    excluding@1: []u64
+    laws: max_256_values, sorted_unique
+}
+
+type NodeAccessPolicy.NodeAccessRule {
+    effect@1: NodeAccessPolicy.NodeAccessRule.NodeAccessEffect
+    selector@2: NodeAccessPolicy.NodeAccessRule.NodeAccessSelector
+}
+
+enum NodeAccessPolicy.NodeAccessRule.NodeAccessEffect { Allow=1, Deny=2 }
+
+type NodeAccessPolicy.NodeAccessRule.NodeAccessSelector {
+    permissions@1: oneof { ExactNodePermissions@1: NodeAccessPolicy.NodeAccessRule.NodeAccessSelector.ExactNodePermissions | AllNodePermissions@2: NodeAccessPolicy.NodeAccessRule.NodeAccessSelector.AllNodePermissions }
+    spaces@2: oneof { AuthzSpaceValues@1: AuthzSpaceValues | AuthzAllSpaces@2: AuthzAllSpaces }
+    laws: spaces_max_256_values, spaces_sorted_unique
+}
+
+type NodeAccessPolicy.NodeAccessRule.NodeAccessSelector.ExactNodePermissions {
+    permissions@1: []NodeAccessPolicy.NodeAccessRule.NodeAccessSelector.ExactNodePermissions.NodePermission
+    laws: not_empty, sorted_unique
+}
+
+enum NodeAccessPolicy.NodeAccessRule.NodeAccessSelector.ExactNodePermissions.NodePermission { RunDeployments=1 }
+
+type NodeAccessPolicy.NodeAccessRule.NodeAccessSelector.AllNodePermissions {
+    // Every permission, those added later too, but these.
+    excluding@1: []NodeAccessPolicy.NodeAccessRule.NodeAccessSelector.ExactNodePermissions.NodePermission
+    laws: sorted_unique
+}
+
+type AuthzSpaceValues {
+    values@1: []u64
+    laws: values_not_empty
+}
+
+// The spaces of a rule or of a policy are the listed spaces
+// (AuthzSpaceValues) or all spaces (AuthzAllSpaces).
+//
+// All spaces: those that exist and those made later. An exception is a deny
+// rule.
+type AuthzAllSpaces {
+}

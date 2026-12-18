@@ -4,6 +4,8 @@ import "entities/core"
 type AgentAccessRequest {
     link@1: string
     /// The agent generates and retains the private key before requesting access.
+    /// A primary that is trusted does not record the key: the request is
+    /// approved by a plain update and collected without activation.
     signing_key@2: ?[32]u8
 }
 

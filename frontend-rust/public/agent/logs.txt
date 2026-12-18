@@ -1,0 +1,55 @@
+Logs, run reports and history
+
+    import opendeploy as od, time
+    c = od.Client("<origin>").resume()
+    now = int(time.time() * 1000)
+
+Logs of a deployment
+
+    found = c.call("DeploymentLogs", {
+        "scope": {"deployment_id": 35, "node_id": None, "version": None,
+                  "instance_id": None, "run": None, "component": None},
+        "time": {"start": now - 15 * 60_000, "end": None},
+        "filters": [],
+        "limit": 200,
+        "histogram_buckets": 0,
+        "include_raw": False,
+        "newest_first": True,
+        "accept_compression": None,
+    })
+    for r in found["records"]:
+        print(r["time"], r["level"], r["message"])
+    print(found["stats"])        # scanned, matched, truncated, took_ms
+
+Every field of scope narrows the query: a version of the deployment, one
+instance, one run of it. Set node_id and component ("Agent" or "Net")
+with no deployment_id for the logs of a node itself. A filter is
+{"field": ..., "operator": ..., "values": [...], "text": False}. Workload
+logs can hold private data: read what the task needs and do not paste
+them where the user did not ask.
+
+    LogQuery { scope@1: WorkloadFilter, time@2: TimeRange { start@1: ?i64, end@2: ?i64 },
+               filters@3: []Filter, limit@4: u32, histogram_buckets@5: u32,
+               include_raw@6: bool, newest_first@7: bool, accept_compression@8: ?Compression }
+    LogRecord { time@1: i64, level@2: string, message@3: string, fields@4: map<string, string>,
+                raw@5: ?bytes, version@6: u32, stream@7: i32, ordinal@8: u32, run@9: u32,
+                node_id@10: u64, seq@11: u64 }
+
+    DeploymentLogs (37)   Request LogQuery -> Result LogResults | Refused Failure
+    Leave accept_compression absent, or the reply is CompressedResult, a gzip of
+    the encoded LogResults.
+
+One run of an instance
+
+    c.call("RunReport", {"instance_id": 1603, "run": 1})
+    # status, started_at, stopped_at, exit_code, crash_reason, log_lines, warnings
+
+Why a start failed is usually in the status of the instance (see
+/agent/deployments.txt), then in the logs of the deployment, where the
+node writes lines of level ERROR about the preparation.
+
+History
+
+    c.call("DeploymentHistory", 35)
+    # entries: each version of the deployment and each status of its instances,
+    # as {"DeploymentWrapper": ...} or {"InstanceStatusWrapper": ...}

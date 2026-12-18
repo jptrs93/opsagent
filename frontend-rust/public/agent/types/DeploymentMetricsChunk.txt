@@ -1,0 +1,30 @@
+DeploymentMetricsChunk: entity type 24
+Its payload is two partitions: B(2, redacted) then B(3, unredacted). See /agent/encoding.txt.
+@N is the tag of a field. A type named here without a module is defined below.
+
+type DeploymentMetricsChunk {
+    id@1: u64
+    deployment_id@2: u64
+    node_id@3: u64
+    day@4: u32
+    seq@5: u32
+    min_time@6: i64
+    max_time@7: i64
+    row_count@8: u64
+    size_bytes@9: u64
+    sha256@10: [32]u8
+    location@11: ChunkLocation  [redacted partition]
+    laws: deployment_metrics_chunk_time_range, deployment_id_fits_31_bits, deployment_metrics_chunk_file
+}
+
+type ChunkLocation {
+    local@1: bool
+    // A confirmed copy in the store of the archive and the settings that
+    // locate it.
+    archive@2: ?ChunkLocation.ChunkArchive
+    laws: held_somewhere
+}
+
+type ChunkLocation.ChunkArchive {
+    settings_version@1: u32
+}

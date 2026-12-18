@@ -1,0 +1,44 @@
+Assets
+
+An asset is a named file in a space. A deployment mounts a version of it.
+The tunnel gives a ticket for one transfer, and the bytes go over plain
+HTTPS at /transfer.
+
+    import opendeploy as od
+    c = od.Client("<origin>").resume()
+    state = c.state()
+
+List
+
+    for id, e in sorted(state.entities("Asset").items()):
+        view = e.value           # {"asset": {...}, "sha256": ..., "size_bytes": ...}
+        print(id, e.version, view["asset"]["key"], view["size_bytes"])
+
+The assets a deployment uses are dependencies.assets of the deployment,
+each {"asset_id": ..., "version": ...}.
+
+Download
+
+    size = c.download(86, 41, "queries.sql")     # asset id, version, file to write
+
+Sequence of messages
+
+    DownloadAsset (41)
+       Request   AssetRef { asset_id@1: u64, version@2: u32 }
+       Ready     TransferTicket { token@1: string, size_bytes@2: u64 }
+       Finished  Empty              after the transfer
+       Failed    Failure
+
+    GET <origin>/transfer
+       Authorization: Bearer <token>
+       200 with the file. The primary checks the size and digest it sends.
+
+Keep the tunnel open until Finished. A ticket is for one transfer and
+lapses after five minutes. 403 is a wrong or used ticket. 503 is content
+the primary cannot read from its store.
+
+Upload
+
+UploadAsset (42) gives a ticket for a PUT to /transfer, then the write of
+an Asset names the stored content. The module has no helper for it and
+this page does not walk through it.

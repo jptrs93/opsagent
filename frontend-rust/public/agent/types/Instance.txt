@@ -1,0 +1,29 @@
+Instance: entity type 2
+@N is the tag of a field. A type named here without a module is defined below.
+
+type Instance {
+    id@1: u64
+    node_id@2: u64
+    instance_ordinal@3: u32
+    state@4: Instance.InstanceTarget
+    // A deployment and one of its versions. A stopped deployment may be
+    // deleted while an instance of it has not ended, and the instance keeps
+    // naming it: the two global laws below say what holds of this field.
+    deployment@5: Instance.DeploymentRef
+    // The resource a Pending instance waits for.
+    pending_resource@6: ?Instance.PendingResource
+    // How a Finalized instance ended.
+    ending@7: ?Instance.InstanceEnding
+    laws: pending_states_its_resource, final_states_its_ending, fixed_after_creation, serving_slot, deployment_live_at_creation, deployment_version_resolvable, permissions
+}
+
+enum Instance.InstanceTarget { RunServing=1, Terminate=2, Finalized=3, RunStandby=4, RunDraining=5, Pending=6 }
+
+type Instance.DeploymentRef {
+    deployment_id@1: u64
+    version@2: u32
+}
+
+enum Instance.PendingResource { Memory=1, Cpu=2, NvidiaGpu=3 }
+
+enum Instance.InstanceEnding { Confirmed=1, NeverPlaced=2, NodeEvicted=3 }

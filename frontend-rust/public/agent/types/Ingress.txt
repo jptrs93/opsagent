@@ -1,0 +1,102 @@
+Ingress: entity type 43
+@N is the tag of a field. A type named here without a module is defined below.
+
+// One publication per hostname, independent of deployment versions.
+// The targets determine the space. All routes currently name one
+// deployment. Retargeting within the same space leaves the publication
+// ID and hostname unchanged. The publication survives a restart or
+// stop of its deployment. Serving instances supply the backends.
+type Ingress {
+    id@1: u64
+    hostname@2: string
+    // The placement node is the only eligible listener. With no
+    // selectors NetProxy listens on all its addresses. A selector with
+    // no address prefixes also matches all addresses. Otherwise take
+    // the union of matching reported host addresses. With no match the
+    // node does not publish this hostname or qualify for its certificate.
+    listen@3: []Ingress.IngressListen
+    config@4: oneof { TlsPassthroughConfig@1: Ingress.TlsPassthroughConfig | HttpsConfig@2: Ingress.HttpsConfig }
+    laws: hostname_fixed, space_fixed, hostname_unique, local_listener, certificate_in_reach, existing_targets, shared_port_selectors, view, manage, privileged_ports, certificate
+}
+
+type Ingress.IngressListen {
+    node@1: ?oneof { AnyNode@1: Ingress.IngressListen.AnyNode | SpecificNode@2: Ingress.IngressListen.SpecificNode }
+    addresses@2: []oneof { IPv4Prefix@1: IPv4Prefix | IPv6Prefix@2: IPv6Prefix }
+    laws: addresses_distinct, placement_only
+}
+
+type Ingress.IngressListen.AnyNode {
+}
+
+type Ingress.IngressListen.SpecificNode {
+    node_id@1: u64
+}
+
+type IPv4Prefix {
+    address@1: IPv4Address
+    prefix_length@2: u8
+    laws: prefix_length_max, no_host_bits
+}
+
+type IPv4Address {
+    octets@1: [4]u8
+}
+
+type IPv6Prefix {
+    address@1: IPv6Address
+    prefix_length@2: u8
+    laws: prefix_length_max, no_host_bits, not_ipv4_mapped
+}
+
+type IPv6Address {
+    octets@1: [16]u8
+}
+
+type Ingress.TlsPassthroughConfig {
+    // Defaults to 443.
+    host_port@1: ?u32
+    target@2: IngressTarget
+    laws: host_port_not_reserved
+}
+
+type IngressTarget {
+    deployment_id@1: u64
+    container_port@2: u32
+    laws: virtual_target
+}
+
+type Ingress.HttpsConfig {
+    // HTTPS claims ports 443 and 80.
+    // One source for the hostname. Defaults to ACME HTTP-01.
+    cert_source@1: ?oneof { AcmeCertSource@1: Ingress.HttpsConfig.AcmeCertSource | SecretCertSource@2: Ingress.HttpsConfig.SecretCertSource }
+    routes@2: []Ingress.HttpsConfig.HttpsRoute
+    laws: routes_required, distinct_prefixes, single_deployment
+}
+
+type Ingress.HttpsConfig.AcmeCertSource {
+    challenge@1: Ingress.HttpsConfig.AcmeCertSource.AcmeChallenge
+}
+
+enum Ingress.HttpsConfig.AcmeCertSource.AcmeChallenge { Http01=1, TlsAlpn01=2 }
+
+type Ingress.HttpsConfig.SecretCertSource {
+    secret@1: SecretRef
+}
+
+type SecretRef {
+    secret_id@1: u64
+    version@2: u32
+    laws: version_exists
+}
+
+type Ingress.HttpsConfig.HttpsRoute {
+    path_prefix@1: string
+    target@2: IngressTarget
+    strip_prefix@3: bool
+    backend_protocol@4: Ingress.HttpsConfig.HttpsRoute.HttpBackendProtocol
+    max_request_body_bytes@5: ?u64
+    flush_interval_ms@6: ?u32
+    laws: path_prefix_normal
+}
+
+enum Ingress.HttpsConfig.HttpsRoute.HttpBackendProtocol { H2c=1, Http1=2 }

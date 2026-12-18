@@ -1,0 +1,205 @@
+SystemConfig: entity type 14
+Its payload is two partitions: B(2, redacted) then B(3, unredacted). See /agent/encoding.txt.
+@N is the tag of a field. A type named here without a module is defined below.
+
+type SystemConfig {
+    id@1: u8
+    settings@2: SystemConfig.ClusterSettings
+    network_ula_prefix@3: [6]u8
+    // Selected at genesis for every space and the system scope.
+    custody_suite@4: CustodySuite
+    laws: listeners_disjoint, locally_assigned_ula, never_deleted, fixed_after_creation, host_kind_fixed, primary_credentials, permissions, managed_retention
+}
+
+type SystemConfig.ClusterSettings {
+    repo@1: SystemConfig.ClusterSettings.RepoSettings
+    // Where asset content is stored. An AssetContent states the version
+    // of the settings that locates its copy.
+    assets@2: oneof { HostStore@1: HostStore | S3Target@2: S3Target }  [redacted partition]
+    auth@3: SystemConfig.ClusterSettings.AuthSettings
+    // Logs and metrics stay on the producing node. With ArchiveOn a
+    // node also sends sealed chunks to the selected store when it
+    // provides an archive destination.
+    archive@4: oneof { ArchiveOff@1: SystemConfig.ClusterSettings.ArchiveOff | ArchiveOn@2: SystemConfig.ClusterSettings.ArchiveOn }  [redacted partition]
+    // Who runs the listeners, the Web UI certificate and the backup of
+    // the cluster. ManagedHost: a service that hosts the cluster beside
+    // others, from a configuration of its own that the cluster does not
+    // hold. SelfHosted: the primary of the cluster, from the settings
+    // stated here. Genesis states the alternative.
+    host@5: oneof { ManagedHost@1: SystemConfig.ClusterSettings.ManagedHost | SelfHosted@2: SystemConfig.ClusterSettings.SelfHosted }
+    // The effective policy for both hosting modes. Changing it affects
+    // eligibility at the next System.Prune. See materialised/retention.dm.
+    retention@6: RetentionPolicy
+}
+
+type SystemConfig.ClusterSettings.RepoSettings {
+    github_token@1: ?SecretRef
+}
+
+type SecretRef {
+    secret_id@1: u64
+    version@2: u32
+    laws: version_exists
+}
+
+// A managed host provides its own storage. A self-hosted cluster uses
+// the backup bucket while backup is on. With backup off, HostStore keeps
+// assets on the primary and logs and metrics on their producing nodes.
+// No chunks are transferred to the primary for storage. An explicit S3Target
+// for assets or an enabled archive works independently of backup.
+type HostStore {
+}
+
+// A bucket that the cluster names itself.
+type S3Target {
+    access_key_id@1: StringSetting
+    secret_access_key@2: ?SecretRef
+    bucket@3: StringSetting
+    // prefix of the objects in the bucket
+    path@4: StringSetting
+    region@5: StringSetting
+    endpoint@6: StringSetting
+}
+
+type StringSetting {
+    value@1: oneof { string@1: string | PlainValueRef@2: PlainValueRef }
+}
+
+type PlainValueRef {
+    plain_value_id@1: u64
+    version@2: u32
+    laws: version_exists
+}
+
+type SystemConfig.ClusterSettings.AuthSettings {
+    // on: a user signs in with a passkey alone, and an invite or a
+    // recovery sets one
+    require_passkey@1: BoolSetting
+}
+
+type BoolSetting {
+    value@1: oneof { bool@1: bool | PlainValueRef@2: PlainValueRef }
+    laws: referenced_value_is_bool
+}
+
+type SystemConfig.ClusterSettings.ArchiveOff {
+}
+
+type SystemConfig.ClusterSettings.ArchiveOn {
+    // A chunk states the version of the settings that locates
+    // its copy.
+    store@1: oneof { HostStore@1: HostStore | S3Target@2: S3Target }
+}
+
+type SystemConfig.ClusterSettings.ManagedHost {
+}
+
+type SystemConfig.ClusterSettings.SelfHosted {
+    // The listener that everything outside the cluster
+    // connects to: the browser and other clients, agents,
+    // instance sessions, node enrolment and file transfers.
+    public@1: SystemConfig.ClusterSettings.SelfHosted.PublicListener
+    // The listener of the members of the cluster, with mutual
+    // TLS.
+    cluster@2: SystemConfig.ClusterSettings.SelfHosted.ClusterListener
+    // BackupOn: the primary sends the blocks of the write log
+    // to a bucket, which is then the store of the host.
+    backup@3: oneof { BackupOff@1: SystemConfig.ClusterSettings.SelfHosted.BackupOff | BackupOn@2: SystemConfig.ClusterSettings.SelfHosted.BackupOn }  [redacted partition]
+    // on: asset content that a bucket holds is kept on the disk
+    // of the primary too
+    keep_local_copy@4: BoolSetting  [redacted partition]
+}
+
+type SystemConfig.ClusterSettings.SelfHosted.PublicListener {
+    listen@1: ListenAddress
+    // The names by which clients reach the cluster: the
+    // names of the certificate of LocalCa and of Acme, and
+    // the origins of passkeys.
+    hostnames@2: StringSetting
+    // PlainHttp: no TLS, for a local or an evaluation install;
+    // passkeys use localhost. LocalCa: a certificate issued
+    // by a CA that the primary makes and serves for
+    // download.
+    tls@3: oneof { PlainHttp@1: SystemConfig.ClusterSettings.SelfHosted.PublicListener.PlainHttp | LocalCa@2: SystemConfig.ClusterSettings.SelfHosted.PublicListener.LocalCa | CertificateSecret@3: SystemConfig.ClusterSettings.SelfHosted.PublicListener.CertificateSecret | Acme@4: SystemConfig.ClusterSettings.SelfHosted.PublicListener.Acme }
+}
+
+// The address and port a listener binds on the machine of the primary.
+// AnyAddress: every address of either family that the machine has. An
+// IPv4Address of 0.0.0.0 is every IPv4 address, and an IPv6Address of :: is
+// every IPv6 address. Any other address is that address alone. A write that
+// states an address the machine cannot bind is refused (SettingsListeners).
+type ListenAddress {
+    address@1: oneof { AnyAddress@1: ListenAddress.AnyAddress | IPv4Address@2: IPv4Address | IPv6Address@3: IPv6Address }
+    port@2: u32
+    laws: not_ipv4_mapped, not_link_local
+}
+
+type ListenAddress.AnyAddress {
+}
+
+type IPv4Address {
+    octets@1: [4]u8
+}
+
+type IPv6Address {
+    octets@1: [16]u8
+}
+
+type SystemConfig.ClusterSettings.SelfHosted.PublicListener.PlainHttp {
+}
+
+type SystemConfig.ClusterSettings.SelfHosted.PublicListener.LocalCa {
+}
+
+type SystemConfig.ClusterSettings.SelfHosted.PublicListener.CertificateSecret {
+    // a PEM bundle of the certificate and its key
+    bundle@1: SecretRef
+}
+
+type SystemConfig.ClusterSettings.SelfHosted.PublicListener.Acme {
+    email@1: StringSetting  [redacted partition]
+}
+
+type SystemConfig.ClusterSettings.SelfHosted.ClusterListener {
+    listen@1: ListenAddress
+}
+
+type SystemConfig.ClusterSettings.SelfHosted.BackupOff {
+}
+
+type SystemConfig.ClusterSettings.SelfHosted.BackupOn {
+    // The bucket of the write log. Its path is the
+    // prefix of the block files.
+    target@1: S3Target
+    // prefix of the asset content that the host store
+    // holds
+    assets_path@2: StringSetting
+    // prefix of the chunks that the host store holds
+    archive_path@3: StringSetting
+}
+
+// Provisioning defaults each class to Forever. For a settings version
+// written before this field existed, read all five as Forever.
+type RetentionPolicy {
+    configuration@1: Retention
+    instances@2: Retention
+    statuses@3: Retention
+    logs@4: Retention
+    metrics@5: Retention
+}
+
+// A minimum age for pruning. Protocol dependencies can keep a record longer.
+type Retention {
+    keep@1: oneof { Forever@1: Retention.Forever | Days@2: Retention.Days }
+}
+
+type Retention.Forever {
+}
+
+type Retention.Days {
+    days@1: u32
+}
+
+// Standard uses one private key. TDH2a uses independent
+// two-party shares.
+enum CustodySuite { Standard=1, Tdh2a=2 }

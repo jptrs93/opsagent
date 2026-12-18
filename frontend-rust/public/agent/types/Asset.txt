@@ -1,0 +1,14 @@
+Asset: entity type 6
+Its payload is two partitions: B(2, redacted) then B(3, unredacted). See /agent/encoding.txt.
+@N is the tag of a field. A type named here without a module is defined below.
+
+type Asset {
+    id@1: u64
+    key@2: string  [redacted partition]
+    space_id@3: u64
+    // A new or changed reference claims one fresh upload. A rename,
+    // directory change or authorized move preserves the existing content.
+    content_id@4: u64
+    directory_id@5: ?u64
+    laws: fixed_after_creation, asset_sibling_key, directory_in_space, delete_needs_unused, permissions, content_claim
+}

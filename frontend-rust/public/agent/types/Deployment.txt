@@ -1,0 +1,265 @@
+Deployment: entity type 1
+Its payload is two partitions: B(2, redacted) then B(3, unredacted). See /agent/encoding.txt.
+@N is the tag of a field. A type named here without a module is defined below.
+
+// A version of a Deployment is in use when it is the current version of the
+// deployment, or an Instance that is not Finalized runs it. A deleted
+// deployment has no current version, and a version of it stays in use until
+// its instances are Finalized.
+type Deployment {
+    id@1: u64
+    name@2: string
+    space_id@3: u64
+    spec@4: oneof { ContainerSpec@1: Deployment.ContainerSpec }
+    scheduling@5: Deployment.Scheduling
+    // absent: the volume is named by this deployment's id
+    volume_id@6: ?u64
+    // The signed, exact requests for this version. Each private use is
+    // a zero-based index in the corresponding list. Visit env_vars in
+    // canonical EnvKey order, then cross_deployment_mounts and asset_mounts
+    // in list order. Assign each distinct target the next index at first
+    // use. ID substitution during a move never renumbers these slots.
+    dependencies@7: Deployment.DeploymentDependencies
+    laws: exact_dependencies, own_address_needs_virtual, running_needs_version, protected_host_paths_reserved, fixed_after_creation, delete_needs_stopped, deployment_identity, address_refs_resolve, cross_deployment_mounts_resolve, address_refs_in_reach, mount_sources_in_reach, volume_held_once, host_port_forwarded_once, placement_nodes_are_members, stopped_after_write_on_draining_node, pinned_values_in_reach, resources_within_node_capacity, delete_needs_unnamed, permissions, host_features, runs_as, pins
+}
+
+type Deployment.ContainerSpec {
+    container@1: Deployment.ContainerSpec.Container  [redacted partition]
+    upgrade_strategy@2: oneof { Recreate@1: Deployment.ContainerSpec.Recreate | Rollover@2: Deployment.ContainerSpec.Rollover }
+    networking@3: Deployment.ContainerSpec.NetworkingConfig
+    // The service account the workload acts on the cluster as. With
+    // none, the workload is given no session. A write of a deployment
+    // whose saved or stated spec names an account needs run_as on it.
+    service_account@4: ?u64
+    // Allows the privilege check without disclosing host paths.
+    uses_host_mounts@5: bool
+    laws: host_mounts_disclosed, readiness_env_key_reserved, devices_need_recreate
+}
+
+type Deployment.ContainerSpec.Container {
+    source@1: oneof { NixImageBuild@1: Deployment.ContainerSpec.Container.NixImageBuild | RemoteImage@2: Deployment.ContainerSpec.Container.RemoteImage }
+    runtime@2: Deployment.ContainerSpec.Container.ContainerRuntime
+}
+
+type Deployment.ContainerSpec.Container.NixImageBuild {
+    repo@1: string
+    flake@2: string
+    // absent: the flake is built with no target stated
+    target@3: ?string
+    // the commit to build. absent: none is chosen yet
+    version@4: ?string
+    laws: flake_path
+}
+
+type Deployment.ContainerSpec.Container.RemoteImage {
+    image@1: string
+    // the version of the image to run. absent: none is
+    // chosen yet
+    version@2: ?string
+}
+
+type Deployment.ContainerSpec.Container.ContainerRuntime {
+    // absent: the user of the image
+    user@1: ?string
+    // AddressEnv is the primary way to identify a peer. The
+    // worker derives its stable inbound IPv6 address for
+    // ordinal zero, even before that peer serves. OwnAddressEnv
+    // uses this instance's deployment, space and ordinal.
+    env_vars@2: map<string, oneof { LiteralEnv@1: Deployment.ContainerSpec.Container.ContainerRuntime.LiteralEnv | SecretEnv@2: Deployment.ContainerSpec.Container.ContainerRuntime.SecretEnv | PlainValueEnv@3: Deployment.ContainerSpec.Container.ContainerRuntime.PlainValueEnv | AssetEnv@4: Deployment.ContainerSpec.Container.ContainerRuntime.AssetEnv | AddressEnv@5: Deployment.ContainerSpec.Container.ContainerRuntime.AddressEnv | OwnAddressEnv@6: Deployment.ContainerSpec.Container.ContainerRuntime.OwnAddressEnv }>
+    override_command@3: []string
+    // absent: the working directory of the image
+    override_working_dir@4: ?string
+    // Where the container mounts the volume of the
+    // deployment. DefaultPath: /data.
+    default_volume@5: oneof { NoVolume@1: Deployment.ContainerSpec.Container.ContainerRuntime.NoVolume | DefaultPath@2: Deployment.ContainerSpec.Container.ContainerRuntime.DefaultPath | AtPath@3: Deployment.ContainerSpec.Container.ContainerRuntime.AtPath }  [unredacted partition]
+    cross_deployment_mounts@6: []Deployment.ContainerSpec.Container.ContainerRuntime.CrossDeploymentMount
+    host_mounts@7: []Deployment.ContainerSpec.Container.ContainerRuntime.HostMount
+    asset_mounts@8: []Deployment.ContainerSpec.Container.ContainerRuntime.AssetMount
+    dev_shm_size_bytes@9: ?u64
+    file_descriptor_limit@10: ?u32
+    // What an instance reserves and is limited to. A runtime
+    // that states none of it states no resources.
+    resources@11: ?Deployment.ContainerSpec.Container.ContainerRuntime.ContainerResources  [unredacted partition]
+    laws: command_args_normal
+}
+
+type Deployment.ContainerSpec.Container.ContainerRuntime.LiteralEnv {
+    value@1: string
+}
+
+type Deployment.ContainerSpec.Container.ContainerRuntime.SecretEnv {
+    secret_index@1: u32
+}
+
+type Deployment.ContainerSpec.Container.ContainerRuntime.PlainValueEnv {
+    plain_value_index@1: u32
+}
+
+type Deployment.ContainerSpec.Container.ContainerRuntime.AssetEnv {
+    asset_index@1: u32
+}
+
+type Deployment.ContainerSpec.Container.ContainerRuntime.AddressEnv {
+    address_index@1: u32
+}
+
+type Deployment.ContainerSpec.Container.ContainerRuntime.OwnAddressEnv {
+}
+
+type Deployment.ContainerSpec.Container.ContainerRuntime.NoVolume {
+}
+
+type Deployment.ContainerSpec.Container.ContainerRuntime.DefaultPath {
+}
+
+type Deployment.ContainerSpec.Container.ContainerRuntime.AtPath {
+    container_path@1: string  [redacted partition]
+}
+
+type Deployment.ContainerSpec.Container.ContainerRuntime.CrossDeploymentMount {
+    volume_index@1: u32
+    container_path@2: string
+    permission@3: FilePermission
+    laws: permission_read_write_or_read_only
+}
+
+enum FilePermission { ReadWrite=1, ReadOnly=2, ReadExecute=3 }
+
+type Deployment.ContainerSpec.Container.ContainerRuntime.HostMount {
+    host_path@1: string
+    container_path@2: string
+    permission@3: FilePermission
+    laws: permission_read_write_or_read_only
+}
+
+type Deployment.ContainerSpec.Container.ContainerRuntime.AssetMount {
+    asset_index@1: u32
+    container_path@2: string
+    permission@3: FilePermission
+    laws: permission_read_only_or_execute
+}
+
+type Deployment.ContainerSpec.Container.ContainerRuntime.ContainerResources {
+    // the reservation, which is also the limit
+    memory_bytes@1: ?u64
+    // the reservation, in thousandths of a CPU
+    cpu_millis@2: ?u32
+    // the hard limit, in thousandths of a CPU
+    cpu_limit_millis@3: ?u32
+    devices@4: []Deployment.ContainerSpec.Container.ContainerRuntime.ContainerResources.DeviceRequest
+    laws: states_a_resource, memory_at_least_4_mib, cpu_limit_at_least_reservation, devices_sorted_unique
+}
+
+type Deployment.ContainerSpec.Container.ContainerRuntime.ContainerResources.DeviceRequest {
+    kind@1: DeviceKind
+    count@2: u32
+}
+
+// A kind of device of a node that a deployment may ask for.
+enum DeviceKind { NvidiaGpu=1 }
+
+type Deployment.ContainerSpec.Recreate {
+}
+
+type Deployment.ContainerSpec.Rollover {
+    readiness_signal@1: ?Deployment.ContainerSpec.Rollover.ContainerReadinessSignal
+}
+
+type Deployment.ContainerSpec.Rollover.ContainerReadinessSignal {
+    timeout_seconds@1: ?u32
+}
+
+type Deployment.ContainerSpec.NetworkingConfig {
+    mode@1: Deployment.ContainerSpec.NetworkingConfig.NetworkingMode
+    port_forwarding@2: []Deployment.ContainerSpec.NetworkingConfig.PortForward
+    laws: port_forwarding_needs_virtual, port_forwards_distinct
+}
+
+enum Deployment.ContainerSpec.NetworkingConfig.NetworkingMode { Virtual=1, Host=2 }
+
+type Deployment.ContainerSpec.NetworkingConfig.PortForward {
+    protocol@1: Deployment.ContainerSpec.NetworkingConfig.PortForward.PortForwardProtocol
+    host_port@2: u32
+    container_port@3: u32
+    ip_filter@4: []Deployment.ContainerSpec.NetworkingConfig.PortForward.IpFilter
+    laws: ip_filter_distinct
+}
+
+enum Deployment.ContainerSpec.NetworkingConfig.PortForward.PortForwardProtocol { Tcp=1, Udp=2 }
+
+type Deployment.ContainerSpec.NetworkingConfig.PortForward.IpFilter {
+    mode@1: Deployment.ContainerSpec.NetworkingConfig.PortForward.IpFilter.IpFilterMode
+    prefix@2: oneof { IPv4Prefix@1: IPv4Prefix | IPv6Prefix@2: IPv6Prefix }
+    laws: deny_not_supported
+}
+
+enum Deployment.ContainerSpec.NetworkingConfig.PortForward.IpFilter.IpFilterMode { Allow=1, Deny=2 }
+
+type IPv4Prefix {
+    address@1: IPv4Address
+    prefix_length@2: u8
+    laws: prefix_length_max, no_host_bits
+}
+
+type IPv4Address {
+    octets@1: [4]u8
+}
+
+type IPv6Prefix {
+    address@1: IPv6Address
+    prefix_length@2: u8
+    laws: prefix_length_max, no_host_bits, not_ipv4_mapped
+}
+
+type IPv6Address {
+    octets@1: [16]u8
+}
+
+type Deployment.Scheduling {
+    running@1: bool
+    placement@2: oneof { DedicatedNodesScheduling@1: Deployment.Scheduling.DedicatedNodesScheduling }
+    restart_generation@3: u32
+    laws: restart_moves_by_one, restart_needs_running
+}
+
+type Deployment.Scheduling.DedicatedNodesScheduling {
+    nodes@1: []u64
+    laws: exactly_one_node, fixed_after_creation
+}
+
+type Deployment.DeploymentDependencies {
+    secrets@1: []SecretRef
+    plain_values@2: []PlainValueRef
+    assets@3: []AssetRef
+    // A pinned configuration can still need the stable peer address
+    // after the peer was removed from the current projection.
+    addresses@4: []Deployment.DeploymentDependencies.DeploymentAddress
+    volumes@5: []Deployment.DeploymentDependencies.DeploymentVolume
+}
+
+type SecretRef {
+    secret_id@1: u64
+    version@2: u32
+    laws: version_exists
+}
+
+type PlainValueRef {
+    plain_value_id@1: u64
+    version@2: u32
+    laws: version_exists
+}
+
+type AssetRef {
+    asset_id@1: u64
+    version@2: u32
+    laws: version_exists
+}
+
+type Deployment.DeploymentDependencies.DeploymentAddress {
+    deployment_id@1: u64
+    space_id@2: u64
+}
+
+type Deployment.DeploymentDependencies.DeploymentVolume {
+    deployment_id@1: u64
+}

@@ -1,0 +1,12 @@
+PlainValue: entity type 5
+Its payload is two partitions: B(2, redacted) then B(3, unredacted). See /agent/encoding.txt.
+@N is the tag of a field. A type named here without a module is defined below.
+
+type PlainValue {
+    id@1: u64
+    key@2: string  [redacted partition]
+    space_id@3: u64
+    value@4: string  [redacted partition]
+    directory_id@5: ?u64
+    laws: fixed_after_creation, plain_value_sibling_key, directory_in_space, delete_needs_unused, permissions
+}

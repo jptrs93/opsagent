@@ -1,0 +1,20 @@
+CustodyAssignment: entity type 39
+@N is the tag of a field. A type named here without a module is defined below.
+
+// One explicit designation per holder. AllSpaces includes future spaces.
+// An empty ExactSpaces list with system set designates a system-only holder.
+// A designation survives disconnects. It confers no permission to reveal.
+type CustodyAssignment {
+    id@1: u64
+    holder@2: oneof { NodeId@1: u64 | UserId@2: u64 }
+    spaces@3: oneof { AllSpaces@1: CustodyAssignment.AllSpaces | ExactSpaces@2: CustodyAssignment.ExactSpaces }
+    system@4: bool
+    laws: scope, fixed_holder, one_per_node, one_per_user, member_node, active_user, removal, designation
+}
+
+type CustodyAssignment.AllSpaces {
+}
+
+type CustodyAssignment.ExactSpaces {
+    ids@1: []u64
+}

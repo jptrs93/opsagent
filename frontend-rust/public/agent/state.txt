@@ -1,0 +1,107 @@
+Reading the state
+
+The state is two trees of leaves. The core tree holds what users and the
+primary wrote: deployments, nodes, secrets, users. The reported tree holds
+what nodes report: the status of each instance and node. You see the
+leaves the user may view.
+
+With the module
+
+    import opendeploy as od
+    c = od.Client("<origin>").resume()
+    state = c.state()                          # one snapshot
+
+    for id, e in state.entities("Deployment").items():
+        print(id, e.version, e.value["name"], e.value["scheduling"]["running"])
+
+    d = state.get("Deployment", 35)            # an Entity: kind, id, version, value, path
+    print(od.dumps(d.value))                   # JSON, bytes as hex
+
+    for id, (instance, status) in state.instances(35).items():
+        print(id, instance["state"], status and status["runner"] and status["runner"]["status"])
+
+    for path, leaf in state.core.items():      # every leaf
+        print(state.name(path), next(iter(leaf)))
+
+To follow the state:
+
+    for state in c.follow():                   # after the snapshot, then after each update
+        ...
+        if done: break
+
+A connection follows one stream at a time. Send writes on a second
+Client while the first follows.
+
+How a value reads in Python
+
+    record     dict with every field
+    enum       the name of the case, such as "Running"
+    union      dict with one key, the name of the case: {"RemoteImage": {...}}
+    ?T         None when absent
+    []T        list        map<K, V>   dict
+    bytes      bytes       i64 time    Unix milliseconds
+
+An entity leaf is a wrapper: {"metadata": ..., "value": <the entity>}.
+metadata.authorship.version is the version of the entity, and
+metadata.authorship.time when it was written. state.entities(kind) gives
+the latest visible version of each. The names of the kinds are the files
+under /agent/types/.
+
+Paths
+
+A path is a list of numbers: the tag of a field, then for a list the id of
+the element. state.name(path) spells it.
+
+    Core tree
+    cluster/system_config
+    cluster/nodes/<node id>
+    cluster/grants/<id>          cluster/grant_templates/<id>
+    cluster/node_profiles/<id>   cluster/service_accounts/<id>
+    spaces/<space id>/space
+    spaces/<space id>/deployments/<id>/versions/<version>
+    spaces/<space id>/deployments/<id>/instances/<instance id>
+    spaces/<space id>/secrets/<id>/versions/<version>
+    spaces/<space id>/plain_values/<id>/versions/<version>
+    spaces/<space id>/assets/<id>/versions/<version>
+    spaces/<space id>/ingress/<id>
+    users/<id>
+    counts/...
+
+    Reported tree
+    spaces/<space id>/deployments/<id>/instance_statuses/<instance id>/versions/<version>
+    node_observed_statuses/<node id>/versions/<version>
+    node_reported_statuses/<node id>/versions/<version>
+
+The whole layout is under "tree" in /agent/schema.json. A deployment shows
+its current version and each version a live instance still runs. A secret
+shows its metadata and never its value.
+
+Sequence of messages
+
+    StateSnapshot (29)
+       Request   Empty
+       Result    ViewerMessage
+       Refused   Failure
+
+    SubscribeState (30)
+       Request   Empty
+       Sidecars  ViewerMessage      zero or more, before the snapshot
+       Snapshot  BlockFrame         the whole visible state
+       Update    ViewerMessage      one for each block, and heartbeats
+       Stop      Empty              from you, on the same exchange
+       Stopped   Empty              the end; updates may arrive before it
+       Refused   Failure
+
+    ViewerMessage { heartbeat@1: bool, block_seq@2: i64, block@3: ?BlockFrame,
+                    backup_status@4, ingress_diagnostics@5, secrets_status@6, node_access@7 }
+    BlockFrame { block@1: BlockMeta { block_seq@1: u64, epoch@2: u64, time@3: i64, seal@4 },
+                 core@2: ?CoreFrame { changes@1: []CoreStateChange },
+                 reported@3: ?ReportedFrame { changes@1: []ReportedStateChange },
+                 log_size_bytes@4: u64 }
+    CoreStateChange { path@1: []u64, removed@2: bool, leaf@3: ?CoreStateLeaf }
+    CoreStateLeaf { value@1: oneof { ...one case for each kind of leaf... } }
+
+Apply a frame in order: a change with a leaf sets the leaf at its path. A
+change with removed set removes every leaf at or under its path. The
+reported changes work the same way. A snapshot is a frame applied to an
+empty state.

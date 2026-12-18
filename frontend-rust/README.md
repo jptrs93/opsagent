@@ -95,6 +95,45 @@ The language of an ingress is `src/dsl/ingress.js`, and
 `src/lib/ingressForm.js` converts between its instance and the fields of
 the form.
 
+## Pages for an agent
+
+An agent that holds an agent link has no source tree. The primary serves
+it everything it needs from [`public/`](public/), which the build copies
+into `dist/`:
+
+| File | Holds |
+| --- | --- |
+| [`agent-instructions.txt`](public/agent-instructions.txt) | The index: the rules, a quick start and the list of pages |
+| [`agent/opendeploy.py`](public/agent/opendeploy.py) | A client in Python with the standard library alone: the encoding, the tunnel, the session steps, reading and following the state, and writes |
+| `agent/session.txt`, `state.txt`, `write.txt`, `deployments.txt`, `nodes.txt`, `logs.txt`, `assets.txt` | One page for each flow: the Python for it, then its messages and types |
+| [`agent/encoding.txt`](public/agent/encoding.txt) | The bytes, for an agent that writes its own client |
+| `agent/schema.json` | Every type, operation, tree path and law name, which the module reads |
+| `agent/types/<Entity>.txt` | One entity and every type it holds, with its law names |
+
+The pages and the module are written by hand. `schema.json` and
+`types/` are written by a helper from the data model:
+
+```sh
+(cd ../../e2edesign && cargo build)
+python3 scripts/agent-schema.py
+```
+
+Run it after a change of a type, an operation or a law under
+`../datamodel`, and commit what it writes. The module rejects a field
+the schema does not name, so a stale schema fails at the first reply
+that holds one. The helper covers the forms the data model uses today
+and is no general tool.
+
+A primary that is trusted does not record the signing key of an agent
+request, so the approval asks for no passkey there. The pages tell an
+agent to send none. Signed writes, uploads, secrets and metrics have no
+page and no helper in the module.
+
+The host browser test fetches the module from the primary and runs it:
+a request with a signing key, the approval without a passkey, the state
+decoded and encoded back to the same bytes, a write and a refusal named
+by its law.
+
 ## Responsibilities
 
 * [Signing](core/src/signing.rs) handles root-signed administrator

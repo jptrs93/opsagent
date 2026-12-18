@@ -101,7 +101,7 @@ fn mime(path: &Path) -> &'static str {
         Some("jpg" | "jpeg") => "image/jpeg",
         Some("woff2") => "font/woff2",
         Some("ico") => "image/x-icon",
-        Some("sha256" | "txt") => "text/plain",
+        Some("sha256" | "txt" | "py") => "text/plain",
         _ => "application/octet-stream",
     }
 }

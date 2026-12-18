@@ -1,0 +1,41 @@
+RootKey: entity type 34
+@N is the tag of a field. A type named here without a module is defined below.
+
+// The customer generates a random 32-byte recovery code offline. The
+// customer's device derives a recovery key pair from the code and salt.
+// Every root uses its public key for custodial recovery. Symmetric SMK
+// recovery also derives separate wrapping keys for PrimaryMaster and
+// Keeper. All private derivations stay on the customer's device.
+// Authenticate the public key and strategy before preparing recovery
+// copies. No viewer receives a RootKey.
+//
+// The genesis author uses root ID 0 before the first root exists.
+// Later root-authored operations name an active RootKey by ID.
+// Revocation stops new use. It cannot retract copies of old wraps.
+// At genesis the founder derives a separate control signing key.
+// Replacing recovery credentials does not change the control policy.
+// A change of control root requires the preceding control root's signature.
+type RootKey {
+    id@1: u64
+    kdf_salt@2: bytes
+    recovery_public_key@3: WrapKey
+    // Symmetric is the initial strategy. Asymmetric is a future option.
+    smk_recovery@4: RootKey.SmkRecovery
+    revoked_at@5: ?i64
+    // Ed25519 administrative authority, separate from control and recovery.
+    signing_public_key@6: [32]u8
+    laws: post_quantum_smk_recovery, revoked_once, never_deleted, fixed_after_creation, starts_active, one_active, distinct_key, complete_recovery, replacement, rotate
+}
+
+// The root's encryption scheme is independent of the custody suite.
+// HPKE with X25519 is the classical candidate for custodial recovery.
+// ML-KEM-768 is the proposed post-quantum option. The complete encryption
+// profiles and key derivations still require cryptographic review.
+type WrapKey {
+    scheme@1: WrapKey.RecoveryScheme
+    public_key@2: bytes
+}
+
+enum WrapKey.RecoveryScheme { MlKem768=1, HpkeX25519=2 }
+
+enum RootKey.SmkRecovery { Symmetric=1, Asymmetric=2 }

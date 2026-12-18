@@ -1,0 +1,54 @@
+Nodes and releases
+
+A node runs the release its entity states. To upgrade a node you state
+another release, and the node installs it and reports the version it
+runs. Read /agent/types/Node.txt for every field.
+
+    import opendeploy as od, time
+    c = od.Client("<origin>").resume()
+    state = c.state()
+
+List
+
+    for id, e in sorted(state.entities("Node").items()):
+        n = e.value
+        print(id, n["operator"]["name"], "stated", n["release"] and n["release"]["version"],
+              "runs", n["reported"]["release"] and n["reported"]["release"]["version"],
+              n["reported"]["architecture"])
+
+Releases the primary can hand out
+
+    releases = c.call("Releases", "")
+    # [{"version": {"id": "v0.0.665", ...},
+    #   "binaries": [{"architecture": "Amd64", "sha256": ..., "reconciler_sha256": ...}, ...]}, ...]
+
+Upgrade one node
+
+    node = state.get("Node", 1)
+    release = next(r for r in releases if r["version"]["id"] == "v0.0.665")
+    pair = next(b for b in release["binaries"] if b["architecture"] == node.value["reported"]["architecture"])
+    node.value["release"] = {
+        "version": release["version"]["id"],
+        "agent_sha256": pair["sha256"],
+        "reconciler_sha256": pair["reconciler_sha256"],
+        "time": int(time.time() * 1000),
+    }
+    c.update(node)
+
+Then wait until the node reports it:
+
+    for state in od.Client("<origin>").resume().follow():
+        reported = state.get("Node", 1).value["reported"]["release"]
+        if reported and reported["version"] == "v0.0.665":
+            break
+
+Order
+
+Upgrade one node at a time and wait for each. Take the workers first and
+the node that hosts the primary last: it restarts the primary with its
+agent, every tunnel drops, and you resume on a new connection. Workloads
+keep running through an upgrade. The proxy of a node restarts, so its
+ingress is interrupted for a moment.
+
+This recipe is the one the web UI runs. It was checked with the Rust
+client; the Python form above was not run against a cluster.

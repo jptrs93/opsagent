@@ -317,6 +317,11 @@ pub(super) fn execute(
                 .and_then(|r| r.value)
                 .ok_or(Error::Denied)?;
             verify(key, &invite.redacted.link_key)?;
+            // As the admission of an unsigned write: no control record is a trusted primary.
+            let trusted = engine
+                .control()?
+                .is_none_or(|c| c.statement.policy.write_trust == WriteTrust::TrustedPrimary);
+            let requested_signing_key = requested_signing_key.filter(|_| !trusted);
             let pickup_secret = Credential::generate().map_err(|_| Error::Unavailable)?;
             let handle = Base64UrlUnpadded::encode_string(&pickup_secret.digest());
             let approval_code = session::random_id()?[..8].to_owned();

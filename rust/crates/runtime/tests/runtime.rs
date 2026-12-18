@@ -2210,7 +2210,10 @@ fn pending_agent_approval_and_one_time_pickup() -> Result<()> {
         app,
         peer,
         3,
-        Exchange::RequestAgentSession(Credential(format!("ai_1.{key}").into_bytes()), None),
+        Exchange::RequestAgentSession(
+            Credential(format!("ai_1.{key}").into_bytes()),
+            Some([7; 32]),
+        ),
     )?
     else {
         panic!()

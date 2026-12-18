@@ -8,6 +8,7 @@ import {orderedCases} from '../cases/bootstrap-enroll-nixdocker.js';
 import {userInviteCases} from '../cases/user-invites.js';
 import {runCases} from '../cases/runner.js';
 import {APPROVED, collectAgentSession, requestAgentSession} from '../helpers/agentSession.js';
+import {agentPython} from '../helpers/agentPython.js';
 import {
   selectExplorerRow, createNodeInvite, acceptWaitingWorker, revokeNodeInvite, createContainerImageDeployment, uploadAsset,
   NETWORKING_VIRTUAL, expectDeploymentStopped, expectDeploymentConfigVersion, updateNixDockerDeployment, deleteDeployment,
@@ -144,6 +145,37 @@ test('self-hosted primary, browser WASM, durable resources and member tunnel', a
     await confirm.getByRole('button', {name: 'Revoke', exact: true}).click();
     await expect(page.getByTestId('agent-link-status-1')).toHaveText('Revoked');
   });
+  const python = await agentPython(process.env.OPD_BASE_URL);
+  await test.step('an agent with the served Python module asks with a signing key and reads the state', async () => {
+    await page.getByTestId('agent-link-open').click();
+    await page.getByTestId('agent-link-label-input').fill('python-agent');
+    await page.getByTestId('agent-link-max-uses-input').fill('1');
+    await page.getByTestId('agent-link-create').click();
+    const link = new URL(await page.getByTestId('agent-link-url').textContent()).searchParams.get('invite');
+    await page.getByTestId('agent-link-done').click();
+    // The primary is trusted, so it drops the key and the approval asks for no passkey.
+    const code = python('print(c.request(os.environ["OPD_LINK"], bytes([7]) * 32))', {OPD_LINK: link});
+    await page.evaluate(() => { window.passkeyPrompts = 0; });
+    await page.locator('tr', {hasText: code}).getByRole('button', {name: 'Approve', exact: true}).click();
+    await expect(page.getByText('Approved, not collected', {exact: true})).toBeVisible();
+    expect(await page.evaluate(() => window.passkeyPrompts)).toBe(0);
+    expect(python(`
+c.collect()
+exchange = c.open("StateSnapshot")
+reader = od.Reader(c.tunnel.receive())
+assert reader.varint() == exchange
+reader.varint()
+body = reader.take(reader.varint())
+tag, kind = c.schema["operations"]["StateSnapshot"]["messages"]["Result"]
+inner = od.Reader(body)
+key = inner.varint()
+message = c.codec.scalar(kind, inner, key & 7)
+assert c.codec.field(tag, kind, message, True) == body, "the snapshot does not encode back to its bytes"
+state = od.State(c.schema)
+state.apply(message)
+print(c.session["kind"], sorted(e.value["operator"]["name"] for e in state.entities("Node").values()))
+`)).toBe("Agent ['primary', 'worker-1']");
+  });
   await test.step('request a paired worker and reconciler upgrade for the offline member', async () => {
     await page.getByTestId('nav-cluster').click();
     await page.getByTestId('nodes-tab-nodes').click();
@@ -218,6 +250,24 @@ test('self-hosted primary, browser WASM, durable resources and member tunnel', a
     });
     await updateNixDockerDeployment(page, {...deployment, env: {MARK: 'new-version'}});
     await expectDeploymentConfigVersion(page, {...deployment, version: 2});
+    await test.step('the agent writes the deployment and reads the name of a law that refuses a write', async () => {
+      expect(python(`
+c.resume()
+find = lambda: next(e for e in c.state().entities("Deployment").values() if e.value["name"] == "${deployment.name}")
+d = find()
+d.value["scheduling"]["restart_generation"] += 1
+try:
+    c.update(d)
+except od.Refused as refusal:
+    print(refusal.laws)
+d = find()
+d.value["spec"]["ContainerSpec"]["container"]["runtime"]["override_command"] = ["true"]
+c.update(d)
+d = find()
+print(d.version, d.value["spec"]["ContainerSpec"]["container"]["runtime"]["override_command"])
+`)).toBe("['Deployment.Scheduling.restart_needs_running']\n3 ['true']");
+      await expectDeploymentConfigVersion(page, {...deployment, version: 3});
+    });
     await deleteDeployment(page, deployment);
   });
   await test.step('open metrics and logs', async () => {
