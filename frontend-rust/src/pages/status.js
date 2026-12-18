@@ -787,7 +787,8 @@ export function statusPage(onOpenLogs = () => {}, hooks = {}) {
         const filtered = filterDeployments(visibleRows);
 
         if (deploymentsStreamS.val.status !== 'connected' && allRows.length === 0) {
-            return {message: deploymentsStreamS.val.sentence, rows: []};
+            const {status, sentence} = deploymentsStreamS.val;
+            return {message: status === 'connecting' ? 'Loading deployments' : sentence, rows: []};
         }
         if (allRows.length === 0) {
             return {message: 'No deployments configured. Create a deployment config first.', rows: []};

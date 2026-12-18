@@ -42,7 +42,9 @@ async function follow(session) {
             if (active !== session) return;
             await client.follow(snapshot => {
                 if (active !== session) return;
-                if (deploymentsStreamS.rawVal.status !== 'connected') {
+                // The frames before the snapshot hold no entity: the stream
+                // is connected once a frame states a block.
+                if (deploymentsStreamS.rawVal.status !== 'connected' && snapshot.blockSeq !== undefined) {
                     streamStats.connected();
                     deploymentsStreamS.val = {status: 'connected', sentence: 'Connected', lastError: ''};
                 }

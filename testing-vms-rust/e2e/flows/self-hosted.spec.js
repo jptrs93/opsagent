@@ -166,6 +166,18 @@ test('self-hosted primary, browser WASM, durable resources and member tunnel', a
       env: {TOKEN: token, ALIAS: token, LABEL: {type: 'plainValue', name: 'e2e.config.message'}},
     });
     await expectDeploymentStopped(page, deployment);
+    await test.step('a reloaded page never states that no deployment is configured', async () => {
+      await page.addInitScript(() => {
+        const watch = new MutationObserver(() => {
+          if (document.body?.innerText.includes('No deployments configured')) window.statedNoDeployments = true;
+        });
+        watch.observe(document, {childList: true, subtree: true, characterData: true});
+        setTimeout(() => watch.disconnect(), 10000);
+      });
+      await page.reload();
+      await expectDeploymentStopped(page, deployment);
+      expect(await page.evaluate(() => Boolean(window.statedNoDeployments))).toBe(false);
+    });
     await test.step('publish, replace and withdraw a hostname without changing the deployment version', async () => {
       const host = 'web.ingress.opendeploy.test';
       const panel = await openIngressList(page);
