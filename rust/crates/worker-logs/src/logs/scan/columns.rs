@@ -70,6 +70,13 @@ impl Text {
         })
     }
 
+    pub(super) fn skip(&mut self, n: usize) -> io::Result<()> {
+        if let Some(col) = &mut self.column {
+            col.skip(n)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn read(&mut self, n: usize) -> io::Result<()> {
         let Some(col) = &mut self.column else {
             return Ok(());

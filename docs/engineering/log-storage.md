@@ -41,8 +41,8 @@ day ends. A stopped stream can commit a smaller remainder. Starting,
 running and crashed instances count as producers. The collector sorts by
 time, node, ordinal, run, stream and sequence. Rust syncs the temporary
 file, renames it and syncs the directory before committing the file
-record, variants and marker together in MatDB. Recovery can finish a
-pending rename from an earlier worker version.
+record, variants, minute summary and marker together in MatDB. Recovery
+can finish a pending rename from an earlier worker version.
 The marker bucket can be removed once its tail matches the marker and
 the half-hour window has been closed for a minute.
 
@@ -68,6 +68,25 @@ the 400-column budget. The names are `f_<key>__i`, `__f`, `__b` and
 `spill_int`, `spill_float`, `spill_bool` and `spill_str` maps. The index
 records the placement and row count of each key and type per file.
 
+## Local minute summaries
+
+The Rust writer records the row range and counts by level for each UTC
+minute in an L1 or L2 file. A summary is a separate MatDB record keyed by
+the file identity. Roll-up replaces the input summaries in the same batch
+as the files. Retention removes them together. Existing archives remain
+queryable while maintenance builds one missing summary per tick from the
+`time` and `level` columns. The Parquet format, archive uploads, reported
+inventory and stream state are unchanged.
+
+The live spool holds equivalent counts and byte ranges in memory for the
+uncommitted suffix of each WAL bucket. Maintenance refreshes it every
+30 seconds. Eligible queries catch up from the last complete frame before
+taking a snapshot. A new marker, a replacement file or a shorter WAL
+resets that bucket. Late frames can make minute ranges overlap, so the
+reader merges ranges before reading. For levels with up to 32 frames
+in a minute, the spool also keeps individual frame offsets to avoid
+scanning unrelated records. The spool can be rebuilt from the WAL.
+
 ## Queries
 
 Queries use a half-open time range. The default window is 12 hours and
@@ -75,6 +94,16 @@ the record limit defaults to 5,000 with the same upper bound. Rust
 skips files by time and required keys, then prunes row groups by time.
 A filter that can match an absent field must still examine files without
 that field. The read lock spans both passes and the WAL scan.
+
+For deployment-wide browsing and level filters, the reader can sum
+complete minutes into UTC histogram buckets of any whole number of
+minutes. This also works with histograms disabled. The reader scans
+partial minutes and selects enough whole minutes across all sources
+to fill the ordered sample, including every source at the cutoff.
+The scanned count includes rows covered by summaries. Files missing a
+summary and sources exceeding 64 distinct levels use the regular scan.
+Finer histograms, version, run or instance restrictions and other
+predicates also use the regular scan.
 
 The first pass reads batches of 4,096 rows. It uses the identity columns
 for ordering and scope, and reads `level` and `msg` only when a histogram

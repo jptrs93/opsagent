@@ -5,8 +5,10 @@ use crc_fast::{CrcAlgorithm, checksum};
 use std::{collections::BTreeMap, fs, time::Instant};
 pub(super) mod collector;
 mod parquet;
-mod scan;
+pub(super) mod scan;
 mod shred;
+pub(super) mod spool;
+mod summary;
 
 fn matches_missing(f: &Filter) -> bool {
     matches!(f.operator.as_str(), "not_exists" | "neq" | "not_contains")

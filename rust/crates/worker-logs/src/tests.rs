@@ -776,6 +776,7 @@ fn cleanup_reclaims_abandoned_outputs_and_handles_a_missing_marker_file() -> io:
     assert!(!orphan.exists());
     assert!(files(&store.shared, &[])?.is_empty());
     assert!(store.shared.keys(LOG_FILE_KEYS, &[])?.is_empty());
+    assert!(store.shared.keys(LOG_FILE_AGGREGATES, &[])?.is_empty());
     Ok(())
 }
 
@@ -856,5 +857,210 @@ fn ordered_sample_spans_archives_and_live_tail() -> io::Result<()> {
     mixed.stats.took_ms = 0;
     compacted.stats.took_ms = 0;
     assert_eq!(mixed, compacted);
+    Ok(())
+}
+
+fn minute_query() -> LogQuery {
+    LogQuery {
+        scope: WorkloadFilter {
+            version: None,
+            run: None,
+            instance_id: None,
+            ..scope()
+        },
+        time: TimeRange {
+            start: Some(15_000),
+            end: Some(225_000),
+        },
+        filters: vec![],
+        histogram_buckets: 4,
+        include_raw: true,
+        limit: 100,
+        newest_first: true,
+    }
+}
+
+// All fixture frames have version 3. Restricting the version forces a row
+// scan of exactly the same records, including the field sample and histogram.
+fn compare_scan(store: &Store, q: &LogQuery) -> io::Result<LogResults> {
+    let mut scoped = q.clone();
+    scoped.scope.version = Some(3);
+    let mut expected = logs::query(store, scoped)?;
+    let mut actual = logs::query(store, q.clone())?;
+    actual.stats.took_ms = 0;
+    expected.stats.took_ms = 0;
+    assert_eq!(actual, expected);
+    Ok(actual)
+}
+
+#[test]
+fn minute_counts_and_sample_across_overlapping_files_and_wal() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let store = fixture(&root)?;
+    let dir = store.logs.join("22");
+    fs::create_dir_all(&dir)?;
+    let mut wal = fs::File::create(dir.join("19700101_0000.wal"))?;
+    wal.write_all(&frame(14_999, 0, "outside"))?;
+    wal.write_all(&frame(15_000, 1, "inside"))?;
+    for file in 0..2 {
+        for i in 0..6000 {
+            let time = if i < 3000 { 60_000 } else { 120_000 };
+            let line = match i % 4 {
+                0 => r#"{"level":"info","x":2}"#,
+                1 => r#"{"level":"error","x":3}"#,
+                2 => r#"{"level":"audit","x":4}"#,
+                _ => "plain",
+            };
+            wal.write_all(&frame(time, 2 * i + file, line))?;
+        }
+        archive::maintain(&store, 300_000)?;
+    }
+    assert_eq!(store.shared.keys(LOG_FILE_AGGREGATES, &[])?.len(), 2);
+    for (i, time) in [120_000, 60_000, 224_999, 119_999, 225_000, 121_000]
+        .into_iter()
+        .enumerate()
+    {
+        wal.write_all(&frame(time, i as u64, r#"{"level":"error","msg":"live"}"#))?;
+    }
+    let mut q = minute_query();
+    for newest in [false, true] {
+        q.newest_first = newest;
+        let result = compare_scan(&store, &q)?;
+        assert_eq!(result.stats.matched, 12_006);
+        let hist = result.histogram.unwrap();
+        assert_eq!(hist.bucket_ms, 60_000);
+        assert_eq!(hist.counts_by_level["OTHER"], [0, 1500, 1500, 0]);
+    }
+    for buckets in [0, 1, 4, 30] {
+        q.histogram_buckets = buckets;
+        for (operator, value) in [
+            ("eq", "ERROR"),
+            ("in", "AUDIT"),
+            ("not_exists", ""),
+            ("eq", "ABSENT"),
+        ] {
+            q.filters = vec![Filter {
+                field: "level".into(),
+                operator: operator.into(),
+                values: vec![value.into()],
+                text: false,
+            }];
+            compare_scan(&store, &q)?;
+        }
+    }
+    q.filters.clear();
+    q.histogram_buckets = 1;
+    let entry = files(&store.shared, &[])?.remove(0);
+    let key = entry.key();
+    let original = store.shared.get(LOG_FILE_AGGREGATES, &key)?.unwrap();
+    let mut tx = Batch::default();
+    tx.delete(LOG_FILE_AGGREGATES, key.clone());
+    store.shared.commit(tx)?;
+    compare_scan(&store, &q)?;
+    let inventory = archive::inventory(&store)?;
+    logs::scan::backfill(&store)?;
+    assert_eq!(store.shared.get(LOG_FILE_AGGREGATES, &key)?, Some(original));
+    assert!(
+        archive::inventory(&store)?
+            .changes(Some(&inventory.days))
+            .is_empty()
+    );
+    archive::maintain(&store, DAY * 2)?;
+    let output = files(&store.shared, &[])?;
+    assert_eq!(output.len(), 1);
+    assert_eq!(output[0].level, 2);
+    assert_eq!(
+        store.shared.keys(LOG_FILE_AGGREGATES, &[])?,
+        [output[0].key()]
+    );
+    compare_scan(&store, &q)?;
+    archive::maintain(&store, DAY * 31)?;
+    assert!(store.shared.keys(LOG_FILE_AGGREGATES, &[])?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn spool_retries_incomplete_frames_and_tracks_the_collector_marker() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let store = fixture(&root)?;
+    let dir = store.logs.join("22");
+    fs::create_dir_all(&dir)?;
+    let path = dir.join("19700101_0000.wal");
+    let mut wal = fs::File::create(&path)?;
+    let q = minute_query();
+    wal.write_all(&frame(130_000, 1, "first"))?;
+    let tail = frame(70_000, 2, "late");
+    wal.write_all(&tail[..20])?;
+    logs::spool::refresh(&store)?;
+    assert_eq!(compare_scan(&store, &q)?.stats.matched, 1);
+    wal.write_all(&tail[20..])?;
+    wal.write_all(&frame(131_000, 3, "third"))?;
+    assert_eq!(compare_scan(&store, &q)?.stats.matched, 3);
+    fs::write(&path, frame(135_000, 4, "shorter"))?;
+    assert_eq!(compare_scan(&store, &q)?.stats.matched, 1);
+    let replacement = dir.join("replacement");
+    fs::write(&replacement, frame(75_000, 5, "replacement file"))?;
+    fs::rename(&replacement, &path)?;
+    assert_eq!(compare_scan(&store, &q)?.records[0].seq, 5);
+    archive::maintain(&store, 300_000)?;
+    let mut wal = fs::File::options().append(true).open(&path)?;
+    wal.write_all(&frame(74_000, 6, "after commit"))?;
+    assert_eq!(compare_scan(&store, &q)?.stats.matched, 2);
+    drop(store);
+    let store = fixture(&root)?;
+    assert_eq!(compare_scan(&store, &q)?.stats.matched, 2);
+    Ok(())
+}
+
+#[test]
+fn high_cardinality_levels_fall_back_to_scanning() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let store = fixture(&root)?;
+    let dir = store.logs.join("22");
+    fs::create_dir_all(&dir)?;
+    let mut wal = fs::File::create(dir.join("19700101_0000.wal"))?;
+    for seq in 0..70 {
+        wal.write_all(&frame(
+            90_000,
+            seq,
+            &format!(r#"{{"level":"custom{seq}"}}"#),
+        ))?;
+    }
+    let q = minute_query();
+    assert_eq!(compare_scan(&store, &q)?.stats.matched, 70);
+    archive::maintain(&store, 300_000)?;
+    assert_eq!(compare_scan(&store, &q)?.stats.matched, 70);
+    Ok(())
+}
+
+#[test]
+fn sparse_and_dense_live_levels_share_the_same_minute() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let store = fixture(&root)?;
+    let dir = store.logs.join("22");
+    fs::create_dir_all(&dir)?;
+    let mut wal = fs::File::create(dir.join("19700101_0000.wal"))?;
+    for seq in 0..100 {
+        let line = if seq % 10 == 0 {
+            r#"{"level":"error"}"#
+        } else {
+            r#"{"level":"info"}"#
+        };
+        wal.write_all(&frame(90_000, seq, line))?;
+    }
+    let mut q = minute_query();
+    for (value, n) in [("ERROR", 10), ("INFO", 90)] {
+        q.filters = vec![Filter {
+            field: "level".into(),
+            operator: "eq".into(),
+            values: vec![value.into()],
+            text: false,
+        }];
+        let result = compare_scan(&store, &q)?;
+        assert_eq!(result.stats.matched, n);
+        assert_eq!(result.stats.scanned, 100);
+    }
+    q.filters.clear();
+    assert_eq!(compare_scan(&store, &q)?.stats.matched, 100);
     Ok(())
 }

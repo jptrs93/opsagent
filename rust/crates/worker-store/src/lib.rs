@@ -27,6 +27,7 @@ pub mod series {
     pub const LOG_FILE_KEYS: u32 = 28;
     pub const LOG_MARKERS: u32 = 29;
     pub const METRIC_MANIFESTS: u32 = 30;
+    pub const LOG_FILE_AGGREGATES: u32 = 31;
 }
 use series::*;
 
@@ -44,6 +45,7 @@ const SCHEMA: &[(u32, u32)] = &[
     (LOG_FILE_KEYS, 20),
     (LOG_MARKERS, 8),
     (METRIC_MANIFESTS, 9),
+    (LOG_FILE_AGGREGATES, 20),
 ];
 
 #[derive(Clone, Debug)]
@@ -246,6 +248,33 @@ fn unavailable() -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn existing_log_catalog_accepts_the_new_summary_series() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("worker-2.matdb");
+        let old = SCHEMA
+            .iter()
+            .filter(|&&(id, _)| id != LOG_FILE_AGGREGATES)
+            .map(|&(id, key_length)| SeriesSpec { id, key_length })
+            .collect::<Vec<_>>();
+        let mut db = Database::create(&path, PageSize::new(4096).unwrap(), &old)
+            .map_err(io::Error::other)?;
+        let key = [1; 20];
+        let mut tx = Batch::default();
+        tx.put(LOG_FILES, key, vec![1]);
+        tx.apply(&mut db).map_err(io::Error::other)?;
+        drop(db);
+
+        let db = Shared::open(dir.path(), 2)?;
+        assert_eq!(db.get(LOG_FILE_AGGREGATES, &key)?, None);
+        db.put(LOG_FILE_AGGREGATES, key, vec![2])?;
+        drop(db);
+        let db = Shared::open(dir.path(), 2)?;
+        assert_eq!(db.get(LOG_FILES, &key)?, Some(vec![1]));
+        assert_eq!(db.get(LOG_FILE_AGGREGATES, &key)?, Some(vec![2]));
+        Ok(())
+    }
 
     #[test]
     fn a_copy_before_close_holds_the_complete_synced_batch() -> io::Result<()> {

@@ -62,6 +62,7 @@ impl File {
     pub fn delete(&self, batch: &mut Batch) {
         batch.delete(LOG_FILES, self.key());
         batch.delete(LOG_FILE_KEYS, self.key());
+        batch.delete(LOG_FILE_AGGREGATES, self.key());
     }
     pub fn variants(&self, db: &Shared) -> io::Result<Vec<Variant>> {
         let bytes = db

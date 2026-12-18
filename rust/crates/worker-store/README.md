@@ -20,12 +20,17 @@ the file. There is no background MatDB compaction.
 | Observations | Instance metadata | Instance ID |
 | Observations | Log files | Deployment ID, UTC day and sequence |
 | Observations | Log key variants | Same key as the file, one list per file |
+| Observations | Log minute summaries | Same key as the file, one summary per file |
 | Observations | Log commit markers | Deployment ID |
 | Observations | Metric manifests | Table (run or node), UTC day and compaction sequence |
 
-For logs, a synced batch publishes the file metadata, variants and marker
-together. Roll-up replaces input files and variants in one batch. For
-metrics, a single manifest publishes all files from one compaction. Both
+For logs, a synced batch publishes the file metadata, variants, minute
+summary and marker together. Roll-up replaces the input files, variants
+and summaries in one batch. Existing databases can add the local summary
+series (31) on first use. Once written, reopening the database requires
+a worker that knows that series.
+
+For metrics, a single manifest publishes all files from one compaction. Both
 writers sync the [Parquet files](../worker-logs) and their final names
 before committing the metadata. Keep the worker database with its files.
 

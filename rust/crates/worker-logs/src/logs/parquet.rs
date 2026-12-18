@@ -163,6 +163,7 @@ pub(super) struct Output {
     pub first: Key,
     pub last: Key,
     pub count: u64,
+    pub summary: summary::Summary,
 }
 
 pub(super) fn write(
@@ -206,6 +207,7 @@ pub(super) fn write(
     let mut first = None;
     let mut last = None;
     let mut count = 0;
+    let mut summary = summary::Summary::default();
     let mut batch = Vec::new();
     loop {
         batch.clear();
@@ -229,8 +231,11 @@ pub(super) fn write(
             break;
         }
         let lines: Vec<_> = batch.iter().map(|r| shred::parse(&r.raw)).collect();
-        for line in &lines {
-            tally.add(line, false)
+        let first_row = count - batch.len() as u64;
+        for (i, line) in lines.iter().enumerate() {
+            let row = first_row + i as u64;
+            summary.add_row(batch[i].key.time, &line.level, row);
+            tally.add(line, false);
         }
         let mut group = file.next_row_group().map_err(error)?;
         for (name, (_, source)) in &schema {
@@ -321,5 +326,6 @@ pub(super) fn write(
         first: first.ok_or(io::ErrorKind::UnexpectedEof)?,
         last: last.unwrap(),
         count,
+        summary,
     })
 }

@@ -3,13 +3,17 @@
 use super::parquet::{Key, Row};
 use super::*;
 mod columns;
+mod selection;
 use ::parquet::{
     data_type::{ByteArrayType, Int32Type, Int64Type},
     file::reader::{FileReader, RowGroupReader},
 };
 use columns::{Column, Text, open_group};
 use rayon::prelude::*;
+use selection::Input;
 use std::sync::LazyLock;
+
+const BATCH: usize = 4096;
 
 struct Plan<'a> {
     query: &'a LogQuery,
@@ -106,14 +110,13 @@ impl Matches {
         }
     }
 
-    fn add(&mut self, row: Row, position: Position, level: &str) {
-        self.matched += 1;
+    fn count(&mut self, time: i64, level: &str, n: u64) {
+        self.matched += n;
         if let Some(hist) = &mut self.histogram {
             let level = match level {
                 "" | "INFO" | "DEBUG" | "ERROR" | "WARN" => level,
                 _ => "OTHER",
             };
-            let time = row.key.time.div_euclid(1_000_000);
             let bucket = (time.abs_diff(hist.start) / hist.bucket_ms) as usize;
             let series = &mut hist.counts_by_level;
             let counts = match series.get_mut(level) {
@@ -122,8 +125,11 @@ impl Matches {
                     .entry(level.to_owned())
                     .or_insert_with(|| vec![0; self.buckets]),
             };
-            counts[bucket] += 1;
+            counts[bucket] += n;
         }
+    }
+
+    fn keep(&mut self, row: Row, position: Position) {
         self.hits.push(Hit { row, position });
         if self.hits.len() == 2 * SAMPLE {
             self.trim();
@@ -174,13 +180,31 @@ static READERS: LazyLock<Result<rayon::ThreadPool, rayon::ThreadPoolBuildError>>
             .build()
     });
 
-fn archive(plan: &Plan, file: usize, path: &Path) -> io::Result<Matches> {
-    let reader = crate::column::reader(path, Some((plan.start, plan.end)), 1_000_000)?;
-    (0..reader.num_row_groups())
+fn archive(plan: &Plan, file: usize, input: &Input) -> io::Result<Matches> {
+    if input.spans.is_empty() {
+        return Ok(Matches::new(plan));
+    }
+    let reader = crate::column::reader(&input.path, input.window(plan), 1_000_000)?;
+    let mut base = 0;
+    let mut groups = Vec::new();
+    for (g, meta) in reader.metadata().row_groups().iter().enumerate() {
+        let end = base + u64::try_from(meta.num_rows()).map_err(error)?;
+        let spans: Vec<_> = input
+            .spans
+            .iter()
+            .filter(|r| r.end > base && r.start < end)
+            .map(|r| (r.start.max(base) - base) as usize..(r.end.min(end) - base) as usize)
+            .collect();
+        if !spans.is_empty() {
+            groups.push((g, spans));
+        }
+        base = end;
+    }
+    groups
         .into_par_iter()
-        .map(|g| {
-            let group = open_group(path, reader.metadata(), g)?;
-            scan_group(plan, file, g, &group)
+        .map(|(g, spans)| {
+            let group = open_group(&input.path, reader.metadata(), g)?;
+            scan_group(plan, file, g, &group, &input.counted, spans)
         })
         .try_reduce(|| Matches::new(plan), |a, b| Ok(a.merge(b)))
 }
@@ -190,6 +214,8 @@ fn scan_group(
     file: usize,
     g: usize,
     group: &dyn RowGroupReader,
+    counted: &std::ops::Range<i64>,
+    spans: Vec<std::ops::Range<usize>>,
 ) -> io::Result<Matches> {
     let mut found = Matches::new(plan);
     let mut times = Column::<Int64Type>::open(group, "time")?;
@@ -205,47 +231,68 @@ fn scan_group(
         .fields
         .then(|| Column::<ByteArrayType>::open(group, "raw_message"))
         .transpose()?;
-    const BATCH: usize = 4096;
-    let rows = usize::try_from(group.metadata().num_rows()).map_err(error)?;
-    for start in (0..rows).step_by(BATCH) {
-        let n = BATCH.min(rows - start);
-        let times = times.read(n)?;
-        let nodes = nodes.read(n)?;
-        let ordinals = ordinals.read(n)?;
-        let runs = runs.read(n)?;
-        let streams = streams.read(n)?;
-        let seqs = seqs.read(n)?;
-        let versions = versions.read(n)?;
-        levels.read(n)?;
-        messages.read(n)?;
-        let raw = raw.as_mut().map(|c| c.read(n)).transpose()?;
-        for i in 0..n {
-            let level = levels.next(i)?;
-            let message = messages.next(i)?;
-            let time = times[i];
-            if !(plan.start..plan.end).contains(&time.div_euclid(1_000_000)) {
-                continue;
-            }
-            found.scanned += 1;
-            let key = Key {
-                time,
-                node: nodes[i],
-                ordinal: ordinals[i],
-                run: runs[i],
-                stream: streams[i],
-                seq: seqs[i],
-            };
-            if !plan.in_scope(key, versions[i]) {
-                continue;
-            }
-            let line = raw.map(|values| shred::parse(values[i].data()));
-            if plan.matches(key, versions[i], level, message, line.as_ref()) {
-                let row = Row {
-                    key,
-                    version: versions[i],
-                    raw: Vec::new(),
+
+    let mut next = 0;
+    for span in spans {
+        let gap = span.start - next;
+        if gap > 0 {
+            times.skip(gap)?;
+            nodes.skip(gap)?;
+            ordinals.skip(gap)?;
+            runs.skip(gap)?;
+            streams.skip(gap)?;
+            seqs.skip(gap)?;
+            versions.skip(gap)?;
+            levels.skip(gap)?;
+        }
+        next = span.end;
+        for start in span.step_by(BATCH) {
+            let n = BATCH.min(next - start);
+            let times = times.read(n)?;
+            let nodes = nodes.read(n)?;
+            let ordinals = ordinals.read(n)?;
+            let runs = runs.read(n)?;
+            let streams = streams.read(n)?;
+            let seqs = seqs.read(n)?;
+            let versions = versions.read(n)?;
+            levels.read(n)?;
+            messages.read(n)?;
+            let raw = raw.as_mut().map(|c| c.read(n)).transpose()?;
+            for i in 0..n {
+                let level = levels.next(i)?;
+                let message = messages.next(i)?;
+                let time = times[i];
+                let ms = time.div_euclid(1_000_000);
+                if !(plan.start..plan.end).contains(&ms) {
+                    continue;
+                }
+                let count = !counted.contains(&ms);
+                if count {
+                    found.scanned += 1;
+                }
+                let key = Key {
+                    time,
+                    node: nodes[i],
+                    ordinal: ordinals[i],
+                    run: runs[i],
+                    stream: streams[i],
+                    seq: seqs[i],
                 };
-                found.add(row, Position::Archive(file, g, start + i), level);
+                if !plan.in_scope(key, versions[i]) {
+                    continue;
+                }
+                let line = raw.map(|values| shred::parse(values[i].data()));
+                if plan.matches(key, versions[i], level, message, line.as_ref()) {
+                    let row = Row {
+                        key,
+                        version: versions[i],
+                        raw: Vec::new(),
+                    };
+                    if count {
+                        found.count(ms, level, 1);
+                    }
+                    found.keep(row, Position::Archive(file, g, start + i));
+                }
             }
         }
     }
@@ -255,7 +302,7 @@ fn scan_group(
 
 // Reopen only files that contributed to the final sample. Use the same
 // time window so pruned group indices agree with the first pass.
-fn fetch(plan: &Plan, paths: &[PathBuf], hits: &mut [Hit]) -> io::Result<()> {
+fn fetch(plan: &Plan, inputs: &[Input], hits: &mut [Hit]) -> io::Result<()> {
     let mut files = BTreeMap::new();
     for hit in hits {
         if let Position::Archive(file, group, index) = hit.position {
@@ -268,8 +315,8 @@ fn fetch(plan: &Plan, paths: &[PathBuf], hits: &mut [Hit]) -> io::Result<()> {
         }
     }
     files.into_par_iter().try_for_each(|(file, groups)| {
-        let path = &paths[file];
-        let reader = crate::column::reader(path, Some((plan.start, plan.end)), 1_000_000)?;
+        let path = &inputs[file].path;
+        let reader = crate::column::reader(path, inputs[file].window(plan), 1_000_000)?;
         groups.into_par_iter().try_for_each(|(g, mut rows)| {
             let group = open_group(path, reader.metadata(), g)?;
             let mut raw = Column::<ByteArrayType>::open(&group, "raw_message")?;
@@ -309,40 +356,63 @@ pub(super) fn run(
             _ => plan.fields = true,
         }
     }
-    let paths = collector::archives(store, dep, plan.start, plan.end, &query.filters)?;
+    let mut found = Matches::new(&plan);
+    let (archives, live) = selection::inputs(store, dep, &plan, &mut found)?;
     let readers = READERS
         .as_ref()
         .map_err(|e| io::Error::other(e.to_string()))?;
-    let mut found = readers.install(|| {
-        paths
+    let scanned = readers.install(|| {
+        archives
             .par_iter()
             .enumerate()
             .map(|(file, path)| archive(&plan, file, path))
             .try_reduce(|| Matches::new(&plan), |a, b| Ok(a.merge(b)))
     })?;
-    collector::scan_wal(store, dep, plan.start, plan.end, |key, version, raw| {
-        found.scanned += 1;
-        if !plan.in_scope(key, version) {
-            return;
+    found = found.merge(scanned);
+    let mut live_order = 0;
+    for input in live {
+        if input.spans.is_empty() {
+            continue;
         }
-        let line = if plan.fields {
-            shred::parse(raw)
-        } else if plan.level || plan.message {
-            shred::summary(raw, plan.message)
-        } else {
-            shred::Line::default()
-        };
-        if plan.matches(key, version, &line.level, &line.message, Some(&line)) {
-            let row = Row {
-                key,
-                version,
-                raw: raw.to_vec(),
-            };
-            found.add(row, Position::Live(found.scanned), &line.level);
+        let file = fs::File::open(&input.path)?;
+        for span in input.spans {
+            collector::frames(&file, span, input.skip, |key, version, raw, _, _| {
+                let ms = key.time.div_euclid(1_000_000);
+                if !(plan.start..plan.end).contains(&ms) {
+                    return Ok(());
+                }
+                live_order += 1;
+                let count = !input.counted.contains(&ms);
+                if count {
+                    found.scanned += 1;
+                }
+                if !plan.in_scope(key, version) {
+                    return Ok(());
+                }
+                let line = if plan.fields {
+                    shred::parse(raw)
+                } else if plan.level || plan.message {
+                    shred::summary(raw, plan.message)
+                } else {
+                    shred::Line::default()
+                };
+                if plan.matches(key, version, &line.level, &line.message, Some(&line)) {
+                    let row = Row {
+                        key,
+                        version,
+                        raw: raw.to_vec(),
+                    };
+                    if count {
+                        found.count(ms, &line.level, 1);
+                    }
+                    found.keep(row, Position::Live(live_order));
+                }
+                Ok(())
+            })?;
         }
-    })?;
+    }
     found.trim();
-    readers.install(|| fetch(&plan, &paths, &mut found.hits))?;
+    readers.install(|| fetch(&plan, &archives, &mut found.hits))?;
     found.hits.sort_unstable_by_key(Hit::order);
     if query.newest_first {
         found.hits.reverse();
@@ -351,4 +421,48 @@ pub(super) fn run(
     out.stats.matched = found.matched;
     out.histogram = found.histogram;
     Ok(found.hits.into_iter().map(|h| h.row).collect())
+}
+
+// Build one missing local index per maintenance tick. Keep the file in
+// the catalog while we read it, but allow concurrent queries throughout.
+pub(crate) fn backfill(store: &Store) -> io::Result<()> {
+    let _guard = store.log_gate.read().unwrap();
+    let existing = store
+        .shared
+        .keys(LOG_FILE_AGGREGATES, &[])?
+        .into_iter()
+        .collect::<std::collections::BTreeSet<_>>();
+    let Some(key) = store
+        .shared
+        .keys(LOG_FILES, &[])?
+        .into_iter()
+        .find(|k| !existing.contains(k))
+    else {
+        return Ok(());
+    };
+    let bytes = store
+        .shared
+        .get(LOG_FILES, &key)?
+        .ok_or(io::ErrorKind::NotFound)?;
+    let file: worker_store::logs::File = serde_json::from_slice(&bytes)?;
+    let reader = crate::column::reader(&collector::path(store, &file)?, None, 1_000_000)?;
+    let mut summary = summary::Summary::default();
+    let mut row = 0;
+    for g in 0..reader.num_row_groups() {
+        let group = reader.get_row_group(g).map_err(error)?;
+        let mut times = Column::<Int64Type>::open(group.as_ref(), "time")?;
+        let mut levels = Text::open(group.as_ref(), "level", true)?;
+        let rows = usize::try_from(group.metadata().num_rows()).map_err(error)?;
+        for start in (0..rows).step_by(BATCH) {
+            let n = BATCH.min(rows - start);
+            levels.read(n)?;
+            for (i, &time) in times.read(n)?.iter().enumerate() {
+                summary.add_row(time, levels.next(i)?, row);
+                row += 1;
+            }
+        }
+    }
+    store
+        .shared
+        .put(LOG_FILE_AGGREGATES, key, serde_json::to_vec(&summary)?)
 }

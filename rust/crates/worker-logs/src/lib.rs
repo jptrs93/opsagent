@@ -22,6 +22,7 @@ pub mod system;
 pub struct Store {
     shared: Shared,
     log_gate: Arc<std::sync::RwLock<()>>,
+    spools: Arc<logs::spool::Spools>,
     metric_gate: Arc<std::sync::RwLock<()>>,
     metrics: PathBuf,
     archive: PathBuf,
@@ -69,6 +70,7 @@ impl Store {
         let store = Self {
             shared,
             log_gate: Default::default(),
+            spools: Default::default(),
             metric_gate: Default::default(),
             metrics: sibling("-metrics"),
             archive: sibling("-log-archive"),
@@ -99,6 +101,12 @@ impl Store {
             timer.tick().await;
             if let Err(e) = self.run(|s| archive::maintain(s, now_ms())).await {
                 log::warn!(target: "opendeploy", "Worker storage maintenance failed: {e}");
+            }
+            if let Err(e) = self.run(logs::spool::refresh).await {
+                log::warn!(target: "opendeploy", "Live log index refresh failed: {e}");
+            }
+            if let Err(e) = self.run(logs::scan::backfill).await {
+                log::warn!(target: "opendeploy", "Log summary backfill failed: {e}");
             }
         }
     }

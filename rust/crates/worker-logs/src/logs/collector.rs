@@ -27,17 +27,19 @@ fn number(p: &[u8], offset: usize) -> u32 {
 
 // The marker points at the start of the last committed frame. A torn
 // append can be followed by another producer's frame in the same bucket.
-fn frames(
-    path: &Path,
+pub(super) fn frames(
+    file: &File,
+    range: std::ops::Range<u64>,
     skip: Option<u64>,
     mut visit: impl FnMut(Key, i32, &[u8], u64, u64) -> io::Result<()>,
-) -> io::Result<u64> {
-    let mut file = BufReader::with_capacity(128 * 1024, File::open(path)?);
-    let mut offset = skip.unwrap_or(0);
+) -> io::Result<()> {
+    let capacity = (range.end - range.start).min(128 * 1024) as usize;
+    let mut file = BufReader::with_capacity(capacity, file);
+    let mut offset = range.start;
     file.seek(SeekFrom::Start(offset))?;
     let mut buf = Vec::new();
     let mut header = [0; 5];
-    loop {
+    while offset < range.end {
         match file.read_exact(&mut header) {
             Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => break,
             result => result?,
@@ -81,7 +83,7 @@ fn frames(
         offset += 1;
         file.seek_relative(1 - consumed)?;
     }
-    Ok(offset)
+    Ok(())
 }
 
 fn day_dir(store: &Store, dep: u64, day: u32) -> io::Result<PathBuf> {
@@ -97,8 +99,8 @@ pub(super) fn archives(
     start: i64,
     end: i64,
     filters: &[Filter],
-) -> io::Result<Vec<PathBuf>> {
-    let mut paths = Vec::new();
+) -> io::Result<Vec<Entry>> {
+    let mut files = Vec::new();
     let required: Vec<_> = filters
         .iter()
         .filter(|f| {
@@ -127,19 +129,19 @@ pub(super) fn archives(
                     continue;
                 }
             }
-            paths.push(path(store, &file)?);
+            files.push(file);
         }
     }
-    Ok(paths)
+    Ok(files)
 }
 
-pub(super) fn scan_wal(
+pub(super) fn buckets(
     store: &Store,
     dep: u64,
     start: i64,
     end: i64,
-    mut visit: impl FnMut(Key, i32, &[u8]),
-) -> io::Result<()> {
+) -> io::Result<Vec<spool::Bucket>> {
+    let mut buckets = Vec::new();
     let dir = store.logs.join(dep.to_string());
     let marker = Marker::load(&store.shared, dep)?;
     for name in names(&dir)? {
@@ -155,14 +157,31 @@ pub(super) fn scan_wal(
             .as_ref()
             .filter(|m| pos == (m.day, m.bucket))
             .map(|m| m.byte_offset);
-        frames(&dir.join(name), skip, |key, version, raw, _, _| {
-            if (start..end).contains(&key.time.div_euclid(1_000_000)) {
-                visit(key, version, raw);
-            }
-            Ok(())
-        })?;
+        buckets.push(spool::Bucket {
+            path: dir.join(name),
+            skip,
+        });
     }
-    Ok(())
+    Ok(buckets)
+}
+
+struct Written {
+    file: Entry,
+    keys: Vec<catalog::Variant>,
+    summary: summary::Summary,
+    tmp: PathBuf,
+}
+
+impl Written {
+    fn publish(&self, dir: &Path, tx: &mut Batch) -> io::Result<()> {
+        self.file.insert(tx, &self.keys)?;
+        tx.put(
+            LOG_FILE_AGGREGATES,
+            self.file.key(),
+            serde_json::to_vec(&self.summary)?,
+        );
+        fs::rename(&self.tmp, dir.join(self.file.name()))
+    }
 }
 
 fn write(
@@ -173,7 +192,7 @@ fn write(
     now: i64,
     rows: impl Iterator<Item = io::Result<Row>>,
     dense: &parquet::Dense,
-) -> io::Result<(Entry, Vec<catalog::Variant>, PathBuf)> {
+) -> io::Result<Written> {
     let seq = (getrandom::u64().map_err(|e| io::Error::other(e.to_string()))? >> 1) as i64;
     let tmp = dir.join(format!("{seq}.parquet.tmp"));
     let out = parquet::write(&tmp, dep, rows, dense)?;
@@ -190,7 +209,12 @@ fn write(
         created_at: now,
         sha256: String::new(),
     };
-    Ok((file, out.keys, tmp))
+    Ok(Written {
+        file,
+        keys: out.keys,
+        summary: out.summary,
+        tmp,
+    })
 }
 
 fn plan(rows: &[Row]) -> parquet::Dense {
@@ -206,7 +230,7 @@ fn commit(store: &Store, dep: u64, rows: &mut Vec<Row>, marker: &mut Marker) -> 
     mkdir(&dir)?;
     let dense = plan(rows);
     rows.sort_by_key(|r| r.key);
-    let (entry, keys, tmp) = write(
+    let output = write(
         &dir,
         dep,
         marker.day,
@@ -215,11 +239,10 @@ fn commit(store: &Store, dep: u64, rows: &mut Vec<Row>, marker: &mut Marker) -> 
         rows.drain(..).map(Ok),
         &dense,
     )?;
-    marker.file = entry.name();
+    marker.file = output.file.name();
     let mut tx = Batch::default();
-    entry.insert(&mut tx, &keys)?;
+    output.publish(&dir, &mut tx)?;
     marker.save(&mut tx, dep)?;
-    fs::rename(tmp, dir.join(&marker.file))?;
     File::open(&dir)?.sync_all()?;
     store.shared.commit(tx)
 }
@@ -271,27 +294,32 @@ fn collect(store: &Store, dep: u64, now: i64, live: bool) -> io::Result<()> {
             commit(store, dep, &mut rows, &mut marker)?;
             bytes = 0;
         }
-        frames(&path, skip, |key, version, raw, offset, size| {
-            marker = Marker {
-                day: pos.0,
-                bucket: pos.1,
-                byte_offset: offset,
-                record_time: key.time,
-                updated_at: now,
-                file: String::new(),
-            };
-            rows.push(Row {
-                key,
-                version,
-                raw: raw.to_vec(),
-            });
-            bytes += size;
-            if bytes >= 64_000_000 {
-                commit(store, dep, &mut rows, &mut marker)?;
-                bytes = 0;
-            }
-            Ok(())
-        })?;
+        frames(
+            &File::open(&path)?,
+            skip.unwrap_or(0)..u64::MAX,
+            skip,
+            |key, version, raw, offset, size| {
+                marker = Marker {
+                    day: pos.0,
+                    bucket: pos.1,
+                    byte_offset: offset,
+                    record_time: key.time,
+                    updated_at: now,
+                    file: String::new(),
+                };
+                rows.push(Row {
+                    key,
+                    version,
+                    raw: raw.to_vec(),
+                });
+                bytes += size;
+                if bytes >= 64_000_000 {
+                    commit(store, dep, &mut rows, &mut marker)?;
+                    bytes = 0;
+                }
+                Ok(())
+            },
+        )?;
         buckets.push((pos, start, path));
     }
     if !rows.is_empty() && (!live || now >= (i64::from(marker.day) + 1) * DAY + 60_000) {
@@ -395,7 +423,7 @@ fn rollup(store: &Store, dep: u64, day: u32, files: &[Entry], now: i64) -> io::R
     let mut low = i64::MAX;
     let mut high = i64::MIN;
     while merged.peek().is_some() {
-        let (out, keys, tmp) = write(
+        let output = write(
             &dir,
             dep,
             day,
@@ -404,11 +432,11 @@ fn rollup(store: &Store, dep: u64, day: u32, files: &[Entry], now: i64) -> io::R
             merged.by_ref().take(per_file),
             &dense,
         )?;
+        let out = &output.file;
         written += out.rows;
         low = low.min(out.min_time);
         high = high.max(out.max_time);
-        fs::rename(tmp, dir.join(out.name()))?;
-        out.insert(&mut tx, &keys)?;
+        output.publish(&dir, &mut tx)?;
     }
     if written != count
         || Some(low) != files.iter().map(|f| f.min_time).min()
