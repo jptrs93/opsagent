@@ -72,11 +72,20 @@ records the placement and row count of each key and type per file.
 
 Queries use a half-open time range. The default window is 12 hours and
 the record limit defaults to 5,000 with the same upper bound. Rust
-skips files by time and required keys, prunes row groups by time and
-projects the identity and raw message columns. It parses the original
-message with the same code used for the WAL. The read lock covers both
-sources across the commit boundary. A filter that can match an absent
-field must still examine files without that field.
+skips files by time and required keys, then prunes row groups by time.
+A filter that can match an absent field must still examine files without
+that field. The read lock spans both passes and the WAL scan.
+
+The first pass reads batches of 4,096 rows. It uses the identity columns
+for ordering and scope, and reads `level` and `msg` only when a histogram
+or filter needs them. Custom field predicates also parse `raw_message`.
+A shared Rayon pool scans files and row groups with up to eight threads.
+Each group counts all matches and retains row addresses for its best
+5,000 candidates. Ties on the full sort key follow catalog and row order.
+
+The reader merges these samples with the live WAL suffix. The second pass
+fetches raw messages for the final archive sample in row order, skipping
+gaps. Both sources use the full parser for the sample and returned records.
 
 The histogram covers all matches. Up to 300 requested buckets select
 a width aligned to UTC. Field statistics use up to 5,000 matches in the

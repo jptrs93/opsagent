@@ -30,9 +30,9 @@ fn number(p: &[u8], offset: usize) -> u32 {
 fn frames(
     path: &Path,
     skip: Option<u64>,
-    mut visit: impl FnMut(Row, u64, u64) -> io::Result<()>,
+    mut visit: impl FnMut(Key, i32, &[u8], u64, u64) -> io::Result<()>,
 ) -> io::Result<u64> {
-    let mut file = BufReader::new(File::open(path)?);
+    let mut file = BufReader::with_capacity(128 * 1024, File::open(path)?);
     let mut offset = skip.unwrap_or(0);
     file.seek(SeekFrom::Start(offset))?;
     let mut buf = Vec::new();
@@ -72,15 +72,7 @@ fn frames(
                         stream: p[29].into(),
                         seq: i64::from_be_bytes(p[30..38].try_into().unwrap()),
                     };
-                    visit(
-                        Row {
-                            key,
-                            version: number(p, 9) as i32,
-                            raw: p[38..].to_vec(),
-                        },
-                        offset,
-                        size,
-                    )?;
+                    visit(key, number(p, 9) as i32, &p[38..], offset, size)?;
                 }
                 offset += size;
                 continue;
@@ -99,20 +91,14 @@ pub(crate) fn path(store: &Store, f: &Entry) -> io::Result<PathBuf> {
     Ok(day_dir(store, f.deployment, f.day)?.join(f.name()))
 }
 
-pub(super) fn scan(
+pub(super) fn archives(
     store: &Store,
     dep: u64,
     start: i64,
     end: i64,
     filters: &[Filter],
-    mut visit: impl FnMut(Row) -> io::Result<()>,
-) -> io::Result<()> {
-    let mut matched = |r: Row| {
-        if (start..end).contains(&r.key.time.div_euclid(1_000_000)) {
-            visit(r)?
-        }
-        Ok(())
-    };
+) -> io::Result<Vec<PathBuf>> {
+    let mut paths = Vec::new();
     let required: Vec<_> = filters
         .iter()
         .filter(|f| {
@@ -141,11 +127,19 @@ pub(super) fn scan(
                     continue;
                 }
             }
-            for row in parquet::read(&path(store, &file)?, Some((start, end)))? {
-                matched(row?)?
-            }
+            paths.push(path(store, &file)?);
         }
     }
+    Ok(paths)
+}
+
+pub(super) fn scan_wal(
+    store: &Store,
+    dep: u64,
+    start: i64,
+    end: i64,
+    mut visit: impl FnMut(Key, i32, &[u8]),
+) -> io::Result<()> {
     let dir = store.logs.join(dep.to_string());
     let marker = Marker::load(&store.shared, dep)?;
     for name in names(&dir)? {
@@ -161,7 +155,12 @@ pub(super) fn scan(
             .as_ref()
             .filter(|m| pos == (m.day, m.bucket))
             .map(|m| m.byte_offset);
-        frames(&dir.join(name), skip, |r, _, _| matched(r))?;
+        frames(&dir.join(name), skip, |key, version, raw, _, _| {
+            if (start..end).contains(&key.time.div_euclid(1_000_000)) {
+                visit(key, version, raw);
+            }
+            Ok(())
+        })?;
     }
     Ok(())
 }
@@ -272,16 +271,20 @@ fn collect(store: &Store, dep: u64, now: i64, live: bool) -> io::Result<()> {
             commit(store, dep, &mut rows, &mut marker)?;
             bytes = 0;
         }
-        frames(&path, skip, |r, offset, size| {
+        frames(&path, skip, |key, version, raw, offset, size| {
             marker = Marker {
                 day: pos.0,
                 bucket: pos.1,
                 byte_offset: offset,
-                record_time: r.key.time,
+                record_time: key.time,
                 updated_at: now,
                 file: String::new(),
             };
-            rows.push(r);
+            rows.push(Row {
+                key,
+                version,
+                raw: raw.to_vec(),
+            });
             bytes += size;
             if bytes >= 64_000_000 {
                 commit(store, dep, &mut rows, &mut marker)?;

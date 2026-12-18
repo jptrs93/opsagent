@@ -778,3 +778,83 @@ fn cleanup_reclaims_abandoned_outputs_and_handles_a_missing_marker_file() -> io:
     assert!(store.shared.keys(LOG_FILE_KEYS, &[])?.is_empty());
     Ok(())
 }
+
+#[test]
+fn ordered_sample_spans_archives_and_live_tail() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let store = fixture(&root)?;
+    store.instance(5, 22, 3, 4)?;
+    let dir = store.logs.join("22");
+    fs::create_dir_all(&dir)?;
+    let mut wal = fs::File::create(dir.join("19700101_0000.wal"))?;
+    // Two interleaved files, each crossing a column batch boundary. All
+    // timestamps tie, so ordering by sequence matters even with a small limit.
+    for first in [0, 1] {
+        for seq in (first..12000).step_by(2) {
+            let line = if seq % 3 == 0 {
+                format!(r#"{{"level":"warn","msg":"PLÜS {seq}","id":{seq}}}"#)
+            } else {
+                format!(r#"{{"id":{seq}}}"#)
+            };
+            wal.write_all(&frame(100, seq, &line))?;
+        }
+        archive::maintain(&store, 1000)?;
+    }
+    assert_eq!(files(&store.shared, &[])?.len(), 2);
+    wal.write_all(&frame(
+        100,
+        12000,
+        r#"{"level":"warn","message":"plüs live","id":12000}"#,
+    ))?;
+    wal.write_all(&frame(101, 12001, "outside"))?;
+    let mut q = LogQuery {
+        scope: scope(),
+        time: TimeRange {
+            start: Some(100),
+            end: Some(101),
+        },
+        filters: vec![],
+        limit: 3,
+        histogram_buckets: 1,
+        include_raw: true,
+        newest_first: true,
+    };
+    for newest in [true, false] {
+        q.newest_first = newest;
+        let result = logs::query(&store, q.clone())?;
+        assert_eq!(result.stats.scanned, 12001);
+        assert_eq!(result.stats.matched, 12001);
+        assert_eq!(result.stats.sampled, 5000);
+        let hist = result.histogram.unwrap();
+        assert_eq!(hist.counts_by_level["WARN"], [4001]);
+        assert_eq!(hist.counts_by_level[""], [8000]);
+        let expected = if newest {
+            [12000, 11999, 11998]
+        } else {
+            [0, 1, 2]
+        };
+        for (r, seq) in result.records.iter().zip(expected) {
+            assert_eq!(r.seq, seq);
+            assert_eq!(r.fields["id"], seq.to_string());
+        }
+        assert_eq!(result.records.len(), 3);
+    }
+    q.newest_first = true;
+    q.histogram_buckets = 0;
+    q.filters.push(Filter {
+        field: "message".into(),
+        operator: "contains".into(),
+        values: vec!["PlÜs".into()],
+        text: false,
+    });
+    let mut mixed = logs::query(&store, q.clone())?;
+    assert_eq!(mixed.stats.matched, 4001);
+    assert_eq!(mixed.records[0].message, "plüs live");
+    assert_eq!(mixed.records[1].message, "PLÜS 11997");
+    archive::maintain(&store, DAY * 2)?;
+    let mut compacted = logs::query(&store, q)?;
+    mixed.stats.took_ms = 0;
+    compacted.stats.took_ms = 0;
+    assert_eq!(mixed, compacted);
+    Ok(())
+}

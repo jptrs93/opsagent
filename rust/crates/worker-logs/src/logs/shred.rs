@@ -117,3 +117,62 @@ pub(super) fn parse(raw: &[u8]) -> Line {
     line.order.reverse();
     line
 }
+
+// Most WAL searches only need the two top-level strings. Borrow those
+// directly. Repeated keys, escapes and other JSON types use the full parser.
+pub(super) fn summary(raw: &[u8], need_message: bool) -> Line {
+    #[derive(serde::Deserialize)]
+    struct Header<'a> {
+        #[serde(borrow)]
+        level: Option<&'a str>,
+        #[serde(borrow)]
+        msg: Option<&'a str>,
+        #[serde(borrow)]
+        message: Option<&'a str>,
+    }
+    if !raw.trim_ascii_start().starts_with(b"{") {
+        return Line {
+            message: if need_message {
+                String::from_utf8_lossy(raw).trim().to_owned()
+            } else {
+                String::new()
+            },
+            ..Default::default()
+        };
+    }
+    let Ok(header) = serde_json::from_slice::<Header>(raw) else {
+        return parse(raw);
+    };
+    Line {
+        level: header.level.unwrap_or_default().trim().to_uppercase(),
+        message: if need_message {
+            header.msg.or(header.message).unwrap_or_default().to_owned()
+        } else {
+            String::new()
+        },
+        ..Default::default()
+    }
+}
+
+#[test]
+fn summary_matches_full_parser() {
+    for raw in [
+        "  plain text\n",
+        r#"{"level":" debug ","msg":"first","message":"other"}"#,
+        r#"{"level":"info","level":"WARN","msg":null,"message":"other"}"#,
+        r#"{"level":"\u0045rror","msg":"escaped\nmessage"}"#,
+        r#"{"level":30,"msg":{"a":1}}"#,
+        r#"{"level":null,"message":false}"#,
+        r#"{"nested":{"level":"ignored"}}"#,
+        r#"{"level":"warn","msg":"unfinished"#,
+        r#"["warn","other"]"#,
+    ] {
+        let full = parse(raw.as_bytes());
+        let short = summary(raw.as_bytes(), true);
+        assert_eq!(
+            (short.level, short.message),
+            (full.level, full.message),
+            "{raw}"
+        );
+    }
+}

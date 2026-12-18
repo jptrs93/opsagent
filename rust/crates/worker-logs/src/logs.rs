@@ -5,6 +5,7 @@ use crc_fast::{CrcAlgorithm, checksum};
 use std::{collections::BTreeMap, fs, time::Instant};
 pub(super) mod collector;
 mod parquet;
+mod scan;
 mod shred;
 
 fn matches_missing(f: &Filter) -> bool {
@@ -20,18 +21,16 @@ fn stream_name(n: i32) -> String {
     }
 }
 
-fn accepts(row: &LogRecord, line: &shred::Line, f: &Filter) -> bool {
+fn same_text(s: &str, v: &str) -> bool {
+    if s.is_ascii() && v.is_ascii() {
+        s.eq_ignore_ascii_case(v)
+    } else {
+        s.to_lowercase() == v.to_lowercase()
+    }
+}
+
+fn accepts(f: &Filter, val: Option<(usize, &str)>) -> bool {
     use shred::*;
-    let val = match f.field.as_str() {
-        "" | "msg" | "message" => Some((STR, row.message.clone())),
-        "level" => (!row.level.is_empty()).then(|| (STR, row.level.clone())),
-        "version" => Some((INT, row.version.to_string())),
-        "node" => Some((INT, row.node_id.to_string())),
-        "run" => Some((INT, row.run.to_string())),
-        "instance_ordinal" => Some((INT, row.ordinal.to_string())),
-        "stream" => Some((STR, stream_name(row.stream))),
-        k => line.fields.get(k).cloned(),
-    };
     let op = f.operator.as_str();
     let Some((kind, s)) = val else {
         return matches_missing(f);
@@ -39,21 +38,19 @@ fn accepts(row: &LogRecord, line: &shred::Line, f: &Filter) -> bool {
     if op == "exists" || op == "not_exists" {
         return op == "exists";
     }
+    if matches!(op, "contains" | "not_contains") {
+        let lower = s.to_lowercase();
+        return f.values.iter().any(|v| lower.contains(v)) != (op == "not_contains");
+    }
     let found = f.values.iter().any(|v| {
-        if matches!(op, "contains" | "not_contains") {
-            return s.to_lowercase().contains(&v.to_lowercase());
-        }
         if kind == STR {
             return matches!(op, "eq" | "neq" | "in")
-                && (s.to_lowercase() == v.to_lowercase()
+                && (same_text(s, v)
                     || s.starts_with('[')
-                        && serde_json::from_str::<Vec<Value>>(&s).is_ok_and(|a| {
-                            a.iter().any(|x| {
-                                x.as_str()
-                                    .map(str::to_owned)
-                                    .unwrap_or_else(|| x.to_string())
-                                    .to_lowercase()
-                                    == v.to_lowercase()
+                        && serde_json::from_str::<Vec<Value>>(s).is_ok_and(|a| {
+                            a.iter().any(|x| match x.as_str() {
+                                Some(text) => same_text(text, v),
+                                None => same_text(&x.to_string(), v),
                             })
                         }));
         }
@@ -81,7 +78,7 @@ fn accepts(row: &LogRecord, line: &shred::Line, f: &Filter) -> bool {
             _ => cmp.is_eq(),
         }
     });
-    found != matches!(op, "neq" | "not_contains")
+    found != (op == "neq")
 }
 pub(super) fn deployment(scope: &WorkloadFilter) -> io::Result<u64> {
     match scope.component {
@@ -165,7 +162,7 @@ fn sample(counts: &mut BTreeMap<String, FieldCounts>, row: &LogRecord) {
     }
 }
 
-pub(super) fn query(store: &Store, q: LogQuery) -> io::Result<LogResults> {
+pub(super) fn query(store: &Store, mut q: LogQuery) -> io::Result<LogResults> {
     let started = Instant::now();
     let deployment = deployment(&q.scope)?;
     let ordinal = if let Some(id) = q.scope.instance_id {
@@ -204,85 +201,45 @@ pub(super) fn query(store: &Store, q: LogQuery) -> io::Result<LogResults> {
     let mut out = LogResults::default();
     out.stats.start = start;
     out.stats.end = end;
-    let mut buckets = 0;
-    if q.histogram_buckets > 0 {
-        let (hist, n) = histogram(start, end, q.histogram_buckets);
-        out.histogram = Some(hist);
-        buckets = n;
-    }
-    let mut records = BTreeMap::new();
     let mut counts = BTreeMap::new();
-    for f in &q.filters {
+    for f in &mut q.filters {
         match f.operator.as_str() {
             "gt" | "gte" | "lt" | "lte"
                 if !f.text
                     && f.values
                         .first()
                         .is_some_and(|v| v.trim().parse::<f64>().is_ok_and(f64::is_finite)) => {}
-            "eq" | "neq" | "in" | "exists" | "not_exists" | "contains" | "not_contains" => {}
+            "contains" | "not_contains" => {
+                for v in &mut f.values {
+                    *v = v.to_lowercase();
+                }
+            }
+            "eq" | "neq" | "in" | "exists" | "not_exists" => {}
             _ => return Err(io::ErrorKind::InvalidInput.into()),
         }
     }
-    collector::scan(store, deployment, start, end, &q.filters, |r| {
-        let time = r.key.time.div_euclid(1_000_000);
-        out.stats.scanned += 1;
-        if q.scope.version.is_some_and(|v| r.version as u32 != v)
-            || q.scope.run.is_some_and(|v| r.key.run as u32 != v)
-            || ordinal.is_some_and(|(v, o)| r.version as u32 != v || r.key.ordinal as u32 != o)
-        {
-            return Ok(());
-        }
+    let records = scan::run(store, deployment, &q, ordinal, &mut out)?;
+    let mut sizes = 0;
+    for r in records {
         let line = shred::parse(&r.raw);
-        let mut row = LogRecord {
-            time,
+        let size = (r.raw.len() + 38) * 2 + 96;
+        let row = LogRecord {
+            time: r.key.time.div_euclid(1_000_000),
             node_id: r.key.node as u64,
             version: r.version as u32,
             run: r.key.run as u32,
             stream: r.key.stream,
             ordinal: r.key.ordinal as u32,
             seq: r.key.seq as u64,
-            level: line.level.clone(),
-            message: line.message.clone(),
-            ..Default::default()
+            level: line.level,
+            message: line.message,
+            fields: line
+                .fields
+                .into_iter()
+                .map(|(name, (_, v))| (name, v))
+                .collect(),
+            raw: q.include_raw.then_some(r.raw),
         };
-        if !q.filters.iter().all(|f| accepts(&row, &line, f)) {
-            return Ok(());
-        }
-        row.fields = line
-            .fields
-            .into_iter()
-            .map(|(name, (_, v))| (name, v))
-            .collect();
-        let size = (r.raw.len() + 38) * 2 + 96;
-        row.raw = q.include_raw.then_some(r.raw);
-        out.stats.matched += 1;
-        if let Some(hist) = &mut out.histogram {
-            let values = hist
-                .counts_by_level
-                .entry(match row.level.as_str() {
-                    "" | "INFO" | "DEBUG" | "ERROR" | "WARN" => row.level.clone(),
-                    _ => "OTHER".into(),
-                })
-                .or_insert_with(|| vec![0; buckets]);
-            values[(time.abs_diff(hist.start) / hist.bucket_ms) as usize] += 1;
-        }
-        records.insert((r.key, out.stats.scanned), (row, size));
-        if records.len() > SAMPLE {
-            if q.newest_first {
-                records.pop_first();
-            } else {
-                records.pop_last();
-            }
-        }
-        Ok(())
-    })?;
-    let mut records = records.into_values();
-    let mut sizes = 0;
-    while let Some((row, size)) = if q.newest_first {
-        records.next_back()
-    } else {
-        records.next()
-    } {
         sample(&mut counts, &row);
         out.stats.sampled += 1;
         sizes += size;

@@ -12,6 +12,7 @@ datamodel = { path = "../datamodel" }
 getrandom = "0.4"
 hex = "0.4"
 parquet = { version = "60", default-features = false, features = ["zstd"] }
+rayon = "1.12"
 prost = "0.14"
 rustix = { version = "1", features = ["fs"] }
 tokio-util = { version = "0.7", features = ["io"] }
