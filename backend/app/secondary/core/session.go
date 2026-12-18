@@ -132,7 +132,7 @@ func (c *Core) runPrimaryConnLoop(ctx context.Context) {
 	for ctx.Err() == nil {
 		connectedAt := time.Now()
 		err := c.runSession(ctx, capi)
-		c.reconciler.Apply(apigen.DesiredState{SessionEnded: true})
+		c.tell(apigen.DesiredState{SessionEnded: true})
 		if ctx.Err() != nil {
 			return
 		}
@@ -361,7 +361,7 @@ func (s *session) dispatch(ctx context.Context, msg *apigen.MsgToSecondary) {
 	case msg.Api.Present:
 		s.core.sessions.setAPI(msg.Api.Value)
 	case msg.NixStoreResets.Present:
-		s.core.reconciler.Apply(apigen.DesiredState{NixStoreResets: msg.NixStoreResets.Value.Items})
+		s.core.tell(apigen.DesiredState{NixStoreResets: msg.NixStoreResets.Value.Items})
 	case msg.StopLogRequestID.Present:
 		s.tracker.stop(msg.StopLogRequestID.Value)
 	case msg.DeploymentLogRequest.Present:
