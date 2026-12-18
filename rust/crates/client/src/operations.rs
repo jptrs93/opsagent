@@ -486,16 +486,11 @@ impl Client {
     }
 }
 impl Client {
-    pub async fn deployment_logs(&self, input: LogQuery) -> Result<LogResults, Error> {
-        match self
-            .open(msg::DeploymentLogs::Request(input))?
-            .next()
-            .await?
-        {
-            msg::DeploymentLogs::Result(v) => Ok(v),
-            msg::DeploymentLogs::Refused(e) => Err(e.into()),
-            _ => unreachable!("the graph permits only a result or refusal"),
-        }
+    pub fn deployment_logs_wire(
+        &self,
+        input: LogQuery,
+    ) -> Result<Exchange<msg::DeploymentLogs>, Error> {
+        self.open(msg::DeploymentLogs::Request(input))
     }
 }
 impl Client {

@@ -225,6 +225,7 @@ pub enum Reply {
     NodeData(Box<crate::node_subscription::Delivery>),
     Plan(Box<crate::observability::Plan>),
     DeploymentLogs(Box<crate::observability::LogResults>),
+    CompressedDeploymentLogs(p::CompressedPayload),
     RunReport(Box<crate::observability::Report>),
     Metrics(Box<crate::observability::MetricResults>),
     ArchiveStatus(crate::archive::Summary),

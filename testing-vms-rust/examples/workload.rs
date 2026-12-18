@@ -579,6 +579,7 @@ async fn query(client: &client::Client, deployment: u64) -> Result {
                 histogram_buckets: 10,
                 include_raw: true,
                 newest_first: true,
+                accept_compression: Some(p::Compression::Gzip),
             })
             .await?;
         let metrics = client

@@ -5,6 +5,25 @@ share a connection. The [generated operations](src/operations.rs) use the
 shared [protocol](../protocol) and data model. Neither handle needs an
 engine, a projection renderer or MatDB.
 
+## Log queries
+
+`Client::deployment_logs` returns `LogResults` for both reply formats.
+Set `LogQuery.accept_compression` to `Some(Compression::Gzip)` to accept
+compressed replies or `None` to request plain results. The browser opts
+in from its Rust client. Run reports request ordinary results so the
+primary can read the log lines.
+
+The worker tries fast gzip for encoded results of at least 2 KiB and
+sends `CompressedResult` only when it saves space including the wrapper.
+The primary forwards the same gzip bytes from `QueryLogs` to
+`DeploymentLogs`. The client checks the declared size against the 8 MiB
+worker limit and verifies the single gzip stream before decoding the
+result. WebSocket and HTTP/2 framing stay unchanged.
+
+Upgrade workers and the primary before enabling compression in clients.
+Older clients omit the new request field and still receive plain results.
+Older decoders reject requests containing the new field.
+
 ## Service account writes
 
 Enable the `workload` feature on Unix. Inside a container, request a session

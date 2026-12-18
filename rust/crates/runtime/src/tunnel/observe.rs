@@ -54,6 +54,7 @@ pub(super) fn logs(v: p::LogQuery) -> o::LogQuery {
         histogram_buckets: v.histogram_buckets,
         include_raw: v.include_raw,
         newest_first: v.newest_first,
+        accept_compression: v.accept_compression,
     }
 }
 pub(super) fn metrics(v: p::MetricsQuery) -> o::MetricsQuery {
@@ -91,6 +92,7 @@ pub(super) fn query(v: NodeQuery) -> M {
             histogram_buckets: q.histogram_buckets,
             include_raw: q.include_raw,
             newest_first: q.newest_first,
+            accept_compression: q.accept_compression,
         })
         .into(),
         NodeQuery::QueryMetrics(q) => m::QueryMetrics::Request(p::MetricsQuery {

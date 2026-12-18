@@ -145,12 +145,16 @@ impl Store {
             ReverseRequest::Logs(q, r) => {
                 let result = self
                     .run(move |s| {
-                        let _guard = s.log_gate.read().unwrap();
-                        logs::query(s, q)
+                        let compression = q.accept_compression;
+                        let rows = {
+                            let _guard = s.log_gate.read().unwrap();
+                            logs::query(s, q)?
+                        };
+                        client::logs::reply(rows, compression)
                     })
                     .await;
                 r.send(match result {
-                    Ok(v) => msg::QueryLogs::Result(v),
+                    Ok(reply) => reply,
                     Err(e) => msg::QueryLogs::Refused(failure(e)),
                 })
                 .map_err(error)

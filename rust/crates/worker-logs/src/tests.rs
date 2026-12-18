@@ -74,6 +74,7 @@ fn partial_tail_is_imported_once_across_restart_and_compaction() -> io::Result<(
         histogram_buckets: 2,
         include_raw: true,
         newest_first: true,
+        accept_compression: None,
     };
     {
         let first = logs::query(&store, q.clone())?;
@@ -413,6 +414,7 @@ fn large_spool_splits_into_durable_batches_and_chunks_without_losing_lines() -> 
                 histogram_buckets: 0,
                 include_raw: false,
                 newest_first: true,
+                accept_compression: None,
             },
         )
     };
@@ -665,6 +667,7 @@ fn producer_exit_commits_typed_spills_and_rolls_off_after_thirty_days() -> io::R
         include_raw: false,
         limit: 0,
         newest_first: false,
+        accept_compression: None,
     };
     let before = logs::query(&store, query.clone())?;
     assert_eq!(before.records.len(), 1);
@@ -819,6 +822,7 @@ fn ordered_sample_spans_archives_and_live_tail() -> io::Result<()> {
         histogram_buckets: 1,
         include_raw: true,
         newest_first: true,
+        accept_compression: None,
     };
     for newest in [true, false] {
         q.newest_first = newest;
@@ -877,6 +881,7 @@ fn minute_query() -> LogQuery {
         include_raw: true,
         limit: 100,
         newest_first: true,
+        accept_compression: None,
     }
 }
 

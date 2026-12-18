@@ -147,6 +147,7 @@ mod tests {
                 end: Some(DAY),
             },
             newest_first: false,
+            accept_compression: None,
             limit: 10,
             histogram_buckets: 0,
             include_raw: true,

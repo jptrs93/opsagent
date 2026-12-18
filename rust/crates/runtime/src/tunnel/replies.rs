@@ -363,6 +363,9 @@ pub(super) fn reply(op: u32, r: Reply) -> io::Result<M> {
         })
         .into(),
         Reply::DeploymentLogs(rows) => m::DeploymentLogs::Result(*rows).into(),
+        Reply::CompressedDeploymentLogs(payload) => {
+            m::DeploymentLogs::CompressedResult(payload).into()
+        }
         Reply::Metrics(rows) => m::Metrics::Result(*rows).into(),
         Reply::RunReport(r) => m::RunReport::Result(observe::report(*r)).into(),
         Reply::RuntimeInputs(v) => m::RuntimeInputs::Result(v).into(),

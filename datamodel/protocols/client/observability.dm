@@ -68,6 +68,17 @@ type LogQuery {
     histogram_buckets@5: u32
     include_raw@6: bool
     newest_first@7: bool
+    /// Absent for callers that require an ordinary Result.
+    accept_compression@8: ?Compression
+}
+
+enum Compression { Gzip@1 }
+
+/// The encoded Result of this operation, compressed as a single stream.
+type CompressedPayload {
+    algorithm@1: Compression
+    uncompressed_size@2: u32
+    data@3: bytes
 }
 
 type LogResults {
@@ -199,10 +210,12 @@ protocol Client@1 {
             Request@1: LogQuery
             Result@2: LogResults
             Refused@3: Failure
+            CompressedResult@4: CompressedPayload
         }
 
         transitions {
             start on client.Request -> Processing
+            Processing on server.CompressedResult -> end
             Processing on server.Result -> end
             Processing on server.Refused -> end
         }

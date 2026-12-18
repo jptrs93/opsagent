@@ -424,6 +424,18 @@ pub struct LogQuery {
     pub histogram_buckets: u32,
     pub include_raw: bool,
     pub newest_first: bool,
+    pub accept_compression: Option<Compression>,
+}
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Compression {
+    Gzip = 1,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct CompressedPayload {
+    pub algorithm: Compression,
+    pub uncompressed_size: u32,
+    pub data: Vec<u8>,
 }
 #[derive(Clone, PartialEq, Default, Debug)]
 pub struct LogResults {
@@ -1743,6 +1755,7 @@ pub mod messages {
                 Self::Request(_) => f.write_str("Request"),
                 Self::Result(_) => f.write_str("Result"),
                 Self::Refused(_) => f.write_str("Refused"),
+                Self::CompressedResult(_) => f.write_str("CompressedResult"),
             }
         }
     }
@@ -1751,6 +1764,7 @@ pub mod messages {
         Request(LogQuery),
         Result(LogResults),
         Refused(Failure),
+        CompressedResult(CompressedPayload),
     }
     impl std::fmt::Debug for RunReport {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -2394,6 +2408,7 @@ pub mod messages {
                 Self::Request(_) => f.write_str("Request"),
                 Self::Result(_) => f.write_str("Result"),
                 Self::Refused(_) => f.write_str("Refused"),
+                Self::CompressedResult(_) => f.write_str("CompressedResult"),
             }
         }
     }
@@ -2402,6 +2417,7 @@ pub mod messages {
         Request(LogQuery),
         Result(LogResults),
         Refused(Failure),
+        CompressedResult(CompressedPayload),
     }
     impl std::fmt::Debug for QueryMetrics {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

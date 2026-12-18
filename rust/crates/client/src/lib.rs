@@ -14,6 +14,7 @@ use tokio::sync::{mpsc, oneshot};
 pub mod cluster;
 #[cfg(all(feature = "http2", not(target_arch = "wasm32")))]
 pub mod http2;
+pub mod logs;
 mod operations;
 mod secrets;
 pub mod stream;

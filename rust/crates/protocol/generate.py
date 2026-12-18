@@ -221,7 +221,7 @@ for partition, op in sorted(ops, key=lambda pair: (pair[0], pair[1]["tag"])):
     if first == "Request" and payload in boxed_requests:
         value = "Box::new(input)"
     opening = f"self.open(msg::{name}::{first}({value}))"
-    if name in ("RevealSecret", "SecretValue", "RuntimeInputs", "SecretMove", "CheckCertificate"):
+    if name in ("RevealSecret", "SecretValue", "RuntimeInputs", "SecretMove", "CheckCertificate", "DeploymentLogs"):
         method += "_wire"
     scope = "Client" if partition == "client" else "ClusterClient"
     client.append(f"impl {scope} {{")

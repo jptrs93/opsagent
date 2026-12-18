@@ -250,10 +250,12 @@ protocol Cluster@2 {
             Request@1: LogQuery
             Result@2: LogResults
             Refused@3: Failure
+            CompressedResult@4: CompressedPayload
         }
 
         transitions {
             start on server.Request -> Processing
+            Processing on client.CompressedResult -> end
             Processing on client.Result -> end
             Processing on client.Refused -> end
         }

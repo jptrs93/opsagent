@@ -535,6 +535,7 @@ dependencies = [
  "bytes",
  "custody",
  "datamodel",
+ "flate2",
  "futures-channel",
  "futures-executor",
  "futures-util",

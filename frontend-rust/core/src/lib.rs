@@ -381,7 +381,11 @@ impl Browser {
             "validateRepository" => query!(validate_repository, read(&input)?),
             "releases" => query!(releases, read(&input)?),
             "archiveStatus" => query!(archive_status),
-            "deploymentLogs" => query!(deployment_logs, read(&input)?),
+            "deploymentLogs" => {
+                let mut query: p::LogQuery = read(&input)?;
+                query.accept_compression = Some(p::Compression::Gzip);
+                query!(deployment_logs, query)
+            }
             "runReport" => query!(run_report, read(&input)?),
             "metrics" => query!(metrics, read(&input)?),
             "overviewMetrics" => {

@@ -37,6 +37,7 @@ pub struct LogQuery {
     pub histogram_buckets: u32,
     pub include_raw: bool,
     pub newest_first: bool,
+    pub accept_compression: Option<datamodel::protocols::Compression>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -75,6 +76,7 @@ pub enum NodeReply {
     Transfer(datamodel::protocols::CustodyTransfer),
     Contribution(datamodel::protocols::EncryptedContribution),
     Logs(LogResults),
+    CompressedLogs(datamodel::protocols::CompressedPayload),
     Metrics(MetricResults),
     Chunk(Vec<u8>),
     Finished,
@@ -225,6 +227,11 @@ impl Plan {
         match (self.query, result) {
             (NodeQuery::QueryLogs(_), NodeReply::Logs(rows)) => {
                 Ok(Reply::DeploymentLogs(Box::new(rows)))
+            }
+            (NodeQuery::QueryLogs(q), NodeReply::CompressedLogs(payload))
+                if q.accept_compression == Some(payload.algorithm) =>
+            {
+                Ok(Reply::CompressedDeploymentLogs(payload))
             }
             (NodeQuery::PrepareOutput(_), NodeReply::Finished) => Ok(Reply::Done),
             _ => Err(Error::Unavailable),

@@ -102,6 +102,9 @@ impl Tunnel {
             M::QueryLogs(m::QueryLogs::Result(rows)) => {
                 return Ok(Action::Respond(NodeReply::Logs(rows)));
             }
+            M::QueryLogs(m::QueryLogs::CompressedResult(payload)) => {
+                return Ok(Action::Respond(NodeReply::CompressedLogs(payload)));
+            }
             M::QueryMetrics(m::QueryMetrics::Result(rows)) => {
                 return Ok(Action::Respond(NodeReply::Metrics(rows)));
             }
@@ -273,4 +276,96 @@ fn an_unchanged_entity_is_refused_by_the_rule_of_its_operation() {
             entities: vec![],
         })
     );
+}
+
+#[test]
+fn log_compression_passes_through_the_primary_unchanged() {
+    use crate::observability::{Completion, LogQuery, Observation, Plan};
+    use futures_util::FutureExt;
+
+    let gzip = Some(p::Compression::Gzip);
+    for accepted in [None, gzip] {
+        let M::QueryLogs(m::QueryLogs::Request(query)) =
+            observe::query(NodeQuery::QueryLogs(LogQuery {
+                accept_compression: accepted,
+                ..Default::default()
+            }))
+        else {
+            panic!()
+        };
+        let (client, mut driver) = client::Client::connect();
+        let mut pending = std::pin::pin!(client.deployment_logs(query));
+        assert!(pending.as_mut().now_or_never().is_none());
+        let mut browser = Tunnel::new(ConnectionId {
+            application: 0,
+            id: 1,
+        });
+        let mut worker = Tunnel::new(ConnectionId {
+            application: 0,
+            id: 2,
+        });
+        let request = driver.outgoing.try_recv().unwrap();
+        let id = request.id;
+        let Action::Open(Exchange::Observe(Observation::DeploymentLogs(query))) =
+            browser.translate(request).unwrap()
+        else {
+            panic!()
+        };
+        let plan = Plan {
+            nodes: vec![1],
+            query: NodeQuery::QueryLogs(query),
+            completion: Completion::Direct,
+        };
+        let call = worker.reverse(ExchangeId(2), plan.query.clone()).unwrap();
+        let M::QueryLogs(m::QueryLogs::Request(q)) = call.message else {
+            panic!()
+        };
+        assert_eq!(q.accept_compression, accepted);
+        let rows = p::LogResults {
+            records: vec![p::LogRecord {
+                message: "hello".repeat(2000),
+                raw: Some(vec![1; 10000]),
+                ..Default::default()
+            }],
+            warnings: vec!["partial".into()],
+            stats: p::Stats {
+                matched: 1,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let result = client::logs::reply(rows.clone(), q.accept_compression).unwrap();
+        let response = Frame {
+            id: call.id,
+            message: result.clone().into(),
+        };
+        let Action::Respond(reply) = worker
+            .translate(Frame::decode(&response.encode()).unwrap())
+            .unwrap()
+        else {
+            panic!()
+        };
+        let result_for_client = plan.finish([(1, reply)].into());
+        let out = browser
+            .output(Message::Reply {
+                id,
+                result: result_for_client,
+            })
+            .unwrap();
+        match (accepted, result, &out.message) {
+            (
+                Some(_),
+                m::QueryLogs::CompressedResult(sent),
+                M::DeploymentLogs(m::DeploymentLogs::CompressedResult(received)),
+            ) => {
+                assert_eq!(&sent, received);
+            }
+            (None, m::QueryLogs::Result(_), M::DeploymentLogs(m::DeploymentLogs::Result(_))) => {}
+            _ => panic!("unexpected log result format"),
+        }
+        driver
+            .receive(Frame::decode(&out.encode()).unwrap())
+            .unwrap();
+        assert_eq!(pending.now_or_never().unwrap().unwrap(), rows);
+    }
 }

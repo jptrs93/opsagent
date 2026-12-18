@@ -19,6 +19,7 @@ protocol = { path = "../protocol" }
 tokio = { version = "1", features = ["sync"] }
 futures-util = { version = "0.3", features = ["sink"] }
 bytes = "1"
+flate2 = "1"
 
 [features]
 workload = ["dep:reqwest", "dep:hex", "dep:ring"]

@@ -208,6 +208,7 @@ catalog! {
     }
     DeploymentLogs = client::DEPLOYMENT_LOGS {
         start Client Request => Processing,
+        Processing Server CompressedResult => end,
         Processing Server Result => end,
         Processing Server Refused => end,
     }
@@ -434,6 +435,7 @@ catalog! {
     }
     QueryLogs = cluster::QUERY_LOGS {
         start Server Request => Processing,
+        Processing Client CompressedResult => end,
         Processing Client Result => end,
         Processing Client Refused => end,
     }

@@ -225,6 +225,7 @@ async fn test() -> Result {
                     histogram_buckets: 10,
                     include_raw: true,
                     newest_first: true,
+                    accept_compression: Some(p::Compression::Gzip),
                 })
                 .await?;
             if logs.records.iter().any(|r| r.message.contains("loadgen")) {

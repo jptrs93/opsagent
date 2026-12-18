@@ -102,6 +102,7 @@ async fn go_to_rust_and_back() -> Result<(), Box<dyn std::error::Error + Send + 
                 filters: vec![],
                 histogram_buckets: 0,
                 newest_first: false,
+                accept_compression: None,
             },
         )
     };
