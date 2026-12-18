@@ -26,7 +26,7 @@ const createdPanel = ({created, onClose}) => {
                     copyButton(url, "agent-link-url-copy", "Copy link"))),
             code({class: "block select-all whitespace-pre-wrap break-all rounded bg-code p-3 text-xs text-gray-200", "data-testid": "agent-link-url"}, url),
             p({class: "text-[11px] text-gray-500"},
-                `It can be followed until ${formatDate(created.expiresAt)}, or until it is revoked. Copy this link now. It is only shown once.`)),
+                `It can be followed until ${formatDate(created.expiresAt)}, or until it is revoked. The list of agent links copies it again.`)),
         actionRow(actionButton("Done", onClose, {primary: true, testid: "agent-link-done"})));
 };
 

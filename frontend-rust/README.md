@@ -100,7 +100,12 @@ the form.
 * [Signing](core/src/signing.rs) handles root-signed administrator
   admission, passkey endorsement, per-tab Ed25519 keys, agent decisions
   and explicit revocation. See [signed core replay](../docs/engineering/signed-core.md)
-  for setup, coverage and limits.
+  for setup, coverage and limits. On a primary that is trusted a write
+  is not signed and asks for no passkey. The one exception is the
+  approval of an agent request that states a signing key. A passkey
+  prompt names one passkey: the one this browser last signed in with,
+  kept in local storage under `opendeploy.passkey`, or else the first
+  passkey of the user.
 * `core/src/lib.rs` holds the Rust client, session and live viewer. The
   browser opens a WebSocket at `/tunnel`. The shared client in
   `../rust/crates/client` owns exchange IDs, ordered replies, streaming and
@@ -134,7 +139,8 @@ the form.
 * A signed administrator can [copy a user invitation](core/src/signing/links.rs)
   again. Each copy expires with the signing authority or the parent.
   The fragment holds the private key. Recovery requires separate approval.
-  Legacy links are shown once. A worker installation command uses `/download/opendeploy-node-<uname -m>`
+  Legacy links are shown once. An agent link holds its key in the state,
+  and the list of agent links copies it again. A worker installation command uses `/download/opendeploy-node-<uname -m>`
   on the primary's origin, the cluster address and a detected Linux underlay
   address. Check the address on multi-interface hosts. A private web CA
   needs both curl's `--cacert` and the installer's `--web-ca`.

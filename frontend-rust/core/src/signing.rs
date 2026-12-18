@@ -1,5 +1,6 @@
-//! Only the read bearer is stored on disk. A reconnect in the same tab
-//! can reuse its private signing key after checking the committed binding.
+//! Only the read bearer and the id of the passkey of the last sign-in
+//! are stored on disk. A reconnect in the same tab can reuse its private
+//! signing key after checking the committed binding.
 use super::*;
 mod links;
 
@@ -37,16 +38,38 @@ struct Key {
 }
 
 thread_local! {
-    static LOGIN_CREDENTIAL: RefCell<Option<Vec<u8>>>=const {RefCell::new(None)};
     static LOCAL: RefCell<Option<Key>>=const {RefCell::new(None)};
 }
 
-pub fn remember_login(id: Vec<u8>) {
-    LOGIN_CREDENTIAL.with(|v| v.replace(Some(id)));
+const PASSKEY: &str = "opendeploy.passkey";
+
+pub fn remember_passkey(id: &[u8]) -> Result<()> {
+    storage()?.set_item(PASSKEY, &URL_SAFE_NO_PAD.encode(id))
 }
 pub fn clear() {
     LOCAL.with(|v| v.take());
-    LOGIN_CREDENTIAL.with(|v| v.take());
+}
+
+fn keyed_approval(operation: u32, w: &p::AuthoredWrite) -> Result<Option<(u64, [u8; 32])>> {
+    use datamodel::entities::reported::{AgentSession, AgentSessionStatus};
+    let [m] = w.mutations.as_slice() else {
+        return Ok(None);
+    };
+    if operation != op::VIEWED_UPDATES || m.header.entity_type != EntityType::AgentSession as u32 {
+        return Ok(None);
+    }
+    let row = AgentSession::decode(
+        m.body
+            .payload
+            .as_deref()
+            .ok_or_else(|| bad("Missing agent request"))?,
+    )
+    .map_err(|_| bad("Invalid agent request"))?
+    .unredacted;
+    Ok(row
+        .requested_signing_key
+        .filter(|_| row.status == AgentSessionStatus::Approved)
+        .map(|key| (row.id, key)))
 }
 
 fn proof(key_id: u64, nonce: [u8; 32]) -> WriteProof {
@@ -136,6 +159,9 @@ impl Browser {
     }
 
     fn parent(ctx: &p::SigningContext) -> Result<(u64, &[u8])> {
+        let held = storage()?
+            .get_item(PASSKEY)?
+            .and_then(|id| URL_SAFE_NO_PAD.decode(id).ok());
         ctx.credentials
             .iter()
             .filter_map(|c| match &c.material {
@@ -144,7 +170,7 @@ impl Browser {
                 }
                 _ => None,
             })
-            .min_by_key(|(_, id)| LOGIN_CREDENTIAL.with_borrow(|v| v.as_deref() != Some(*id)))
+            .min_by_key(|(_, id)| held.as_deref() != Some(*id))
             .ok_or_else(|| bad("No active passkey for signing"))
     }
 
@@ -357,8 +383,9 @@ impl Browser {
                 .ok_or_else(|| bad("Missing signing context"))
         };
         let mut ctx = get().await?;
-        if proposal.is_some_and(|(op, _)| op != op::VIEWED_UPDATES)
-            && ctx.write_trust == datamodel::entities::core::WriteTrust::TrustedPrimary
+        if ctx.write_trust == datamodel::entities::core::WriteTrust::TrustedPrimary
+            && let Some((operation, write)) = proposal
+            && keyed_approval(operation, write)?.is_none()
         {
             return Ok(None);
         }
@@ -502,38 +529,19 @@ impl Browser {
         let ctx = self.write_context(&s, assertion, Some((op, &w))).await?;
         if let Some((c, _)) = &ctx {
             w.author_time = c.issued_at;
-            if op == op::VIEWED_UPDATES
-                && let [m] = w.mutations.as_slice()
-                && m.header.entity_type == EntityType::AgentSession as u32
-            {
-                use datamodel::entities::{
-                    core::AgentSigningKey,
-                    reported::{AgentSession, AgentSessionStatus},
+            if let Some((id, public_key)) = keyed_approval(op, &w)? {
+                let parent = current(c, &s).ok_or_else(|| bad("Missing signing key"))?;
+                let key = datamodel::entities::core::AgentSigningKey {
+                    id: 0,
+                    user_id: s.principal_id,
+                    user_key_id: parent.user_key_id,
+                    agent_session_id: id,
+                    public_key,
+                    expires_at: c.issued_at.saturating_add(21_600_000),
+                    activated_at: None,
+                    revoked_at: None,
                 };
-                let row = AgentSession::decode(
-                    m.body
-                        .payload
-                        .as_deref()
-                        .ok_or_else(|| bad("Missing agent request"))?,
-                )
-                .map_err(|_| bad("Invalid agent request"))?
-                .unredacted;
-                if row.status == AgentSessionStatus::Approved
-                    && let Some(public_key) = row.requested_signing_key
-                {
-                    let parent = current(c, &s).ok_or_else(|| bad("Missing signing key"))?;
-                    let key = AgentSigningKey {
-                        id: 0,
-                        user_id: s.principal_id,
-                        user_key_id: parent.user_key_id,
-                        agent_session_id: row.id,
-                        public_key,
-                        expires_at: c.issued_at.saturating_add(21_600_000),
-                        activated_at: None,
-                        revoked_at: None,
-                    };
-                    w = s.write(c.issued_at, [Mutation::Create(key.into())]);
-                }
+                w = s.write(c.issued_at, [Mutation::Create(key.into())]);
             }
         }
         let c = &self.client;

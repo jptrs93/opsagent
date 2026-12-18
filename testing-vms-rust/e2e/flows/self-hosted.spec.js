@@ -7,6 +7,7 @@ import {expect, test} from '@playwright/test';
 import {orderedCases} from '../cases/bootstrap-enroll-nixdocker.js';
 import {userInviteCases} from '../cases/user-invites.js';
 import {runCases} from '../cases/runner.js';
+import {APPROVED, collectAgentSession, requestAgentSession} from '../helpers/agentSession.js';
 import {
   selectExplorerRow, createNodeInvite, acceptWaitingWorker, revokeNodeInvite, createContainerImageDeployment, uploadAsset,
   NETWORKING_VIRTUAL, expectDeploymentStopped, expectDeploymentConfigVersion, updateNixDockerDeployment, deleteDeployment,
@@ -100,7 +101,7 @@ test('self-hosted primary, browser WASM, durable resources and member tunnel', a
       await closed;
     }
   });
-  await test.step('create and revoke a one-time agent link', async () => {
+  await test.step('create and copy an agent link, approve its request and revoke it', async () => {
     await page.getByTestId('nav-sessions').click();
     await page.getByTestId('sessions-tab-agent').click();
     await page.getByTestId('agent-link-open').click();
@@ -108,7 +109,35 @@ test('self-hosted primary, browser WASM, durable resources and member tunnel', a
     await page.getByTestId('agent-link-max-uses-input').fill('1');
     await page.getByTestId('agent-link-create').click();
     await expect(page.getByTestId('agent-link-url')).toContainText('/agent-instructions.txt?invite=ai_');
+    const link = await page.getByTestId('agent-link-url').textContent();
     await page.getByTestId('agent-link-done').click();
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+    await page.getByTestId('agent-link-copy-url-1').click();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(link);
+    await page.getByTestId('agent-link-copy-prompt-1').click();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toContain(link);
+    // A reload drops a signing key an earlier step may have enabled, which
+    // would hide a passkey prompt here.
+    await page.reload();
+    await page.getByTestId('nav-sessions').click();
+    await page.getByTestId('sessions-tab-agent').click();
+    await expect(page.getByTestId('agent-link-row-1')).toBeVisible();
+    await page.evaluate(() => {
+      window.passkeyPrompts = 0;
+      const get = navigator.credentials.get.bind(navigator.credentials);
+      navigator.credentials.get = options => {
+        window.passkeyPrompts++;
+        return get(options);
+      };
+    });
+    const origin = process.env.OPD_BASE_URL;
+    const request = await requestAgentSession(origin, new URL(link).searchParams.get('invite'));
+    await page.locator('tr', {hasText: request.approvalCode}).getByRole('button', {name: 'Approve', exact: true}).click();
+    await expect(page.getByText('Approved, not collected', {exact: true})).toBeVisible();
+    expect(await page.evaluate(() => window.passkeyPrompts)).toBe(0);
+    expect(await collectAgentSession(origin, request.pickupSecret)).toEqual({status: APPROVED, issued: true});
+    await expect(page.getByText(/^Active until /)).toBeVisible();
+    await expect(page.getByTestId('agent-link-status-1')).toHaveText('Used up');
     await expect(page.getByTestId('agent-link-copy-url-1')).toHaveCount(0);
     await page.getByRole('button', {name: 'Revoke the agent link local-agent'}).click();
     const confirm = page.getByTestId('agent-link-revoke-overlay');

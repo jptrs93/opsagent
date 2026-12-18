@@ -251,7 +251,10 @@ impl Browser {
                             let promise = interact.call1(&JsValue::UNDEFINED, &challenge.js())?;
                             let proof = JsFuture::from(Promise::resolve(&promise)).await?;
                             if operation == "passkeyLogin" {
-                                signing::remember_login(read(&get(&proof, "credentialId"))?);
+                                signing::remember_passkey(&read::<Vec<u8>>(&get(
+                                    &proof,
+                                    "credentialId",
+                                ))?)?;
                             }
                             exchange.send(Step::Proof(read(&proof)?)).map_err(failure)?;
                         }

@@ -40,6 +40,22 @@ export const rowAction = ({label, name = label, title = name, tone, disabled, on
     onclick,
 }, label);
 
+export const copyAction = ({label, name, text, testid}) => {
+    const copied = van.state(false);
+    return button({
+        type: "button",
+        class: "access-action access-action-quiet",
+        title: name,
+        "aria-label": name,
+        "data-testid": testid,
+        onclick: async () => {
+            try { await navigator.clipboard.writeText(text); } catch {}
+            copied.val = true;
+            setTimeout(() => { copied.val = false; }, 1500);
+        },
+    }, () => copied.val ? "Copied" : label);
+};
+
 export const sectionHead = (title, text, extra = "", ...actions) => div(
     {class: `flex flex-none items-start justify-between gap-3 px-2 pt-2 pb-4 slate:px-3 slate:pt-3 slate:pb-5 graphite:px-3 graphite:pt-2.5 graphite:pb-5 ${extra}`},
     div({class: "flex min-w-0 max-w-3xl flex-col gap-1"},

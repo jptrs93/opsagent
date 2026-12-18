@@ -7,7 +7,7 @@ import {clearLoginState, loginS} from "../state/login.js";
 import {plusIcon} from "../lib/icons.js";
 import {formatHistoryTime} from "../lib/date.js";
 import {
-    agentLinkName, agentLinkStatus, agentLinkUses, sessionLinkName,
+    agentLinkInstructionsUrl, agentLinkName, agentLinkPrompt, agentLinkStatus, agentLinkToken, agentLinkUses, sessionLinkName,
 } from "../lib/agentLinks.js";
 import {
     orderSessions,
@@ -18,7 +18,7 @@ import {
 } from "../lib/agentSessions.js";
 import {userSessionLive, userSessionStatus, summarizeUserAgent} from "../lib/userSessions.js";
 import {tabButton, tabStrip} from "../components/tabs.js";
-import {denseTable, emptyRow, errorLine, rowAction, rowActions, sectionButton, sectionHead, statusCell, tdCell, thCell} from "../components/accessTable.js";
+import {copyAction, denseTable, emptyRow, errorLine, rowAction, rowActions, sectionButton, sectionHead, statusCell, tdCell, thCell} from "../components/accessTable.js";
 import {agentLinkOverlay} from "../components/agentLinkOverlay.js";
 import {confirmOverlay} from "../components/nodeInviteOverlay.js";
 
@@ -91,6 +91,8 @@ function agentSessionsTab() {
     const linkRow = (link) => {
         const status = agentLinkStatus(link);
         const name = agentLinkName(link);
+        const token = agentLinkToken(link);
+        const url = token && status.open ? agentLinkInstructionsUrl(window.location.origin, token) : "";
         const revoke = () => {
             overlay.val = confirmOverlay({
                 title: `Revoke the agent link ${name}`,
@@ -110,6 +112,18 @@ function agentSessionsTab() {
             statusCell(status, span({"data-testid": `agent-link-status-${link.id}`}, status.label)),
             tdCell("w-px",
                 rowActions(
+                    url ? copyAction({
+                        label: "Copy prompt",
+                        name: `Copy the agent link ${name} with a prompt for the agent`,
+                        text: agentLinkPrompt(url),
+                        testid: `agent-link-copy-prompt-${link.id}`,
+                    }) : "",
+                    url ? copyAction({
+                        label: "Copy link",
+                        name: `Copy the agent link ${name}`,
+                        text: url,
+                        testid: `agent-link-copy-url-${link.id}`,
+                    }) : "",
                     link.revokedAt ? "" : rowAction({
                         label: "Revoke",
                         name: `Revoke the agent link ${name}`,
