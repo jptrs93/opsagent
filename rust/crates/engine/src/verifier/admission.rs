@@ -20,6 +20,7 @@ pub(crate) type Marker = [u8; 32];
 pub(crate) fn marker(h: &EventHeader, raw: Option<&[u8]>) -> Option<Marker> {
     let p = WriteProof::decode(raw?).ok()?;
     let kind = match (&h.session, h.operation_id) {
+        _ if p.assertion.is_some() => 1,
         (
             _,
             client::ENABLE_WRITES
@@ -219,7 +220,19 @@ impl WriteContext<'_> {
                 .collect(),
         });
         let proof = proof::decode_proof(&event, self.time())?;
-        require(proof.assertion.is_none())?;
+        let permanent = event
+            .requires_user_key::<Error>(|id| Ok(view.require::<Node>(id)?.unredacted.status))?
+            && view
+                .require::<ControlRecord>(self.epoch)?
+                .statement
+                .policy
+                .write_trust
+                == WriteTrust::VerifiedWrites;
+        if permanent {
+            require(h.author_kind == AuthorKind::User)?;
+        } else {
+            require(proof.assertion.is_none())?;
+        }
         if machine {
             let digest = proof
                 .challenge(&tenant, &event, None)
@@ -247,6 +260,35 @@ impl WriteContext<'_> {
                 }
                 _ => Err(Error::Denied),
             };
+        }
+        let admitted = if op == client::USER_APPROVAL {
+            let id = event.mutations[0].header.entity_id;
+            let mut keys = vec![];
+            for (_, id) in view.referring_to(USER, id).filter(|(s, _)| *s == USER_KEY) {
+                let k = view.require::<UserKey>(id)?;
+                if k.revoked_at.is_none() {
+                    keys.push(k);
+                }
+            }
+            require(!keys.is_empty())?;
+            keys.sort_by_key(|k| k.id);
+            Some(admission(&keys))
+        } else {
+            None
+        };
+        let digest = proof
+            .challenge(&tenant, &event, admitted)
+            .map_err(|_| Error::Denied)?;
+        if permanent {
+            let Some(Session::UserSessionId(id)) = h.session else {
+                return Err(Error::Denied);
+            };
+            let s = view.require::<UserSession>(id)?.unredacted;
+            require(s.user_id == h.author && s.revoked_at.is_none() && self.time() < s.expires_at)?;
+            let key = self.live_credential(h.author, proof.key_id)?;
+            let policy = self.user_key_policy.as_ref().ok_or(Error::Denied)?;
+            require(policy.tenant == tenant)?;
+            return policy.user_key(&key, &proof, &digest);
         }
         let (pk, parent) = match h.session {
             Some(Session::UserSessionId(id)) => {
@@ -297,28 +339,7 @@ impl WriteContext<'_> {
             _ => return Err(Error::Denied),
         };
         self.live_credential(h.author, parent)?;
-        let admitted = if op == client::USER_APPROVAL {
-            let id = event.mutations[0].header.entity_id;
-            let mut keys = vec![];
-            for (_, id) in view.referring_to(USER, id).filter(|(s, _)| *s == USER_KEY) {
-                let k = view.require::<UserKey>(id)?;
-                if k.revoked_at.is_none() {
-                    keys.push(k);
-                }
-            }
-            require(!keys.is_empty())?;
-            keys.sort_by_key(|k| k.id);
-            Some(admission(&keys))
-        } else {
-            None
-        };
-        ed(
-            &pk,
-            &proof
-                .challenge(&tenant, &event, admitted)
-                .map_err(|_| Error::Denied)?,
-            &proof.signature,
-        )
+        ed(&pk, &digest, &proof.signature)
     }
 }
 
@@ -326,6 +347,28 @@ use crate::{Caller, Engine, Mutation as Change, Operation};
 use datamodel::{
     block::MutationHeader, entities::reported::UserSession, protocols::SigningContext,
 };
+
+impl Operation {
+    fn supports_user_key(&self) -> bool {
+        matches!(
+            self.header.operation_id,
+            client::USER_APPROVAL | client::ENTITY_WRITES | client::DEPLOYMENT_MOVE
+        )
+    }
+
+    /// Route passkey assertions to the connection's challenge. The writer
+    /// determines which key is required from the accepted mutations.
+    pub fn needs_challenge(&self) -> bool {
+        matches!(
+            self.header.operation_id,
+            client::ENABLE_WRITES | client::REGISTER_USER_KEY | client::REVOKE_USER_KEY
+        ) || (self.supports_user_key()
+            && self
+                .signature
+                .as_ref()
+                .is_some_and(|s| WriteProof::decode(&s.0).is_ok_and(|p| p.assertion.is_some())))
+    }
+}
 
 impl Engine {
     /// Only called after authenticating the owner of the account view.
@@ -464,6 +507,14 @@ impl Engine {
                     && s.expires_at > now.max(w.time())
                     && view.require::<ControlRecord>(1)?.statement.digest() == policy.tenant,
             )?;
+            // These writes still go through ordinary authorisation, ID assignment
+            // and law checks. Verify the proof against the resulting core event.
+            if op.supports_user_key() {
+                let raw = op.signature.as_ref().ok_or(Error::Denied)?;
+                require(WriteProof::decode(&raw.0)?.nonce == nonce)?;
+                w.user_key_policy = Some(policy.clone());
+                return w.submit(op, |w, op| w.authorize(caller, op));
+            }
             let event = CoreEvent::from_full(&WriteEvent {
                 header: h.clone(),
                 signature: op.signature.clone(),

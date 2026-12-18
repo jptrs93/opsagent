@@ -3,8 +3,8 @@
 /// event header, optional admission digest and ordered authored core
 /// mutations. See WriteProof::challenge in rust/crates/datamodel/src/authority.rs.
 type WriteProof {
-    /// Resolve against the state before this write. The operation and
-    /// session select UserKey, UserSigningKey, AgentSigningKey, an instance
+    /// Resolve against the state before this write. The operation, mutations
+    /// and session select UserKey, UserSigningKey, AgentSigningKey, an instance
     /// session or a committed link copy key. Nodes and roots use their ID.
     key_id@1: u64
     nonce@2: [32]u8

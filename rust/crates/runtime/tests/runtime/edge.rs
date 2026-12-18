@@ -308,6 +308,60 @@ fn tls_websocket_and_separate_http_asset_requests() -> Result<()> {
 }
 
 #[test]
+fn the_site_answers_the_compressed_form_a_request_takes() -> Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let web = tempfile::tempdir()?;
+    std::fs::create_dir(web.path().join("assets"))?;
+    for (name, bytes) in [
+        ("index.html", "page"),
+        ("assets/a.js", "script"),
+        ("assets/a.js.br", "brotli"),
+        ("assets/a.js.gz", "gzip"),
+    ] {
+        std::fs::write(web.path().join(name), bytes)?;
+    }
+    let (_dir, rt, worker) = single("site-forms", Default::default())?;
+    let site = Arc::new(edge::web::Site {
+        web: Some(web.path().into()),
+        releases: None,
+        published: "",
+    });
+    let gateway = rt.gateway();
+    rt.io_handle().block_on(async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(edge::web::serve(listener, None, gateway, A, site));
+        let get = async |path: &str, accept: &str| {
+            let mut socket = TcpStream::connect(address).await.unwrap();
+            let request = format!(
+                "GET {path} HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\naccept-encoding: {accept}\r\n\r\n"
+            );
+            socket.write_all(request.as_bytes()).await.unwrap();
+            let mut answer = String::new();
+            socket.read_to_string(&mut answer).await.unwrap();
+            answer
+        };
+        let forever = "cache-control: public, max-age=31536000, immutable\r\n";
+        let answer = get("/assets/a.js", "gzip, deflate, br").await;
+        assert!(answer.contains("content-encoding: br\r\n") && answer.ends_with("\r\nbrotli"));
+        assert!(answer.contains("content-type: text/javascript; charset=utf-8\r\n"));
+        assert!(answer.contains(forever) && answer.contains("vary: accept-encoding\r\n"));
+        let answer = get("/assets/a.js", "br;q=0, gzip").await;
+        assert!(answer.contains("content-encoding: gzip\r\n") && answer.ends_with("\r\ngzip"));
+        let answer = get("/assets/a.js", "identity").await;
+        assert!(!answer.contains("content-encoding") && answer.ends_with("\r\nscript"));
+        assert!(answer.contains(forever));
+        let answer = get("/", "br").await;
+        assert!(!answer.contains("content-encoding") && answer.ends_with("\r\npage"));
+        assert!(answer.contains("cache-control: no-cache\r\n"));
+        server.abort();
+    });
+    rt.shutdown()?;
+    worker.join().unwrap();
+    Ok(())
+}
+
+#[test]
 fn stalled_socket_stops_on_shutdown_and_read_credit_is_per_tunnel() -> Result<()> {
     let (_dir, rt, worker) = single("wire-credit", Default::default())?;
     let g = rt.gateway();

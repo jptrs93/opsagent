@@ -675,13 +675,22 @@ fn only_valid_requests_consume_invites_and_decisions_survive_lost_replies() -> R
     assert!(matches!(enroll(app, c, bad), Err(Error::Denied)));
     let mut bad = request();
     bad.certificate_request = vec![1, 2, 3];
-    assert!(matches!(enroll(app, c, bad), Err(Error::Request("invalid cluster certificate request"))));
+    assert!(matches!(
+        enroll(app, c, bad),
+        Err(Error::Request("invalid cluster certificate request"))
+    ));
     let mut bad = request();
     bad.certificate_request.clone_from(&other.request);
-    assert!(matches!(enroll(app, c, bad), Err(Error::Rule(engine::Rule::NodeEnrollmentForm))));
+    assert!(matches!(
+        enroll(app, c, bad),
+        Err(Error::Rule(engine::Rule::NodeEnrollmentForm))
+    ));
     let mut bad = request();
     bad.write.header.operation_id = submission::ENTITY_WRITES;
-    assert!(matches!(enroll(app, c, bad), Err(Error::Rule(engine::Rule::NodeEnrollmentForm))));
+    assert!(matches!(
+        enroll(app, c, bad),
+        Err(Error::Rule(engine::Rule::NodeEnrollmentForm))
+    ));
     assert!(matches!(poll(app, c, &machine)?, Status::Unknown));
     // Discard the result and reconnect. No enrollment session or stored CSR
     // is needed to find the committed request.

@@ -5,7 +5,7 @@ import {
 } from "../lib/icons.js";
 import {deploymentsS, deploymentsStreamS, machinesS, spacesS} from "../state/deployments.js";
 import {deploymentHistoryPanel} from "../components/deploymentHistory.js";
-import {ingressList, ingressEditor} from "../components/ingress.js";
+import {ingressList} from "../components/ingress.js";
 import {deploymentNetworkPolicies} from "../components/networkPolicySummary.js";
 import {prepareOutputOverlay} from "../components/prepareOutputOverlay.js";
 import {runReportOverlay} from "../components/runReportOverlay.js";
@@ -1390,9 +1390,7 @@ export function statusPage(onOpenLogs = () => {}, hooks = {}) {
             sectionLabel(`${row.lastRun ? "Last instances" : "Instances"} · ${subInstances(row).length}`),
             div({class: "px-2 pb-2"}, instancesTable(row), crashNotes(row), deviceNotes(row)),
             sectionLabel("Ingress"),
-            div({class: "px-2 pb-2"}, ingressList(row, entry => {
-                overlayNode.val = ingressEditor(row, entry, closeOverlay);
-            })),
+            div({class: "px-2 pb-2"}, ingressList(row)),
             sectionLabel("Network policies"),
             div({class: "px-2 pb-2"}, deploymentNetworkPolicies(row.id, row.spaceId))),
         div({class: "dep-hr flex flex-none flex-wrap gap-1.5 border-t px-3 py-2.5"},

@@ -8,11 +8,14 @@ with its own module and source tree.
 Use the [RPC inventory](#client-endpoint-review) when porting a caller,
 the [write ID crosswalk](#write-id-crosswalk) for old events and the
 [cutover checklist](#cutover-checklist) before moving a cluster.
-The [offline format-8 converter](../backend/storage/primarydb2/README.md)
-writes a parallel TrustedPrimary SQLite log with a pinned founding
-statement and permanent ES256 user keys for rehearsals. Startup still
-uses the original database. Never point a Rust primary at a Go data
-directory or restore a Go backup with the Rust restore command.
+A cluster leaves Go in three steps: the
+[preparation release](engineering/go-migration-preparation.md), Go
+v0.0.657, then the offline [migration of the primary](engineering/go-primary-migration.md)
+with the tool of the Rust bundle, then the [switch of each worker](engineering/go-worker-migration.md).
+No other Go release takes part. The [Go converter](../backend/storage/primarydb2/README.md)
+is a development tool and moves no cluster. Never start a Rust primary on
+a Go data directory the migration tool has not converted, and never
+restore a Go backup with the Rust restore command.
 
 ## Where Go trails the target
 
@@ -242,8 +245,10 @@ existing key pair before provisioning one.
 
 ## Preparation for the storage migration
 
-The release before the migration collects the founding key material of
-the new format. See [preparing a Go cluster](engineering/go-migration-preparation.md).
+Go v0.0.657 collects the founding key material of the new format while
+the cluster runs. See [preparing a Go cluster](engineering/go-migration-preparation.md).
+No Go release converts the history. The [migration tool](engineering/go-primary-migration.md)
+of the Rust bundle converts the store of the stopped primary.
 
 ## Go format 7 to 8
 

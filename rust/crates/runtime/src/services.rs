@@ -290,7 +290,7 @@ impl Dispatch<'_> {
                 let rp = self.rp()?;
                 let (options, state) =
                     passkey::register(&rp, &record.handle, &record.name, record.keys)
-                    .ok_or(Error::Unavailable)?;
+                        .ok_or(Error::Unavailable)?;
                 Ok(Step::Wait(
                     Reply::RegistrationChallenge(Box::new(options)),
                     Box::new(Waiting::Register(record.revision, state)),

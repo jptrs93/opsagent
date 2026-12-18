@@ -291,7 +291,10 @@ fn inventory_and_verified_upload_are_primary_authored_and_replayable() -> Result
     let [a, b] = w.uploads.as_slice() else {
         panic!("{w:?}")
     };
-    assert_eq!(a.destination.url, "memory://logs/0/19700109/L1_0-0_n1_1.parquet");
+    assert_eq!(
+        a.destination.url,
+        "memory://logs/0/19700109/L1_0-0_n1_1.parquet"
+    );
     assert_eq!(a.chunk.node(), 1);
     assert_eq!(a.chunk.reference().id, 1);
     let confirmed = || send(NodeRequest::ChunksUploaded(vec![a.chunk.reference()]));

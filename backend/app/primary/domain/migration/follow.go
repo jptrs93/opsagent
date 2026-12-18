@@ -22,7 +22,7 @@ import (
 
 // Dir holds the storage of the next format under the data directory:
 // log.db, the log in SQLite, and data, the data directory of the Rust
-// primary. docs/engineering/go-storage-migration.md states the migration.
+// primary.
 const Dir = "next"
 
 type Stage int

@@ -9,7 +9,7 @@ import (
 
 // The new history leaves out what the source deleted before the cut and what
 // belonged to a deleted entity alone. An entity that survives keeps every
-// version. docs/engineering/go-storage-migration.md states the policy.
+// version.
 type source struct {
 	t  old.CoreEntityType
 	id uint64

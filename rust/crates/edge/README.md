@@ -6,6 +6,13 @@ the public tunnel and transfer endpoints. It accepts plain HTTP for local
 testing or TLS from supplied PEM files. Its separate cluster listener
 requires mutual TLS, including for a local worker.
 
+A file of the browser build is answered in the compressed form the
+request takes. The [browser build](../../../frontend-rust/README.md)
+writes a `.br` and a `.gz` file beside each file, and a release holds all
+three. The build names a file under `assets/` by its content, so a
+browser keeps it for a year without asking again. The page and the other
+files are fetched at every visit.
+
 Run the [listener](src/lib.rs) on the same multithreaded Tokio runtime
 as source discovery. The host provisions TLS for HTTP/1.1, configures the
 allowed HTTP authorities and starts the [primary runtime](../runtime).

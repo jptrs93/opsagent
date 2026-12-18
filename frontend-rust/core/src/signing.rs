@@ -26,6 +26,11 @@ use ring::{
     signature::{Ed25519KeyPair, KeyPair},
 };
 
+enum Signer {
+    UserKey,
+    Session,
+}
+
 struct Key {
     tenant: [u8; 32],
     pair: Ed25519KeyPair,
@@ -72,6 +77,30 @@ fn current(ctx: &p::SigningContext, session: &p::SessionInfo) -> Option<UserSign
     })
 }
 
+fn admission(
+    ctx: &p::SigningContext,
+    event: &datamodel::wire::CoreEvent,
+) -> Result<Option<[u8; 32]>> {
+    if event.header.operation_id != op::USER_APPROVAL {
+        return Ok(None);
+    }
+    let user = event
+        .mutations
+        .first()
+        .ok_or_else(|| bad("Missing user"))?
+        .header
+        .entity_id;
+    let mut keys = ctx
+        .pending_keys
+        .iter()
+        .filter(|k| k.user_id == user && k.revoked_at.is_none())
+        .peekable();
+    if keys.peek().is_none() {
+        return Err(bad("No pending credential to approve"));
+    }
+    Ok(Some(datamodel::authority::admission(keys)))
+}
+
 fn sign(
     w: &mut p::AuthoredWrite,
     operation: u32,
@@ -88,20 +117,7 @@ fn sign(
     let event = w
         .signing_event(operation, parts)
         .map_err(|_| bad("Invalid proposal"))?;
-    let admitted = if operation == op::USER_APPROVAL {
-        let user = event.mutations[0].header.entity_id;
-        let mut keys = ctx
-            .pending_keys
-            .iter()
-            .filter(|k| k.user_id == user && k.revoked_at.is_none())
-            .peekable();
-        if keys.peek().is_none() {
-            return Err(bad("No pending credential to approve"));
-        }
-        Some(datamodel::authority::admission(keys))
-    } else {
-        None
-    };
+    let admitted = admission(ctx, &event)?;
     let digest = p
         .challenge(&ctx.tenant, &event, admitted)
         .map_err(|_| bad("Cannot sign this proposal"))?;
@@ -142,10 +158,10 @@ impl Browser {
         let mut p = proof(parent, ctx.nonce);
         let event = w
             .signing_event(op, None)
-            .map_err(|_| bad("Cannot encode delegation"))?;
+            .map_err(|_| bad("Cannot encode proposal"))?;
         let challenge = p
-            .challenge(&ctx.tenant, &event, None)
-            .map_err(|_| bad("Invalid delegation"))?;
+            .challenge(&ctx.tenant, &event, admission(ctx, &event)?)
+            .map_err(|_| bad("Invalid proposal"))?;
         let options = p::PasskeyOptions {
             challenge,
             relying_party_id: ctx.relying_party_id.clone(),
@@ -318,15 +334,17 @@ impl Browser {
         session: &p::SessionInfo,
         assertion: &Function,
     ) -> Result<Option<p::SigningContext>> {
-        self.write_context(session, assertion, true).await
+        self.write_context(session, assertion, None)
+            .await
+            .map(|ctx| ctx.map(|(context, _)| context))
     }
 
     async fn write_context(
         &self,
         session: &p::SessionInfo,
         assertion: &Function,
-        require_proof: bool,
-    ) -> Result<Option<p::SigningContext>> {
+        proposal: Option<(u32, &p::AuthoredWrite)>,
+    ) -> Result<Option<(p::SigningContext, Signer)>> {
         if !*self.keyed.borrow() {
             return Ok(None);
         }
@@ -339,16 +357,41 @@ impl Browser {
                 .ok_or_else(|| bad("Missing signing context"))
         };
         let mut ctx = get().await?;
-        if !require_proof
+        if proposal.is_some_and(|(op, _)| op != op::VIEWED_UPDATES)
             && ctx.write_trust == datamodel::entities::core::WriteTrust::TrustedPrimary
         {
             return Ok(None);
+        }
+        // A permanent proof needs only the account challenge. Avoid enabling
+        // a temporary key (and a second passkey prompt) just to sign it.
+        if let Some((operation, write)) = proposal
+            && matches!(
+                operation,
+                op::ENTITY_WRITES | op::USER_APPROVAL | op::DEPLOYMENT_MOVE
+            )
+        {
+            use datamodel::{codec::Malformed, wire::CoreStateLeafValue::NodeWrapper};
+            let event = write
+                .signing_event(operation, None)
+                .map_err(|_| bad("Invalid proposal"))?;
+            let permanent = event
+                .requires_user_key::<Malformed>(|id| {
+                    let viewer = self.viewer.borrow();
+                    match viewer.edit_leaf(EntityType::Node, id) {
+                        Some((_, _, NodeWrapper(n))) => Ok(n.value.unredacted.status),
+                        _ => Err(Malformed),
+                    }
+                })
+                .map_err(|_| bad("Cannot determine the required signing key"))?;
+            if permanent {
+                return Ok(Some((ctx, Signer::UserKey)));
+            }
         }
         if current(&ctx, session).is_none() {
             self.activate(session, &ctx, assertion).await?;
             ctx = get().await?;
         }
-        Ok(Some(ctx))
+        Ok(Some((ctx, Signer::Session)))
     }
 
     pub(super) async fn revoke(&self, target: u64, assertion: &Function) -> Result<()> {
@@ -456,10 +499,8 @@ impl Browser {
             _ => return Err(bad("Unknown operation")),
         };
         let s = self.identity()?;
-        let ctx = self
-            .write_context(&s, assertion, op == op::VIEWED_UPDATES)
-            .await?;
-        if let Some(c) = &ctx {
+        let ctx = self.write_context(&s, assertion, Some((op, &w))).await?;
+        if let Some((c, _)) = &ctx {
             w.author_time = c.issued_at;
             if op == op::VIEWED_UPDATES
                 && let [m] = w.mutations.as_slice()
@@ -503,7 +544,7 @@ impl Browser {
                 c.prepare_secret_value(w).await
             }
             .map_err(failure)?;
-            if let Some(ctx) = &ctx {
+            if let Some((ctx, _)) = &ctx {
                 let parts = encrypted.parts.as_ref().ok_or_else(|| {
                     bad("Choose a workload space. Signed writes cannot create or edit a primary-owned _system secret.")
                 })?;
@@ -515,12 +556,15 @@ impl Browser {
                 c.secret_value_wire(encrypted).await
             }
         } else {
-            if let Some(ctx) = &ctx
+            if let Some((ctx, signer)) = &ctx
                 && w.mutations
                     .iter()
                     .any(|m| !EntityType::is_reported(m.header.entity_type))
             {
-                sign(&mut w, op, None, ctx, &s)?;
+                match signer {
+                    Signer::UserKey => Self::endorse(ctx, assertion, op, &mut w).await?,
+                    Signer::Session => sign(&mut w, op, None, ctx, &s)?,
+                }
             }
             match op {
                 op::ENTITY_WRITES => c.entity_writes(w).await,

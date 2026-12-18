@@ -5,8 +5,8 @@ its first start there. The node keeps its identity and its running
 containers. The [worker migration crate](../../rust/crates/worker-migration/src/lib.rs)
 holds the conversion and the worker calls it at two points of its start.
 
-This is the worker half of the switch. [The storage migration of a Go
-cluster](go-storage-migration.md) covers the history of the primary.
+This is the worker half of the switch. [The migration of a Go
+primary](go-primary-migration.md) covers the history of the primary.
 
 ## What is converted
 

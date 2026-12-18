@@ -98,6 +98,8 @@ impl PendingBlock {
 #[derive(Debug)]
 pub struct WriteContext<'a> {
     pub(crate) engine: &'a mut Engine,
+    /// Local WebAuthn pins for this submission only, never supplied by the client.
+    pub(crate) user_key_policy: Option<crate::verifier::AuthorityPolicy>,
     pub(crate) seq: u64,
     pub(crate) epoch: u64,
     pub(crate) now: i64,
@@ -116,6 +118,7 @@ impl<'a> WriteContext<'a> {
         });
         Self {
             engine,
+            user_key_policy: None,
             seq,
             epoch: pending.epoch,
             now,

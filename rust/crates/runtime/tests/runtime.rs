@@ -1,7 +1,7 @@
 use blocklog::{Log, TenantId};
 use datamodel::{
     block::{AuthorKind, EventHeader, EventHeaderSession},
-    entities::{core::*,reported::*},
+    entities::{core::*, reported::*},
 };
 use engine::{Caller, Committer, Engine, Error, Mutation, Operation, Proposal, Result, submission};
 use matstate::PageSize;
@@ -2210,17 +2210,18 @@ fn pending_agent_approval_and_one_time_pickup() -> Result<()> {
         app,
         peer,
         3,
-        Exchange::RequestAgentSession(Credential(format!("ai_1.{key}").into_bytes()),None),
+        Exchange::RequestAgentSession(Credential(format!("ai_1.{key}").into_bytes()), None),
     )?
     else {
         panic!()
     };
-    let collect = || Exchange::CollectAgentSession(Credential(pickup_secret.0.clone()),None);
+    let collect = || Exchange::CollectAgentSession(Credential(pickup_secret.0.clone()), None);
     assert!(matches!(
         app_request(app, peer, 4, collect())?,
         Reply::AgentPickup {
             status: AgentSessionStatus::Pending,
-            issued: None,..
+            issued: None,
+            ..
         }
     ));
     let approval = AgentSession::from(LogicalAgentSession {

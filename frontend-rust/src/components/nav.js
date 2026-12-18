@@ -17,7 +17,7 @@ export const NAV_GROUPS = [
             {key: "secrets", label: "Vault"},
             {key: "assets", label: "Assets"},
             {key: "jobs", label: "Jobs", future: true},
-            {key: "policies", label: "Network policies"},
+            {key: "network", label: "Network"},
             {key: "charts", label: "Charts", future: true},
         ],
     },

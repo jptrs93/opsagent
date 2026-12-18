@@ -31,75 +31,87 @@ h1 { margin: 4px 0 15px; font-size: clamp(23px, 4vw, 29px); font-weight: 630; le
   <h1>Chain of signing authority</h1>
 </header>
 <figure id="od-authority">
-  <div class="legend">
-    <span><svg width="30" height="14" aria-hidden="true"><path d="M1 7H28m-5-4 5 4-5 4" stroke="#4870b9" fill="none" stroke-width="1.35"/></svg>Signed authorisation</span>
-    <span><svg width="30" height="14" aria-hidden="true"><path d="M1 7H29" stroke="#909cad" stroke-dasharray="4 4" stroke-width="1.35"/></svg>Session or pending account</span>
-    <span><svg width="30" height="16" aria-hidden="true" fill="#8996ab"><circle cx="15" cy="3" r="1.4"/><circle cx="15" cy="8" r="1.4"/><circle cx="15" cy="13" r="1.4"/></svg>Any number of intervening blocks</span>
-  </div>
-  <div class="timeline">
-    <ol>
-      <li><span class="block">Block 1</span><span data-event="root" class="event alice">Root Key</span></li>
-      <li><span class="block">Block 8</span><span data-event="alice" class="event alice admission">Alice · First administrator</span></li>
-      <li><span class="block">Block 23</span><span data-event="session" class="event alice context">Alice opens a session</span></li>
-      <li><span class="block">Block 47</span><span data-event="key1" class="event alice">Alice’s session signing key</span></li>
-      <li><span class="block">Block 89</span><span data-event="passkey" class="event ben context">Ben creates his passkey</span></li>
-      <li><span class="block">Block 134</span><span data-event="ben" class="event ben admission">Alice makes Ben an admin</span></li>
-      <li><span class="block">Block 206</span><span data-event="key2" class="event ben">Ben’s session signing key</span></li>
-      <li><span class="block">Block 428</span><span data-event="cara" class="event cara admission">Ben approves Cara</span></li>
-    </ol>
-    <svg class="routes" aria-hidden="true" fill="none" stroke-width="1.35" stroke-linejoin="round" stroke-linecap="round">
-      <defs>
-        <marker id="od-signature-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
-          <path d="M2 1L9 5L2 9" stroke="var(--arrow)"/>
-        </marker>
-      </defs>
-      <g stroke="var(--arrow)" marker-end="url(#od-signature-arrow)">
-        <path data-link="admit"/>
-        <path data-link="enable"/>
-        <path data-link="approve"/>
-        <path data-link="delegate"/>
-        <path data-link="finish"/>
-      </g>
-      <path data-link="context" stroke="var(--related)" stroke-dasharray="4 4"/>
-    </svg>
-  </div>
-<script>
-(() => {
-  const timeline = document.querySelector('#od-authority .timeline');
-  function draw() {
-    const frame = timeline.getBoundingClientRect();
-    const boxes = {};
-    for (const event of timeline.querySelectorAll('.event')) {
-      const rect = event.getBoundingClientRect();
-      const left = rect.left - frame.left;
-      const top = rect.top - frame.top;
-      boxes[event.dataset.event] = {
-        left, top, right: left + rect.width, bottom: top + rect.height,
-        x: left + rect.width / 2, y: top + rect.height / 2
-      };
-    }
-    const {root, alice, session, key1, passkey, ben, key2, cara} = boxes;
-    const path = (id, d) => timeline.querySelector(`[data-link="${id}"]`).setAttribute('d', d);
-    const down = (a, b) => `M${a.x} ${a.bottom} V${b.top-4}`;
-    function across(a, b) {
-      if (a.x < b.left) return `M${a.x} ${a.bottom} V${b.y-7} q0 7 7 7 H${b.left-4}`;
-      const x = b.left-17;
-      return `M${a.x} ${a.bottom} v5 q0 5 -5 5 H${x+5} q-5 0 -5 5 V${b.y-5} q0 5 5 5 H${b.left-4}`;
-    }
-    path('admit', down(root, alice));
-    path('enable', `M${alice.right} ${alice.y} h10 q7 0 7 7 V${key1.y-7} q0 7 -7 7 H${key1.right+4}`);
-    path('approve', across(key1, ben));
-    path('delegate', down(ben, key2));
-    path('finish', across(key2, cara));
-    path('context', `M${alice.x} ${alice.bottom} V${session.top} M${session.x} ${session.bottom} V${key1.top} M${passkey.x} ${passkey.bottom} V${ben.top}`);
-  }
-  const observer = new ResizeObserver(draw);
-  observer.observe(timeline);
-  timeline.querySelectorAll('.event').forEach(event => observer.observe(event));
-  draw();
-})();
-</script>
-  <figcaption><strong>Figure 2.</strong> A verifier can trace the authority to approve Cara through Ben and Alice to the root key.</figcaption>
+  <ol aria-label="Signing authority by block">
+    <li>
+      <span class="block">Block 1</span>
+      <span class="entity"><b>RootKey(1)</b></span>
+      <ol>
+        <li>
+          <span class="block">Block 8</span>
+          <span class="entity"><span class="action">admits</span><b>UserKey(5)</b> Alice</span>
+          <ol>
+            <li class="write">
+              <span class="block">Block 16</span>
+              <span class="entity"><span class="action">creates</span>ServiceAccount(6) v1</span>
+            </li>
+            <li class="session">
+              <span class="block">Block 47</span>
+              <span class="entity"><span class="action">delegates to</span><b>UserSigningKey(4)</b></span>
+              <ol>
+                <li class="write">
+                  <span class="block">Block 58</span>
+                  <span class="entity">Deployment(4) v5</span>
+                </li>
+                <li class="write">
+                  <span class="block">Block 69</span>
+                  <span class="entity">PlainValue(18) v4</span>
+                </li>
+                <li class="write">
+                  <span class="block">Block 92</span>
+                  <span class="entity">NetworkPolicy(2) v1</span>
+                </li>
+                <li class="session">
+                  <span class="block">Block 103</span>
+                  <span class="entity"><span class="action">approves</span><b>AgentSigningKey(2)</b></span>
+                  <ol>
+                    <li class="write">
+                      <span class="block">Block 108</span>
+                      <span class="entity">PlainValue(18) v5</span>
+                    </li>
+                    <li class="write">
+                      <span class="block">Block 112</span>
+                      <span class="entity">Deployment(4) v6</span>
+                    </li>
+                  </ol>
+                </li>
+              </ol>
+            </li>
+            <li class="node">
+              <span class="block">Block 117</span>
+              <span class="entity"><span class="action">enrols</span><b>Node(3).signing_public_key</b></span>
+              <ol>
+                <li class="session">
+                  <span class="block">Block 125</span>
+                  <span class="entity"><span class="action">signs creation of</span><b>InstanceSession(7)</b> <span class="account">for ServiceAccount(6)</span></span>
+                  <ol>
+                    <li class="write">
+                      <span class="block">Block 131</span>
+                      <span class="entity">Space(9) v1</span>
+                    </li>
+                  </ol>
+                </li>
+              </ol>
+            </li>
+            <li>
+              <span class="block">Block 134</span>
+              <span class="entity"><span class="action">approves</span><b>UserKey(8)</b> Ben</span>
+              <ol>
+                <li class="session">
+                  <span class="block">Block 206</span>
+                  <span class="entity"><span class="action">delegates to</span><b>UserSigningKey(9)</b></span>
+                </li>
+                <li>
+                  <span class="block">Block 428</span>
+                  <span class="entity"><span class="action">approves</span><b>UserKey(12)</b> Cara</span>
+                </li>
+              </ol>
+            </li>
+          </ol>
+        </li>
+      </ol>
+    </li>
+  </ol>
+  <figcaption><strong>Figure 2.</strong> Alice uses her permanent key to create the service account. An agent later updates the value and deployment on her behalf. The node signs the write that binds the workload’s public key to the service account. The workload uses its key to create a space. Any number of blocks may intervene.</figcaption>
 </figure>
 </body>
 </html>

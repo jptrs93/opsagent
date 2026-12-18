@@ -2,13 +2,26 @@
 use super::*;
 use futures_util::TryStreamExt;
 use http_body_util::Full;
+use hyper::header::{HeaderMap, HeaderValue};
 use std::path::{Path, PathBuf};
 use tokio::fs::File;
 use tokio_util::io::ReaderStream;
 
-/// The browser build the binary holds, by path. A release build holds one,
-/// so an upgrade of the node replaces it with the node.
-pub static EMBEDDED: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/web.rs"));
+/// A file of the browser build the binary holds, with the forms the
+/// build compressed.
+#[derive(Debug)]
+pub struct Held {
+    pub name: &'static str,
+    pub plain: &'static [u8],
+    pub brotli: Option<&'static [u8]>,
+    pub gzip: Option<&'static [u8]>,
+}
+
+/// The browser build the binary holds. A release build holds one, so an
+/// upgrade of the node replaces it with the node.
+pub static EMBEDDED: &[Held] = include!(concat!(env!("OUT_DIR"), "/web.rs"));
+
+const FOREVER: &str = "public, max-age=31536000, immutable";
 
 #[derive(Debug)]
 pub struct Site {
@@ -20,7 +33,40 @@ pub struct Site {
     pub published: &'static str,
 }
 
-fn file(name: &str, head: bool, bytes: &'static [u8]) -> Response<Body> {
+/// Whether a request takes an answer in a content coding.
+fn takes(headers: &HeaderMap, coding: &str) -> bool {
+    headers
+        .get_all(header::ACCEPT_ENCODING)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .any(|item| {
+            let mut parts = item.split(';').map(str::trim);
+            parts.next() == Some(coding)
+                && !parts.any(|p| {
+                    p.strip_prefix("q=")
+                        .and_then(|q| q.parse::<f32>().ok())
+                        .is_some_and(|q| q == 0.0)
+                })
+        })
+}
+
+/// How long a browser keeps a file of the browser build. The build names a
+/// file under `assets/` by its content, so the file of a name never changes.
+fn kept(name: &str) -> &'static str {
+    if name.starts_with("assets/") {
+        FOREVER
+    } else {
+        "no-cache"
+    }
+}
+
+fn file(held: &'static Held, head: bool, headers: &HeaderMap) -> Response<Body> {
+    let (bytes, coding) = match (held.brotli, held.gzip) {
+        (Some(bytes), _) if takes(headers, "br") => (bytes, Some("br")),
+        (_, Some(bytes)) if takes(headers, "gzip") => (bytes, Some("gzip")),
+        _ => (held.plain, None),
+    };
     let body = if head {
         empty()
     } else {
@@ -28,12 +74,19 @@ fn file(name: &str, head: bool, bytes: &'static [u8]) -> Response<Body> {
             .map_err(|e| match e {})
             .boxed_unsync()
     };
-    Response::builder()
-        .header(header::CONTENT_TYPE, mime(Path::new(name)))
+    let mut response = Response::builder()
+        .header(header::CONTENT_TYPE, mime(Path::new(held.name)))
         .header(header::CONTENT_LENGTH, bytes.len())
-        .header(header::CACHE_CONTROL, "no-cache")
+        .header(header::CACHE_CONTROL, kept(held.name))
+        .header(header::VARY, "accept-encoding")
         .body(body)
-        .unwrap()
+        .unwrap();
+    if let Some(coding) = coding {
+        response
+            .headers_mut()
+            .insert(header::CONTENT_ENCODING, HeaderValue::from_static(coding));
+    }
+    response
 }
 
 fn mime(path: &Path) -> &'static str {
@@ -56,12 +109,12 @@ fn mime(path: &Path) -> &'static str {
 impl Site {
     /// The path of a file of the browser build in the directory, or the
     /// answer from the build the binary holds.
-    fn page(&self, name: &str, head: bool) -> Result<PathBuf, Response<Body>> {
+    fn page(&self, name: &str, head: bool, headers: &HeaderMap) -> Result<PathBuf, Response<Body>> {
         match &self.web {
             Some(dir) => Ok(dir.join(name)),
-            None => Err(EMBEDDED.iter().find(|(held, _)| *held == name).map_or_else(
+            None => Err(EMBEDDED.iter().find(|held| held.name == name).map_or_else(
                 || status(StatusCode::NOT_FOUND),
-                |(held, bytes)| file(held, head, bytes),
+                |held| file(held, head, headers),
             )),
         }
     }
@@ -72,6 +125,7 @@ impl Site {
         }
         let path = req.uri().path();
         let head = req.method() == Method::HEAD;
+        let mut page = None;
         if path == "/health" {
             let text = "ok\n";
             let body = if head {
@@ -132,18 +186,39 @@ impl Site {
                 .and_then(|v| v.to_str().ok())
                 .is_some_and(|v| v.contains("text/html"))
         {
-            match self.page("index.html", head) {
+            page = Some("index.html");
+            match self.page("index.html", head, req.headers()) {
                 Ok(path) => path,
                 Err(response) => return response,
             }
         } else {
-            match self.page(path.trim_start_matches('/'), head) {
+            let name = path.trim_start_matches('/');
+            page = Some(name);
+            match self.page(name, head, req.headers()) {
                 Ok(path) => path,
                 Err(response) => return response,
             }
         };
-        let Ok(file) = File::open(&path).await else {
-            return status(StatusCode::NOT_FOUND);
+        let mut compressed = None;
+        if page.is_some() {
+            for (coding, suffix) in [("br", ".br"), ("gzip", ".gz")] {
+                if !takes(req.headers(), coding) {
+                    continue;
+                }
+                let mut form = path.clone().into_os_string();
+                form.push(suffix);
+                if let Ok(file) = File::open(form).await {
+                    compressed = Some((file, coding));
+                    break;
+                }
+            }
+        }
+        let (file, coding) = match compressed {
+            Some((file, coding)) => (file, Some(coding)),
+            None => match File::open(&path).await {
+                Ok(file) => (file, None),
+                Err(_) => return status(StatusCode::NOT_FOUND),
+            },
         };
         let Ok(info) = file.metadata().await else {
             return status(StatusCode::INTERNAL_SERVER_ERROR);
@@ -157,12 +232,23 @@ impl Site {
             let frames = ReaderStream::new(file).map_ok(Frame::data);
             StreamBody::new(frames).boxed_unsync()
         };
-        Response::builder()
+        let mut response = Response::builder()
             .header(header::CONTENT_TYPE, mime(&path))
             .header(header::CONTENT_LENGTH, info.len())
-            .header(header::CACHE_CONTROL, "no-cache")
+            .header(header::CACHE_CONTROL, page.map_or("no-cache", kept))
             .body(body)
-            .unwrap()
+            .unwrap();
+        if page.is_some() {
+            response
+                .headers_mut()
+                .insert(header::VARY, HeaderValue::from_static("accept-encoding"));
+        }
+        if let Some(coding) = coding {
+            response
+                .headers_mut()
+                .insert(header::CONTENT_ENCODING, HeaderValue::from_static(coding));
+        }
+        response
     }
 }
 

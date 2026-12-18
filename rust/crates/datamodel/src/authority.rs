@@ -181,6 +181,46 @@ use crate::{
     wire::CoreMutation,
 };
 
+impl CoreEvent {
+    /// Select the proof for an ordinary client write in VerifiedWrites.
+    /// Root and control operations have their own authority rules.
+    pub fn requires_user_key<E: From<Malformed>>(
+        &self,
+        mut node_status: impl FnMut(u64) -> Result<NodeLifecycleStatus, E>,
+    ) -> Result<bool, E> {
+        use crate::partitions::unredacted;
+        for m in &self.mutations {
+            let h = &m.header;
+            if h.entity_type == T::AuthzGrant as u32
+                || h.entity_type == T::AuthzGrantTemplate as u32
+                || (h.entity_type == T::ServiceAccount as u32 && h.kind == Create)
+            {
+                return Ok(true);
+            }
+            if h.kind != Update {
+                continue;
+            }
+            if self.header.operation_id == client::USER_APPROVAL && h.entity_type == T::User as u32
+            {
+                let user = unredacted::User::decode(m.unredacted.as_deref().ok_or(Malformed)?)?;
+                if user.status == UserStatus::Active {
+                    return Ok(true);
+                }
+            }
+            if self.header.operation_id == client::ENTITY_WRITES && h.entity_type == T::Node as u32
+            {
+                let node = unredacted::Node::decode(m.unredacted.as_deref().ok_or(Malformed)?)?;
+                if node.status == NodeLifecycleStatus::MemberActive
+                    && node_status(h.entity_id)? == NodeLifecycleStatus::EnrollmentRequested
+                {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+}
+
 /// Core receipts and their public replay frames share this inverse.
 /// Only typed reference slots may name a newly allocated ID.
 fn restore(

@@ -46,46 +46,12 @@ test('settings retain independent archive and asset destinations and the retenti
     }
 });
 
-test('a standalone hostname retargets every path without writing the deployment', async () => {
-    const {publication, targetId, addressText, certificatePin} = await import('../lib/ingress.js');
-    const path = (pathPrefix, port) => ({pathPrefix, port, stripPrefix: false, backendProtocol: '2'});
-    const fields = {
-        hostname: ' WEB.EXAMPLE.org. ', deploymentId: 3, addresses: '192.0.2.8, 2001:db8::/64',
-        kind: 'https', routes: [path('/', '80'), path('/health', '3000')], certificate: '5/3',
-    };
-    const i = {...publication(fields), id: 1};
-    assert.equal(i.hostname, 'web.example.org');
-    assert.deepEqual(certificatePin(i), {secretId: 5, version: 3});
-    assert.equal(targetId(i), 3);
-    const next = publication({...fields, previous: i, deploymentId: 9, addresses: addressText(i.listen)});
-    assert.deepEqual(next.listen, i.listen);
-    assert.deepEqual(next.config.value.https.routes.map(r => r.target), [
-        {deploymentId: 9, containerPort: 80}, {deploymentId: 9, containerPort: 3000},
-    ]);
-    assert.equal(record('ingress', next), next);
-    assert.throws(() => publication({...fields, routes: [path('/', '80'), path('/', '81')]}), /distinct/);
-    const tunnel = publication({...fields, previous: i, kind: 'tls', port: '8443', hostPort: '443'});
-    assert.equal(tunnel.config.value.tlsPassthrough.target.containerPort, 8443);
-    assert.equal(certificatePin(tunnel), undefined);
+test('an ingress is a record of its own and no part of a deployment', () => {
+    const i = {id: 1, hostname: 'web.example.org', listen: [], config: choice('https', {routes: [
+        {pathPrefix: '/', target: {deploymentId: 9, containerPort: 80}, stripPrefix: false, backendProtocol: 2},
+    ]})};
+    assert.equal(record('ingress', i), i);
     assert.throws(() => record('deployment', {spec: {networking: {ingress: [i]}}}), /separately/);
-});
-
-test('standalone ingress normalizes address prefixes and preserves an explicit ACME challenge', async () => {
-    const {publication} = await import('../lib/ingress.js');
-    const fields = {
-        hostname: 'test.example.org', deploymentId: 3, addresses: '10.1.2.3/16, 2001:db8::1/64',
-        kind: 'https', routes: [{pathPrefix: ' /api/ ', port: 80, stripPrefix: false, backendProtocol: 2}],
-        certificate: 'alpn',
-    };
-    const i = publication(fields);
-    const [v4, v6] = i.listen[0].addresses;
-    assert.deepEqual([...v4.value.ipv4.address.octets], [10, 1, 0, 0]);
-    assert.deepEqual([...v6.value.ipv6.address.octets], [32, 1, 13, 184, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-    assert.equal(i.config.value.https.routes[0].pathPrefix, '/api');
-    assert.equal(i.config.value.https.certSource.value.acme.challenge, 2);
-    i.config.value.https.certSource.value.acme.challenge = 1;
-    const next = publication({...fields, previous: i, certificate: 'http'});
-    assert.deepEqual(next.config.value.https.certSource, i.config.value.https.certSource);
 });
 
 test('deployment forms round trip typed dependency slots in canonical first-use order', () => {

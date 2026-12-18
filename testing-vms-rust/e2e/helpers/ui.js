@@ -617,25 +617,34 @@ async function openDeploymentInspector(page, {name, machine}) {
   const inspector = page.getByTestId('deployment-inspector');
   if (!await inspector.isVisible()) await row.locator('td').first().click();
   await expect(inspector).toBeVisible({timeout: LONG_UI_TIMEOUT});
-  await expect(inspector.getByRole('button', {name: 'Add hostname'})).toBeVisible({timeout: LONG_UI_TIMEOUT});
+  await expect(inspector.getByTestId('deployment-ingress-list')).toBeVisible({timeout: LONG_UI_TIMEOUT});
   return inspector;
 }
 
 const closeDeploymentInspector = inspector => inspector.getByLabel('Close inspector').click();
 
-const ingressEntry = (inspector, hostname) => inspector.getByText(hostname, {exact: true})
-  .locator('xpath=ancestor::div[contains(@class, "justify-between")][1]');
+const ingressEntry = (inspector, hostname) => inspector.getByTestId('deployment-ingress').filter({hasText: hostname});
 
-async function fillIngressEditor(dialog, host) {
-  await dialog.getByLabel('Listen addresses or prefixes, separated by commas', {exact: true}).fill(host.addresses || '');
+// openIngressList opens the Ingress tab of the Network page, which lists
+// every hostname with the deployment it serves.
+export async function openIngressList(page) {
+  await page.getByTestId('nav-network').click();
+  await page.getByTestId('network-tab-ingress').click();
+  const panel = page.getByTestId('ingress-panel');
+  await expect(panel).toBeVisible({timeout: LONG_UI_TIMEOUT});
+  return panel;
+}
+
+async function fillIngressEditor(editor, host) {
+  await editor.getByLabel('Listen addresses or prefixes, separated by commas', {exact: true}).fill(host.addresses || '');
   if (host.tls) {
-    await dialog.getByLabel('Protocol', {exact: true}).selectOption('tls');
-    await dialog.getByLabel('Host port', {exact: true}).fill(host.tls.hostPort ? String(host.tls.hostPort) : '');
-    await dialog.getByLabel('Container port', {exact: true}).fill(String(host.tls.containerPort));
+    await editor.getByLabel('Protocol', {exact: true}).selectOption('tls');
+    await editor.getByLabel('Host port', {exact: true}).fill(host.tls.hostPort ? String(host.tls.hostPort) : '');
+    await editor.getByLabel('Container port', {exact: true}).fill(String(host.tls.containerPort));
     return;
   }
-  await dialog.getByLabel('Protocol', {exact: true}).selectOption('https');
-  const certificate = dialog.getByLabel('Certificate', {exact: true});
+  await editor.getByLabel('Protocol', {exact: true}).selectOption('https');
+  const certificate = editor.getByLabel('Certificate', {exact: true});
   if (typeof host.cert === 'string') {
     await certificate.selectOption(host.cert);
   } else {
@@ -644,70 +653,86 @@ async function fillIngressEditor(dialog, host) {
     await expect(option).toHaveCount(1, {timeout: LONG_UI_TIMEOUT});
     await certificate.selectOption(await option.getAttribute('value'));
   }
-  const prefixes = dialog.getByLabel('Path prefix', {exact: true});
-  while (await prefixes.count() > host.routes.length) await dialog.getByRole('button', {name: 'Remove path'}).last().click();
-  while (await prefixes.count() < host.routes.length) await dialog.getByRole('button', {name: 'Add path'}).click();
+  const prefixes = editor.getByLabel('Path prefix', {exact: true});
+  while (await prefixes.count() > host.routes.length) await editor.getByRole('button', {name: 'Remove path'}).last().click();
+  while (await prefixes.count() < host.routes.length) await editor.getByRole('button', {name: 'Add path'}).click();
   for (const [index, route] of host.routes.entries()) {
     await prefixes.nth(index).fill(route.pathPrefix);
-    await dialog.getByLabel('Container port', {exact: true}).nth(index).fill(String(route.containerPort));
-    await dialog.getByLabel('Backend', {exact: true}).nth(index).selectOption({label: route.backend === 'h2c' ? 'h2c' : 'HTTP/1'});
-    await dialog.getByLabel('Strip prefix').nth(index).setChecked(!!route.stripPrefix);
-    await dialog.getByLabel('Maximum body (bytes)', {exact: true}).nth(index).fill(route.maxRequestBodyBytes ? String(route.maxRequestBodyBytes) : '');
-    await dialog.getByLabel('Flush interval (ms)', {exact: true}).nth(index).fill(route.flushIntervalMs ? String(route.flushIntervalMs) : '');
+    await editor.getByLabel('Container port', {exact: true}).nth(index).fill(String(route.containerPort));
+    await editor.getByLabel('Backend', {exact: true}).nth(index).selectOption({label: route.backend === 'h2c' ? 'h2c' : 'HTTP/1'});
+    await editor.getByLabel('Strip prefix').nth(index).setChecked(!!route.stripPrefix);
+    await editor.getByLabel('Maximum body (bytes)', {exact: true}).nth(index).fill(route.maxRequestBodyBytes ? String(route.maxRequestBodyBytes) : '');
+    await editor.getByLabel('Flush interval (ms)', {exact: true}).nth(index).fill(route.flushIntervalMs ? String(route.flushIntervalMs) : '');
   }
 }
 
-async function publishedHostnames(inspector) {
-  return inspector.getByRole('button', {name: 'Edit', exact: true}).locator('xpath=preceding-sibling::div[1]/p[1]').allTextContents();
+// publishedHostnames names the hostnames the list shows for a deployment.
+async function publishedHostnames(panel, name) {
+  const hostnames = [];
+  for (const cell of await panel.locator('[data-testid^="ingress-deployment-"]').all()) {
+    if ((await cell.textContent()) === name) hostnames.push((await cell.getAttribute('data-testid')).slice('ingress-deployment-'.length));
+  }
+  return hostnames;
 }
 
-async function saveIngress(page, inspector, host, expectError) {
-  const existing = (await publishedHostnames(inspector)).includes(host.hostname);
-  if (existing) await ingressEntry(inspector, host.hostname).getByRole('button', {name: 'Edit', exact: true}).click();
-  else await inspector.getByRole('button', {name: 'Add hostname'}).click();
-  const dialog = page.getByRole('dialog', {name: existing ? 'Edit ingress' : 'Publish hostname'});
-  await expect(dialog).toBeVisible({timeout: LONG_UI_TIMEOUT});
-  if (!existing) await dialog.getByLabel('Hostname', {exact: true}).fill(host.hostname);
-  await fillIngressEditor(dialog, host);
-  await dialog.getByRole('button', {name: 'Save ingress'}).click();
+// saveIngress writes one hostname through the form of the ingress editor: the
+// ingress the deployment holds for it, or a new one. A hostname another
+// deployment holds is published as a new ingress, which the cluster refuses.
+async function saveIngress(page, panel, name, host, expectError) {
+  const existing = (await publishedHostnames(panel, name)).includes(host.hostname);
+  if (existing) await panel.getByTestId(`ingress-edit-${host.hostname}`).click();
+  else await panel.getByTestId('ingress-add').click();
+  const editor = page.locator('[data-testid="ingress-editor"]:visible');
+  await expect(editor).toBeVisible({timeout: LONG_UI_TIMEOUT});
+  await editor.getByTestId('ingress-editor-mode-ui').click();
+  if (!existing) {
+    await editor.getByLabel('Hostname', {exact: true}).fill(host.hostname);
+    const target = editor.getByLabel('Target deployment', {exact: true});
+    const option = target.locator('option').filter({hasText: new RegExp(` / ${escapeRegExp(name)}$`)});
+    await expect(option).toHaveCount(1, {timeout: LONG_UI_TIMEOUT});
+    await target.selectOption(await option.getAttribute('value'));
+  }
+  await fillIngressEditor(editor, host);
+  await editor.getByTestId('ingress-save').click();
   if (expectError) {
-    await expect(dialog.getByText(expectError)).toBeVisible({timeout: LONG_UI_TIMEOUT});
-    await dialog.getByRole('button', {name: 'Cancel'}).click();
-    await expect(dialog).toBeHidden({timeout: LONG_UI_TIMEOUT});
+    await expect(editor.getByTestId('ingress-error')).toContainText(expectError, {timeout: LONG_UI_TIMEOUT});
+    await editor.getByTestId('ingress-cancel').click();
+    await expect(editor).toHaveCount(0, {timeout: LONG_UI_TIMEOUT});
     return;
   }
-  await expect(dialog).toBeHidden({timeout: LONG_UI_TIMEOUT});
-  await expect(inspector.getByText(host.hostname, {exact: true})).toBeVisible({timeout: LONG_UI_TIMEOUT});
+  await expect(editor).toHaveCount(0, {timeout: LONG_UI_TIMEOUT});
+  await expect(panel.getByTestId(`ingress-deployment-${host.hostname}`)).toHaveText(name, {timeout: LONG_UI_TIMEOUT});
 }
 
 // publishIngress publishes one hostname for a deployment, or changes the
-// ingress the deployment holds for it, through the Details pane of the
-// deployment. An ingress is an entity of its own: a change here makes no
-// version of the deployment. A host is {hostname, tls: {containerPort,
-// hostPort}} for passthrough, or {hostname, cert, routes, addresses} for
-// HTTPS. With expectError the save is expected to be refused with that text.
-// A save that changes nothing is refused too, so a case states a change.
-export async function publishIngress(page, {name, machine = 'worker-2', host, expectError} = {}) {
-  const inspector = await step(`open details of ${name}`, () => openDeploymentInspector(page, {name, machine}));
-  await step(`publish ${host.hostname}`, () => saveIngress(page, inspector, host, expectError));
-  await closeDeploymentInspector(inspector);
+// ingress the deployment holds for it, on the Network page. An ingress is an
+// entity of its own: a change here makes no version of the deployment. A
+// host is {hostname, tls: {containerPort, hostPort}} for passthrough, or
+// {hostname, cert, routes, addresses} for HTTPS. With expectError the save
+// is expected to be refused with that text. The name of the deployment is
+// unique among the deployments the page shows.
+export async function publishIngress(page, {name, host, expectError} = {}) {
+  const panel = await step('open the ingress list', () => openIngressList(page));
+  await step(`publish ${host.hostname}`, () => saveIngress(page, panel, name, host, expectError));
+}
+
+// deleteIngress withdraws one hostname on the Network page.
+export async function deleteIngress(page, hostname) {
+  const panel = await openIngressList(page);
+  await panel.getByTestId(`ingress-delete-${hostname}`).click();
+  await page.getByTestId('ingress-delete-confirm').click();
+  await expect(panel.getByTestId(`ingress-row-${hostname}`)).toHaveCount(0, {timeout: LONG_UI_TIMEOUT});
 }
 
 // setDeploymentIngress makes the hostnames published for a deployment equal
 // to hosts: a hostname no host names is withdrawn, and every host is saved.
-export async function setDeploymentIngress(page, {name, machine = 'worker-2', hosts = []} = {}) {
-  const inspector = await step(`open details of ${name}`, () => openDeploymentInspector(page, {name, machine}));
+export async function setDeploymentIngress(page, {name, hosts = []} = {}) {
+  const panel = await step('open the ingress list', () => openIngressList(page));
   const wanted = new Set(hosts.map(host => host.hostname));
-  for (const hostname of (await publishedHostnames(inspector)).filter(h => !wanted.has(h))) {
-    await step(`withdraw ${hostname}`, async () => {
-      await ingressEntry(inspector, hostname).getByRole('button', {name: 'Edit', exact: true}).click();
-      page.once('dialog', dialog => dialog.accept());
-      await page.getByRole('dialog', {name: 'Edit ingress'}).getByRole('button', {name: 'Delete ingress'}).click();
-      await expect(inspector.getByText(hostname, {exact: true})).toHaveCount(0, {timeout: LONG_UI_TIMEOUT});
-    });
+  for (const hostname of (await publishedHostnames(panel, name)).filter(h => !wanted.has(h))) {
+    await step(`withdraw ${hostname}`, () => deleteIngress(page, hostname));
   }
-  for (const host of hosts) await step(`publish ${host.hostname}`, () => saveIngress(page, inspector, host));
-  await closeDeploymentInspector(inspector);
+  for (const host of hosts) await step(`publish ${host.hostname}`, () => saveIngress(page, panel, name, host));
 }
 
 const hostsOfRoutes = routes => {
@@ -726,9 +751,9 @@ const hostsOfRoutes = routes => {
 // routes are of one hostname, whose save is expected to be refused.
 export async function setDeploymentHttpsRoutes(page, {name, machine = 'worker-2', routes = [], expectError} = {}) {
   const hosts = hostsOfRoutes(routes);
-  if (!expectError) return setDeploymentIngress(page, {name, machine, hosts});
+  if (!expectError) return setDeploymentIngress(page, {name, hosts});
   if (hosts.length !== 1) throw new Error('a refused save states the routes of one hostname');
-  await publishIngress(page, {name, machine, host: hosts[0], expectError});
+  await publishIngress(page, {name, host: hosts[0], expectError});
 }
 
 // expectDeploymentIngress waits until the Details pane of a deployment lists
@@ -2833,13 +2858,19 @@ function networkPolicyDeploymentRow(form, side, name) {
     .filter({has: form.page().getByText(name, {exact: true})});
 }
 
+// openNetworkPolicies opens the Policies tab of the Network page.
+async function openNetworkPolicies(page) {
+  await page.getByTestId('nav-network').click();
+  await page.getByTestId('network-tab-policies').click();
+}
+
 // deploymentIdByName reads a deployment's id from the deployment picker of
 // the network policy dialog, whose rows carry the id of their deployment.
 // The kernel checks that run after the Playwright flow address workloads by
 // id (netns `opendeploy-<id>-v<version>`, veth `od<id>s<slot>`), and this is
 // the only place the UI exposes one.
 export async function deploymentIdByName(page, name) {
-  await page.getByTestId('nav-policies').click();
+  await openNetworkPolicies(page);
   await page.getByTestId('network-policy-add').click();
   const form = page.getByTestId('network-policy-editor');
   await expect(form).toBeVisible({timeout: LONG_UI_TIMEOUT});
@@ -2918,7 +2949,7 @@ export async function createNetworkPolicy(page, {
   ports = '',
   expectError,
 } = {}) {
-  await page.getByTestId('nav-policies').click();
+  await openNetworkPolicies(page);
   const before = await networkPolicyRowIds(page);
   await page.getByTestId('network-policy-add').click();
   const form = page.getByTestId('network-policy-editor');
@@ -2953,7 +2984,7 @@ export async function updateNetworkPolicy(page, {
   ports = '',
   expectError,
 } = {}) {
-  await page.getByTestId('nav-policies').click();
+  await openNetworkPolicies(page);
   await page.getByLabel(`Edit policy ${id}`, {exact: true}).click();
   const form = page.getByTestId('network-policy-editor');
   await expect(form).toBeVisible({timeout: LONG_UI_TIMEOUT});
@@ -2972,14 +3003,14 @@ export async function updateNetworkPolicy(page, {
 }
 
 export async function deleteNetworkPolicy(page, policyId) {
-  await page.getByTestId('nav-policies').click();
+  await openNetworkPolicies(page);
   await page.getByLabel(`Delete policy ${policyId}`, {exact: true}).click();
   await page.getByTestId('network-policy-delete-confirm').click();
   await expect(page.getByTestId(`network-policy-row-${policyId}`)).toHaveCount(0, {timeout: LONG_UI_TIMEOUT});
 }
 
 export async function expectNetworkPolicyCount(page, count) {
-  await page.getByTestId('nav-policies').click();
+  await openNetworkPolicies(page);
   await expect.poll(async () => (await networkPolicyRowIds(page)).length,
     {message: `expected ${count} visible network policies`, timeout: LONG_UI_TIMEOUT}).toBe(count);
 }
@@ -3009,7 +3040,7 @@ export async function expectDeploymentNetworkPolicies(page, {name, machine, pres
 // expectNetworkPolicyResolved asserts a policy row names live peers: no peer
 // is dangling, and the row carries every entry of text.
 export async function expectNetworkPolicyResolved(page, policyId, {text = []} = {}) {
-  await page.getByTestId('nav-policies').click();
+  await openNetworkPolicies(page);
   const row = page.getByTestId(`network-policy-row-${policyId}`);
   await expect(row).toBeVisible({timeout: LONG_UI_TIMEOUT});
   for (const entry of text) {

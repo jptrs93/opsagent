@@ -10,6 +10,7 @@ import {runCases} from '../cases/runner.js';
 import {
   selectExplorerRow, createNodeInvite, acceptWaitingWorker, revokeNodeInvite, createContainerImageDeployment, uploadAsset,
   NETWORKING_VIRTUAL, expectDeploymentStopped, expectDeploymentConfigVersion, updateNixDockerDeployment, deleteDeployment,
+  openIngressList, deleteIngress,
 } from '../helpers/ui.js';
 
 function scenario(id) {
@@ -138,26 +139,40 @@ test('self-hosted primary, browser WASM, durable resources and member tunnel', a
     await expectDeploymentStopped(page, deployment);
     await test.step('publish, replace and withdraw a hostname without changing the deployment version', async () => {
       const host = 'web.ingress.opendeploy.test';
+      const panel = await openIngressList(page);
+      const editor = page.locator('[data-testid="ingress-editor"]:visible');
+      await panel.getByTestId('ingress-add').click();
+      await expect(editor.getByTestId('ingress-code')).toContainText(`"${deployment.name}")`);
+      await expect(editor.getByTestId('ingress-problem')).toHaveText('Enter the hostname.');
+      await expect(editor.getByTestId('ingress-save')).toBeDisabled();
+      await editor.getByTestId('ingress-editor-mode-ui').click();
+      await editor.getByLabel('Hostname', {exact: true}).fill(host);
+      await editor.getByLabel('Container port', {exact: true}).fill('8080');
+      await editor.getByTestId('ingress-editor-mode-code').click();
+      await expect(editor.getByTestId('ingress-code')).toContainText(`hostname = "${host}"`);
+      await expect(editor.getByTestId('ingress-code')).toContainText('container_port = 8080');
+      await expect(page.getByTestId('network-tab-dirty')).toBeVisible();
+      await editor.getByTestId('ingress-save').click();
+      await expect(editor).toHaveCount(0);
+      await expect(panel.getByTestId(`ingress-deployment-${host}`)).toHaveText(deployment.name);
+      await expect(panel.getByTestId(`ingress-routes-${host}`)).toHaveText('/ → 8080');
+      await panel.getByTestId(`ingress-edit-${host}`).click();
+      await expect(editor.getByTestId('ingress-code')).toContainText('container_port = 8080');
+      await editor.getByTestId('ingress-editor-mode-ui').click();
+      await expect(editor.getByLabel('Hostname', {exact: true})).toBeDisabled();
+      await editor.getByLabel('Protocol', {exact: true}).selectOption('tls');
+      await editor.getByLabel('Container port', {exact: true}).fill('8443');
+      await editor.getByTestId('ingress-save').click();
+      await expect(editor).toHaveCount(0);
+      await expect(panel.getByTestId(`ingress-routes-${host}`)).toHaveText('TLS passthrough · 443 → 8443');
+      await page.getByTestId('nav-status').click();
       const inspector = page.getByTestId('deployment-inspector');
       await page.locator('tr').filter({hasText: deployment.name}).filter({hasText: deployment.machine}).first().locator('td').first().click();
-      await inspector.getByRole('button', {name: 'Add hostname'}).click();
-      await page.getByLabel('Hostname', {exact: true}).fill(host);
-      await page.getByLabel('Container port', {exact: true}).fill('8080');
-      await page.getByRole('button', {name: 'Save ingress'}).click();
-      await expect(inspector.getByText(host, {exact: true})).toBeVisible();
-      await expect(inspector).toContainText('/ → 8080');
-      await inspector.getByRole('button', {name: 'Edit', exact: true}).click();
-      await expect(page.getByLabel('Hostname', {exact: true})).toBeDisabled();
-      await page.getByLabel('Protocol', {exact: true}).selectOption('tls');
-      await page.getByLabel('Container port', {exact: true}).fill('8443');
-      await page.getByRole('button', {name: 'Save ingress'}).click();
-      await expect(inspector).toContainText('TLS passthrough');
-      await expect(inspector).not.toContainText('/ → 8080');
-      await inspector.getByRole('button', {name: 'Edit', exact: true}).click();
-      page.once('dialog', dialog => dialog.accept());
-      await page.getByRole('dialog', {name: 'Edit ingress'}).getByRole('button', {name: 'Delete ingress'}).click();
-      await expect(inspector.getByText(host, {exact: true})).toHaveCount(0);
+      await expect(inspector.getByTestId('deployment-ingress')).toContainText(host);
+      await expect(inspector.getByTestId('deployment-ingress')).toContainText('TLS passthrough');
+      await expect(inspector.getByRole('button', {name: 'Add hostname'})).toHaveCount(0);
       await inspector.getByLabel('Close inspector').click();
+      await deleteIngress(page, host);
       await expectDeploymentConfigVersion(page, {...deployment, version: 1});
     });
     await updateNixDockerDeployment(page, {...deployment, env: {MARK: 'new-version'}});

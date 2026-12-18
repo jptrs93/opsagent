@@ -1,16 +1,21 @@
 # Preparing a Go cluster for the storage migration
 
-A Go cluster moves to the storage format of the Rust primary in two
-releases. The preparation release collects the key material the new
-format is founded on. The migration release rewrites the history on that
-material when it starts. This note covers the preparation release: what an
-operator does, what the cluster records and what the migration release
-reads. The preparation changes no stored entity and no block.
+A Go cluster moves to the Rust implementation in two steps. The
+preparation release, Go v0.0.657, collects the key material the new
+storage format is founded on while the cluster runs. The
+[migration tool](go-primary-migration.md) of the Rust bundle then
+rewrites the history on that material, offline, with the Go primary
+stopped. No later Go release takes part. This note covers the preparation
+release: what an operator does, what the cluster records and what the
+migration tool reads. The preparation changes no stored entity and no
+block.
 
 ## Prepare a cluster
 
-1. Upgrade the primary and every worker to the preparation release, in
-   any order. The cluster protocol is unchanged.
+1. Upgrade every worker to the preparation release, then the primary.
+   The cluster protocol is unchanged. A worker of an earlier release
+   removes the SSH keys and the sudo rule of its node profile when its
+   session with the primary ends, so the primary restarts last.
 2. Sign in as a cluster admin and open **Settings**, section **Storage
    migration**.
 3. Prepare the root key. Either rotate it, under **Root key and recovery**
@@ -130,28 +135,34 @@ blocker stands.
 | A web or cluster listen address names a host | Give an IP address or a port alone. |
 | A deployment version in view has an ingress that listens on any node | Name the node. |
 
-The list does not cover every refusal of the
-[converter](../../backend/storage/primarydb2/README.md). A rule with space
-exclusions and a conflict between published hostnames are not checked.
+The list does not cover everything the
+[migration tool](go-primary-migration.md) refuses or changes. A rule with
+space exclusions and a conflict between published hostnames are not
+checked. A rehearsal of the tool on a copy of the store shows the rest.
 
 ## Export
 
 `opendeploy primary founding-material` prints the public part of the
-record while the primary is stopped: the fields the converter reads
-(`nonce`, `root_commitment`, `root_signing_public_key`,
-`node_signing_public_keys` with the leader included) and `tenant_id`,
-`root` and `recovery_slots`. It never prints the sealed master.
+record while the primary is stopped: `nonce`, `root_commitment`,
+`root_signing_public_key`, `node_signing_public_keys` with the leader
+included, `tenant_id`, `root` and `recovery_slots`. It never prints the
+sealed master. The migration tool does not need the export: it reads the
+two tables of the store itself.
 
-## What the migration release does with it
+## What the migration tool does with it
 
-- It refuses to start on a cluster that is not ready and leaves the
-  database untouched.
+The [migration tool](go-primary-migration.md#what-it-reads-and-writes)
+reads the two tables from the store of the stopped Go primary.
+
+- It refuses a store that holds no founding record or lacks the signing
+  key of a node, and writes nothing.
 - It founds the log on the stored statement and compares the tenant
   identifier it computes with the stored one.
 - It writes the `RootKey` with id 1 and the two recovery slots.
 - It gives each node the signing key the node stated.
-- It opens the sealed master with the Go master key and seals the secrets
-  under it.
+- It opens the sealed master with the master key of the Go primary, which
+  the machine key opens, and seals every secret again
+  [under the keys of the new format](go-primary-migration.md#the-keys).
 
 ## Tests
 

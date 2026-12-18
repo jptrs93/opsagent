@@ -447,7 +447,7 @@ pub(super) fn batch(
                             Reply::Done
                         });
                     }
-                    client::ENABLE_WRITES | client::REGISTER_USER_KEY | client::REVOKE_USER_KEY => {
+                    _ if operation.needs_challenge() => {
                         let (who, issued, nonce) =
                             tenant.challenges.remove(&connection).ok_or(Error::Denied)?;
                         if who != caller || !(0..=300_000).contains(&now.saturating_sub(issued)) {

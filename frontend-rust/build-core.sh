@@ -15,4 +15,11 @@ if [ "$(uname -s)" = Darwin ] && [ -z "${CC_wasm32_unknown_unknown:-}" ] && comm
 fi
 core=../frontend-rust/core
 cargo build --target wasm32-unknown-unknown --release --locked --manifest-path "$core/Cargo.toml"
-wasm-bindgen --target web --out-dir ../frontend-rust/src/wasm "$core/target/wasm32-unknown-unknown/release/opendeploy_browser.wasm"
+# A build for a release leaves out the names of the functions, which are two
+# fifths of the file. A stack trace then gives function numbers.
+names=
+if [ "${1:-}" = release ]; then
+    names="--remove-name-section --remove-producers-section"
+fi
+# shellcheck disable=SC2086
+wasm-bindgen --target web $names --out-dir ../frontend-rust/src/wasm "$core/target/wasm32-unknown-unknown/release/opendeploy_browser.wasm"

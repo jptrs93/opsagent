@@ -1,6 +1,7 @@
 //! Writes the table of the browser build the binary holds. A release build
 //! names the directory in `OPENDEPLOY_WEB_DIR`. A build that names none
-//! holds no file, and its primary serves a directory.
+//! holds no file, and its primary serves a directory. A `.br` or `.gz` file
+//! beside a file is the compressed form of that file.
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -36,9 +37,25 @@ fn main() {
         );
     }
     files.sort();
+    let held = |name: &str| files.iter().find(|(held, _)| held == name);
+    let form = |name: &str, suffix: &str| {
+        held(&format!("{name}{suffix}")).map_or("None".to_owned(), |(_, path)| {
+            format!("Some(include_bytes!({path:?}))")
+        })
+    };
     let mut table = String::from("&[\n");
-    for (name, path) in files {
-        table += &format!("    ({name:?}, include_bytes!({path:?})),\n");
+    for (name, path) in &files {
+        let compressed = [".br", ".gz"]
+            .iter()
+            .any(|suffix| name.strip_suffix(suffix).is_some_and(|v| held(v).is_some()));
+        if compressed {
+            continue;
+        }
+        table += &format!(
+            "    Held {{ name: {name:?}, plain: include_bytes!({path:?}), brotli: {}, gzip: {} }},\n",
+            form(name, ".br"),
+            form(name, ".gz"),
+        );
     }
     table += "]\n";
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("web.rs");

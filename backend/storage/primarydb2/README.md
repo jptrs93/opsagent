@@ -4,12 +4,16 @@ The released Go server at `v0.0.656` uses format 8. Its generated API,
 SQLite schema and startup path are unchanged. The converter reads a local
 backup and publishes a separate unsigned SQLite log for development.
 
-The migration release of the Go primary runs the same converter beside
-its write log: it rewrites the history once, seals every secret again
-under the keys of the next format and then converts each block as it
-commits. [The storage migration of a Go cluster](../../../docs/engineering/go-storage-migration.md)
-states that form. The standalone command below takes the public founding
-material alone and keeps each secret as the Go primary sealed it.
+No cluster moves with this converter. A cluster moves to the Rust primary
+with [the migration tool](../../../docs/engineering/go-primary-migration.md)
+of the Rust bundle, which reads the store of the Go primary itself.
+
+The Go primary of this tree can also run the converter beside its write
+log, in the directory `next` of its data directory, with the commands
+`rehearse-migration` and `migration-status`. No release holds that code:
+Go v0.0.657 is built without it. The standalone command below takes the
+public founding material alone and keeps each secret as the Go primary
+sealed it.
 
 ## Rehearsal
 
@@ -105,17 +109,13 @@ credentials through Rust's permanent login and signing paths. Omit
   bytes for each assignment and the version references of sealed inputs.
   It leaves worker storage and ciphertext unchanged.
 
-## Before cutover
+## What the output is not
 
-The Go server still uses the original database. The new package can append
-and replay accepted blocks and look up versions. Port submission, access
-checks, operators, reads, projections, client and worker exchanges before
-switching the application. Replay checks stored results independently of
-the laws that would apply to a new request.
+The output of the standalone command is for development and comparison.
+No Rust primary starts on it and no cluster is switched to it. The Go
+server keeps its original database. Replay checks stored results
+independently of the laws that would apply to a new request.
 
 Existing secrets keep the original primary ciphertext, nonce and SMK
 version. The old root records and wrapped key slots are in `legacy_keys`.
-No private key files are required. Provision recovery
-and custody on the owning machines before enabling the new secret path.
-Validate actual asset retrieval, session handling and worker rebootstrap
-before running a cluster on this log.
+No private key files are required.

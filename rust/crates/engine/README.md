@@ -428,10 +428,19 @@ nothing. Rejecting the resulting user, node or session leaves the use spent.
 
 [User approval](src/submission/users.rs) takes one user update
 from a cluster administrator and any chosen grant creates for that user
-alone. The engine
-preserves hidden credentials, assigns grant IDs and keeps the supplied
+alone. The engine preserves hidden credentials, assigns grant IDs and keeps the supplied
 signature on the single approver event. Rejecting an invited user and
 reactivating a recovering user each require just the status update.
+
+In `VerifiedWrites`, activating a user after invitation or recovery,
+creating a service account, approving a worker's enrolment, or changing
+any grant or grant template requires the author's permanent `UserKey`
+to sign the entire proposal.
+This includes deployment moves that edit grants. The writer and verifier
+[select the key type](../datamodel/src/authority.rs) using the mutations
+and preceding state. User approval also binds the pending user's unrevoked
+keys. Rejection and agent approval still use a session key.
+
 `VIEWED_UPDATES` also handles account renames and session decisions. Pending agent
 requests expire after ten minutes without a timer write.
 

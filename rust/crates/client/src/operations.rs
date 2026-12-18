@@ -156,15 +156,15 @@ impl Client {
     }
 }
 impl Client {
-    /// Bind the registration challenge to the signed-in user. Return the
-    /// updated account after adding the credential.
+    /// Bind the registration challenge to the signed-in user. Create the
+    /// UserKey of the passkey and return the updated account.
     pub fn passkey_register(&self) -> Result<Exchange<msg::PasskeyRegister>, Error> {
         self.open(msg::PasskeyRegister::Begin(Empty {}))
     }
 }
 impl Client {
-    /// Remove the credential by its WebAuthn ID subject to the active sign-in
-    /// policy.
+    /// Revoke the UserKey of the WebAuthn credential ID, subject to the
+    /// active sign-in policy.
     pub async fn delete_passkey(&self, input: Vec<u8>) -> Result<Empty, Error> {
         match self
             .open(msg::DeletePasskey::Request(input))?
@@ -363,6 +363,10 @@ impl Client {
     /// version updated here. Neither placeholders nor guessed IDs may
     /// refer to a create in this write.
     /// On a Node update, retain reported.key_material if omitted.
+    /// In VerifiedWrites the author's permanent UserKey must sign the
+    /// entire write if it creates a service account, changes a grant or
+    /// grant template, or accepts a worker's enrolment (EnrollmentRequested
+    /// to MemberActive).
     /// An Ingress targets existing deployments. Its edit writes no
     /// deployment version and requires no replacement instance.
     pub async fn entity_writes(&self, input: AuthoredWrite) -> Result<wire::BlockFrame, Error> {
@@ -630,6 +634,8 @@ impl Client {
 impl Client {
     /// Move a deployment and update its references. Delete or retarget
     /// every Ingress naming the deployment before moving it across spaces.
+    /// In VerifiedWrites a move that changes a grant or grant template
+    /// requires the author's permanent UserKey to sign the entire write.
     pub async fn deployment_move(&self, input: AuthoredWrite) -> Result<wire::BlockFrame, Error> {
         match self
             .open(msg::DeploymentMove::Request(input))?
@@ -734,6 +740,9 @@ impl Client {
 impl Client {
     /// Approve a user with grants or reject the pending account.
     /// The approver signs the decision and all grant creates together.
+    /// In VerifiedWrites activation after invitation or recovery requires
+    /// the approver's permanent UserKey. Rejection uses a UserSigningKey.
+    /// Both bind the pending user's unrevoked credentials by admission digest.
     /// Retain the user's preceding authentication data and password hash.
     pub async fn user_approval(&self, input: AuthoredWrite) -> Result<wire::BlockFrame, Error> {
         match self.open(msg::UserApproval::Request(input))?.next().await? {

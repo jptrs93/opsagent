@@ -14,8 +14,6 @@ import (
 )
 
 // Session converts the blocks of a running Go primary as they commit.
-// docs/engineering/go-storage-migration.md states the order of the commits
-// and what a start repairs.
 type Session struct {
 	c        converter
 	q        *pq.Queries

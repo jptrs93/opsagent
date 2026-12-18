@@ -16,14 +16,14 @@ const {div, span, button, p} = van.tags;
 // last mode chosen in any other, as soon as that mode is available to it.
 // Code is the default until the user picks UI somewhere.
 const EDITOR_MODE_KEY = 'opsagent_deployment_editor_mode';
-const loadEditorMode = () => {
+export const loadEditorMode = () => {
     try {
         return localStorage.getItem(EDITOR_MODE_KEY) === 'ui' ? 'ui' : 'code';
     } catch {
         return 'code';
     }
 };
-const saveEditorMode = mode => {
+export const saveEditorMode = mode => {
     try {
         localStorage.setItem(EDITOR_MODE_KEY, mode);
     } catch {}

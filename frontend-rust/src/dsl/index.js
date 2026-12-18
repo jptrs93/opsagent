@@ -25,3 +25,15 @@ export {
     evaluateNodeProfile,
     printNodeProfile,
 } from "./nodeProfile.js";
+export {
+    ingressTypeDefinition,
+    ingressSchema,
+    ingressInstance,
+    ingressOf,
+    ingressRules,
+    newIngressCode,
+    newIngressInstance,
+    checkIngress,
+    evaluateIngress,
+    printIngress,
+} from "./ingress.js";

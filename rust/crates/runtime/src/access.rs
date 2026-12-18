@@ -144,10 +144,7 @@ fn lookup(engine: &Engine, now: i64, link: &Credential) -> Result<(Option<String
                 .latest::<User>(recovery.unredacted.user_id)?
                 .and_then(|r| r.value)
                 .ok_or(Error::Denied)?;
-            Ok((
-                user.redacted.name.map(|n| n.0),
-                user.redacted.web_authn_id,
-            ))
+            Ok((user.redacted.name.map(|n| n.0), user.redacted.web_authn_id))
         }
         _ => Err(Error::Denied),
     }
@@ -240,11 +237,9 @@ pub(super) fn execute(
                     });
                     engine.accept_credentials(now, id, user, data.key)?
                 }
-                "r" => {
-                    engine.replace_link_credentials(now, id, password_hash, data.key, |r| {
-                        verify(key, &r.redacted.link_key)
-                    })?
-                }
+                "r" => engine.replace_link_credentials(now, id, password_hash, data.key, |r| {
+                    verify(key, &r.redacted.link_key)
+                })?,
                 _ => return Err(Error::Denied),
             };
             Ok(Reply::PendingApproval(user))

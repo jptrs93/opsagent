@@ -244,9 +244,8 @@ const prefixInstance = parsed => parsed.value.ipv4
 const ANY_IPV4 = prefixInstance(parseIpPrefix("0.0.0.0/0")).ipv4_prefix;
 const ANY_IPV6 = prefixInstance(parseIpPrefix("::/0")).ipv6_prefix;
 
-export function deploymentFunctions(catalog) {
+function catalogSpecs(catalog) {
     const refs = normalizeCatalog(catalog);
-    const schema = deploymentSchema();
 
     const unique = (matches, label, name, ctx, where) => {
         if (matches.length === 1) return matches[0];
@@ -287,7 +286,7 @@ export function deploymentFunctions(catalog) {
         return match ? {space, match} : null;
     };
 
-    return defineFunctions(schema, {
+    return {
         space: {
             signature: "(name: string) -> Space.id",
             impl: ([name], ctx) => resolveSpace(name, ctx, ctx.args[0])?.id ?? null,
@@ -329,7 +328,18 @@ export function deploymentFunctions(catalog) {
         },
         ipv4: {signature: "() -> IPv4Prefix", impl: () => structuredClone(ANY_IPV4)},
         ipv6: {signature: "() -> IPv6Prefix", impl: () => structuredClone(ANY_IPV6)},
-    });
+    };
+}
+
+export function deploymentFunctions(catalog) {
+    return defineFunctions(deploymentSchema(), catalogSpecs(catalog));
+}
+
+// catalogFunctions declares the named functions of the deployment language
+// for another schema, which holds the types their signatures name.
+export function catalogFunctions(schema, catalog, names) {
+    const specs = catalogSpecs(catalog);
+    return defineFunctions(schema, Object.fromEntries(names.map(name => [name, specs[name]])));
 }
 
 export function deploymentPrinters(catalog) {

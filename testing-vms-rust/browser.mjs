@@ -40,11 +40,14 @@ for (const binary of ['node', 'reconciler']) {
   }
 }
 const node = join(binaries, 'opendeploy-node');
+const signed = process.argv[2] === '--signed';
+// The self-hosted flow makes its first administrator with the root key
+// alone, which a cluster of verified writes refuses.
 const key = execFileSync(node, ['init', '--custody', process.env.OPD_TEST_CUSTODY || 'standard',
+  ...(signed ? [] : ['--write-trust', 'trusted-primary']),
   '--data', join(dir, 'primary'), '--web', web, '--http', '127.0.0.1:' + port,
   '--cluster', '127.0.0.1:' + clusterPort, '--origin', origin, '--releases', releases,
 ], {encoding: 'utf8'}).trim().split('Root key: ')[1];
-const signed = process.argv[2] === '--signed';
 const env = {...process.env};
 if (signed) {
   execFileSync('cargo', ['build', '--locked', '-p', 'worker_store', '--example', 'worker-state'], {

@@ -30,15 +30,15 @@ topic slug, for example `/design/networking/`.
   conventions](engineering/logging.md) and [documentation conventions](documentation.md).
 - [Go divergences](go-divergences.md) records compatibility, migration
   risks and the mapping from legacy RPCs to the target contract.
+  A Go cluster moves to Rust in three steps.
   [Preparing a Go cluster](engineering/go-migration-preparation.md)
-  covers the release that collects the founding key material.
-  [The storage migration of a Go cluster](engineering/go-storage-migration.md)
-  covers the release that rewrites the history and keeps it level.
+  covers Go v0.0.657, the one Go release of the move, which collects the
+  founding key material.
+  [The migration of a Go primary](engineering/go-primary-migration.md)
+  covers the offline tool of the Rust bundle that turns the store of a
+  stopped Go primary into the data directory of a Rust primary.
   [The worker migration of a Go node](engineering/go-worker-migration.md)
   covers what the Rust worker takes over from a Go worker.
-  [The migration of a Go primary](engineering/go-primary-migration.md)
-  covers the offline tool that turns the store of a Go primary into the
-  data directory of a Rust primary.
 - [Severity guidance](engineering/security-severity.md), the [security
   report](security-reviews/opendeploy-security-report.html) and its
   [evidence](security-reviews/evidence/findings.py) describe the reviewed code.

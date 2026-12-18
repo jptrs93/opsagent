@@ -17,6 +17,15 @@ Vite bundles those with the UI into `dist/`. Both directories are generated.
 Rebuild the core with `pnpm build:core` after changing Rust sources during
 development.
 
+`pnpm build` prepares the files for the [primary that serves them](../rust/crates/edge/README.md):
+
+- It leaves the function names out of the WASM file, which are two fifths
+  of it. A stack trace of that build gives function numbers. `pnpm dev`
+  and `pnpm build:core` keep the names.
+- The page names the WASM file, so the browser fetches it beside the
+  script and not after it.
+- It writes a Brotli and a gzip form beside each file of `dist/`.
+
 Deployment forms and HCL use inline references. The [browser adapter](src/browser/dependencies.js)
 assigns typed dependency indexes in canonical order before signing a write.
 It expands the same indexes into independent editable references on read.
@@ -40,12 +49,45 @@ for passkeys, e.g. `--origin http://localhost:5173` for Vite's default URL.
 
 ## Publishing a hostname
 
-Create the virtual-network deployment first. In **Details → Ingress**,
-add a hostname with HTTPS paths or a TLS passthrough target. Each save
-writes the [Ingress record](../datamodel/entities/core/ingress.dm)
-independently of the deployment. Retargeting requires deployment view
-and ingress management access on both targets. The deployment code
-editor keeps direct port forwards under `network.ingress.port_forward`.
+Create the virtual-network deployment first. On **Network → Ingress**,
+**Publish hostname** opens the editor of a new ingress in a tab of its
+own. The editor shows one ingress as code or as a form, like the editor
+of a deployment, and switches between the two while the code states an
+ingress. The code names the deployment, the node of a listener and the
+certificate secret by name:
+
+```hcl
+ingress {
+  hostname = "api.example.org"
+
+  config {
+    https_config {
+      cert_source = acme()
+
+      routes {
+        path_prefix = "/"
+
+        target {
+          deployment_id  = deployment("prod", "api")
+          container_port = 8080
+        }
+      }
+    }
+  }
+}
+```
+
+Each save writes the [Ingress record](../datamodel/entities/core/ingress.dm)
+independently of the deployment, and the editor names the first law a
+document breaks before the write. Retargeting requires deployment view
+and ingress management access on both targets. The **Details** tab of a
+deployment lists the hostnames published for it and does not edit them.
+The deployment code editor keeps direct port forwards under
+`network.ingress.port_forward`.
+
+The language of an ingress is `src/dsl/ingress.js`, and
+`src/lib/ingressForm.js` converts between its instance and the fields of
+the form.
 
 ## Responsibilities
 
@@ -102,7 +144,8 @@ Chromium cluster test. Run `./testing-vms-rust/run.sh browser` from the
 repository root. It exercises startup, credentials and recovery, a live
 permission grant and revocation, an invitation with a grant, a custom
 template bound to a service account, assets and the vault, worker admission,
-paired release selection, standalone ingress edits on a stopped container deployment and navigation
+paired release selection, an ingress published, changed and withdrawn on the Network page for a stopped
+container deployment, and navigation
 to logs and metrics. The host browser test verifies the desired release
 on an offline worker. The Linux guest in `./testing-vms-rust/run.sh all`
 installs the pair, upgrades it and checks live container logs and memory

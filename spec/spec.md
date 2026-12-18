@@ -757,12 +757,33 @@ at the time of the write and applies the access rules for that action.
 
 | Signed proposal | Recorded author | Signing key |
 | --- | --- | --- |
-| User session write | User | Temporary `UserSigningKey` authorised by a `UserKey` |
+| User approval, service account creation, grant or grant template change, worker enrolment approval | User | Permanent `UserKey` |
+| Ordinary user session write | User | Temporary `UserSigningKey` authorised by a `UserKey` |
 | Agent session write | User who approved the agent | `AgentSigningKey` approved for that session |
 | Workload write | Service account | Key registered in the `InstanceSession` |
 | Node write | Node | Node signing key |
 | Root write | Root key | Root signing key |
 | User invite, node invite or recovery link redemption | Invite or recovery link | Copy key registered for that link |
+
+In `VerifiedWrites`, the leader and verifier require a signature from
+a live `UserKey` of the author on the **entire client proposal** if
+any mutation does one of the following.
+
+- Activates a pending or recovering user through `UserApproval`.
+- Creates a `ServiceAccount`.
+- Creates, updates or deletes an `AuthzGrant` or `AuthzGrantTemplate`,
+  including as part of a deployment move.
+- Changes a worker from `EnrollmentRequested` to `MemberActive`.
+
+Determine the required signer from the operation, its mutations and
+the state immediately before the write. The proof's `key_id` selects
+a key of that type. The author must also hold the required permissions.
+Root and control operations retain their own signing rules.
+
+The approval proof covers the decision, any grants in the write and
+the admission digest of the target user's unrevoked keys in ascending
+key ID order. Rejecting a pending user or worker and approving an
+agent session remain ordinary user session writes.
 
 Temporary user and agent signing keys expire and can be revoked.
 Revoking the authorising user key invalidates its delegated keys.

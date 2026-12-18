@@ -7,7 +7,7 @@ import {clusterPage} from "./cluster.js";
 import {secretsPage} from "./secrets.js";
 import {assetsPage, preloadAssetCodeEditor} from "./assets.js";
 import {spacesPage} from "./spaces.js";
-import {policiesPage} from "./policies.js";
+import {networkPage} from "./network.js";
 import {plannedPage, PLANNED} from "./planned.js";
 import {usersPage} from "./users.js";
 import {settingsPage} from "./settings.js";
@@ -88,7 +88,7 @@ export function dashboard() {
                 if (activePage.val === 'plainValues') return secretsPage();
                 if (activePage.val === 'assets') return assetsPage();
                 if (activePage.val === 'spaces') return spacesPage();
-                if (activePage.val === 'policies') return policiesPage();
+                if (activePage.val === 'network') return networkPage();
                 if (PLANNED.has(activePage.val)) return plannedPage();
                 if (activePage.val === 'users') {
                     loadAccount().catch((e) => console.log(`error loading account: ${e}`));

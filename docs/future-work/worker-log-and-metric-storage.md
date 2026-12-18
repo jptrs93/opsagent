@@ -163,15 +163,13 @@ the history of a Go worker; that is what the switch needs first.
    the instance statuses. Then a Go test VM switched to the Rust worker
    answers a log query and a metric query for a time before the switch,
    and answers them again after the way back to Go. The last such run
-   started a Rust primary on the history
-   `opendeploy primary rehearse-migration` writes, then stopped the Go
-   worker, wrote a worker `run.json` into its data directory and started
-   `opendeploy-node run --data <dir>` there with `opendeploy-reconciler`
-   beside it. A Rust primary does not start on that history while the web
-   certificate is a secret of a space
-   ([Secrets of settings](../engineering/go-storage-migration.md#secrets-of-settings)),
-   and `rehearse-migration` removes its output, so that run used a scratch
-   build of the Go primary for both.
+   predates [the migration tool](../engineering/go-primary-migration.md).
+   It started a Rust primary on a history that a scratch build of the Go
+   primary wrote, then stopped the Go worker, wrote a worker `run.json`
+   into its data directory and started `opendeploy-node run --data <dir>`
+   there with `opendeploy-reconciler` beside it. A switch now runs the
+   tool and the installer, as [the worker migration](../engineering/go-worker-migration.md#the-switch)
+   describes.
 7. **Documents.** Restore the three notes for both implementations, update
    the crate `README.md`, the row History and observations of
    `docs/go-divergences.md` and the list Not converted of the worker

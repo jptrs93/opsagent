@@ -320,6 +320,73 @@ fn leader_cannot_forge_writes_or_use_revoked_ancestors() -> Result<()> {
 }
 
 #[test]
+fn grant_and_template_changes_require_the_user_key_for_the_whole_write() -> Result<()> {
+    let mut c = start()?;
+    let mut template = AuthzGrantTemplate {
+        id: 3,
+        name: Identifier("delegate".into()),
+        builtin: false,
+        spec: AuthzGrantTemplateSpec {
+            arguments: vec![],
+            rules: vec![permissions::template_rule()],
+        },
+    };
+    let mut grant = permissions::space_grant(1);
+    grant.id = 2;
+    let mixed = vec![create(space(1, "team")), create(template.clone())];
+    template.name = Identifier("delegated".into());
+    let add_grant = vec![create(grant.clone())];
+    grant.disabled = true;
+    for changes in [
+        mixed,
+        vec![update(template, 2)],
+        add_grant,
+        vec![update(grant, 2)],
+        vec![Delete {
+            entity_type: EntityType::AuthzGrant,
+            id: 2,
+            version: 3,
+        }],
+        vec![Delete {
+            entity_type: EntityType::AuthzGrantTemplate,
+            id: 3,
+            version: 3,
+        }],
+    ] {
+        assert!(
+            c.push(&[c.signed(ENTITY_WRITES, changes.clone(), 5)])
+                .is_err()
+        );
+        c.push(&[c.signed(ENTITY_WRITES, changes, 4)])?;
+    }
+    Ok(())
+}
+
+#[test]
+fn only_service_account_creation_requires_a_user_key() -> Result<()> {
+    let mut c = start()?;
+    let mut account = ServiceAccount {
+        id: 1,
+        name: Label("builder".into()),
+    };
+    let changes = vec![create(space(1, "team")), create(account.clone())];
+    assert!(
+        c.push(&[c.signed(ENTITY_WRITES, changes.clone(), 5)])
+            .is_err()
+    );
+    c.push(&[c.signed(ENTITY_WRITES, changes, 4)])?;
+
+    account.name = Label("runner".into());
+    c.push(&[c.signed(ENTITY_WRITES, vec![update(account, 2)], 5)])?;
+    let delete = Delete {
+        entity_type: EntityType::ServiceAccount,
+        id: 1,
+        version: 3,
+    };
+    c.push(&[c.signed(ENTITY_WRITES, vec![delete], 5)])
+}
+
+#[test]
 fn pending_branch_requires_an_independent_admission_of_exact_keys() -> Result<()> {
     let mut c = start()?;
     let mut invite = invites::user_link();
@@ -374,13 +441,25 @@ fn pending_branch_requires_an_independent_admission_of_exact_keys() -> Result<()
     strict.push(&[signed, consume.clone()])?;
     c.push(&[open, accept, consume])?;
     u.unredacted.status = UserStatus::Active;
-    let mut approve = c.signed(USER_APPROVAL, vec![update(u, 2)], 5);
+    let mut rejected = u.clone();
+    rejected.unredacted.status = UserStatus::Rejected;
+    let mut reject = strict.signed(USER_APPROVAL, vec![update(rejected, 2)], 5);
+    sign(
+        &strict.tenant,
+        &mut reject,
+        1,
+        &pair(5),
+        Some(admission([&key])),
+    )?;
+    strict.push(&[reject])?;
+
+    let mut approve = c.signed(USER_APPROVAL, vec![update(u, 2)], 4);
     assert!(c.push(&[approve.clone()]).is_err());
     sign(
         &c.tenant,
         &mut approve,
         1,
-        &pair(5),
+        &pair(4),
         Some(admission([&credential(2, 2, 7)])),
     )
     .unwrap();
@@ -393,6 +472,15 @@ fn pending_branch_requires_an_independent_admission_of_exact_keys() -> Result<()
         Some(admission([&key])),
     )
     .unwrap();
+    // Even a valid session signature over the exact pending keys is insufficient.
+    assert!(c.push(&[approve.clone()]).is_err());
+    sign(
+        &c.tenant,
+        &mut approve,
+        1,
+        &pair(4),
+        Some(admission([&key])),
+    )?;
     c.push(&[approve])?;
     // The newly admitted user has an independent permanent credential.
     let mut old = credential(1, 1, 4);
@@ -485,6 +573,19 @@ fn node_invites_require_a_live_copy_and_bind_the_pending_machine() -> Result<()>
     altered.mutations = vec![create(node.clone()).into()];
     assert!(c.push(&[altered, consume.clone()]).is_err());
     c.push(&[request, consume])?;
+
+    node.unredacted.signing_public_key = NonEmptyBytes(pk(7).to_vec());
+    let mut active = node.clone();
+    active.unredacted.status = NodeLifecycleStatus::MemberActive;
+    active.unredacted.operator.enrolled_time = Some(23);
+    let accept = update(active.clone(), 2);
+    assert!(
+        c.push(&[c.signed(ENTITY_WRITES, vec![accept.clone()], 5)])
+            .is_err()
+    );
+    c.push(&[c.signed(ENTITY_WRITES, vec![accept], 4)])?;
+    active.unredacted.operator.name = Label("renamed".into());
+    c.push(&[c.signed(ENTITY_WRITES, vec![update(active, 3)], 5)])?;
 
     let mut issuer = issuer_key();
     issuer.revoked_at = Some(23);
@@ -652,13 +753,23 @@ fn webauthn(
     event: &mut WriteEvent,
     origin: &str,
 ) {
+    webauthn_proof(key, tenant, event, origin, None);
+}
+
+fn webauthn_proof(
+    key: &ring::signature::EcdsaKeyPair,
+    tenant: &[u8; 32],
+    event: &mut WriteEvent,
+    origin: &str,
+    admitted: Option<[u8; 32]>,
+) -> [u8; 32] {
     use base64ct::{Base64UrlUnpadded, Encoding};
     use datamodel::authority::WebAuthnAssertion;
     use sha2::{Digest, Sha256};
     let rng = ring::rand::SystemRandom::new();
     let mut proof = auth::authority::unsigned(1).unwrap();
     let challenge = proof
-        .challenge(tenant, &CoreEvent::from_full(event), None)
+        .challenge(tenant, &CoreEvent::from_full(event), admitted)
         .unwrap();
     let json=serde_json::to_vec(&serde_json::json!({
         "type":"webauthn.get","origin":origin,"challenge":Base64UrlUnpadded::encode_string(&challenge),"crossOrigin":false,
@@ -672,6 +783,7 @@ fn webauthn(
         client_data_json: json,
     });
     event.signature = Some(NonEmptyBytes(proof.encoded()));
+    proof.nonce
 }
 
 #[test]
@@ -774,13 +886,7 @@ fn signed_flow(browser: bool) -> Result<()> {
         assert!(engine.admit_admin(23, c.tenant, submit(root)).is_err());
         engine.commit(&mut log)?;
         let record = engine.passkey_record(vec![2; 32])?;
-        engine.issue_session(
-            23,
-            record.revision,
-            "browser".into(),
-            [8; 32],
-            Some(1),
-        )?;
+        engine.issue_session(23, record.revision, "browser".into(), [8; 32], Some(1))?;
         engine.commit(&mut log)?;
         assert!(
             CoreStreamFrame::from_block(log.1.last().unwrap())
@@ -805,7 +911,7 @@ fn signed_flow(browser: bool) -> Result<()> {
         engine.credential_write(23, caller, &policy, nonce, submit(enable))?;
         engine.commit(&mut log)?;
         live_agent(&mut engine, &c, &mut log)?;
-        live_links(&mut engine, &c, &mut log)?;
+        live_links(&mut engine, &c, &mut log, &passkey, &policy)?;
         let mut key = key;
         key.id = 1;
         key.revoked_at = Some(23);
@@ -894,7 +1000,7 @@ fn signed_flow(browser: bool) -> Result<()> {
             .principal_id,
         1
     );
-    live_workload(&mut engine, &c, &mut log, &mut verifier)?;
+    live_workload(&mut engine, &c, &mut log, &mut verifier, &passkey, &policy)?;
     // The live writer accepts several independent requests before sealing.
     // A failed proof neither dirties the block nor consumes the nonce.
     let caller = Caller::UserSession(1);
@@ -1009,6 +1115,9 @@ fn a_live_signature_needs_the_right_session_tenant_time_and_grant() -> Result<()
         }],
         5,
     );
+    assert!(c.push(&[remove.clone()]).is_err());
+    let mut remove = remove;
+    sign(&c.tenant, &mut remove, 1, &pair(4), None)?;
     c.push(&[remove])?;
     assert!(c.push(&[write]).is_err());
     Ok(())
@@ -1019,6 +1128,8 @@ fn live_workload(
     c: &Chain,
     log: &mut SignedLog,
     verifier: &mut CoreVerifier,
+    passkey: &ring::signature::EcdsaKeyPair,
+    policy: &AuthorityPolicy,
 ) -> Result<()> {
     let user = Caller::UserSession(1);
     let account = ServiceAccount {
@@ -1037,12 +1148,15 @@ fn live_workload(
         .service_account = Some(1);
     let mut another = deployment.clone();
     another.unredacted.name = DeploymentName("other".into());
-    for change in [
-        create(account),
-        create(grant),
-        create(deployment),
-        create(another),
-    ] {
+    for change in [create(account), create(grant)] {
+        let mut write = c.signed(ENTITY_WRITES, vec![change], 5);
+        assert!(!submit(write.clone()).needs_challenge());
+        assert!(engine.submit(23, user, submit(write.clone())).is_err());
+        let nonce = webauthn_proof(passkey, &c.tenant, &mut write, &policy.origin, None);
+        assert!(submit(write.clone()).needs_challenge());
+        engine.credential_write(23, user, policy, nonce, submit(write))?;
+    }
+    for change in [create(deployment), create(another)] {
         engine.submit(23, user, submit(c.signed(ENTITY_WRITES, vec![change], 5)))?;
     }
     engine.commit(log)?;
@@ -1313,7 +1427,13 @@ fn new_passkey(id: u8) -> WebAuthnKey {
     }
 }
 
-fn live_links(engine: &mut Engine, c: &Chain, log: &mut SignedLog) -> Result<()> {
+fn live_links(
+    engine: &mut Engine,
+    c: &Chain,
+    log: &mut SignedLog,
+    passkey: &ring::signature::EcdsaKeyPair,
+    policy: &AuthorityPolicy,
+) -> Result<()> {
     use datamodel::authority::redemption;
     let mut invitation = None;
     let caller = Caller::UserSession(1);
@@ -1437,7 +1557,20 @@ fn live_links(engine: &mut Engine, c: &Chain, log: &mut SignedLog) -> Result<()>
             Some(admission(&keys)),
         )
         .unwrap();
-        engine.submit(23, caller, submit(approval))?;
+        assert!(engine.submit(23, caller, submit(approval.clone())).is_err());
+        let nonce = webauthn_proof(
+            passkey,
+            &c.tenant,
+            &mut approval,
+            &policy.origin,
+            Some(admission(&keys)),
+        );
+        assert!(
+            engine
+                .credential_write(23, caller, policy, [0; 32], submit(approval.clone()))
+                .is_err()
+        );
+        engine.credential_write(23, caller, policy, nonce, submit(approval))?;
         engine.commit(log)?;
     }
     let (original, registered) = invitation.unwrap();
@@ -1623,13 +1756,22 @@ fn trust_changes_require_the_previous_root_and_reset_temporary_keys() -> Result<
     let second = engine.commit(&mut log)?.unwrap();
     verifier.apply(&CoreStreamFrame::from_block(&second))?;
     let record = engine.passkey_record(vec![2; 32])?;
-    engine.issue_session(
-        24,
-        record.revision,
-        "browser".into(),
-        [8; 32],
-        Some(1),
-    )?;
+    engine.issue_session(24, record.revision, "browser".into(), [8; 32], Some(1))?;
+    let unsigned_writes = |at| {
+        let account = ServiceAccount {
+            id: 0,
+            name: Label(format!("builder-{at}")),
+        };
+        [create(account), create(permissions::space_grant(1))].map(|change| {
+            let mut write = event(ENTITY_WRITES, Kind::User, 1, vec![change]);
+            write.header.session = Some(UserSessionId(1));
+            write.header.author_time = at;
+            submit(write)
+        })
+    };
+    for write in unsigned_writes(24) {
+        engine.submit(24, Caller::UserSession(1), write)?;
+    }
     verifier.apply(&CoreStreamFrame::from_block(
         &engine.commit(&mut log)?.unwrap(),
     ))?;
@@ -1663,6 +1805,12 @@ fn trust_changes_require_the_previous_root_and_reset_temporary_keys() -> Result<
     missing.signature.clear();
     assert!(verifier.apply(&missing).is_err());
     verifier.apply(&CoreStreamFrame::from_block(&upgraded))?;
+    for write in unsigned_writes(26) {
+        assert!(matches!(
+            engine.submit(26, Caller::UserSession(1), write),
+            Err(Error::Denied)
+        ));
+    }
     assert_eq!(
         engine
             .latest::<UserSigningKey>(1)?

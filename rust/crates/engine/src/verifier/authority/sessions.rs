@@ -72,11 +72,20 @@ impl CoreVerifier {
         let op = h.operation_id;
         let first = &e.mutations[0];
         let proof = p.proof(e, at)?;
-        let mut human = None;
+        let permanent = e.requires_user_key::<Error>(|id| {
+            let Value::Node(n) = self.get((NODE, id))? else {
+                return Err(Error::Denied);
+            };
+            Ok(n.status)
+        })?;
+        let human = matches!(
+            (&h.author_kind, &h.session),
+            (Kind::User, Some(Session::UserSessionId(_)))
+        );
+        require(!permanent || human)?;
+        let mut session_key = None;
         let rights = match (h.author_kind, h.session.as_ref()) {
             (Kind::User, Some(Session::UserSessionId(id))) => {
-                let k = self.signer(proof.key_id, at)?;
-                require(k.user_id == h.author && k.session_id == *id)?;
                 let admission = if op == client::USER_APPROVAL {
                     let Value::User(u) = body(first)? else {
                         return Err(Error::Denied);
@@ -86,8 +95,15 @@ impl CoreVerifier {
                 } else {
                     None
                 };
-                signature(p, e, &proof, &k.public_key, admission)?;
-                human = Some(k);
+                if permanent {
+                    let key = self.credential(proof.key_id, h.author)?;
+                    p.user_key(key, &proof, &proof.challenge(&p.tenant, e, admission)?)?;
+                } else {
+                    let k = self.signer(proof.key_id, at)?;
+                    require(k.user_id == h.author && k.session_id == *id)?;
+                    signature(p, e, &proof, &k.public_key, admission)?;
+                    session_key = Some(k);
+                }
                 self.permissions(Subject::User(h.author), false)?
             }
             (Kind::User, Some(Session::AgentSessionId(id))) => {
@@ -121,7 +137,7 @@ impl CoreVerifier {
                                 return Err(Error::Denied);
                             };
                             require(
-                                human.is_some()
+                                human
                                     && a.user_id == h.author
                                     && (1..=366 * 86_400_000i64)
                                         .contains(&a.expires_at.saturating_sub(at)),
@@ -133,7 +149,7 @@ impl CoreVerifier {
                                 return Err(Error::Denied);
                             };
                             require(
-                                human.is_some()
+                                human
                                     && r.expires_at > at
                                     && matches!(
                                         self.user(r.user_id)?.status,
@@ -145,7 +161,7 @@ impl CoreVerifier {
                             let Value::UserInvite(v) = body(m)? else {
                                 return Err(Error::Denied);
                             };
-                            require(human.is_some() && v.expires_at > at)?;
+                            require(human && v.expires_at > at)?;
                         }
                         _ => {}
                     }
@@ -154,7 +170,7 @@ impl CoreVerifier {
                 Ok(())
             }
             client::USER_APPROVAL => {
-                require(human.is_some() && rights.is_cluster_admin())?;
+                require(human && rights.is_cluster_admin())?;
                 for m in &e.mutations[1..] {
                     let Value::Whole(Entity::AuthzGrant(g)) = body(m)? else {
                         return Err(Error::Denied);
@@ -179,7 +195,7 @@ impl CoreVerifier {
             | client::CREATE_AGENT_SESSION
             | client::RENAME_ACCOUNT
             | client::CHANGE_PASSWORD => {
-                self.account_changes(e, human.ok_or(Error::Denied)?, &rights, at)
+                self.account_changes(e, session_key.ok_or(Error::Denied)?, &rights, at)
             }
             _ => Err(Error::Denied),
         }

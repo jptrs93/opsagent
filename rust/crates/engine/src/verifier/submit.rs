@@ -41,6 +41,7 @@ impl CoreVerifier {
         operation::shape(&expected)?;
         require(event.signature.is_some())?;
         let mut w = engine.open_block(epoch, now)?;
+        w.user_key_policy = self.policy.clone();
         if w.engine.recheck.is_some() {
             w.rebuild_operators()?;
         }

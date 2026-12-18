@@ -1,84 +1,131 @@
 #od-authority {
-  --arrow: #4870b9;
-  --related: #909cad;
   container-type: inline-size;
-  position: relative;
   margin: 1.5rem 0;
   break-inside: avoid;
-  font-size: 13px;
-  line-height: 1.4;
-}
-#od-authority .timeline {
-  --block-width: 70px;
-  --gap: 24px;
-  position: relative;
-  max-width: 750px;
-  margin: auto;
 }
 #od-authority ol { list-style: none; margin: 0; padding: 0 }
-#od-authority li {
-  display: grid;
-  grid-template-columns: var(--block-width) repeat(3, minmax(0, 1fr));
-  column-gap: var(--gap);
-  align-items: center;
-  position: relative;
-  margin: 0;
+#od-authority > ol {
+  --step: clamp(22px, (100cqi - 250px) / 4, 118px);
+  --anchor: clamp(6px, 2cqi, 14px);
+  --branch: #6486be;
+  --line: var(--branch);
+  --indent: 0px;
+  --blocks: 66px;
+  --gutter: clamp(14px, 4cqi, 36px);
+  max-width: 750px;
+  margin: auto;
+  font-size: 14px;
+  line-height: 20px;
 }
-#od-authority li + li { margin-top: 21px }
+#od-authority ol ol { --indent: var(--step) }
+#od-authority ol ol ol { --indent: calc(2 * var(--step)) }
+#od-authority ol ol ol ol { --indent: calc(3 * var(--step)) }
+#od-authority ol ol ol ol ol { --indent: calc(4 * var(--step)) }
+#od-authority li {
+  --gap: 30px;
+  display: grid;
+  position: relative;
+  grid-template-columns: var(--blocks) 1fr;
+  column-gap: var(--gutter);
+  margin: 0;
+  padding-top: var(--gap);
+}
+#od-authority > ol > li { padding-top: 0 }
+#od-authority li ol { grid-column: 1 / -1 }
 #od-authority .block {
-  color: #596373;
+  position: relative;
+  color: #626c7a;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
-  text-align: center;
+  text-align: right;
 }
-#od-authority li + li::before {
+#od-authority li li .block::before {
   content: "";
   position: absolute;
-  left: calc(var(--block-width) / 2 - 1px);
-  top: -12px;
+  right: 25px;
+  top: calc(var(--gap) / -2 - 1px);
   width: 2px;
   height: 2px;
   border-radius: 50%;
-  background: var(--related);
-  box-shadow: 0 -4px var(--related), 0 4px var(--related);
+  background: #a1aab8;
+  box-shadow: 0 -4px #a1aab8, 0 4px #a1aab8;
 }
-#od-authority .event {
-  grid-column: var(--column);
-  padding: 6px 5px;
-  border: 1px solid #ccd9f3;
-  border-radius: 5px;
-  background: #f0f4fd;
-  color: #234890;
-  font-weight: 550;
-  line-height: 18px;
-  text-align: center;
-  text-wrap: balance;
+#od-authority .entity {
+  --stem: calc(var(--anchor) - var(--step));
+  position: relative;
+  margin-left: var(--indent);
+  white-space: nowrap;
 }
-#od-authority .alice { --column: 2 }
-#od-authority .ben { --column: 3 }
-#od-authority .cara { --column: 4 }
-#od-authority .admission { color: #075e4c; background: #eaf5f1; border-color: #c7e3da }
-#od-authority .context { color: #425066; background: #f6f7f9; border-color: #dce0e8 }
-#od-authority .routes { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none }
-#od-authority .legend {
+#od-authority .entity b { color: #2856ad; font-weight: 620; margin-right: 3px }
+#od-authority .session > .entity b { color: #08715e }
+#od-authority .node > .entity b { color: #70529b }
+#od-authority .account { color: #525d6e; font-size: 0.95em }
+#od-authority .action {
   position: absolute;
-  top: 5px;
-  right: max(0px, (100% - 750px) / 2);
-  display: grid;
-  gap: 7px;
-  color: #515b6b;
+  left: calc(var(--stem) + 9px);
+  top: -24px;
+  color: #525d6e;
   font-size: 12px;
+  font-weight: 400;
 }
-#od-authority .legend span { display: flex; align-items: center; gap: 8px }
-#od-authority figcaption { color: #51555b; font-size: 14px; line-height: 1.5; margin-top: 16px }
-@container (max-width: 700px) {
-  #od-authority .timeline { --block-width: 60px; --gap: 10px }
-  #od-authority li { grid-template-columns: var(--block-width) 1fr }
-  #od-authority .event { grid-column: 2; width: min(80%, 205px); font-size: 12px }
-  #od-authority .alice { justify-self: start }
-  #od-authority .ben { justify-self: center }
-  #od-authority .cara { justify-self: end }
-  #od-authority .legend { position: static; display: flex; flex-wrap: wrap; gap: 5px 14px; margin-bottom: 14px }
+
+/* Carry the parent's line past a child and all its descendants. */
+#od-authority li li:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  left: calc(var(--blocks) + var(--gutter) + var(--indent) - var(--step) + var(--anchor));
+  top: 3px;
+  bottom: -3px;
+  border-left: 1.25px solid var(--branch);
+}
+#od-authority li li > .entity::before {
+  content: "";
+  position: absolute;
+  left: var(--stem);
+  top: calc(3px - var(--gap));
+  right: calc(100% + 7px);
+  bottom: calc(100% - 10px);
+  border: solid var(--line);
+  border-width: 0 0 1.25px 1.25px;
+  border-bottom-left-radius: 6px;
+}
+#od-authority li li:not(:last-child) > .entity::before {
+  border-left: 0;
+  border-radius: 0;
+}
+#od-authority li li > .entity::after {
+  content: "";
+  position: absolute;
+  left: -13px;
+  top: 6px;
+  width: 6px;
+  height: 6px;
+  border: solid var(--line);
+  border-width: 1.25px 1.25px 0 0;
+  transform: rotate(45deg);
+}
+#od-authority .write {
+  --gap: 12px;
+  --line: #a4abb5;
+  color: #707886;
+  font-size: 13px;
+}
+#od-authority .write:first-child { --gap: 18px }
+#od-authority .write:has(.action) { --gap: 30px }
+#od-authority figcaption { color: #51555b; font-size: 14px; line-height: 1.5; margin-top: 18px }
+@container (max-width: 750px) {
+  #od-authority .account { display: block }
+}
+@container (max-width: 445px) {
+  #od-authority > ol {
+    --step: calc((100cqi - 194px) / 4);
+    --blocks: 54px;
+    --gutter: 12px;
+    font-size: 12px;
+  }
+  #od-authority .block, #od-authority .action { font-size: 11px }
+  #od-authority .node > .entity b { font-size: 11px; margin-right: 0; letter-spacing: -.02em }
+  #od-authority .write { font-size: 12px }
 }
 @media print {
   #od-authority { print-color-adjust: exact }
