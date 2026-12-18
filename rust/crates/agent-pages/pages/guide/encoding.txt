@@ -1,0 +1,129 @@
+Encoding, for a client of your own
+
+/agent/opendeploy.py implements everything on this page in about 700
+lines. Read this page to write a client in another language, or to check
+one. The fields look like protobuf and differ from it in lists, maps,
+omission and strictness, so a protobuf library does not read them.
+
+Building blocks
+
+    V(n)       unsigned base-128 varint, low 7 bits first, the high bit
+               set on every byte except the last, shortest form
+    L(b)       V(length of b in bytes) followed by b
+    key(t, w)  V(8 * t + w): the tag of a field and its wire type
+
+Frame
+
+    message    one field: the message of the operation, such as Request@1
+    frame      V(exchange id) + V(65536 + operation number) + L(message)
+    packet     the byte length of the frame as 4 bytes, big-endian, then the frame
+
+Send a packet as binary WebSocket messages of 16384 bytes, the last one
+shorter. On receive, read the 4-byte length and collect exactly that many
+bytes, across WebSocket messages, before decoding. Choose a fresh odd
+exchange id for each request: 1, 3, 5. Match a reply by its exchange id
+and operation. An operation with several replies, such as SubscribeState,
+keeps its exchange id. A frame is at most 64 KiB before the session is
+resumed, 8 MiB after, and 128 MiB for a reply.
+
+Connect to wss://<host>/tunnel, or ws:// for plain HTTP. If you send
+Origin, send the origin of the page.
+
+Fields of a record
+
+A record is its fields in increasing tag order, with no prefix.
+
+    Type                          Wire type   After the key
+    u8, u32, u64                  0           V(n)
+    i32, i64                      0           V(2n) for n >= 0, else V(-2n - 1)
+    bool                          0           00 or 01
+    enum                          0           V(number of the case)
+    f64                           1           8 bytes, little-endian
+    string                        2           L(UTF-8 bytes)
+    bytes, [N]u8                  2           L(bytes), exactly N for [N]u8
+    record, union, list, map      2           L(its encoding)
+
+A timestamp is an i64 of Unix milliseconds. Decode the varint u of an i64
+as (u >> 1) ^ -(u & 1) and keep 64 bits.
+
+Omission
+
+- An ordinary field is left out exactly when it is zero, false, an
+  all-zero [N]u8 or empty. Encoding such a value is an error.
+- An optional field, ?T, is left out when absent. When present it is
+  encoded even if zero or empty: a present empty ?bytes at tag 1 is 0a 00.
+- A union, oneof, is one field with the tag of the selected case, always
+  present: the empty Request of an operation is 0a 00. A selected case of
+  optional type whose value is absent is key(t, 3) with nothing after.
+- A decoder rejects an unknown tag, a repeated tag and a wrong wire type.
+
+Lists and maps
+
+A list is its items one after another, with no keys and no count. A map
+is key, value, key, value, with the keys in increasing order (a string by
+its UTF-8 bytes). An item, a map key and a map value are encoded as the
+last column above without the field key and without omission, so a
+string or record item keeps its length prefix. An optional item is 00
+when absent, or 01 followed by the item.
+
+Entities with two partitions
+
+Some entities keep part of their fields in a redacted partition. The page
+of the entity, /agent/type/<name>.txt, says so at its top and marks the
+fields.
+Such an entity is encoded as two fields, both always present:
+
+    key(2, 2) + L(redacted partition) + key(3, 2) + L(unredacted partition)
+
+- Each partition is the record with the fields of its side, with their
+  original tags and nesting.
+- Fields start unredacted. A field marked [redacted partition] moves with
+  everything under it. A field marked [unredacted partition] under it
+  moves back. A list or map is whole on one side.
+- A record or union with fields on both sides appears in both partitions.
+  A union selects the same case in both, and a case with nothing on one
+  side is an empty record there. An optional one is present in both or
+  in neither. A record with no fields belongs to the side it inherits.
+
+This applies wherever such an entity is encoded: in the payload of a
+mutation and inside a leaf of the state.
+
+Check your encoder
+
+Hex of whole packets, with dummy values.
+
+    RequestAgentSession, exchange 1, link ai_1.test
+    00 00 00 12 01 98 80 04 0d 0a 0b 0a 09 61 69 5f 31 2e 74 65 73 74
+
+    its Result: pickup_secret aa bb, approval_code ABCD1234, status Pending,
+    expires_at 1700000000000 (one packet on two lines)
+    00 00 00 1e 01 98 80 04 19 12 17 0a 02 aa bb 12 08
+    41 42 43 44 31 32 33 34 18 01 20 80 a0 ab fe f9 62
+
+    CollectAgentSession, exchange 3, pickup_secret aa bb
+    00 00 00 0b 03 99 80 04 06 0a 04 0a 02 aa bb
+
+    ResumeSession, exchange 5, secret cc dd
+    00 00 00 0b 05 82 80 04 06 0a 04 0a 02 cc dd
+
+    StateSnapshot, exchange 7
+    00 00 00 07 07 9d 80 04 02 0a 00
+
+A stronger check: decode a StateSnapshot reply, encode it again and
+compare the bytes. The encoding is canonical, so they are equal.
+
+Types
+
+A page for each type and operation is listed in the index. The same in
+one file for a program, /agent/schema.json:
+
+    types       name -> {"k": "record", "f": [[tag, name, type, side?], ...]}
+                        {"k": "enum", "c": {case: number}}
+                type is a name, a primitive, or ["opt", T], ["list", T],
+                ["map", K, V], ["fixed", N], ["union", [[tag, case, T], ...]]
+                side is "r" or "u" where a field is marked
+    entities    name -> {"id": entity type number, "type": name, "split": bool}
+    operations  name -> {"id": 65536 + number, "messages": {name: [tag, type]},
+                         "client": the messages you send}
+    tree        the paths of the core and reported trees
+    laws        "<module>/<owner kind>/<owner number>/<level>/<n>" -> name

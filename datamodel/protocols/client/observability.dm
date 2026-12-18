@@ -185,6 +185,7 @@ type MetricResults {
 }
 
 protocol Client@1 {
+    /// Return the state of the archive of logs and metrics for each node.
     operation ArchiveStatus@36 {
         messages {
             Request@1: Empty
@@ -205,6 +206,11 @@ protocol Client@1 {
         }
     }
 
+    /// Search the logs of a deployment, or of a component of a node, in a time
+    /// range. Each field of the scope narrows the search. Return at most
+    /// limit records, with the statistics of the search. A request that
+    /// accepts a compression may be answered with CompressedResult, the
+    /// encoded LogResults compressed.
     operation DeploymentLogs@37 {
         messages {
             Request@1: LogQuery
@@ -227,6 +233,8 @@ protocol Client@1 {
         }
     }
 
+    /// Return the report of one run of an instance: its times, its exit, its
+    /// log lines and its warnings.
     operation RunReport@38 {
         messages {
             Request@1: Run

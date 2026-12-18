@@ -205,6 +205,8 @@ protocol Client@1 {
         }
     }
 
+    /// Return the account of the bound user: its name, its sign-in methods,
+    /// its passkeys and its signing context.
     operation Account@10 {
         messages {
             Request@1: Empty
@@ -246,6 +248,7 @@ protocol Client@1 {
         }
     }
 
+    /// Set the password of the bound user.
     operation ChangePassword@12 {
         messages {
             Request@1: PasswordChange

@@ -53,6 +53,7 @@ topic slug, for example `/design/networking/`.
 - [Browser](../frontend-rust/README.md), [client](../rust/crates/client/README.md),
   [secret custody and trust boundary](../rust/crates/custody/README.md),
   [protocol](../rust/crates/protocol/README.md), [edge](../rust/crates/edge/README.md),
+  [agent pages](../rust/crates/agent-pages/README.md),
   [connection ownership](engineering/primary-networking.md) and [exchange lifetimes](engineering/primary-protocol.md)
 - [Runtime](../rust/crates/runtime/README.md), [application](../rust/crates/application/README.md),
   [tenant engine](../rust/crates/engine/README.md) and [projections](../rust/crates/projection/README.md)

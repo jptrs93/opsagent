@@ -1,5 +1,5 @@
 // The agent's side of a session request, encoded by hand as
-// frontend-rust/public/agent-instructions.txt describes it.
+// rust/crates/agent-pages/pages/guide/encoding.txt describes it.
 import {Buffer} from 'node:buffer';
 
 const REQUEST_AGENT_SESSION = 24;

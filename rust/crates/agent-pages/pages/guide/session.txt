@@ -1,0 +1,76 @@
+Agent session
+
+A user makes an agent link and gives you its URL. You request a session
+with the link, the user approves it, and you collect a credential that
+resumes the session on every new connection.
+
+With the module
+
+    python3 opendeploy.py request '<the URL the user gave you>'
+    python3 opendeploy.py collect <origin>
+
+or
+
+    import opendeploy as od
+    c = od.Client("<origin>")
+    print("Approval code:", c.request(link))     # link is the ai_... value
+    c.collect()                                  # waits up to ten minutes
+    print(c.session)                             # kind, session_id, expires_at, principal_id
+
+Later, in any process:
+
+    c = od.Client("<origin>").resume()
+
+The link is the value of the invite query parameter, URL-decoded once.
+request keeps the pickup secret and collect keeps the credential, both in
+~/.opendeploy/<host>/. A session lasts until expires_at (Unix
+milliseconds) or until the user revokes it.
+
+On the wire
+
+Every step is one request and one reply on /tunnel. The first two run
+before any session exists.
+
+    1. RequestAgentSession with the link. Keep pickup_secret and show
+       approval_code.
+    2. The user approves. They have ten minutes from the request.
+    3. CollectAgentSession with the pickup secret, on the same or a new
+       connection. Pending: wait a few seconds and collect again. Approved
+       with issued: keep issued.credential.secret. It is given once, within
+       fifteen minutes of the approval. Rejected or Revoked: stop.
+    4. ResumeSession with the secret, first on every connection. Its
+       answer states the kind, Agent, and principal_id, the user the
+       session acts for.
+
+    /agent/operation/RequestAgentSession.txt
+    /agent/operation/CollectAgentSession.txt
+    /agent/operation/ResumeSession.txt
+
+On Busy, wait before trying again. Do not repeat RequestAgentSession after
+a lost reply: the request may have been spent.
+
+End a session you no longer need with Logout (3), an empty request on the
+resumed connection.
+
+Signing key
+
+Send no signing key. A session without one reads everything the user may
+view. On a primary that is trusted it also writes, and such a primary
+ignores a signing key in a request.
+
+A primary that verifies writes accepts a write only with a signature. Its
+sign is that every write of a session without a key is refused although
+the user holds the permission. That flow needs an Ed25519 key, which the
+Python standard library does not have, and the module does not do it:
+
+- Generate an Ed25519 key pair and send the raw 32-byte public key as
+  signing_key in the request.
+- The user approves with their passkey. CollectAgentSession then answers
+  Approved with pending_key and no credential.
+- Build the activation write, which the agent key signs, and collect again
+  with it as activation. The credential follows.
+- Sign every later write with the key.
+
+The activation and the proof of a write are implemented in the Rust
+source of OpenDeploy, in rust/crates/auth/src/authority.rs and
+rust/crates/client. Ask the user for that source if you need this flow.

@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/admin-key",
+    "crates/agent-pages",
     "crates/application",
     "crates/auth",
     "crates/backup",

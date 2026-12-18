@@ -8,7 +8,7 @@ import {deploymentDeleted} from "../lib/deployment.js";
 import {spacesFilter, spaceDot} from "../components/spacesFilter.js";
 import {resolveRange, timeRangePicker} from "../components/timeRangePicker.js";
 import {formatValue, lineChart} from "../components/lineChart.js";
-import {CHARTS, NODE_CHARTS, NODE_QUERY_FIELDS, QUERY_FIELDS, buildChartData, buildNodeChartData, idleVolumes, placementKey, runLabel, volumesByPlacement} from "../lib/metricsData.js";
+import {CHARTS, NODE_CHARTS, NODE_QUERY_FIELDS, QUERY_FIELDS, buildChartData, buildNodeChartData, idleVolumes, placementKey, proxyReleases, runLabel, volumesByPlacement} from "../lib/metricsData.js";
 import {latestByNode, nodeOverviewRow, usageTone} from "../lib/nodeMetrics.js";
 import {sortArrowIcon} from "../lib/icons.js";
 import {tabButton, tabPanel, tabStrip} from "../components/tabs.js";
@@ -402,6 +402,7 @@ function overviewView({hiddenSpaces, openDeployment, openProxy}) {
         const hidden = hiddenSpaces.val;
         const machines = machinesS.val;
         const volumes = volumesByPlacement(l.volumes);
+        const releases = proxyReleases(machines);
         const rows = l.entries.map(e => {
             const s = e.sample;
             const deploymentId = Number(s?.deploymentId || 0);
@@ -415,7 +416,7 @@ function overviewView({hiddenSpaces, openDeployment, openProxy}) {
                 name: proxy ? COMPONENT_NAMES[NODE_COMPONENT_NET] : item?.config?.deployment?.name || `#${s?.deploymentId}`,
                 spaceId: deploymentSpaceID(item),
                 node: nodeDisplayName(s.nodeId, machines) || '',
-                run: runLabel(s),
+                run: runLabel(s, proxy ? releases : null),
                 runNumber: Number(s.run),
                 cpu: rateOf(e, 'cpu_usage_usec') / 1e6,
                 mem: gaugeOf(e, 'memCurrent'),
@@ -633,6 +634,7 @@ function deploymentView({deploymentId, query = null, testid = `metrics-panel-${d
     const split = van.state(false);
     const result = van.state(null);
     const publish = () => { if (isVisible() && result.rawVal) window.__metricsResult = result.rawVal; };
+    const releases = () => query?.nodeComponent === NODE_COMPONENT_NET ? proxyReleases(machinesS.rawVal) : null;
 
     const {loading, errorMsg, load, activate} = loader(async () => {
         const {startTs, endTs} = resolveRange(range.rawVal);
@@ -652,7 +654,7 @@ function deploymentView({deploymentId, query = null, testid = `metrics-panel-${d
                 tookMs: Number(resp.tookMs || 0),
                 feMs,
                 warnings: resp.warnings || [],
-                ...buildChartData(resp, split.rawVal),
+                ...buildChartData(resp, split.rawVal, releases()),
             };
             publish();
         };
@@ -663,7 +665,7 @@ function deploymentView({deploymentId, query = null, testid = `metrics-panel-${d
         const s = split.val;
         const r = result.rawVal;
         if (r) {
-            result.val = {...r, ...buildChartData(r.resp, s)};
+            result.val = {...r, ...buildChartData(r.resp, s, releases())};
             publish();
         }
     });

@@ -163,6 +163,8 @@ protocol Client@1 {
         }
     }
 
+    /// Return the release context of a reveal of this version, which the
+    /// requester binds its ReleaseRequest to.
     operation PrepareReveal@59 {
         messages {
             Request@1: core.SecretRef

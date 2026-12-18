@@ -31,10 +31,12 @@ Run these from the repository root using the E2E CLI with protocol support.
 e2e check datamodel
 e2e inspect datamodel | python3 rust/crates/datamodel/generate_operations.py
 e2e inspect datamodel | python3 rust/crates/protocol/generate.py
+e2e inspect datamodel | python3 rust/crates/agent-pages/generate.py
 ```
 
 The first generator emits operation IDs and the typed entity and mutation
 unions. The second emits external payloads, message unions, record field
 tables, the exchange catalog and [client methods](../client/src/operations.rs).
+The third emits the [pages an agent reads](../agent-pages/README.md).
 Operation behaviour and the [runtime translation](../runtime/src/tunnel.rs)
 remain handwritten. Test a new operation against its application path.

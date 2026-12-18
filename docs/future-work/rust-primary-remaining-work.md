@@ -12,9 +12,9 @@ tests before treating a dated observation as an outstanding defect.
 The [edge](../../rust/crates/edge/src/) exposes the tunnel, transfers,
 health and downloads. Agents and workloads can use the [Rust client](../../rust/crates/client/README.md)
 or implement the wire protocol. There is no JSON API and no command-line
-client. The primary serves [instructions and a Python module](../../frontend-rust/README.md#pages-for-an-agent)
-to an agent. They do not cover signed writes, uploads, secrets or
-metrics.
+client. The primary serves [pages and a Python module](../../rust/crates/agent-pages/README.md)
+to an agent. The module does not sign a write, upload an asset or write
+a secret.
 
 ### Web UI TLS
 

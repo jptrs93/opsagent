@@ -13,6 +13,10 @@ three. The build names a file under `assets/` by its content, so a
 browser keeps it for a year without asking again. The page and the other
 files are fetched at every visit.
 
+The [agent pages](../agent-pages/README.md) are answered first, at
+`/agent-instructions.txt` and under `/agent/`. They are part of the
+binary, whatever directory the browser build is served from.
+
 A TLS connection speaks the protocol its handshake chose: HTTP/2 when the
 host offers it and the client takes it, HTTP/1.1 otherwise. On HTTP/2 the
 page, its files, the transfers and the tunnel share one connection, which

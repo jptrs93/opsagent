@@ -3,7 +3,10 @@ use super::*;
 use futures_util::TryStreamExt;
 use http_body_util::Full;
 use hyper::header::{HeaderMap, HeaderValue};
-use std::path::{Path, PathBuf};
+use std::{
+    borrow::Cow,
+    path::{Path, PathBuf},
+};
 use tokio::fs::File;
 use tokio_util::io::ReaderStream;
 
@@ -101,7 +104,7 @@ fn mime(path: &Path) -> &'static str {
         Some("jpg" | "jpeg") => "image/jpeg",
         Some("woff2") => "font/woff2",
         Some("ico") => "image/x-icon",
-        Some("sha256" | "txt" | "py") => "text/plain",
+        Some("sha256" | "txt") => "text/plain",
         _ => "application/octet-stream",
     }
 }
@@ -138,6 +141,24 @@ impl Site {
             return Response::builder()
                 .header(header::CONTENT_TYPE, "text/plain")
                 .header(header::CONTENT_LENGTH, text.len())
+                .body(body)
+                .unwrap();
+        }
+        if let Some(page) = agent_pages::page(path) {
+            let length = page.body.len();
+            let body = if head {
+                empty()
+            } else {
+                let bytes = match page.body {
+                    Cow::Borrowed(bytes) => Bytes::from_static(bytes),
+                    Cow::Owned(bytes) => Bytes::from(bytes),
+                };
+                Full::new(bytes).map_err(|e| match e {}).boxed_unsync()
+            };
+            return Response::builder()
+                .header(header::CONTENT_TYPE, page.media)
+                .header(header::CONTENT_LENGTH, length)
+                .header(header::CACHE_CONTROL, "no-cache")
                 .body(body)
                 .unwrap();
         }

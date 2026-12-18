@@ -47,7 +47,27 @@ export const CHARTS = [
 ];
 export const QUERY_FIELDS = [...new Set(CHARTS.flatMap(c => c.lines.map(l => l.field)))];
 
-export const runLabel = (s) => `v${s.deploymentVersion} i${s.ordinal} r${s.run}`;
+// The reconciler numbers the configuration of the proxy of a node by a hash
+// of its release (netproxyConfigVersion in backend/lib/nodesoftware), which
+// says nothing to a reader.
+export function proxyConfigVersion(release) {
+    let hash = 0x811c9dc5;
+    for (const byte of new TextEncoder().encode(release)) hash = Math.imul(hash ^ byte, 0x01000193) >>> 0;
+    return Math.max(hash & 0x7fffffff, 1);
+}
+
+// proxyReleases is the releases the nodes run or are told to run, which a
+// run of a proxy is named by.
+export const proxyReleases = (machines) => [...new Set((machines || [])
+    .flatMap(machine => [machine.netVersion, machine.proxyWanted, machine.agentVersion, machine.agentWanted]).filter(Boolean))];
+
+// runLabel names a run of a deployment by its version, and a run of a proxy
+// by its release where releases is given. A proxy has one instance.
+export const runLabel = (s, releases = null) => {
+    if (!releases) return `v${s.deploymentVersion} i${s.ordinal} r${s.run}`;
+    const release = releases.find(release => proxyConfigVersion(release) === Number(s.deploymentVersion));
+    return release ? `${release} r${s.run}` : `r${s.run}`;
+};
 export const runKey = (s) => `${s.instanceId}|${s.deploymentVersion}|${s.run}`;
 
 export const HELD_KIND = 3;
@@ -78,7 +98,7 @@ export function idleVolumes(volumes, entries) {
     return (volumes || []).filter(v => !running.has(placementKey(v.deploymentId, v.nodeId)));
 }
 
-export function buildChartData(resp, split) {
+export function buildChartData(resp, split, releases = null) {
     const buckets = Number(resp.buckets || 0);
     const stepMs = Number(resp.stepMs || 0);
     const startTs = resp.timeStart instanceof Date ? resp.timeStart.getTime() : 0;
@@ -94,7 +114,7 @@ export function buildChartData(resp, split) {
     const runIndex = new Map();
     for (const s of series) {
         const k = runKey(s);
-        if (!runIndex.has(k)) { runIndex.set(k, runs.length); runs.push({key: k, label: runLabel(s)}); }
+        if (!runIndex.has(k)) { runIndex.set(k, runs.length); runs.push({key: k, label: runLabel(s, releases)}); }
     }
     const byRunField = new Map();
     for (const s of series) byRunField.set(`${runKey(s)}|${s.field}`, s);

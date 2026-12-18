@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+agent-pages = { path = "../agent-pages" }
 runtime = { path = "../runtime" }
 engine = { path = "../engine" }
 protocol = { path = "../protocol" }

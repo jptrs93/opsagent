@@ -98,7 +98,9 @@ export default defineConfig({
             '/transfer': {
                 target: 'http://localhost:8080',
                 changeOrigin: true,
-            }
+            },
+            '/agent': { target: 'http://localhost:8080' },
+            '/agent-instructions.txt': { target: 'http://localhost:8080' },
         }
     }
 })

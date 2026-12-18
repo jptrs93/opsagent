@@ -14,7 +14,8 @@ for implementation guides.
 Handwritten implementations are fully supported. Whether E2E will ever
 provide partial or full code generation is undecided. Today OpenDeploy
 uses some project-specific tools, including [law tables](laws_generate.sh),
-[Rust entity records](../rust/crates/datamodel/generate_entities.py) and [Rust operation unions and IDs](../rust/crates/datamodel/generate_operations.py).
+[Rust entity records](../rust/crates/datamodel/generate_entities.py), [Rust operation unions and IDs](../rust/crates/datamodel/generate_operations.py)
+and the [pages an agent reads](../rust/crates/agent-pages/README.md).
 
 The [Rust implementation map](../docs/architecture.md) links contracts to code.
 See [implementation gaps](../docs/future-work/rust-primary-remaining-work.md) for current limits.
@@ -86,6 +87,7 @@ e2e check datamodel
 e2e inspect datamodel | python3 -B rust/crates/datamodel/generate_entities.py
 e2e inspect datamodel | python3 -B rust/crates/datamodel/generate_operations.py
 e2e inspect datamodel | python3 -B rust/crates/datamodel/generate_redaction_report.py
+e2e inspect datamodel | python3 -B rust/crates/agent-pages/generate.py
 ```
 
 ## What must survive

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {CHARTS, NODE_CHARTS, NODE_QUERY_FIELDS, QUERY_FIELDS, buildChartData, buildNodeChartData, idleVolumes, volumesByPlacement, placementKey} from './metricsData.js';
+import {CHARTS, NODE_CHARTS, NODE_QUERY_FIELDS, QUERY_FIELDS, buildChartData, buildNodeChartData, idleVolumes, volumesByPlacement, placementKey, proxyConfigVersion, proxyReleases, runLabel} from './metricsData.js';
 
 const series = (run, field, values) => ({instanceId: run, ordinal: 0, deploymentVersion: 1, run: 1, nodeId: 2, field, kind: 0, values});
 
@@ -111,4 +111,18 @@ test('node query fields cover every node chart line exactly once', () => {
     const fields = NODE_CHARTS.flatMap(c => c.lines.map(l => l.field));
     assert.deepEqual([...new Set(fields)], NODE_QUERY_FIELDS);
     assert.equal(fields.length, NODE_QUERY_FIELDS.length);
+});
+
+test('a run of a proxy is named by its release, and by its run alone when no node states the release', () => {
+    assert.equal(proxyConfigVersion('v0.0.665'), 330005900);
+    const releases = proxyReleases([
+        {netVersion: 'v0.0.665', agentVersion: 'v0.0.665', proxyWanted: '', agentWanted: 'v0.0.665'},
+        {netVersion: 'v0.0.664', agentVersion: 'v0.0.665', proxyWanted: '', agentWanted: ''},
+    ]);
+    assert.deepEqual(releases, ['v0.0.665', 'v0.0.664']);
+    assert.equal(runLabel({deploymentVersion: 330005900, ordinal: 0, run: 1}, releases), 'v0.0.665 r1');
+    assert.equal(runLabel({deploymentVersion: 12345, ordinal: 0, run: 2}, releases), 'r2');
+    assert.equal(runLabel({deploymentVersion: 16, ordinal: 0, run: 1}), 'v16 i0 r1');
+    const proxy = {...resp, series: [{...series(1, 'cpu_usage_usec', [1, 2, 3]), deploymentVersion: 330005900}]};
+    assert.deepEqual(buildChartData(proxy, true, releases).runs.map(run => run.label), ['v0.0.665 r1']);
 });
