@@ -157,6 +157,11 @@ The Go primary finds every archived asset content and chunk by the
 settings in force. Each names the last version of the settings in the
 new history, which is the added version when there is one.
 
+An asset content keeps its storage key, and its object stays where the
+Go primary put it in the bucket. The Rust primary reads it
+[at that key](primary-asset-content.md). The tool carries no content the
+Go primary held on its disk alone.
+
 The tool refuses a secret whose new name a system secret holds already,
 or starts with `internal.`.
 

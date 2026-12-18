@@ -80,6 +80,16 @@ fn local_key(key: &str) -> io::Result<()> {
     Ok(())
 }
 
+// The Go primary kept the object of a content at its storage key alone,
+// and a content migrated from it keeps that key, which is no key of ours.
+fn object_key(tenant: Tenant, key: &str) -> String {
+    if local_key(key).is_ok() {
+        format!("{}/{key}", hex::encode(tenant))
+    } else {
+        key.to_owned()
+    }
+}
+
 #[async_trait]
 impl Store for Directory {
     async fn put_stream(&self, tenant: Tenant, key: &str, data: &mut Reader) -> io::Result<()> {
@@ -160,7 +170,7 @@ impl Storage {
         }
         if let Some(bucket) = bucket {
             file.rewind().await?;
-            let key = format!("{}/{storage_key}", hex::encode(tenant));
+            let key = object_key(tenant, &storage_key);
             bucket
                 .put(&self.http, &key, &sha256, size_bytes, file)
                 .await?;
@@ -190,7 +200,7 @@ impl Storage {
                 return local;
             }
         }
-        let key = format!("{}/{key}", hex::encode(tenant));
+        let key = object_key(tenant, key);
         let reader = bucket
             .ok_or(io::ErrorKind::NotFound)?
             .get(&self.http, &key)
@@ -524,6 +534,47 @@ mod tests {
             upload(&fresh, tenant, payload.as_bytes(), Some(&bucket), false)
                 .await
                 .is_err()
+        );
+        server.join().unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_content_migrated_from_go_is_read_at_its_storage_key_alone() -> io::Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let bucket = test_bucket(&listener);
+        let key = "0193b2a4-7c1e-7d3a-9f00-5a6b7c8d9e0f";
+        let server = thread::spawn(move || -> io::Result<()> {
+            let (mut stream, _) = listener.accept()?;
+            let mut reader = BufReader::new(&stream);
+            let mut headers = String::new();
+            while !headers.ends_with("\r\n\r\n") {
+                assert_ne!(reader.read_line(&mut headers)?, 0);
+            }
+            let (request, _) = headers.split_once('?').unwrap();
+            assert_eq!(request, format!("GET /objects/assets/{key}"));
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello"
+            )
+        });
+        let content = AssetContent::from(datamodel::entities::core::LogicalAssetContent {
+            id: 1,
+            storage_key: NonEmptyString(key.into()),
+            size_bytes: 5,
+            sha256: Sha256::digest(b"hello").into(),
+            archive: Some(AssetArchive {
+                settings_version: PositiveU32(1),
+            }),
+            state: AssetContentState::Attached(Attached {}),
+        });
+        let dir = tempfile::tempdir()?;
+        let store = Storage::new(
+            Arc::new(Directory(dir.path().into())),
+            2.try_into().unwrap(),
+        )?;
+        assert_eq!(
+            &*download(&store, [2; 32], &content, Some(&bucket)).await?,
+            b"hello"
         );
         server.join().unwrap()
     }

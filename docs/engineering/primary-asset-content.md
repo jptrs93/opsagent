@@ -62,7 +62,9 @@ each request with `rusty-s3` and streams it with a shared async `reqwest`
 client. Redirects are disabled. Signed URLs stay out of error replies.
 The large asset settings choose a separate bucket or the backup bucket
 and supply the asset prefix. Object paths are
-`<prefix>/<hex tenant ID>/<random key>`. A bucket must support conditional
+`<prefix>/<hex tenant ID>/<random key>`. A content migrated from a Go
+primary keeps the storage key the Go primary gave it, and its object
+stays where that primary put it, at `<prefix>/<storage key>`. A bucket must support conditional
 PUT and SHA-256 checksums. Reads try the configured local copy first and
 can recover missing or corrupt bytes from the bucket.
 
