@@ -14,11 +14,12 @@ use http_body_util::{BodyExt, Empty, StreamBody, combinators::UnsyncBoxBody};
 use hyper::{
     Method, Request, Response, StatusCode,
     body::{Frame, Incoming},
+    ext::Protocol,
     header,
-    server::conn::http1,
+    server::conn::{http1, http2},
     service::service_fn,
 };
-use hyper_util::rt::{TokioIo, TokioTimer};
+use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use runtime::{Listener, Peer, wire::Gateway};
 use std::{convert::Infallible, io, sync::Arc, time::Duration};
 use tokio::{
@@ -27,11 +28,14 @@ use tokio::{
     sync::Semaphore,
     time::timeout,
 };
-use tokio_rustls::TlsAcceptor;
+use tokio_rustls::{TlsAcceptor, server::TlsStream};
 use tokio_tungstenite::tungstenite::handshake::server::create_response_with_body;
 
 const HANDSHAKE: Duration = Duration::from_secs(10);
 const BODY_IDLE: Duration = Duration::from_secs(90);
+const PING: Duration = Duration::from_secs(25);
+const PONG: Duration = Duration::from_secs(20);
+const STREAMS: u32 = 64;
 type Body = UnsyncBoxBody<Bytes, io::Error>;
 type Tenant = [u8; 32];
 
@@ -42,6 +46,20 @@ fn empty() -> Body {
 }
 fn status(code: StatusCode) -> Response<Body> {
     Response::builder().status(code).body(empty()).unwrap()
+}
+
+/// The protocol the handshake of a connection chose.
+#[derive(Clone, Copy)]
+pub(crate) enum Version {
+    Http1,
+    Http2,
+}
+
+pub(crate) fn negotiated<S>(stream: &TlsStream<S>) -> Version {
+    match stream.get_ref().1.alpn_protocol() {
+        Some(b"h2") => Version::Http2,
+        _ => Version::Http1,
+    }
 }
 
 /// The route function resolves an accepted HTTP authority to a tenant.
@@ -67,10 +85,9 @@ pub async fn serve(
                 return;
             };
             drop(permit);
-            let _ = serve_http(stream, gateway, remote.ip(), move |host| {
-                route(host).map(|tenant| (tenant, Peer::Client))
-            })
-            .await;
+            let version = negotiated(&stream);
+            let route = move |host: &str| route(host).map(|tenant| (tenant, Peer::Client));
+            let _ = connection(stream, gateway, remote.ip(), route, None, "https", version).await;
         });
     }
 }
@@ -87,7 +104,16 @@ where
     S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
     F: Fn(&str) -> Option<(Tenant, Peer)> + Send + Sync + 'static,
 {
-    connection(stream, gateway, source, route, None, "https").await
+    connection(
+        stream,
+        gateway,
+        source,
+        route,
+        None,
+        "https",
+        Version::Http1,
+    )
+    .await
 }
 
 async fn connection<S, F>(
@@ -97,6 +123,7 @@ async fn connection<S, F>(
     route: F,
     site: Option<Arc<web::Site>>,
     scheme: &'static str,
+    version: Version,
 ) -> Result<(), hyper::Error>
 where
     S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
@@ -106,7 +133,8 @@ where
         let host = req
             .headers()
             .get(header::HOST)
-            .and_then(|v| v.to_str().ok());
+            .and_then(|v| v.to_str().ok())
+            .or_else(|| req.uri().authority().map(|a| a.as_str()));
         let target = host.and_then(|h| {
             if let Some(origin) = req.headers().get(header::ORIGIN)
                 && origin.as_bytes() != format!("{scheme}://{h}").as_bytes()
@@ -130,12 +158,27 @@ where
             Ok::<_, Infallible>(response)
         }
     });
-    http1::Builder::new()
-        .timer(TokioTimer::new())
-        .header_read_timeout(HANDSHAKE)
-        .serve_connection(TokioIo::new(stream), service)
-        .with_upgrades()
-        .await
+    let io = TokioIo::new(stream);
+    match version {
+        Version::Http1 => {
+            http1::Builder::new()
+                .timer(TokioTimer::new())
+                .header_read_timeout(HANDSHAKE)
+                .serve_connection(io, service)
+                .with_upgrades()
+                .await
+        }
+        Version::Http2 => {
+            http2::Builder::new(TokioExecutor::new())
+                .timer(TokioTimer::new())
+                .enable_connect_protocol()
+                .keep_alive_interval(PING)
+                .keep_alive_timeout(PONG)
+                .max_concurrent_streams(STREAMS)
+                .serve_connection(io, service)
+                .await
+        }
+    }
 }
 
 async fn handle(
@@ -146,8 +189,19 @@ async fn handle(
     source: std::net::IpAddr,
 ) -> Response<Body> {
     match (req.method(), req.uri().path()) {
-        (&Method::GET, "/tunnel") => {
-            let Ok(response) = create_response_with_body(&req, empty) else {
+        (&Method::GET | &Method::CONNECT, "/tunnel") => {
+            // An HTTP/2 stream opened with the extended CONNECT method
+            // carries the WebSocket once the answer is a success.
+            let stream = req.method() == Method::CONNECT
+                && req
+                    .extensions()
+                    .get::<Protocol>()
+                    .is_some_and(|p| p.as_str() == "websocket");
+            let response = if stream {
+                Response::new(empty())
+            } else if let Ok(response) = create_response_with_body(&req, empty) {
+                response
+            } else {
                 return status(StatusCode::BAD_REQUEST);
             };
             let Ok(connection) = gateway.connect_from(tenant, peer, Some(source)).await else {

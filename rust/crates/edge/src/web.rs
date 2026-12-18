@@ -275,10 +275,29 @@ pub async fn serve(
                     return;
                 };
                 drop(permit);
-                let _ = connection(stream, gateway, remote.ip(), route, Some(site), "https").await;
+                let version = negotiated(&stream);
+                let _ = connection(
+                    stream,
+                    gateway,
+                    remote.ip(),
+                    route,
+                    Some(site),
+                    "https",
+                    version,
+                )
+                .await;
             } else {
                 drop(permit);
-                let _ = connection(socket, gateway, remote.ip(), route, Some(site), "http").await;
+                let _ = connection(
+                    socket,
+                    gateway,
+                    remote.ip(),
+                    route,
+                    Some(site),
+                    "http",
+                    Version::Http1,
+                )
+                .await;
             }
         });
     }

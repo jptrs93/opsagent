@@ -22,12 +22,24 @@ function renderRoute() {
     return loginPage();
 }
 
+// A build loads its stylesheet beside the script, held as a print
+// stylesheet until it is in. A stylesheet that fails leaves the page plain.
+function styled() {
+    const sheet = document.querySelector('link[rel="stylesheet"][media="print"]');
+    if (!sheet) return Promise.resolve();
+    return new Promise((resolve) => {
+        sheet.addEventListener("load", resolve, {once: true});
+        sheet.addEventListener("error", resolve, {once: true});
+    });
+}
+
 if (!window.__opsagentAppInited) {
     window.__opsagentAppInited = true;
-    initLoginState().then(async () => {
+    Promise.all([initLoginState(), styled()]).then(() => {
         if (window.location.pathname === "/" && !loginS.val) {
             navigate("/login", {replace: true});
         }
+        document.getElementById("boot")?.remove();
         van.add(document.body, renderRoute);
     });
 }

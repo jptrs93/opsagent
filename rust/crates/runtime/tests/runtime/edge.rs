@@ -148,12 +148,15 @@ fn tls_websocket_and_separate_http_asset_requests() -> Result<()> {
                 reason = "ring is the provider linked into this loopback test"
             )]
             let provider = Arc::new(tokio_rustls::rustls::crypto::ring::default_provider());
-            let server = ServerConfig::builder_with_provider(provider.clone())
+            let mut server = ServerConfig::builder_with_provider(provider.clone())
                 .with_safe_default_protocol_versions()
                 .unwrap()
                 .with_no_client_auth()
                 .with_single_cert(vec![cert.clone()], key.into())
                 .unwrap();
+            // The WebSocket client offers no protocol and speaks HTTP/1.1.
+            // The transfers below take HTTP/2.
+            server.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
             let mut roots = RootCertStore::empty();
             roots.add(cert.clone()).unwrap();
             let cfg = ClientConfig::builder_with_provider(provider)
@@ -222,6 +225,7 @@ fn tls_websocket_and_separate_http_asset_requests() -> Result<()> {
                 .await
                 .unwrap();
             assert_eq!(cross_origin.status(), 403);
+            assert_eq!(cross_origin.version(), reqwest::Version::HTTP_2);
             let size = if large { 3u64 << 30 } else { 17 << 20 } + 31;
             let mut upload = client.upload_asset(size).unwrap();
             let msg::UploadAsset::Ready(ticket) = upload.next().await.unwrap() else {
@@ -354,6 +358,134 @@ fn the_site_answers_the_compressed_form_a_request_takes() -> Result<()> {
         let answer = get("/", "br").await;
         assert!(!answer.contains("content-encoding") && answer.ends_with("\r\npage"));
         assert!(answer.contains("cache-control: no-cache\r\n"));
+        server.abort();
+    });
+    rt.shutdown()?;
+    worker.join().unwrap();
+    Ok(())
+}
+
+#[test]
+fn the_public_listener_carries_the_site_and_the_tunnel_on_one_http2_connection() -> Result<()> {
+    use http_body_util::{BodyExt, Empty};
+    use hyper::{Method, Request, body::Bytes, ext::Protocol};
+    use hyper_util::rt::{TokioExecutor, TokioIo};
+    use tokio_tungstenite::{WebSocketStream, tungstenite::protocol::Role};
+    let web = tempfile::tempdir()?;
+    std::fs::create_dir(web.path().join("assets"))?;
+    std::fs::write(web.path().join("index.html"), "page")?;
+    std::fs::write(web.path().join("assets/a.js"), "script")?;
+    std::fs::write(web.path().join("assets/a.js.br"), "brotli")?;
+    let (_dir, rt, worker) = single("site-http2", Default::default())?;
+    let site = Arc::new(edge::web::Site {
+        web: Some(web.path().into()),
+        releases: None,
+        published: "",
+    });
+    let gateway = rt.gateway();
+    rt.io_handle().block_on(async {
+        let identity = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        let cert = identity.cert.der().clone();
+        let key = PrivatePkcs8KeyDer::from(identity.signing_key.serialize_der());
+        #[expect(
+            deprecated,
+            reason = "ring is the provider linked into this loopback test"
+        )]
+        let provider = Arc::new(tokio_rustls::rustls::crypto::ring::default_provider());
+        let mut server = ServerConfig::builder_with_provider(provider.clone())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert.clone()], key.into())
+            .unwrap();
+        server.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+        let mut roots = RootCertStore::empty();
+        roots.add(cert).unwrap();
+        let cfg = ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let acceptor = Some(TlsAcceptor::from(Arc::new(server)));
+        let server = tokio::spawn(edge::web::serve(listener, acceptor, gateway, A, site));
+        let connect = async |protocol: &[u8]| {
+            let mut cfg = cfg.clone();
+            cfg.alpn_protocols = vec![protocol.to_vec()];
+            let socket = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            let stream = TlsConnector::from(Arc::new(cfg))
+                .connect("localhost".try_into().unwrap(), socket)
+                .await
+                .unwrap();
+            assert_eq!(stream.get_ref().1.alpn_protocol(), Some(protocol));
+            stream
+        };
+        let resumes = async |client: Client| {
+            let credential = p::Credential {
+                secret: vec![A[0], 1],
+            };
+            client.resume_session(credential).await.unwrap();
+        };
+
+        let stream = connect(b"h2").await;
+        let (mut sender, connection) =
+            hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(stream))
+                .await
+                .unwrap();
+        let connection = tokio::spawn(connection);
+        let origin = format!("https://localhost:{port}");
+        let request = |method: Method, path: &str| {
+            Request::builder()
+                .method(method)
+                .uri(format!("{origin}{path}"))
+                .header("origin", &origin)
+                .header("accept-encoding", "br")
+        };
+        let file = request(Method::GET, "/assets/a.js")
+            .body(Empty::<Bytes>::new())
+            .unwrap();
+        let answer = sender.send_request(file).await.unwrap();
+        assert_eq!(answer.status(), 200);
+        assert_eq!(answer.headers()["content-encoding"], "br");
+        let body = answer.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(&body[..], b"brotli");
+
+        let elsewhere = Request::builder()
+            .method(Method::CONNECT)
+            .uri(format!("{origin}/tunnel"))
+            .header("origin", "https://elsewhere.invalid")
+            .extension(Protocol::from_static("websocket"))
+            .body(Empty::<Bytes>::new())
+            .unwrap();
+        assert_eq!(sender.send_request(elsewhere).await.unwrap().status(), 403);
+        let tunnel = request(Method::CONNECT, "/tunnel")
+            .extension(Protocol::from_static("websocket"))
+            .body(Empty::<Bytes>::new())
+            .unwrap();
+        let mut answer = sender.send_request(tunnel).await.unwrap();
+        assert_eq!(answer.status(), 200);
+        let stream = TokioIo::new(hyper::upgrade::on(&mut answer).await.unwrap());
+        let socket = WebSocketStream::from_raw_socket(stream, Role::Client, None).await;
+        let (client, driver) = Client::connect();
+        let pump = tokio::spawn(client::websocket::drive(driver, socket, |_| panic!()));
+        resumes(client).await;
+        let page = request(Method::GET, "/")
+            .body(Empty::<Bytes>::new())
+            .unwrap();
+        assert_eq!(sender.send_request(page).await.unwrap().status(), 200);
+        pump.abort();
+        connection.abort();
+
+        let stream = connect(b"http/1.1").await;
+        let (socket, _) =
+            tokio_tungstenite::client_async(format!("wss://localhost:{port}/tunnel"), stream)
+                .await
+                .unwrap();
+        let (client, driver) = Client::connect();
+        let pump = tokio::spawn(client::websocket::drive(driver, socket, |_| panic!()));
+        resumes(client).await;
+        pump.abort();
         server.abort();
     });
     rt.shutdown()?;

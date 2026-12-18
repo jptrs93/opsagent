@@ -25,6 +25,12 @@ development.
 - The page names the WASM file, so the browser fetches it beside the
   script and not after it.
 - It writes a Brotli and a gzip form beside each file of `dist/`.
+- The stylesheet loads beside the script and does not hold the page back.
+
+The page itself, `index.html`, holds a loading line with its own few
+styles and the script that sets the theme, so the browser shows it as
+soon as the page arrives. The app takes the line away once the session
+is read and the stylesheet is in, and shows the first page then.
 
 Deployment forms and HCL use inline references. The [browser adapter](src/browser/dependencies.js)
 assigns typed dependency indexes in canonical order before signing a write.

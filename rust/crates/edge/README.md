@@ -13,8 +13,17 @@ three. The build names a file under `assets/` by its content, so a
 browser keeps it for a year without asking again. The page and the other
 files are fetched at every visit.
 
+A TLS connection speaks the protocol its handshake chose: HTTP/2 when the
+host offers it and the client takes it, HTTP/1.1 otherwise. On HTTP/2 the
+page, its files, the transfers and the tunnel share one connection, which
+saves a browser a connection for each. The
+[primary](../primary/src/lib.rs) offers both. Its key exchange groups are
+X25519 and P-256, without P-384: rustls takes P-384 whenever a client
+lists it, a browser lists it and sends a key share for X25519 alone, and
+the handshake then takes a second round trip.
+
 Run the [listener](src/lib.rs) on the same multithreaded Tokio runtime
-as source discovery. The host provisions TLS for HTTP/1.1, configures the
+as source discovery. The host provisions TLS, configures the
 allowed HTTP authorities and starts the [primary runtime](../runtime).
 The public listener starts each tunnel as an unauthenticated client.
 Hosts with an existing TLS listener pass the accepted stream and the
@@ -54,7 +63,7 @@ worker's transport state interrupts even a stalled tunnel write.
 
 | Path | Request | Result |
 | --- | --- | --- |
-| `/tunnel` | GET with WebSocket upgrade | One bidirectional [protocol](../protocol) tunnel |
+| `/tunnel` | GET with WebSocket upgrade on HTTP/1.1, or CONNECT with the `websocket` protocol on HTTP/2 | One bidirectional [protocol](../protocol) tunnel |
 | `/transfer` | PUT with a transfer bearer and the negotiated Content-Length | 204 after the object is stored. Wait for the tunnel receipt before claiming content. |
 | `/transfer` | GET with a transfer bearer | Verified pinned file with its Content-Length |
 

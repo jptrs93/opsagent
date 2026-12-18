@@ -5,7 +5,7 @@
 }
 #od-authority ol { list-style: none; margin: 0; padding: 0 }
 #od-authority > ol {
-  --step: clamp(22px, (100cqi - 250px) / 4, 118px);
+  --step: clamp(22px, (100cqi - 272px) / 4, 118px);
   --anchor: clamp(6px, 2cqi, 14px);
   --branch: #6486be;
   --line: var(--branch);
@@ -118,7 +118,8 @@
 }
 @container (max-width: 445px) {
   #od-authority > ol {
-    --step: calc((100cqi - 194px) / 4);
+    --step: calc((100cqi - 222px) / 4);
+    --anchor: 5px;
     --blocks: 54px;
     --gutter: 12px;
     font-size: 12px;

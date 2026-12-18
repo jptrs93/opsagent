@@ -182,12 +182,19 @@ fn tls(pem: &[u8]) -> Result<TlsAcceptor> {
         certificates::certified(pem).context("invalid HTTPS certificate or key")?,
     ));
     #[expect(deprecated, reason = "ring is the provider linked in this workspace")]
-    let provider = tokio_rustls::rustls::crypto::ring::default_provider();
+    let mut provider = tokio_rustls::rustls::crypto::ring::default_provider();
+    // rustls takes P-384 whenever both sides hold it, whatever the order
+    // here. A browser sends a key share for X25519 alone, so with P-384
+    // every handshake takes a second round trip.
+    provider.kx_groups = {
+        use tokio_rustls::rustls::crypto::ring::kx_group::{SECP256R1, X25519};
+        vec![X25519, SECP256R1]
+    };
     let mut config = ServerConfig::builder_with_provider(Arc::new(provider))
         .with_safe_default_protocol_versions()?
         .with_no_client_auth()
         .with_cert_resolver(certs);
-    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     Ok(TlsAcceptor::from(Arc::new(config)))
 }
 

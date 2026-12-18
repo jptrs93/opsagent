@@ -64,9 +64,27 @@ function preloadCore() {
     }
 }
 
+// The page shows its loading line before the stylesheet arrives: the
+// stylesheet loads beside the script and applies once it is in, and the
+// script waits for it before it shows the first page.
+function deferStyles() {
+    return {
+        name: 'opendeploy-defer-styles',
+        apply: 'build',
+        transformIndexHtml: {
+            order: 'post',
+            handler(html) {
+                return html.replace(/<link rel="stylesheet"([^>]*?) href="([^"]+)">/g,
+                    '<link rel="preload" as="style"$1 href="$2">\n    <link rel="stylesheet"$1 href="$2" media="print" onload="this.media=\'all\'">')
+            },
+        },
+    }
+}
+
 export default defineConfig({
     plugins: [
         tailwindcss(),
+        deferStyles(),
         preloadCore(),
         precompress(),
     ],

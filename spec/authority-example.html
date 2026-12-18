@@ -42,7 +42,11 @@ h1 { margin: 4px 0 15px; font-size: clamp(23px, 4vw, 29px); font-weight: 630; le
           <ol>
             <li class="write">
               <span class="block">Block 16</span>
-              <span class="entity"><span class="action">creates</span>ServiceAccount(6) v1</span>
+              <span class="entity"><span class="action">creates</span>ServiceAccount(6) v1 · ci</span>
+            </li>
+            <li class="write">
+              <span class="block">Block 24</span>
+              <span class="entity">AuthzGrant(7) v1</span>
             </li>
             <li class="session">
               <span class="block">Block 47</span>
@@ -50,15 +54,15 @@ h1 { margin: 4px 0 15px; font-size: clamp(23px, 4vw, 29px); font-weight: 630; le
               <ol>
                 <li class="write">
                   <span class="block">Block 58</span>
-                  <span class="entity">Deployment(4) v5</span>
+                  <span class="entity">Deployment(2) v11 · web</span>
                 </li>
                 <li class="write">
                   <span class="block">Block 69</span>
-                  <span class="entity">PlainValue(18) v4</span>
+                  <span class="entity">PlainValue(18) v1</span>
                 </li>
                 <li class="write">
                   <span class="block">Block 92</span>
-                  <span class="entity">NetworkPolicy(2) v1</span>
+                  <span class="entity">Deployment(4) v1 · runner</span>
                 </li>
                 <li class="session">
                   <span class="block">Block 103</span>
@@ -66,11 +70,11 @@ h1 { margin: 4px 0 15px; font-size: clamp(23px, 4vw, 29px); font-weight: 630; le
                   <ol>
                     <li class="write">
                       <span class="block">Block 108</span>
-                      <span class="entity">PlainValue(18) v5</span>
+                      <span class="entity">PlainValue(18) v2</span>
                     </li>
                     <li class="write">
                       <span class="block">Block 112</span>
-                      <span class="entity">Deployment(4) v6</span>
+                      <span class="entity">Deployment(4) v2 · runner</span>
                     </li>
                   </ol>
                 </li>
@@ -86,7 +90,7 @@ h1 { margin: 4px 0 15px; font-size: clamp(23px, 4vw, 29px); font-weight: 630; le
                   <ol>
                     <li class="write">
                       <span class="block">Block 131</span>
-                      <span class="entity">Space(9) v1</span>
+                      <span class="entity">Deployment(2) v12 · web</span>
                     </li>
                   </ol>
                 </li>
@@ -111,7 +115,7 @@ h1 { margin: 4px 0 15px; font-size: clamp(23px, 4vw, 29px); font-weight: 630; le
       </ol>
     </li>
   </ol>
-  <figcaption><strong>Figure 2.</strong> Alice uses her permanent key to create the service account. An agent later updates the value and deployment on her behalf. The node signs the write that binds the workload’s public key to the service account. The workload uses its key to create a space. Any number of blocks may intervene.</figcaption>
+  <figcaption><strong>Figure 2.</strong> Alice grants the CI service account permission to update the web application. Her agent pins a new configuration value in the runner’s deployment. The node signs the runner’s instance session, then the runner signs the update to the web application’s image. Any number of blocks may intervene.</figcaption>
 </figure>
 </body>
 </html>
