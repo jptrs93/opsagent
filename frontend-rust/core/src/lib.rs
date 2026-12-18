@@ -115,7 +115,15 @@ fn change<T: Model>(path: &[u64], leaf: &T) -> JsValue {
 impl Browser {
     async fn signed_in(&self, result: p::SignedIn) -> Result<JsValue> {
         let account = self.client.account().await.map_err(failure)?;
-        self.keyed.replace(account.signing.is_some());
+        // A recovery revokes the passkeys of a user. With none active the
+        // next one is registered by the session, as a first passkey is.
+        let keyed = account.signing.as_ref().is_some_and(|c| {
+            use datamodel::entities::core::UserKeyMaterial::WebAuthnKey;
+            c.credentials
+                .iter()
+                .any(|k| k.revoked_at.is_none() && matches!(k.material, WebAuthnKey(_)))
+        });
+        self.keyed.replace(keyed);
         // A cluster that trusts its primary keeps the links the primary
         // makes and the password of a user who also holds a passkey.
         let verified = account.signing.as_ref().is_some_and(|c| {

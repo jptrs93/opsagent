@@ -179,6 +179,7 @@ pub(super) fn shape(event: &CoreEvent) -> Result<()> {
             .iter()
             .all(|m| matches!(kind(m), (AGENT_INVITE, Update))),
         system::RENEW_PRIMARY_CERTIFICATE => one(SECRET, Update),
+        system::ADOPT_NODE_KEY => one(NODE, Update),
         system::REGISTER_ASSET_CONTENT => one(ASSET_CONTENT, Create),
         system::ATTACH_ASSET_CONTENT => changes.iter().all(|m| kind(m) == (ASSET_CONTENT, Update)),
         system::PREPARE_CUSTODY => changes.iter().all(|m| {

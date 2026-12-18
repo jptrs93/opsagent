@@ -275,6 +275,89 @@ fn a_worker_reaches_the_primary_over_mutual_tls_and_http2() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn a_certificate_of_a_go_cluster_opens_the_renewal_until_it_is_exchanged() -> Result<()> {
+    let dir = directory("cluster-go-certificate")?;
+    let members = Arc::new(edge::cluster::Directory::default());
+    let mut host = host_with(Master::generate(PositiveU32(1), CustodySuite::Tdh2a).unwrap());
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    host.time.store(now, Ordering::Relaxed);
+    host.settings = Some(settings(":9443", false, false));
+    host.cluster = Some(members.clone());
+    host.seed = Some(go_members);
+    let authority = host.authority.clone();
+    let (mut rt, worker) = start(&dir, host, true)?;
+    let ca = authority.get().unwrap();
+    // The test host loads the directory at the first publication.
+    let alice = admin(rt.application(0), A)?;
+    app_request(
+        rt.application(0),
+        alice,
+        3,
+        Exchange::Write(create_space("workloads")),
+    )?;
+    let machine = Secondary::generate().unwrap();
+    let old = runtime::pki::Certificate {
+        ca_pem: ca.certificate.clone(),
+        certificate_pem: go_certificate(ca, "coflip-prod", &machine.key, false),
+        not_after: 0,
+    };
+    let gateway = rt.gateway();
+    let io = rt.io_handle().clone();
+    io.block_on(async {
+        let names = Arc::new(edge::names::Names::default());
+        names.set_default(Some(A));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(edge::cluster::serve(
+            listener,
+            names,
+            members.clone(),
+            gateway.clone(),
+        ));
+        let tls = member(&old, &machine.key);
+        assert!(refused(addr, "primary", tls.clone()).await);
+        let renew = |tls| timeout(WAIT, http2::renew_certificate(addr, "primary", tls));
+        let v = renew(tls.clone()).await.unwrap().unwrap();
+        let exchanged = runtime::pki::Certificate {
+            ca_pem: v.ca_pem,
+            certificate_pem: v.certificate_pem,
+            not_after: v.not_after,
+        };
+        let pin = runtime::pki::fingerprint(&ca.certificate).unwrap();
+        assert!(machine.accepts(pin, &exchanged, now));
+        assert!(renew(tls.clone()).await.unwrap().is_err());
+        assert!(refused(addr, "primary", tls).await);
+
+        let tls = member(&exchanged, &machine.key);
+        let (worker, driver) = http2::connect(addr, "primary", tls.clone(), |_| {})
+            .await
+            .unwrap();
+        let tunnel = tokio::spawn(driver);
+        let mut control = worker.client.connect(hello()).unwrap();
+        assert!(matches!(
+            timeout(WAIT, control.next()).await.unwrap().unwrap(),
+            msg::Connect::Welcome(_)
+        ));
+        let again = renew(tls).await.unwrap().unwrap();
+        assert_ne!(again.certificate_pem, exchanged.certificate_pem);
+        worker.client.close();
+        timeout(WAIT, tunnel).await.unwrap().unwrap().unwrap();
+        server.abort();
+    });
+    admin(rt.application(1), A)?;
+    rt.shutdown()?;
+    worker.join().unwrap();
+    let e = Engine::open(dir.0.join("1.mat"), PageSize::new(16384).unwrap())?;
+    let node = e.latest::<Node>(2)?.unwrap().value.unwrap();
+    assert_eq!(node.unredacted.reported.identifier, machine.identifier);
+    e.close()?;
+    Ok(())
+}
+
 pub(super) fn settings(cluster: &str, require_passkey: bool, backup: bool) -> SystemConfig {
     let flag = |value| BoolSetting {
         value: BoolSettingValue::Bool(value),

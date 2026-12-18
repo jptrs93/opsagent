@@ -60,7 +60,7 @@ want "$ROOT/opendeploy/best_effort/memory.min" "$BSUM"
 
 WORKER="$(systemctl show -p MainPID --value opendeploy-node.service)"
 want "/proc/$WORKER/oom_score_adj" "-999"
-AGENT="$(pgrep -P "$WORKER" -f 'opendeploy-reconciler secondary')" || fail "no running reconciler"
+AGENT="$(pgrep -P "$WORKER" -f 'opendeploy-reconciler containers')" || fail "no running reconciler"
 want "/proc/$AGENT/oom_score_adj" "-999"
 PROXY=""
 for D in "$ROOT"/opendeploy/opendeploy-1-*-1-*/; do

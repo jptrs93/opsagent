@@ -392,7 +392,6 @@ func (c *Core) applyStored(ctx context.Context) {
 	node, _ := projection.NodeOf(held.Tree, c.nodeID)
 	var proxy []apigen.NodeInstance
 	d.Software, proxy = c.softwareOf(node, true)
-	d.NodeVersion = c.nodeVersion
 	d.Instances = c.desired(append(rows, proxy...), true)
 	profile, err := projection.ProfileOf(held.Tree, c.nodeID)
 	if err != nil {
@@ -400,10 +399,23 @@ func (c *Core) applyStored(ctx context.Context) {
 		return
 	}
 	c.profile = apigen.FromPtr(profile)
-	d.Profile = c.profile
 	c.sessMu.Lock()
 	c.persisted = held.BlockSeq
 	c.sessMu.Unlock()
+	c.hand(d)
+}
+
+func (c *Core) tell(d apigen.DesiredState) {
+	c.applyMu.Lock()
+	defer c.applyMu.Unlock()
+	c.hand(d)
+}
+
+// A desired state with no profile tells the reconciler that the node
+// references none, and the reconciler then removes the SSH keys and the
+// sudo file it wrote.
+func (c *Core) hand(d apigen.DesiredState) {
+	d.Profile, d.NodeVersion = c.profile, c.nodeVersion
 	c.reconciler.Apply(d)
 }
 
@@ -505,13 +517,11 @@ func (c *Core) applyFrame(ctx context.Context, sess *session, follower *projecti
 	case derived.NodeChanged:
 		d.Software, proxy = c.softwareOf(derived.Node, false)
 	}
-	d.NodeVersion = c.nodeVersion
 	d.Instances = c.desired(append(derived.Instances, proxy...), derived.Snapshot)
 	if derived.ProfileChanged {
 		c.profile = apigen.FromPtr(derived.Profile)
 	}
-	d.Profile = c.profile
-	c.reconciler.Apply(d)
+	c.hand(d)
 	if derived.Snapshot && !c.primaryApplied {
 		c.primaryApplied = true
 		close(c.primarySnapshot)

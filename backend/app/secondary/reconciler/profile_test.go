@@ -342,6 +342,30 @@ func TestNoProfileRemovesWhatTheNodeWrote(t *testing.T) {
 	}
 }
 
+func TestTheProfileOfTheNodeToldAgainLeavesItsFilesAndAnEvictionRemovesThem(t *testing.T) {
+	p, host, sudo := testProfiles(t, includeMain, includeSudoers)
+	wanted := withSudo(desired(4, 1, sshOf(exact, account("ops", testKey))), "ops")
+	p.want(wanted)
+	p.reconcile(context.Background())
+	p.want(wanted)
+	p.reconcile(context.Background())
+	for _, path := range []string{p.files.DropIn, p.files.KeysDir, p.sudoFiles.DropIn} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("%s after the profile was told again: %v", path, err)
+		}
+	}
+	if host.reloads != 1 || len(sudo.checked) != 1 {
+		t.Fatalf("reloads = %d and checks of the sudo file = %d, want 1 and 1", host.reloads, len(sudo.checked))
+	}
+
+	p.release(context.Background())
+	for _, path := range []string{p.files.DropIn, p.files.KeysDir, p.sudoFiles.DropIn} {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s is left after an eviction", path)
+		}
+	}
+}
+
 func TestAFileChangedByHandIsWrittenAgain(t *testing.T) {
 	p, host := testSSH(t, includeMain)
 	p.want(desired(4, 1, sshOf(exact, account("ops", testKey))))

@@ -231,6 +231,25 @@ impl CoreVerifier {
                                 return Err(Error::Law(&law::NODE_PRIMARY_NOT_DRAINED));
                             }
                         }
+                        system::ADOPT_NODE_KEY => {
+                            let mut expected = p.clone();
+                            expected.reported.identifier = n.reported.identifier.clone();
+                            if expected != *n
+                                || validation::key_identifier(&p.reported.identifier)
+                                || !validation::key_identifier(&n.reported.identifier)
+                                || !p.worker()
+                                || !matches!(
+                                    p.status,
+                                    NodeLifecycleStatus::MemberActive
+                                        | NodeLifecycleStatus::MemberDraining
+                                )
+                                || before.unwrap().parts != row.parts
+                            {
+                                return Err(Error::Chain(
+                                    "adoption is not the key identifier of a member",
+                                ));
+                            }
+                        }
                         _ if p != n => {
                             return Err(Error::Chain("inventory changes visible node fields"));
                         }

@@ -7,6 +7,7 @@
 <title>OpenDeploy Protocol Specification</title>
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="block-figure.css">
+<link rel="stylesheet" href="authority-figure.css">
 </head>
 <body>
 <div class="topbar">
@@ -24,12 +25,12 @@
 <li><a href="#abstract"><span class="n"></span><span class="t">Abstract</span></a></li>
 <li><a href="#status-of-this-document"><span class="n"></span><span class="t">Status of this document</span></a></li>
 <li><a href="#introduction"><span class="n">1</span><span class="t">Introduction</span></a><ol><li><a href="#goals"><span class="n">1.1</span><span class="t">Goals</span></a></li><li><a href="#scope"><span class="n">1.2</span><span class="t">Scope</span></a></li><li><a href="#prerequisites"><span class="n">1.3</span><span class="t">Prerequisites</span></a></li><li><a href="#terminology"><span class="n">1.4</span><span class="t">Terminology</span></a></li><li><a href="#conformance"><span class="n">1.5</span><span class="t">Conformance</span></a></li><li><a href="#relationship-to-the-data-model"><span class="n">1.6</span><span class="t">Relationship to the data model</span></a></li></ol></li>
-<li><a href="#system-overview"><span class="n">2</span><span class="t">System overview</span></a><ol><li><a href="#anatomy-of-a-log"><span class="n">2.1</span><span class="t">Anatomy of a log</span></a></li><li><a href="#state-and-relationships"><span class="n">2.2</span><span class="t">State and relationships</span></a></li><li><a href="#access-and-projections"><span class="n">2.3</span><span class="t">Access and projections</span></a></li><li><a href="#reconciliation"><span class="n">2.4</span><span class="t">Reconciliation</span></a></li><li><a href="#trust-and-verification"><span class="n">2.5</span><span class="t">Trust and verification</span></a></li></ol></li>
+<li><a href="#system-overview"><span class="n">2</span><span class="t">System overview</span></a><ol><li><a href="#anatomy-of-a-log"><span class="n">2.1</span><span class="t">Anatomy of a log</span></a></li><li><a href="#state-and-projections"><span class="n">2.2</span><span class="t">State and projections</span></a></li><li><a href="#reconciliation"><span class="n">2.3</span><span class="t">Reconciliation</span></a></li><li><a href="#trust-and-verification"><span class="n">2.4</span><span class="t">Trust and verification</span></a></li></ol></li>
 <li><a href="#data-representation"><span class="n">3</span><span class="t">Data representation</span></a><ol><li><a href="#canonical-encoding"><span class="n">3.1</span><span class="t">Canonical encoding</span></a></li><li><a href="#identifiers"><span class="n">3.2</span><span class="t">Identifiers</span></a></li><li><a href="#time-and-ordering"><span class="n">3.3</span><span class="t">Time and ordering</span></a></li><li><a href="#cryptographic-primitives"><span class="n">3.4</span><span class="t">Cryptographic primitives</span></a></li></ol></li>
-<li><a href="#entities"><span class="n">4</span><span class="t">Entities</span></a><ol><li><a href="#identity-and-versions"><span class="n">4.1</span><span class="t">Identity and versions</span></a></li><li><a href="#field-partitions"><span class="n">4.2</span><span class="t">Field partitions</span></a></li><li><a href="#references"><span class="n">4.3</span><span class="t">References</span></a></li><li><a href="#spaces"><span class="n">4.4</span><span class="t">Spaces</span></a></li><li><a href="#catalogue"><span class="n">4.5</span><span class="t">Catalogue</span></a></li></ol></li>
+<li><a href="#entities"><span class="n">4</span><span class="t">Entities</span></a><ol><li><a href="#identity-and-versions"><span class="n">4.1</span><span class="t">Identity and versions</span></a></li><li><a href="#field-partitions"><span class="n">4.2</span><span class="t">Field partitions</span></a></li><li><a href="#body-commitments"><span class="n">4.3</span><span class="t">Body commitments</span></a></li><li><a href="#references"><span class="n">4.4</span><span class="t">References</span></a></li><li><a href="#spaces"><span class="n">4.5</span><span class="t">Spaces</span></a></li><li><a href="#catalogue"><span class="n">4.6</span><span class="t">Catalogue</span></a></li></ol></li>
 <li><a href="#laws"><span class="n">5</span><span class="t">Laws</span></a><ol><li><a href="#levels"><span class="n">5.1</span><span class="t">Levels</span></a></li><li><a href="#evaluation"><span class="n">5.2</span><span class="t">Evaluation</span></a></li><li><a href="#refusals"><span class="n">5.3</span><span class="t">Refusals</span></a></li></ol></li>
 <li><a href="#access"><span class="n">6</span><span class="t">Access</span></a><ol><li><a href="#permissions"><span class="n">6.1</span><span class="t">Permissions</span></a></li><li><a href="#grants"><span class="n">6.2</span><span class="t">Grants</span></a></li><li><a href="#access-evaluation"><span class="n">6.3</span><span class="t">Evaluation</span></a></li><li><a href="#authentication-boundary"><span class="n">6.4</span><span class="t">Authentication boundary</span></a></li></ol></li>
-<li><a href="#writes"><span class="n">7</span><span class="t">Writes</span></a><ol><li><a href="#operations"><span class="n">7.1</span><span class="t">Operations</span></a></li><li><a href="#authors"><span class="n">7.2</span><span class="t">Authors</span></a></li><li><a href="#proposals-and-id-assignment"><span class="n">7.3</span><span class="t">Proposals and ID assignment</span></a></li><li><a href="#consequences"><span class="n">7.4</span><span class="t">Consequences</span></a></li><li><a href="#acknowledgement"><span class="n">7.5</span><span class="t">Acknowledgement</span></a></li></ol></li>
+<li><a href="#writes"><span class="n">7</span><span class="t">Writes</span></a><ol><li><a href="#writes-operations"><span class="n">7.1</span><span class="t">Operations</span></a></li><li><a href="#authors"><span class="n">7.2</span><span class="t">Authors</span></a></li><li><a href="#proposals-and-id-assignment"><span class="n">7.3</span><span class="t">Proposals and ID assignment</span></a></li><li><a href="#consequences"><span class="n">7.4</span><span class="t">Consequences</span></a></li><li><a href="#acknowledgement"><span class="n">7.5</span><span class="t">Acknowledgement</span></a></li></ol></li>
 <li><a href="#blocks"><span class="n">8</span><span class="t">Blocks</span></a><ol><li><a href="#structure"><span class="n">8.1</span><span class="t">Structure</span></a></li><li><a href="#stream-heads"><span class="n">8.2</span><span class="t">Stream heads</span></a></li><li><a href="#state-roots"><span class="n">8.3</span><span class="t">State roots</span></a></li><li><a href="#seal"><span class="n">8.4</span><span class="t">Seal</span></a></li><li><a href="#genesis"><span class="n">8.5</span><span class="t">Genesis</span></a></li><li><a href="#pruning"><span class="n">8.6</span><span class="t">Pruning</span></a></li></ol></li>
 <li><a href="#authority"><span class="n">9</span><span class="t">Authority</span></a><ol><li><a href="#key-chain"><span class="n">9.1</span><span class="t">Key chain</span></a></li><li><a href="#write-proofs"><span class="n">9.2</span><span class="t">Write proofs</span></a></li><li><a href="#control-chain"><span class="n">9.3</span><span class="t">Control chain</span></a></li><li><a href="#trust-modes"><span class="n">9.4</span><span class="t">Trust modes</span></a></li></ol></li>
 <li><a href="#verification"><span class="n">10</span><span class="t">Verification</span></a><ol><li><a href="#inputs"><span class="n">10.1</span><span class="t">Inputs</span></a></li><li><a href="#procedure"><span class="n">10.2</span><span class="t">Procedure</span></a></li><li><a href="#redacted-verification"><span class="n">10.3</span><span class="t">Redacted verification</span></a></li><li><a href="#guarantees-limits"><span class="n">10.4</span><span class="t">Guarantees &amp; limits</span></a></li></ol></li>
@@ -39,7 +40,7 @@
 <li><a href="#node-obligations"><span class="n">14</span><span class="t">Node obligations</span></a><ol><li><a href="#execution"><span class="n">14.1</span><span class="t">Execution</span></a></li><li><a href="#disconnected-operation"><span class="n">14.2</span><span class="t">Disconnected operation</span></a></li><li><a href="#networking"><span class="n">14.3</span><span class="t">Networking</span></a></li></ol></li>
 <li><a href="#compatibility-and-evolution"><span class="n">15</span><span class="t">Compatibility and evolution</span></a><ol><li><a href="#editions"><span class="n">15.1</span><span class="t">Editions</span></a></li><li><a href="#historical-interpretation"><span class="n">15.2</span><span class="t">Historical interpretation</span></a></li></ol></li>
 <li><a href="#security-considerations"><span class="n">16</span><span class="t">Security considerations</span></a></li>
-<li><a href="#appendices"><span class="n"></span><span class="t">Appendices</span></a></li>
+<li><a href="#appendices"><span class="n"></span><span class="t">Appendices</span></a><ol><li><a href="#d-test-vectors"><span class="n"></span><span class="t">D. Test vectors</span></a></li></ol></li>
   </ol>
 </nav>
 
@@ -48,7 +49,7 @@
     <header id="top">
       <p class="kicker">OpenDeploy</p>
       <h1>Protocol Specification</h1>
-      <p class="subtitle">Draft, 17 December 2026</p>
+      <p class="subtitle">Draft, 18 December 2026</p>
       <dl class="meta">
         <dt>Version</dt><dd>0.1</dd>
         <dt>Status</dt><dd>Draft</dd>
@@ -275,78 +276,220 @@
 </script>
   <figcaption><strong>Figure 1.</strong> The first core write in block 42, expanded to show one mutation. In <code>VerifiedWrites</code> mode, an agent acting for user 7 updates <code>LOG_LEVEL</code> to <code>info</code>. Times are in UTC.</figcaption>
 </figure>
-<h3 id="state-and-relationships"><span class="secno">2.2</span><span class="title">State and relationships</span><a class="self" href="#state-and-relationships" aria-label="Link to this section">§</a></h3>
-<p>Replaying the log up to any block reconstructs the cluster's state at that point. Some <a href="#entities">entities</a> describe individual nodes and their capabilities. Others specify which workloads should run where, what configuration they should use and how they may communicate. The state also includes the observations each node has reported.</p>
-<p><a href="#references">References</a> connect these entities. An assignment links a workload to a node. Several workloads can refer to the same configuration, and a network policy can allow traffic between workloads on different nodes. These relationships determine which parts of the cluster's state matter to each node.</p>
-<p>The protocol's <a href="#laws">laws</a> constrain both individual entities and their relationships. For example, node access policies determine which nodes may run workloads from a given space.</p>
-<h3 id="access-and-projections"><span class="secno">2.3</span><span class="title">Access and projections</span><a class="self" href="#access-and-projections" aria-label="Link to this section">§</a></h3>
-<p>The cluster's state also records who may see or change it. The protocol defines the <a href="#permissions">permissions</a> each action requires. <a href="#grants">Grants</a> are entities that allow or deny those permissions to users and service accounts over particular resources. They also govern which permissions a user may delegate to an agent.</p>
-<p>The leader checks a proposed write against the access rules in force before the write. A change to a grant is itself a write, so the log records who changed access and when.</p>
-<p>A <strong>projection</strong> selects and organises information from committed state for a particular purpose. Projections can overlap.</p>
-<ul><li>A <a href="#viewer-state">viewer projection</a> contains what the viewer is authorised to see. Two users may see the same workload even if only one may change it.</li>
-<li>A <a href="#node-projection">node projection</a> contains what a worker needs to carry out its assignments. It includes the relevant configuration, routes and network rules, even when a rule also affects other nodes.</li></ul>
-<figure id="od-projections">
-  <div class="od-source">Committed cluster state</div>
-  <div class="od-branches">
-    <div class="od-viewers">
-      <h4>Viewer projections</h4>
-      <dl>
-        <dt>User 1</dt><dd>Can see Web and API</dd>
-        <dt>User 2</dt><dd>Can see API</dd>
-      </dl>
-    </div>
-    <div class="od-workers">
-      <h4>Node projections</h4>
-      <dl>
-        <dt>Worker 1</dt><dd>Web assignment and Web → API rule</dd>
-        <dt>Worker 2</dt><dd>API assignment and Web → API rule</dd>
-      </dl>
-    </div>
-  </div>
-  <figcaption><strong>Figure 2.</strong> Both users can see the API workload. The two workers have different assignments, but both need the network rule that allows Web to reach API.</figcaption>
-</figure>
-<h3 id="reconciliation"><span class="secno">2.4</span><span class="title">Reconciliation</span><a class="self" href="#reconciliation" aria-label="Link to this section">§</a></h3>
+<h3 id="state-and-projections"><span class="secno">2.2</span><span class="title">State and projections</span><a class="self" href="#state-and-projections" aria-label="Link to this section">§</a></h3>
+<p>The data model represents the cluster's state as a graph of <a href="#entities">entities</a>.</p>
+<ul><li>The cluster itself and its configuration</li>
+<li>Enrolled nodes and their capabilities</li>
+<li>Users and service accounts</li>
+<li>Access policies and <a href="#grants">grants</a> that determine who can view or change each resource</li>
+<li>Application workloads and the nodes assigned to run them</li>
+<li>Configuration and secrets that workloads depend on</li>
+<li>Network policies that govern how workloads may communicate</li>
+<li>The status of nodes and workloads as reported by workers</li></ul>
+<p>A <strong>projection</strong> is a view of the entity graph. A <a href="#viewer-state">user's projection</a> contains what they are authorised to see. A <a href="#node-projection">node's projection</a> contains what it needs to fulfil its responsibilities.</p>
+<h3 id="reconciliation"><span class="secno">2.3</span><span class="title">Reconciliation</span><a class="self" href="#reconciliation" aria-label="Link to this section">§</a></h3>
 <p>Each worker compares its node projection with what is running locally and acts to bring the two into agreement. It repeats this process as the projection changes or local conditions change.</p>
 <p>Workers report their observations to the leader, which records them in the reported stream. An observation can prompt the leader to revise an assignment. The resulting core write changes the projections of the affected workers, and they reconcile again.</p>
-<h3 id="trust-and-verification"><span class="secno">2.5</span><span class="title">Trust and verification</span><a class="self" href="#trust-and-verification" aria-label="Link to this section">§</a></h3>
-<p>A verifier starts with an independently obtained cluster ID and checks that it matches the hash of the founding control statement in <a href="#genesis">block 1</a>. Each subsequent <a href="#control-chain">control statement</a> names the leader and sets the rules for the next part of the log. The verifier checks that the previous rules authorised the change.</p>
-<p>By <a href="#verification">replaying the log</a>, the verifier can reconstruct the state at each block, check each write against the rules and permissions in force at the time, and compare the result with the block's seal.</p>
-<p>The <a href="#trust-modes">trust mode</a> determines how the verifier establishes who authorised a change. In <code>TrustedLeader</code>, the verifier relies on the leader to authenticate authors. In <code>VerifiedWrites</code>, the verifier checks the required signatures on core proposals, the <a href="#key-chain">authority</a> of the signing keys and the leader's signature on each block seal.</p>
-<p>In either mode, a verifier can establish what the log records about a worker's observations. Whether those observations were accurate is <a href="#guarantees-limits">beyond what the log can prove</a>.</p>
+<h3 id="trust-and-verification"><span class="secno">2.4</span><span class="title">Trust and verification</span><a class="self" href="#trust-and-verification" aria-label="Link to this section">§</a></h3>
+<p>The cluster's creator holds the <strong>root key</strong> independently of the leader. The <a href="#genesis">founding block</a> commits to the root public key. The creator signs the initial administrators' credentials and grants with the root key and can use it to authorise replacement credentials during account recovery.</p>
+<p>All signing credentials are asymmetric. Core state records the public keys and their bindings to identities. Administrators can approve other users' credentials. Users can delegate signing authority to temporary session keys.</p>
+<figure id="od-authority">
+  <div class="legend">
+    <span><svg width="30" height="14" aria-hidden="true"><path d="M1 7H28m-5-4 5 4-5 4" stroke="#4870b9" fill="none" stroke-width="1.35"/></svg>Signed authorisation</span>
+    <span><svg width="30" height="14" aria-hidden="true"><path d="M1 7H29" stroke="#909cad" stroke-dasharray="4 4" stroke-width="1.35"/></svg>Session or pending account</span>
+    <span><svg width="30" height="16" aria-hidden="true" fill="#8996ab"><circle cx="15" cy="3" r="1.4"/><circle cx="15" cy="8" r="1.4"/><circle cx="15" cy="13" r="1.4"/></svg>Any number of intervening blocks</span>
+  </div>
+  <div class="timeline">
+    <ol>
+      <li><span class="block">Block 1</span><span data-event="root" class="event alice">Root Key</span></li>
+      <li><span class="block">Block 8</span><span data-event="alice" class="event alice admission">Alice · First administrator</span></li>
+      <li><span class="block">Block 23</span><span data-event="session" class="event alice context">Alice opens a session</span></li>
+      <li><span class="block">Block 47</span><span data-event="key1" class="event alice">Alice’s session signing key</span></li>
+      <li><span class="block">Block 89</span><span data-event="passkey" class="event ben context">Ben creates his passkey</span></li>
+      <li><span class="block">Block 134</span><span data-event="ben" class="event ben admission">Alice makes Ben an admin</span></li>
+      <li><span class="block">Block 206</span><span data-event="key2" class="event ben">Ben’s session signing key</span></li>
+      <li><span class="block">Block 428</span><span data-event="cara" class="event cara admission">Ben approves Cara</span></li>
+    </ol>
+    <svg class="routes" aria-hidden="true" fill="none" stroke-width="1.35" stroke-linejoin="round" stroke-linecap="round">
+      <defs>
+        <marker id="od-signature-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+          <path d="M2 1L9 5L2 9" stroke="var(--arrow)"/>
+        </marker>
+      </defs>
+      <g stroke="var(--arrow)" marker-end="url(#od-signature-arrow)">
+        <path data-link="admit"/>
+        <path data-link="enable"/>
+        <path data-link="approve"/>
+        <path data-link="delegate"/>
+        <path data-link="finish"/>
+      </g>
+      <path data-link="context" stroke="var(--related)" stroke-dasharray="4 4"/>
+    </svg>
+  </div>
+<script>
+(() => {
+  const timeline = document.querySelector('#od-authority .timeline');
+  function draw() {
+    const frame = timeline.getBoundingClientRect();
+    const boxes = {};
+    for (const event of timeline.querySelectorAll('.event')) {
+      const rect = event.getBoundingClientRect();
+      const left = rect.left - frame.left;
+      const top = rect.top - frame.top;
+      boxes[event.dataset.event] = {
+        left, top, right: left + rect.width, bottom: top + rect.height,
+        x: left + rect.width / 2, y: top + rect.height / 2
+      };
+    }
+    const {root, alice, session, key1, passkey, ben, key2, cara} = boxes;
+    const path = (id, d) => timeline.querySelector(`[data-link="${id}"]`).setAttribute('d', d);
+    const down = (a, b) => `M${a.x} ${a.bottom} V${b.top-4}`;
+    function across(a, b) {
+      if (a.x < b.left) return `M${a.x} ${a.bottom} V${b.y-7} q0 7 7 7 H${b.left-4}`;
+      const x = b.left-17;
+      return `M${a.x} ${a.bottom} v5 q0 5 -5 5 H${x+5} q-5 0 -5 5 V${b.y-5} q0 5 5 5 H${b.left-4}`;
+    }
+    path('admit', down(root, alice));
+    path('enable', `M${alice.right} ${alice.y} h10 q7 0 7 7 V${key1.y-7} q0 7 -7 7 H${key1.right+4}`);
+    path('approve', across(key1, ben));
+    path('delegate', down(ben, key2));
+    path('finish', across(key2, cara));
+    path('context', `M${alice.x} ${alice.bottom} V${session.top} M${session.x} ${session.bottom} V${key1.top} M${passkey.x} ${passkey.bottom} V${ben.top}`);
+  }
+  const observer = new ResizeObserver(draw);
+  observer.observe(timeline);
+  timeline.querySelectorAll('.event').forEach(event => observer.observe(event));
+  draw();
+})();
+</script>
+  <figcaption><strong>Figure 2.</strong> A verifier can trace the authority to approve Cara through Ben and Alice to the root key.</figcaption>
+</figure>
+<p>In a cluster that has used <a href="#trust-modes"><code>VerifiedWrites</code></a> since genesis, verification of a user-authored core write requires two checks.</p>
+<ul><li><strong>Signing authority.</strong> The verifier validates the <a href="#write-proofs">signature</a> over the proposal and its ordered core mutations, traces the <a href="#key-chain">chain of authority</a> to the root key and checks that the key was authorised to sign for the author at the time of the write.</li>
+<li><strong>Validity of the state transition.</strong> The verifier evaluates the <a href="#access">access laws</a> against the author's permissions and any limits on delegation in the preceding state. It checks the mutations and resulting state against the other <a href="#laws">laws</a> of the data model.</li></ul>
+<p>These checks establish authorship independently of the leader, provided the verifier obtained the cluster ID independently and each signer retains sole control of its private key. The leader's <a href="#seal">block seal</a> covers the <a href="#consequences">consequences</a> it adds but cannot substitute for a required author signature. In <code>TrustedLeader</code>, the verifier relies on the leader to authenticate authors.</p>
 </section>
 <section class="chapter">
 <h2 id="data-representation"><span class="secno">3</span><span class="title">Data representation</span><a class="self" href="#data-representation" aria-label="Link to this section">§</a></h2>
 <h3 id="canonical-encoding"><span class="secno">3.1</span><span class="title">Canonical encoding</span><a class="self" href="#canonical-encoding" aria-label="Link to this section">§</a></h3>
-<p>The <strong>canonical encoding</strong> of a value is the single byte sequence the protocol permits for it. Every record has numbered fields. A union selects its case by tag. Fields appear in increasing tag order. A decoder rejects unknown, repeated or unordered tags, an explicit zero where omission is canonical, and unknown enum cases.</p>
-<p class="todo"><span class="todo-label">To be written</span>The encoding of each primitive type.</p>
-<h3 id="identifiers"><span class="secno">3.2</span><span class="title">Identifiers</span><a class="self" href="#identifiers" aria-label="Link to this section">§</a></h3>
-<ul><li>An entity type is a global <code>u32</code> tag. An entity ID is a <code>u64</code> that the leader assigns consecutively within each type.</li>
-<li>An operation ID is a <code>u32</code>. The high 16 bits select the partition: Client 1, Cluster 2, System 3, Internal 4. The low 16 bits select the operation. Zero is unspecified.</li></ul>
-<h3 id="time-and-ordering"><span class="secno">3.3</span><span class="title">Time and ordering</span><a class="self" href="#time-and-ordering" aria-label="Link to this section">§</a></h3>
-<p>Blocks are ordered by <code>block_seq</code>. Writes are ordered by <code>write_seq</code> within each stream. Block time is the leader's acceptance time in Unix milliseconds and applies to every write in the block. Author time is the author's clock.</p>
-<h3 id="cryptographic-primitives"><span class="secno">3.4</span><span class="title">Cryptographic primitives</span><a class="self" href="#cryptographic-primitives" aria-label="Link to this section">§</a></h3>
-<p>A <strong>digest</strong> is the output of a hash function. A <strong>commitment</strong> is a digest that binds the log to a particular value. A verifier can check a value supplied later by recomputing its commitment and comparing it with the one in the log.</p>
-<div class="table"><table><thead><tr><th>Primitive</th><th>Use</th></tr></thead><tbody>
-<tr><td>SHA-256, written <code>H</code></td><td>All commitments</td></tr>
-<tr><td>Ed25519</td><td>Seals, node keys, signing keys</td></tr>
-<tr><td>ES256 through WebAuthn</td><td>Passkey credentials</td></tr>
+<p>For a declared type, <code>enc(x)</code> is the canonical byte sequence representing <code>x</code>. The enclosing field or protocol supplies the type and byte length. A decoder must consume the entire input and reject any encoding that differs from the rules below. Byte literals are hexadecimal.</p>
+<h4 id="integers-and-lengths"><span class="title">Integers and lengths</span><a class="self" href="#integers-and-lengths" aria-label="Link to this section">§</a></h4>
+<p><code>V(n)</code> encodes an unsigned 64-bit integer in base 128, least significant group first. Each byte carries seven bits of the value. Its high bit is set on every byte except the last. Use the shortest representation. Zero encodes as <code>00</code>. A tenth byte, if present, must be <code>01</code>.</p>
+<p><code>L(b)</code> is <code>V(length(b))</code> followed by the bytes <code>b</code>. Lengths count bytes. An empty sequence has length prefix <code>00</code>. A decoder must reject lengths that exceed the remaining input.</p>
+<h4 id="fields"><span class="title">Fields</span><a class="self" href="#fields" aria-label="Link to this section">§</a></h4>
+<p>A record concatenates its fields in strictly increasing tag order, with no record prefix. A field with tag <code>t</code> and wire type <code>w</code> consists of <code>V(8t + w)</code> followed by the value below. The tag is the number following <code>@</code> on the field declaration. A decoder must reject unknown tags, duplicate tags and wire types inconsistent with the declaration.</p>
+<div class="table"><table><thead><tr><th>Declared type</th><th>Wire type</th><th>Value after the field key</th></tr></thead><tbody>
+<tr><td><code>u8</code>, <code>u32</code>, <code>u64</code></td><td>0</td><td><code>V(n)</code></td></tr>
+<tr><td><code>i32</code>, <code>i64</code></td><td>0</td><td><code>V(2n)</code> for non-negative <code>n</code>, otherwise <code>V(−2n − 1)</code> (ZigZag)</td></tr>
+<tr><td><code>bool</code></td><td>0</td><td><code>00</code> for false, <code>01</code> for true</td></tr>
+<tr><td>Enum</td><td>0</td><td><code>V(n)</code> for the declared case number <code>n</code></td></tr>
+<tr><td><code>f64</code></td><td>1</td><td>Eight bytes of IEEE 754 binary64, least significant byte first</td></tr>
+<tr><td><code>string</code></td><td>2</td><td><code>L(UTF-8 bytes)</code> without normalisation</td></tr>
+<tr><td><code>bytes</code>, <code>[]u8</code>, <code>[N]u8</code></td><td>2</td><td><code>L(raw bytes)</code>, exactly <code>N</code> payload bytes for a fixed array</td></tr>
+<tr><td>Record, union, list or map</td><td>2</td><td><code>L(enc(x))</code></td></tr>
 </tbody></table></div>
-<p>Each hashed structure has a domain prefix, for example <code>OpenDeploy/control/v1</code>. Custody suites are in <a class="ref" href="#secret-custody">§11 Secret custody</a>.</p>
+<p>A named scalar uses its underlying type. A reference uses the type of the target key. For wire types 0 and 1, <code>enc(x)</code> is the value column above. For wire type 2, <code>enc(x)</code> is the payload inside <code>L</code>.</p>
+<p>Decoders must reject out-of-range integers, undefined boolean or enum values, invalid UTF-8 and incorrect fixed lengths. The <a href="#laws">laws</a> impose further constraints on decoded values.</p>
+<h4 id="omission-and-presence"><span class="title">Omission and presence</span><a class="self" href="#omission-and-presence" aria-label="Link to this section">§</a></h4>
+<p>An ordinary field is a non-optional record field. Omit it exactly when its value is zero, false, an all-zero fixed byte array or a length-delimited value with an empty payload. Both floating-point zeros count as zero. Where a floating-point value is encoded, preserve all 64 bits. Decoding an omitted field supplies the corresponding default. An omitted nested record decodes from the empty byte sequence. An explicitly encoded default in an ordinary field is invalid.</p>
+<p>An optional field (<code>?T</code>) is omitted exactly when absent. If present, encode the field as <code>T</code> even when its value is the default. For example, an absent <code>?bytes</code> at tag 1 contributes no bytes. A present empty value contributes <code>0a 00</code>.</p>
+<p>A union (<code>oneof</code>) encodes exactly one field using the selected alternative's tag. The selected field is always present, including for false, zero or an empty record. If the alternative itself has optional type and its value is absent, encode its key with wire type 3 and no payload. An empty union is invalid. An enum must likewise select a declared case.</p>
+<p>A <a href="#field-partitions">split entity</a> encodes as the two present fields of <a href="../datamodel/block/block.dm"><code>StoredMutationBody</code></a>, redacted at tag 2 followed by unredacted at tag 3. Each partition is a record with the original field tags. Both fields are present even when empty.</p>
+<h4 id="lists-and-maps"><span class="title">Lists and maps</span><a class="self" href="#lists-and-maps" aria-label="Link to this section">§</a></h4>
+<p>A list concatenates its items in order. A map concatenates alternating keys and values. Neither carries an element count. In a field, the outer length delimits the entire collection.</p>
+<p>Each item, key or value uses the value column above without a field key or default omission. This retains the length prefix of each string, record or nested collection. An optional item is <code>00</code> if absent or <code>01</code> followed by the item encoding if present. A byte list (<code>[]u8</code>) uses one raw byte per item.</p>
+<p>Map keys occur in strictly increasing order by value. Compare strings lexicographically by their unsigned UTF-8 bytes, excluding the length prefix. Reject duplicate or unordered keys, incomplete pairs and truncated items. See <a href="#d-test-vectors">Appendix D</a> for examples.</p>
+<h3 id="identifiers"><span class="secno">3.2</span><span class="title">Identifiers</span><a class="self" href="#identifiers" aria-label="Link to this section">§</a></h3>
+<h4 id="cluster-and-entities"><span class="title">Cluster and entities</span><a class="self" href="#cluster-and-entities" aria-label="Link to this section">§</a></h4>
+<p>The <strong>cluster ID</strong> is the 32-byte digest of the founding <a href="#control-chain">control statement</a>. It remains constant across epochs.</p>
+<p>Within a cluster, the pair <code>(entity_type, entity_id)</code> identifies an entity. A mutation header encodes the type as a <code>u32</code> and the ID as a <code>u64</code>. The type is the global number <code>n</code> in the entity declaration <code>@Rn</code>. For example, <code>PlainValue@R5</code> has type 5. Within the entity the <code>[key]</code> field uses its declared type.</p>
+<p>For leader-allocated IDs, each type has an independent consecutive sequence. It starts at 1 except for <code>Deployment</code> and <code>Instance</code>, where 1 is reserved for the node proxy and allocation starts at 2. Deletion does not release an ID for reuse. <a class="ref" href="#proposals-and-id-assignment">§7.3 Proposals and ID assignment</a> defines proposal placeholders and their resolution.</p>
+<p>Some keys are fixed or derived. <code>SystemConfig</code> has ID 1. <code>NodeObservedStatus</code> and <code>NodeReportedStatus</code> use the node ID. <code>InstanceStatus</code> uses the instance ID.</p>
+<h4 id="operations"><span class="title">Operations</span><a class="self" href="#operations" aria-label="Link to this section">§</a></h4>
+<p>An <a href="../datamodel/wire/operation_ids.dm">operation ID</a> is a <code>u32</code>. The high 16 bits select the partition and the low 16 bits select the operation within it. Assignments start at 1. The full value 0 denotes an unspecified operation in historical writes.</p>
+<div class="table"><table><thead><tr><th>Partition</th><th>Number</th><th>Source of the operation number</th></tr></thead><tbody>
+<tr><td>Client</td><td>1</td><td><a href="../datamodel/protocols/client/">Client protocols</a></td></tr>
+<tr><td>Cluster</td><td>2</td><td><a href="../datamodel/protocols/cluster/">Cluster protocols</a></td></tr>
+<tr><td>System</td><td>3</td><td><a href="../datamodel/wire/operation_ids.dm">System operations</a></td></tr>
+<tr><td>Internal</td><td>4</td><td>Private runtime calls</td></tr>
+</tbody></table></div>
+<p>A write records the client, cluster or system operation that caused it. An internal call preserves that operation ID. For example, <code>Client.EntityWrites</code> has operation number 28 and ID <code>0x0001001c</code>.</p>
+<h3 id="time-and-ordering"><span class="secno">3.3</span><span class="title">Time and ordering</span><a class="self" href="#time-and-ordering" aria-label="Link to this section">§</a></h3>
+<p><code>block_seq</code> and <code>write_seq</code> are unsigned 64-bit sequence numbers. An event is the part of a write recorded in one stream.</p>
+<ul><li>The first block has <code>block_seq = 1</code>. Each subsequent block increments it by one, including at an epoch boundary.</li>
+<li>Each stream starts with <code>write_seq = 0</code> before its first write. Each event increments it by one in list order. An absent stream leaves its sequence unchanged.</li>
+<li>The two parts of a write spanning both streams commit in the same block. Each takes its own stream's next sequence number. Within a block there is no ordering between events in different streams.</li>
+<li>Mutations within an event follow list order and share its write sequence number.</li></ul>
+<p>Block <code>time</code> and <code>author_time</code> are signed 64-bit counts of milliseconds since 1970-01-01 00:00:00 UTC. The leader assigns one acceptance time to all writes in a block. The author supplies the time in the write header. Sequence numbers determine log order, including when timestamps coincide or clocks disagree.</p>
+<h3 id="cryptographic-primitives"><span class="secno">3.4</span><span class="title">Cryptographic primitives</span><a class="self" href="#cryptographic-primitives" aria-label="Link to this section">§</a></h3>
+<h4 id="hash-inputs"><span class="title">Hash inputs</span><a class="self" href="#hash-inputs" aria-label="Link to this section">§</a></h4>
+<p><code>H(x₁, …, xₙ)</code> is the 32-byte SHA-256 digest of the concatenated byte sequences in the stated order. Concatenation adds no separators, lengths or padding. <code>H(empty)</code> hashes zero bytes. Digests used as inputs are their 32 raw bytes. Hexadecimal in examples is for display.</p>
+<div class="table"><table><thead><tr><th>Notation</th><th>Bytes</th></tr></thead><tbody>
+<tr><td><code>enc(x)</code></td><td>Canonical encoding from <a class="ref" href="#canonical-encoding">§3.1 Canonical encoding</a></td></tr>
+<tr><td><code>BE32(n)</code>, <code>BE64(n)</code></td><td>Exactly four or eight bytes, most significant first. Signed values use two's complement.</td></tr>
+<tr><td><code>&quot;text&quot;</code></td><td>Literal UTF-8 bytes without quotes or terminator</td></tr>
+<tr><td><code>X...</code></td><td>Each element in order, contributing zero bytes for an empty sequence</td></tr>
+</tbody></table></div>
+<p>A domain prefix is present only where the formula specifies it. For example, the digest of a control statement <code>s</code> is <code>H(&quot;OpenDeploy/control/v1&quot;, enc(s))</code>. The <a href="#stream-heads">stream hash</a> instead begins with the preceding stream hash. Fixed-width integers in a hash input use a different encoding from integers in a record. For example, <code>BE32(300)</code> is <code>00 00 01 2c</code> and <code>V(300)</code> is <code>ac 02</code>.</p>
+<p>A <strong>commitment</strong> binds the log to a value through a digest. To check a disclosed value, recompute the specified digest and require byte equality with the commitment. <a href="#d-test-vectors">Appendix D</a> gives a worked example for a split entity.</p>
+<h4 id="signatures"><span class="title">Signatures</span><a class="self" href="#signatures" aria-label="Link to this section">§</a></h4>
+<div class="table"><table><thead><tr><th>Scheme</th><th>Public key</th><th>Signature</th></tr></thead><tbody>
+<tr><td>Ed25519</td><td>32 raw bytes</td><td>64 raw bytes</td></tr>
+<tr><td>ES256 through WebAuthn</td><td>Uncompressed P-256 point, <code>04</code> followed by two 32-byte big-endian coordinates <code>x</code>, <code>y</code></td><td>DER-encoded ECDSA pair <code>(r, s)</code> with SHA-256</td></tr>
+</tbody></table></div>
+<p>Ed25519 signs the exact message specified by the operation. Where the message is a digest, its 32 bytes are the input to Ed25519. For a WebAuthn <a href="#write-proofs">write proof</a>, the client data carries the challenge as unpadded base64url. The ES256 message is the authenticator data followed by <code>H(client_data_json)</code>, using the original JSON bytes. The <a href="#secret-custody">custody suites</a> specify their own primitives.</p>
 </section>
 <section class="chapter">
 <h2 id="entities"><span class="secno">4</span><span class="title">Entities</span><a class="self" href="#entities" aria-label="Link to this section">§</a></h2>
 <h3 id="identity-and-versions"><span class="secno">4.1</span><span class="title">Identity and versions</span><a class="self" href="#identity-and-versions" aria-label="Link to this section">§</a></h3>
-<p>An entity is identified by its type and ID. A mutation creates, updates, deletes or clones it. Create and clone start at version 1. Update and delete add one. A clone names its source. Each entity type belongs to exactly one stream.</p>
+<p>Each <a href="#catalogue">entity type</a> belongs to one stream. The pair <code>(entity_type, entity_id)</code> identifies one entity throughout its lifetime. The <a href="../datamodel/block/block.dm">mutation header</a> names that pair, the mutation kind and the resulting <code>u32</code> version.</p>
+<div class="table"><table><thead><tr><th>Kind</th><th>Required prior state of the target</th><th>Version</th><th>Body</th></tr></thead><tbody>
+<tr><td>Create</td><td>ID never used</td><td>1</td><td>New record</td></tr>
+<tr><td>Clone</td><td>ID never used</td><td>1</td><td>New record derived from the source</td></tr>
+<tr><td>Update</td><td>Live at version <code>v</code></td><td><code>v + 1</code></td><td>Complete replacement record</td></tr>
+<tr><td>Delete</td><td>Live at version <code>v</code></td><td><code>v + 1</code></td><td>Absent</td></tr>
+</tbody></table></div>
+<p>A clone names a live source of the same type in <code>source_id</code>. For every other kind <code>source_id</code> is zero. Where a body is present its key must equal <code>entity_id</code>. Deletion ends the entity's lifetime and retains its final version number. A verifier must reject an invalid transition, a mismatched key or a version increment that overflows.</p>
+<p>The full block records the assigned IDs and resolved references. There is no separate list of assignments. A verifier checks the assignments and reconstructs the <a href="#proposals-and-id-assignment">proposal</a> using the preceding state, mutation order and operation rules.</p>
 <h3 id="field-partitions"><span class="secno">4.2</span><span class="title">Field partitions</span><a class="self" href="#field-partitions" aria-label="Link to this section">§</a></h3>
-<p>The <strong>unredacted partition</strong> contains the fields that remain visible in redacted history. The <strong>redacted partition</strong> contains the fields that can be withheld together and replaced by a commitment. Together the two partitions reconstruct the full record.</p>
-<p>Each field starts in the unredacted partition. <code>[redact]</code> moves a field and its branch to the redacted partition. Inside that branch <code>[unredact]</code> moves a field back. The nearest annotation wins. Both partitions keep the original tags and nesting. A list, array or map is never split. An optional record or union that spans both partitions carries the same presence or case in each.</p>
-<p>Partitioning determines what a holder of redacted history can see. Access to the full record is governed by <a class="ref" href="#access">§6 Access</a>.</p>
-<h3 id="references"><span class="secno">4.3</span><span class="title">References</span><a class="self" href="#references" aria-label="Link to this section">§</a></h3>
-<p>A reference is a typed ID, not a foreign key. A lifetime rule sits on the delete of the target or on the referencing field.</p>
-<h3 id="spaces"><span class="secno">4.4</span><span class="title">Spaces</span><a class="self" href="#spaces" aria-label="Link to this section">§</a></h3>
-<p>An entity's space is fixed for life. A move clones the entity into the target space and deletes the source in one write.</p>
-<h3 id="catalogue"><span class="secno">4.5</span><span class="title">Catalogue</span><a class="self" href="#catalogue" aria-label="Link to this section">§</a></h3>
-<p>The <a href="../datamodel/entities/">entity catalogue</a> lists every entity, its fields, partitions and laws.</p>
+<p>A <strong>split entity</strong> has two partitions. The <strong>unredacted partition</strong> remains visible in redacted history. The <strong>redacted partition</strong> can be withheld as a unit. The entity declaration determines the split for every version, even when all fields on one side are absent.</p>
+<ol><li>Begin at the entity root with all fields unredacted. A <code>[redact]</code> annotation moves the field and its descendants into the redacted partition. A nested <code>[unredact]</code> restores that branch to the unredacted partition. The nearest annotation wins.</li>
+<li>Preserve the original field tags and nesting on each side. A list, array or map belongs entirely to one partition.</li>
+<li>Where an ancestor spans both sides, retain its structure on both. Optional presence and the selected union alternative must agree.</li>
+<li>Encode each partition according to <a class="ref" href="#canonical-encoding">§3.1 Canonical encoding</a>. Reconstruct the record by joining corresponding branches. Reject a field on the wrong side or inconsistent shared structure.</li></ol>
+<p>These rules apply to history. The <a href="#access">access rules</a> determine what each identity may read through a projection.</p>
+<h3 id="body-commitments"><span class="secno">4.3</span><span class="title">Body commitments</span><a class="self" href="#body-commitments" aria-label="Link to this section">§</a></h3>
+<p>The full block carries the <a href="../datamodel/block/block.dm">stored mutation body</a>. A redacted core frame carries <a href="../datamodel/wire/core_stream.dm"><code>CoreMutation</code></a>. Both representations determine the same body commitment <code>C</code> used in the <a href="#stream-heads">stream hash</a>.</p>
+<p>Let <code>U</code> be the canonical bytes of the unredacted partition or the entire unsplit record. Let <code>R</code> be the canonical bytes of the redacted partition. The table lists fields by tag within the stored body.</p>
+<div class="table"><table><thead><tr><th>Mutation</th><th>Full block</th><th><code>unredacted</code> in the frame</th><th><code>commitments</code> in the frame</th></tr></thead><tbody>
+<tr><td>Delete</td><td>Body absent</td><td>Absent</td><td>Empty</td></tr>
+<tr><td>Unsplit record</td><td><code>payload@1 = U</code></td><td><code>U</code></td><td>Empty</td></tr>
+<tr><td>Split record</td><td><code>redacted@2 = R</code>, <code>unredacted@3 = U</code></td><td><code>U</code></td><td><code>H(R)</code> followed by any custody digests</td></tr>
+</tbody></table></div>
+<p>Presence is significant. A present empty <code>U</code> contributes the two bytes <code>0a 00</code> to <code>B</code> below. An empty <code>R</code> still contributes <code>H(empty)</code> to the list. The full block stores no separate <code>commitments</code> list. Derive the list from the stored fields when hashing the mutation or producing a redacted frame. Neither representation carries <code>C</code> as a separate field.</p>
+<pre><code>B = 0a followed by L(U)              (MutationBody with payload present)
+
+Delete     C = H(empty)
+Unsplit    C = H(B)
+Split      C = H(&quot;OpenDeploy/parts/v2&quot;, H(B), commitments...)</code></pre>
+<h4 id="custody-digests"><span class="title">Custody digests</span><a class="self" href="#custody-digests" aria-label="Link to this section">§</a></h4>
+<p>Append the following digests after <code>H(R)</code> in the order shown. Each element contributes exactly 32 bytes to the hash input. Other split records have no additional digests.</p>
+<div class="table"><table><thead><tr><th>Record</th><th>Additional digests</th></tr></thead><tbody>
+<tr><td><a href="../datamodel/entities/core/secret.dm"><code>Secret</code></a> with <code>CustodialSealed</code></td><td><code>H(V(key_id))</code>, <code>H(encrypted_value)</code>, <code>wrap_hash</code></td></tr>
+<tr><td><a href="../datamodel/entities/core/custodial_key_recovery.dm"><code>CustodialKeyRecovery</code></a>, Standard</td><td><code>H(enc(wrapped_private_key))</code></td></tr>
+<tr><td><code>CustodialKeyRecovery</code>, TDH2a</td><td><code>H(enc(wrapped_custodian_share))</code>, <code>H(enc(wrapped_primary_share))</code></td></tr>
+</tbody></table></div>
+<p>For a custodial secret, hash the raw encrypted value, including its nonce and authentication tag. Copy <code>wrap_hash</code> directly from the <a href="#seals">stored seal</a>. It is already the digest of the inner wrap.</p>
+<p>A verifier must check body presence, the partition encoding it receives and the number of commitments required by the entity type and variant. On disclosure of the full record, derive the list again and compare each element in order. Checking the inner wrap against <code>wrap_hash</code> also requires opening the keeper seal. See <a href="#custodial-secret">Appendix D</a> for a worked example.</p>
+<h3 id="references"><span class="secno">4.4</span><span class="title">References</span><a class="self" href="#references" aria-label="Link to this section">§</a></h3>
+<p>A reference such as <code>Space.id</code> specifies the target type and key. The applicable laws determine when the target must exist and whether a reference prevents deletion. A reference alone implies no cascading update or delete.</p>
+<p>A <a href="../datamodel/entities/core/supporting.dm">version pin</a> identifies an exact version of an entity. Updating the target leaves the pin unchanged. For example, <code>SecretRef</code> binds a secret ID and a version. A workload that pins version 4 continues to name version 4 when version 5 is created.</p>
+<h3 id="spaces"><span class="secno">4.5</span><span class="title">Spaces</span><a class="self" href="#spaces" aria-label="Link to this section">§</a></h3>
+<p>A <a href="../datamodel/entities/core/space.dm">space</a> groups workloads and their resources. Space 1 is the default space. A system secret has an absent <code>space_id</code>. There is no space 0.</p>
+<p>A deployment, asset, plain value or secret retains its space for its lifetime. A <a href="../datamodel/protocols/client/writes.dm">cross-space move</a> is one write. It clones the source into the destination, rewrites the required references and deletes the source. Pins to the clone name its new ID and version 1.</p>
+<p>For a secret move, the writer supplies fresh encrypted parts for the destination. The keeper binds the new seal to the clone's assigned ID. A rename or directory change within the same space preserves the entire existing seal, even after key rotation.</p>
+<h3 id="catalogue"><span class="secno">4.6</span><span class="title">Catalogue</span><a class="self" href="#catalogue" aria-label="Link to this section">§</a></h3>
+<p>The <a href="../datamodel/entities/core/">core</a> and <a href="../datamodel/entities/reported/">reported</a> modules declare the entity types in each stream. Each root declaration (<code>@Rn</code>) supplies its type number, key, fields, partition annotations and laws.</p>
 </section>
 <section class="chapter">
 <h2 id="laws"><span class="secno">5</span><span class="title">Laws</span><a class="self" href="#laws" aria-label="Link to this section">§</a></h2>
@@ -378,7 +521,7 @@
 </section>
 <section class="chapter">
 <h2 id="writes"><span class="secno">7</span><span class="title">Writes</span><a class="self" href="#writes" aria-label="Link to this section">§</a></h2>
-<h3 id="operations"><span class="secno">7.1</span><span class="title">Operations</span><a class="self" href="#operations" aria-label="Link to this section">§</a></h3>
+<h3 id="writes-operations"><span class="secno">7.1</span><span class="title">Operations</span><a class="self" href="#writes-operations" aria-label="Link to this section">§</a></h3>
 <p>Each write is one operation. The data model declares its messages, transitions and permitted mutations. Only <a href="#pruning"><code>System.Prune</code></a> has no mutations.</p>
 <h3 id="authors"><span class="secno">7.2</span><span class="title">Authors</span><a class="self" href="#authors" aria-label="Link to this section">§</a></h3>
 <p>The <a href="../datamodel/block/block.dm">write header</a> identifies the author by kind and ID. It can name a user, node, service account, root key, invite or recovery link. When a write uses a session, the header also identifies that session.</p>
@@ -397,16 +540,19 @@
 <h4 id="core-and-reported-state"><span class="title">Core and reported state</span><a class="self" href="#core-and-reported-state" aria-label="Link to this section">§</a></h4>
 <p>Writes are ordered within each stream. The two streams commit atomically with no order between them. A write that touches both streams has a part in each. Both parts repeat the write's header and proof. The author's proof covers only the core mutations.</p>
 <h3 id="stream-heads"><span class="secno">8.2</span><span class="title">Stream heads</span><a class="self" href="#stream-heads" aria-label="Link to this section">§</a></h3>
-<p>A <strong>stream head</strong> records the latest write sequence number, the running hash of the stream's history and the state root. The following formula summarises how the hash advances. <code>E</code> covers one write's part in that stream.</p>
-<pre><code>M    = H(H(mutation header), body commitment)
-E    = H(H(write header), M..., H(signature or empty))
-head = H(previous head, stream tag, block_seq, time, E...)</code></pre>
-<p>For each <a href="../datamodel/wire/core_stream.dm">core mutation</a>, replay derives the body commitment from <code>unredacted</code> and the ordered <code>commitments</code> list using the <a href="../datamodel/block/block.dm">block rules</a>. An absent stream keeps its previous head.</p>
+<p>A <strong>stream head</strong> records the latest write sequence number, the running hash of the stream's history and the state root. Before the first block the sequence number is zero and each digest is 32 zero bytes.</p>
+<p>For a present stream, compute one <code>M</code> per mutation and one <code>E</code> per event, each in list order. Use the <a href="#hash-inputs">hash conventions</a> from §3.4. The stream tag is 3 for core and 4 for reported. The <code>signature</code> input is the content of the event's signature field or the empty byte sequence if absent.</p>
+<pre><code>M    = H(H(enc(mutation_header)), body_commitment)
+E    = H(H(enc(write_header)), M..., H(signature))
+hash = H(previous_hash, BE32(stream_tag), BE64(block_seq), BE64(time), E...)</code></pre>
+<p><code>previous_hash</code> is the <code>hash</code> field of the preceding stream head. Derive <code>body_commitment</code> according to <a class="ref" href="#body-commitments">§4.3 Body commitments</a>. An absent stream keeps its previous head.</p>
 <h3 id="state-roots"><span class="secno">8.3</span><span class="title">State roots</span><a class="self" href="#state-roots" aria-label="Link to this section">§</a></h3>
 <p>The <strong>state root</strong> is a commitment to the stream's <a href="../datamodel/materialised/min_materialised_state.dm">minimum materialised state</a>. The root commits to retained versions, write metadata, next IDs and prune counts. Projections and indexes do not contribute.</p>
 <p class="todo"><span class="todo-label">To be written</span>The hash scheme. A provisional scheme is in the <a href="../docs/engineering/refining-the-engine.md#the-hash-of-the-minimum-materialised-state">engine notes</a>.</p>
 <h3 id="seal"><span class="secno">8.4</span><span class="title">Seal</span><a class="self" href="#seal" aria-label="Link to this section">§</a></h3>
-<p>The <strong>seal</strong> records both stream heads at the end of a block. The leader's signature covers <code>H(cluster_id, epoch, block_seq, H(core head), H(reported head))</code> and uses Ed25519. <code>VerifiedWrites</code> requires the signature.</p>
+<p>The <strong>seal</strong> records both stream heads at the end of a block. The leader signs the following digest with Ed25519. <code>VerifiedWrites</code> requires the signature.</p>
+<pre><code>H(cluster_id, BE64(epoch), BE64(block_seq),
+  H(enc(core_head)), H(enc(reported_head)))</code></pre>
 <h3 id="genesis"><span class="secno">8.5</span><span class="title">Genesis</span><a class="self" href="#genesis" aria-label="Link to this section">§</a></h3>
 <p><strong>Genesis</strong> is the founding block of the cluster. It is block 1 and opens epoch 1. Its first core write is <code>System.ApplyControl</code> by root key 0, which creates the founding control record. The founding statement hash is the cluster ID.</p>
 <h3 id="pruning"><span class="secno">8.6</span><span class="title">Pruning</span><a class="self" href="#pruning" aria-label="Link to this section">§</a></h3>
@@ -457,8 +603,7 @@ head = H(previous head, stream tag, block_seq, time, E...)</code></pre>
 <li>In <code>VerifiedWrites</code>, check the seal signature with the leader key of the active statement.</li>
 <li>At a control change, check its authorisation under the preceding policy.</li></ol>
 <h3 id="redacted-verification"><span class="secno">10.3</span><span class="title">Redacted verification</span><a class="self" href="#redacted-verification" aria-label="Link to this section">§</a></h3>
-<p>For a split record, <code>unredacted</code> carries the unredacted partition and <code>commitments</code> starts with the digest of the redacted partition, even if that partition is empty. Any custody digests follow in order. For an unsplit record, <code>unredacted</code> carries the whole record. A delete omits <code>unredacted</code>. Both have an empty <code>commitments</code> list.</p>
-<p>The verifier checks heads, signatures and the laws it can evaluate.</p>
+<p>For each <a href="../datamodel/wire/core_stream.dm">core mutation</a>, the verifier derives the <a href="#body-commitments">body commitment</a> from <code>unredacted</code> and <code>commitments</code>. It checks the resulting stream hash, the seal, the write proofs required by the trust mode and the laws it can evaluate. A matching commitment authenticates any later disclosure of the corresponding bytes. It cannot establish that hidden fields satisfy their laws.</p>
 <p class="todo"><span class="todo-label">To be written</span>Which laws a redacted verifier can evaluate.</p>
 <h3 id="guarantees-limits"><span class="secno">10.4</span><span class="title">Guarantees &amp; limits</span><a class="self" href="#guarantees-limits" aria-label="Link to this section">§</a></h3>
 <p>Successful verification of the full, unredacted history establishes that every change obeyed the protocol's rules. The stated author held the permissions the change required at that point in history. Replaying the changes reproduces the cluster's state at each block, including the last block supplied.</p>
@@ -468,7 +613,26 @@ head = H(previous head, stream tag, block_seq, time, E...)</code></pre>
 <section class="chapter">
 <h2 id="secret-custody"><span class="secno">11</span><span class="title">Secret custody</span><a class="self" href="#secret-custody" aria-label="Link to this section">§</a></h2>
 <h3 id="seals"><span class="secno">11.1</span><span class="title">Seals</span><a class="self" href="#seals" aria-label="Link to this section">§</a></h3>
-<p>For a <code>LeaderSealed</code> secret, the leader encrypts the value directly with a master key. For a <code>CustodialSealed</code> secret, the writer encrypts the value with a fresh data key and wraps that key under the custodial public key. The keeper seals the wrap.</p>
+<p>A <code>LeaderSealed</code> secret stores the value encrypted under a leader master key. A <code>CustodialSealed</code> secret uses a fresh data encryption key (DEK) for each new value. The stored <code>Secret</code> has <code>sealed</code> present and <code>value</code> absent in both cases.</p>
+<p>For a custodial value, the writer encrypts the value with the DEK and wraps the DEK under the custodial public key. Let <code>W</code> be the canonical encoding of the resulting <a href="../datamodel/protocols/client/secrets.dm"><code>DataKeyWrap</code></a>, including the encrypted DEK, the writer's proof and the origin. The keeper encrypts <code>W</code> under its own key, binding the seal to the resolved secret ID and the content hash.</p>
+<p>The full block stores these four fields in <code>Secret.sealed.CustodialSealed</code> inside the redacted partition.</p>
+<div class="table"><table><thead><tr><th>Field</th><th>Stored value</th></tr></thead><tbody>
+<tr><td><code>key_id@1</code></td><td>ID of the custodial key used by the writer</td></tr>
+<tr><td><code>encrypted_value@2</code></td><td>Value ciphertext with nonce and authentication tag</td></tr>
+<tr><td><code>wrap_hash@3</code></td><td><code>H(W)</code></td></tr>
+<tr><td><code>sealed_dek_wrap@4</code></td><td>Keeper key version, ciphertext of <code>W</code> and nonce</td></tr>
+</tbody></table></div>
+<p>The encrypted DEK occurs only inside the keeper seal in the full block. Opening that seal recovers <code>W</code>. Recovering the DEK still requires the custodial unwrapping procedure.</p>
+<h4 id="keeper-seal"><span class="title">Keeper seal</span><a class="self" href="#keeper-seal" aria-label="Link to this section">§</a></h4>
+<p>Let <code>K</code>, <code>E</code> and <code>D</code> be the three <a href="#custody-digests">custody digests</a> for the secret, in order. Thus <code>D = wrap_hash</code>. The keeper uses XChaCha20-Poly1305 with a fresh random 24-byte nonce, plaintext <code>W</code> and the following associated data. Here <code>||</code> denotes concatenation and <code>size(x)</code> counts bytes.</p>
+<pre><code>S       = &quot;OpenDeploy/custody/ristretto255-xchacha20poly1305/v3&quot;
+F(x)    = BE64(size(x)) || x
+content = H(S, F(&quot;content&quot;), F(K), F(E), F(D))
+aad     = &quot;OpenDeploy/keeper/v2&quot; || BE64(secret_id) || content</code></pre>
+<p>The keeper stores the authentication tag with the ciphertext and the nonce separately. On opening, the keeper must use the indicated key version, authenticate the seal with the same associated data, decode the wrap and verify <code>H(W) = wrap_hash</code>. Failure at any step precludes release.</p>
+<h4 id="author-and-leader-commitments"><span class="title">Author and leader commitments</span><a class="self" href="#author-and-leader-commitments" aria-label="Link to this section">§</a></h4>
+<p>For a signed custodial value write, the author commits to the three <a href="#custody-digests">custody digests</a> before the keeper seal exists. The accepted mutation also commits to <code>H(R)</code>, which covers the whole redacted partition including the keeper seal. A verifier reconstructing the signed proposal omits this first digest and retains the other three. A redacted reader can therefore check the author's commitment without access to either ciphertext.</p>
+<h4 id="control-material"><span class="title">Control material</span><a class="self" href="#control-material" aria-label="Link to this section">§</a></h4>
 <p>The leader and standbys each host the keeper. Each retains the <strong>control material</strong> needed after a change of leader. This includes the master keys, keeper keys and, for TDH2a, the leader's share of each live key pair.</p>
 <h3 id="suites"><span class="secno">11.2</span><span class="title">Suites</span><a class="self" href="#suites" aria-label="Link to this section">§</a></h3>
 <p>The cluster selects its custody suite at genesis: Standard or TDH2a.</p>
@@ -520,10 +684,69 @@ head = H(previous head, stream tag, block_seq, time, E...)</code></pre>
 <h2 id="appendices"><span class="title">Appendices</span><a class="self" href="#appendices" aria-label="Link to this section">§</a></h2>
 <ul><li><strong>A. Entity catalogue:</strong> <a href="../datamodel/entities/">entities</a></li>
 <li><strong>B. Operation registry:</strong> <a href="../datamodel/wire/operation_ids.dm">operation IDs</a> and <a href="../datamodel/protocols/">protocols</a></li>
-<li><strong>C. Law index:</strong> <em>to be generated</em></li>
-<li><strong>D. Test vectors:</strong> <em>planned</em></li></ul>
+<li><strong>C. Law index:</strong> <em>to be generated</em></li></ul>
+<h3 id="d-test-vectors"><span class="title">D. Test vectors</span><a class="self" href="#d-test-vectors" aria-label="Link to this section">§</a></h3>
+<p>These examples are informative. Hexadecimal pairs denote bytes in transmission order. Spaces separate groups for readability.</p>
+<h4 id="canonical-values"><span class="title">Canonical values</span><a class="self" href="#canonical-values" aria-label="Link to this section">§</a></h4>
+<p>The collection examples give the complete collection payload, before any enclosing field key and length.</p>
+<div class="table"><table><thead><tr><th>Input</th><th>Expected bytes</th></tr></thead><tbody>
+<tr><td><code>V(0)</code>, <code>V(127)</code>, <code>V(128)</code>, <code>V(300)</code> in sequence</td><td><code>00 7f 8001 ac02</code></td></tr>
+<tr><td><code>V(2⁶⁴ − 1)</code></td><td><code>ff ff ff ff ff ff ff ff ff 01</code></td></tr>
+<tr><td><code>[]i64</code> containing <code>−1, 0, 1, −2</code></td><td><code>01 00 02 03</code></td></tr>
+<tr><td><code>[]?i64</code> containing absent, <code>0</code>, <code>−1</code></td><td><code>00 0100 0101</code></td></tr>
+<tr><td><code>[]?f64</code> containing absent, <code>1.0</code></td><td><code>00 01 000000000000f03f</code></td></tr>
+<tr><td><code>map&lt;string, u64&gt;</code> mapping <code>&quot;b&quot;</code> to 300 and <code>&quot;aa&quot;</code> to 0</td><td><code>02 6161 00 01 62 ac02</code></td></tr>
+<tr><td><a href="../datamodel/entities/core/system_config.dm"><code>BoolSetting</code></a> selecting <code>bool(false)</code></td><td><code>0a 02 08 00</code></td></tr>
+<tr><td><code>MutationBody</code> with present empty <code>payload</code></td><td><code>0a 00</code></td></tr>
+</tbody></table></div>
+<h4 id="write-header"><span class="title">Write header</span><a class="self" href="#write-header" aria-label="Link to this section">§</a></h4>
+<p>This <a href="../datamodel/block/block.dm"><code>EventHeader</code></a> uses the author and operation from <a class="ref" href="#anatomy-of-a-log">§2.1 Anatomy of a log</a> with <code>author_time = −1</code> to exercise ZigZag encoding. The five rows concatenate in tag order.</p>
+<div class="table"><table><thead><tr><th>Field</th><th>Value</th><th>Expected bytes</th></tr></thead><tbody>
+<tr><td><code>author_kind@1</code></td><td><code>User</code></td><td><code>08 01</code></td></tr>
+<tr><td><code>author@2</code></td><td>7</td><td><code>10 07</code></td></tr>
+<tr><td><code>session@3</code></td><td><code>AgentSession.id</code> (alternative 2), ID 12</td><td><code>1a 02 10 0c</code></td></tr>
+<tr><td><code>author_time@4</code></td><td>−1 ms</td><td><code>20 01</code></td></tr>
+<tr><td><code>operation_id@5</code></td><td><code>0x0001001c</code></td><td><code>28 9c 80 04</code></td></tr>
+</tbody></table></div>
+<h4 id="split-mutation"><span class="title">Split mutation</span><a class="self" href="#split-mutation" aria-label="Link to this section">§</a></h4>
+<p>The <a href="../datamodel/entities/core/plain_value.dm"><code>PlainValue</code></a> update in <a class="ref" href="#anatomy-of-a-log">§2.1 Anatomy of a log</a> changes entity 18 in space 2 to version 4. The key is <code>LOG_LEVEL</code>, the value is <code>info</code> and <code>directory_id</code> is absent. Let <code>A</code> be the encoded mutation header, <code>R</code> the redacted partition and <code>U</code> the unredacted partition.</p>
+<pre><code>A       08 05 10 02 18 12 20 04
+R       12 09 4c4f475f4c4556454c 22 04 696e666f
+U       08 12 18 02</code></pre>
+<p>The stored body is <code>12 11</code> followed by <code>R</code>, then <code>1a 04</code> followed by <code>U</code>. To compute the <a href="../datamodel/block/block.dm">body commitment</a>, encode <code>U</code> as the payload of <code>MutationBody</code>. This gives <code>B = 0a 04 08 12 18 02</code>. A redacted reader receives <code>U</code> and the single commitment <code>H(R)</code>. Both readers compute the same <code>C</code> and the same <a href="#stream-heads">mutation hash</a> <code>M</code>.</p>
+<pre><code>C = H(&quot;OpenDeploy/parts/v2&quot;, H(B), H(R))
+M = H(H(A), C)
+
+H(A)  f1fd644b3511fb736db0e0f71b4fdb86ead442fe5120c93c160b000c721628cd
+H(B)  d7b3b4a208e096cdd3947c0405ef7bc77a47cdbf07aefb96fffd49477a835233
+H(R)  9709b39b641c5a0e873683707a87ab4000f768ce4c29ea0d38bf11b0d0bb7203
+C     966a329bffcea9e949a3dbdc7fc1892affaede20a6519c4c7813147a4f2d67f5
+M     b40d19b1c911d8d0a30ddea5e3eb5e0b024b21f11d17ab3e576cadbc9925c05a</code></pre>
+<h4 id="custodial-secret"><span class="title">Custodial secret</span><a class="self" href="#custodial-secret" aria-label="Link to this section">§</a></h4>
+<p>This vector tests encoding and commitment order. It uses synthetic bytes for ciphertexts and proofs. <code>xx × n</code> means <code>n</code> copies of the hexadecimal byte <code>xx</code>.</p>
+<p>Use secret ID 9, key <code>sample</code>, space ID 3 and no directory. Set <code>key_id</code> to 300 and <code>encrypted_value</code> to <code>06 × 72</code>. Encode a <code>DataKeyWrap</code> with <code>point = 01 × 32</code>, <code>ciphertext = 02 × 72</code>, <code>challenge = 03 × 32</code>, <code>response = 04 × 32</code>, <code>second</code> absent and <code>origin = 05 × 32</code>. The resulting <code>W</code> is 210 bytes.</p>
+<p>Set <code>wrap_hash = H(W)</code> in the stored <code>CustodialSealed</code> record. Use keeper key version 1, ciphertext <code>07 × 226</code> and nonce <code>08 × 24</code>. The unredacted partition <code>U</code> is <code>08 09 12 06 73616d706c65 18 03</code>. The four <a href="#body-commitments">commitments</a> in the redacted frame are <code>H(R)</code>, <code>H(ac 02)</code>, <code>H(06 × 72)</code> and <code>H(W)</code>, respectively.</p>
+<pre><code>H(R)      3cac26cbed1036604234f3c1f305e2b211381f66371a884e7eda9e49dd02cb20
+H(ac 02)  6ab5d0d823d6c395820281f3293fd1b68db260f3a861997cb2d3a42a2c9bc16a
+H(06×72)  5dc9b30dfe5f29789e8681daf25909bca763fc80195f7c7523ce3452b0c3f215
+H(W)      1f98e351c4b72889dc5aae8f6834c96da2cdf20843fb865d5ed77654ed639328
+C         c1fc7bfc32a77b2dc33bf756f099edafa02b1879cd83e9cf93d7596c1f13e991</code></pre>
+<p>Changing only the keeper ciphertext changes <code>H(R)</code> and <code>C</code>. The last three commitments and the <a href="#keeper-seal">keeper's content hash</a> remain unchanged.</p>
+<pre><code>content  1e823d236b56a21251122cd30ae098faae199364d1f05c21ae7e43b6061c41c7</code></pre>
+<h4 id="invalid-encodings"><span class="title">Invalid encodings</span><a class="self" href="#invalid-encodings" aria-label="Link to this section">§</a></h4>
+<div class="table"><table><thead><tr><th>Type</th><th>Rejected bytes</th><th>Reason</th></tr></thead><tbody>
+<tr><td>Unsigned varint</td><td><code>80 00</code></td><td>Non-minimal zero</td></tr>
+<tr><td>Unsigned varint</td><td><code>ff ff ff ff ff ff ff ff ff 02</code></td><td>Exceeds 64 bits</td></tr>
+<tr><td><code>MutationHeader</code></td><td><code>10 02 18 00</code></td><td>Explicit zero for ordinary <code>entity_id</code></td></tr>
+<tr><td><code>MutationHeader</code></td><td><code>10 02 10 02</code></td><td>Repeated <code>kind</code></td></tr>
+<tr><td><code>MutationHeader</code></td><td><code>10 01 08 05</code></td><td>Decreasing field tags</td></tr>
+<tr><td><code>MutationHeader</code></td><td><code>10 05</code></td><td>Unknown mutation kind</td></tr>
+<tr><td><code>MutationBody</code></td><td><code>0a 02 01</code></td><td>Truncated payload</td></tr>
+<tr><td><code>BoolSetting</code></td><td><code>0a 02 08 02</code></td><td>Invalid boolean</td></tr>
+<tr><td><code>map&lt;string, u64&gt;</code></td><td><code>01 62 01 01 61 02</code></td><td>Key <code>&quot;b&quot;</code> precedes <code>&quot;a&quot;</code></td></tr>
+</tbody></table></div>
 </section>
-    <footer>OpenDeploy Protocol Specification · Version 0.1 · 17 December 2026</footer>
+    <footer>OpenDeploy Protocol Specification · Version 0.1 · 18 December 2026</footer>
   </div>
 </main>
 

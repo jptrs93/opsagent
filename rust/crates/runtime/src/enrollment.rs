@@ -142,6 +142,7 @@ pub(super) enum Command {
     Submit(u64, Box<Operation>, Option<std::net::IpAddr>),
     PeerCa,
     Authorize(Purpose, String),
+    Adopt(String, String),
     Release(Purpose, String, pki::Certificate),
 }
 
@@ -157,7 +158,7 @@ impl Command {
 
 impl Call {
     pub(super) fn writes(&self) -> bool {
-        matches!(self.0, Command::Submit(..))
+        matches!(self.0, Command::Submit(..) | Command::Adopt(..))
     }
 
     pub(super) fn operation_id(&self) -> u32 {
@@ -167,7 +168,9 @@ impl Call {
             Command::Submit(..) => client::ENROLLMENT_REQUEST,
             Command::PeerCa => INTERNAL | 17,
             Command::Authorize(Purpose::Collect, _) => client::ENROLLMENT_STATUS,
-            Command::Authorize(Purpose::Renew, _) => cluster::RENEW_CERTIFICATE,
+            Command::Authorize(Purpose::Renew, _) | Command::Adopt(..) => {
+                cluster::RENEW_CERTIFICATE
+            }
             Command::Release(..) => INTERNAL | 18,
         }
     }
@@ -241,6 +244,15 @@ impl Call {
                 }
                 state => inactive(purpose, state),
             },
+            Adopt(name, identifier) => {
+                let ca = authority(engine, tenant, host)?;
+                engine.adopt_node_key(now, &name, &identifier)?;
+                log::info!(
+                    target: "opendeploy",
+                    "Node {name} of the Go cluster is now named by its key {identifier}"
+                );
+                Ok(Reply::ClusterSigner(ca, now))
+            }
             // An administrator can evict a node while the worker is signing.
             Release(purpose, identifier, certificate) => {
                 match engine.enrollment_state(&identifier)? {
@@ -321,8 +333,15 @@ impl Action {
                 Ok(authorize(Purpose::Collect, verify_request(&csr)?))
             }
             (Self::Peer(peer), Reply::ClusterCa(ca, now)) => {
-                let key = pki::NodeKey::from_peer(&ca, &peer, now).ok_or(Error::Denied)?;
-                Ok(authorize(Purpose::Renew, key))
+                if let Some(key) = pki::NodeKey::from_peer(&ca, &peer, now) {
+                    return Ok(authorize(Purpose::Renew, key));
+                }
+                let (key, name) =
+                    pki::NodeKey::from_go_peer(&ca, &peer, now).ok_or(Error::Denied)?;
+                Ok(Step::Call(
+                    Command::Adopt(name, key.identifier().into()).request(),
+                    Some(Task::Cluster(Action::Issue(Purpose::Renew, key))),
+                ))
             }
             (Self::Issue(purpose, key), Reply::ClusterSigner(ca, now)) => {
                 let cert = ca.issue(&key, now).ok_or(Error::Unavailable)?;

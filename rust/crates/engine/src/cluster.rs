@@ -191,6 +191,30 @@ impl Engine {
         })
     }
 
+    pub fn adopt_node_key(&mut self, now: i64, name: &str, identifier: &str) -> Result<()> {
+        use NodeLifecycleStatus::*;
+        self.write(now, |w| {
+            let header = w.primary_header(system::ADOPT_NODE_KEY);
+            let view = w.view();
+            let id = view
+                .laws()
+                .names
+                .node_identifier(name)
+                .ok_or(Error::Denied)?;
+            let mut node = view.require::<Node>(id)?;
+            if crate::validation::key_identifier(name)
+                || !node.unredacted.worker()
+                || !matches!(node.unredacted.status, MemberActive | MemberDraining)
+            {
+                return Err(Error::Denied);
+            }
+            node.unredacted.reported.identifier = identifier.into();
+            let delta = w.prepare_changes([w.put(node)?])?;
+            w.apply(header, None, delta)?;
+            Ok(())
+        })
+    }
+
     pub fn cluster_secret(&self, slot: Slot) -> Result<(u64, SecretSealed)> {
         let Some(&VaultEntry::Secret(id)) =
             self.indexes()

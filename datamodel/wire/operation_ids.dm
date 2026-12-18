@@ -92,4 +92,9 @@ enum SystemOperation {
     /// membership changes and removal of departed replicas' machine slots.
     /// Upgrading to VerifiedWrites also retires temporary write authority.
     ApplyControl@20
+    /// A worker of a migrated Go cluster can be named by the certificate
+    /// that cluster issued. When the node presents that certificate for
+    /// renewal, restate its reported.identifier as the SHA-256 of its public
+    /// key in one core mutation. Nothing else of the node changes.
+    AdoptNodeKey@21
 }

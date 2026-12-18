@@ -62,7 +62,56 @@ the four member files when all of these hold:
 The node id is written last, because it makes the member. The worker then
 checks the certificate against the key and the cluster CA as it does at
 every start. The Rust primary holds the cluster CA of the Go primary, so
-the certificate the Go primary issued stays valid.
+a certificate the Go primary issued stays valid when it names the node by
+its key. [The certificate exchange](#the-certificate-exchange) covers a
+certificate with another name.
+
+## The certificate exchange
+
+A member is named by the SHA-256 of its public key, and its certificate
+states that name. A Go primary named some nodes otherwise, for example by
+the hostname. The migrated history keeps that name as the identifier of
+the node, and the certificate with that name opens no member tunnel.
+
+A worker with no invite that holds such a certificate, for its key and
+under its cluster CA, exchanges it before it reads its identity:
+
+1. The worker asks the primary for a renewal on the cluster listener
+   with the certificate the Go primary issued. The handshake proves that
+   it holds the key.
+2. The primary checks the certificate against the cluster CA, as that of
+   a client, at the present time. It finds the node whose identifier is
+   the name in the certificate.
+3. The primary restates the identifier of the node as the digest of the
+   key, in one write of its own
+   ([`System.AdoptNodeKey`](../../datamodel/wire/operation_ids.dm)), and
+   issues a certificate with that name. Nothing else of the node changes.
+4. The worker checks the new certificate as it checks a renewed one and
+   writes it as `member/cert.pem`. From here it is a member like any
+   other, and [the store step](#the-store-step) follows.
+
+The primary refuses the exchange when:
+
+- no node holds the name;
+- the node is not an active or a draining member;
+- the name is itself the digest of a key, so the node is named by a key
+  already;
+- the digest of the key names another node.
+
+The renewal is the one request the certificate of the Go primary opens.
+After the write its name is that of no node, so a second exchange with it
+is refused. The member tunnel takes a certificate named by its key alone,
+before the exchange and after it.
+
+A verifier of a release without the exchange refuses the write. The
+primary and every worker switched before must run a release that has it
+before the worker of such a node starts.
+
+If the reply with the new certificate is lost after the write, the worker
+still holds the certificate of the Go primary and the primary refuses it.
+Start the worker with a node invite of the cluster. A worker with an
+invite asks for the status of its key, and the primary answers the key of
+a member with a certificate. The invite is not used and no node is made.
 
 ## The store step
 
@@ -128,6 +177,10 @@ grep -Ev '^(#|$)|^OPENDEPLOY_(INITIAL_[A-Z_]+|PRIMARY_[A-Z_]+|NODE_INVITE|UNDERL
 - The installer is given no invite, so it runs the identity step. It takes
   the release from the primary, writes `run.json` and the unit, stops and
   disables `opendeploy.service` and starts `opendeploy-node.service`.
+- A node the Go primary did not name by its key
+  [exchanges its certificate](#the-certificate-exchange) at this first
+  start. The log of the worker and the log of the primary each state it
+  in one line.
 
 The containers of the node keep running, and the proxy restarts.
 
@@ -143,6 +196,11 @@ systemctl enable --now opendeploy
 
 - `cargo test -p worker_migration` in `rust/` covers the conversion on a
   store with the schema of the Go worker.
+- `cargo test -p runtime --test runtime go_cluster` covers the
+  certificate exchange on the primary, its refusals and the cluster
+  listener. `cargo test -p engine go_cluster` covers the write and what a
+  verifier takes of it. `cargo test -p worker go_worker` covers a member
+  directory that holds the certificate of a Go primary.
 - `go test -tags rustreplay -run TestTheRustWorkerImports ./storage/secondarydb/state`
   in `backend/` writes statuses with the Go store, converts them and
   reads each back as the status the reconciler takes. It needs `cargo`.

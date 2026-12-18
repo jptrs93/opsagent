@@ -64,6 +64,134 @@ fn committed_blocks_replay_without_private_payloads() -> Result<()> {
 }
 
 #[test]
+fn a_node_of_a_go_cluster_takes_the_identifier_of_its_key_once() -> Result<()> {
+    use crate::cluster::EnrollmentState;
+    let (_file, mut e) = File::create("adopt-node-key");
+    let member = |id, name: &str| {
+        let mut n = node();
+        n.unredacted.id = id;
+        n.unredacted.operator.name = Label(name.into());
+        n.unredacted.reported.identifier = name.into();
+        n
+    };
+    let (key, other) = ("ab".repeat(32), "cd".repeat(32));
+    e.provision_defaults(10)?;
+    e.bootstrap_cluster(10, node(), true, |_, _| {
+        Ok(SecretSealed::PrimarySealed(PrimarySealed {
+            master_key_version: PositiveU32(1),
+            nonce: NonEmptyBytes(vec![4]),
+            ciphertext: NonEmptyBytes(vec![5]),
+        }))
+    })?;
+    e.provision_settings(10, config())?;
+    e.write(10, |w| {
+        let delta = w.prepare_changes([
+            Create(member(2, "coflip-prod").into()),
+            Create(member(3, "gone").into()),
+            Create(member(4, &other).into()),
+        ])?;
+        w.apply(w.primary_header(system::BOOTSTRAP_CLUSTER), None, delta)?;
+        Ok(())
+    })?;
+    let mut log = Log::default();
+    e.commit(&mut log)?;
+    let mut evicted = member(3, "gone");
+    evicted.unredacted.status = NodeLifecycleStatus::MemberEvicted;
+    let evict = Update {
+        entity: evicted.into(),
+        version: 2,
+    };
+    e.submit_fixture(11, op(vec![evict]), |_, _| Ok(()))?;
+    e.commit(&mut log)?;
+
+    for name in ["unknown", "gone", other.as_str()] {
+        assert!(matches!(
+            e.adopt_node_key(11, name, &key),
+            Err(Error::Denied)
+        ));
+    }
+    assert!(matches!(
+        e.adopt_node_key(11, "coflip-prod", &other),
+        Err(Error::Law(&law::NODE_NODE_IDENTIFIER))
+    ));
+    assert!(!e.has_pending_writes());
+    e.adopt_node_key(11, "coflip-prod", &key)?;
+    assert!(matches!(
+        e.adopt_node_key(11, "coflip-prod", &key),
+        Err(Error::Denied)
+    ));
+    e.commit(&mut log)?;
+    let mut adopted = member(2, "coflip-prod");
+    adopted.unredacted.reported.identifier = key.clone();
+    assert_eq!(e.latest::<Node>(2)?.unwrap().value, Some(adopted.clone()));
+    assert_eq!(e.enrollment_state("coflip-prod")?, EnrollmentState::Unknown);
+    assert_eq!(
+        e.enrollment_state(&key)?,
+        EnrollmentState::Member {
+            id: 2,
+            name: "coflip-prod".into()
+        }
+    );
+    assert!(matches!(
+        e.adopt_node_key(12, "coflip-prod", &key),
+        Err(Error::Denied)
+    ));
+
+    let mut v = CoreVerifier::default();
+    for b in &log.blocks[..2] {
+        v.apply(&CoreStreamFrame::from_block(b))?;
+    }
+    let adoption = CoreStreamFrame::from_block(&log.blocks[2]);
+    let restate = |change: &dyn Fn(&mut Node)| {
+        let mut n = adopted.clone();
+        change(&mut n);
+        let mut bad = adoption.clone();
+        bad.events = frame(
+            3,
+            0,
+            vec![(
+                system::ADOPT_NODE_KEY,
+                vec![Update {
+                    entity: n.into(),
+                    version: 2,
+                }],
+            )],
+        )
+        .events;
+        bad.events[0].header = adoption.events[0].header.clone();
+        bad
+    };
+    let changes: [&dyn Fn(&mut Node); 3] = [
+        &|n| n.unredacted.reported.identifier = "renamed".into(),
+        &|n| n.unredacted.operator.name = Label("renamed".into()),
+        &|n| n.unredacted.reported.wg_public_key = "other".into(),
+    ];
+    for change in changes {
+        assert!(v.apply(&restate(change)).is_err());
+    }
+    let mut named = member(4, &other);
+    named.unredacted.reported.identifier = "ef".repeat(32);
+    let mut again = restate(&|_| ());
+    again.events[0].mutations = frame(
+        3,
+        0,
+        vec![(
+            system::ADOPT_NODE_KEY,
+            vec![Update {
+                entity: named.into(),
+                version: 2,
+            }],
+        )],
+    )
+    .events
+    .remove(0)
+    .mutations;
+    assert!(v.apply(&again).is_err());
+    v.apply(&adoption)?;
+    Ok(())
+}
+
+#[test]
 fn check_final_proposal_and_roll_back_the_entire_frame() -> Result<()> {
     let mut v = CoreVerifier::default();
     let initial = frame(

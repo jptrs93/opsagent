@@ -128,7 +128,10 @@ under the master the Go primary prepared:
    A version that keeps the value of the one before keeps its seal.
 4. The primary node states the member identifier the Rust primary
    derives from its master, in place of the identifier of the Go
-   primary.
+   primary. Every other node keeps the identifier the Go primary held.
+   A worker whose identifier is not the digest of its key takes that
+   digest at its first start, in
+   [the certificate exchange](go-worker-migration.md#the-certificate-exchange).
 
 If the machine key does not open the master key of the Go primary, the
 store is locked and the tool stops. It never asks for the root key.

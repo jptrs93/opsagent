@@ -263,8 +263,16 @@ fn start_for(
                 |p| host.sign(id, p),
             )?;
             committer.wait()?.unwrap();
+            if let Some(seed) = host.seed {
+                committer.run(id, seed, |p| host.sign(id, p))?;
+                committer.wait()?.unwrap();
+            }
             let e = committer.detach(&id);
             let material = enrollment::load(&e, id, &host)?;
+            host.authority.get_or_init(|| runtime::pki::Authority {
+                certificate: material.ca.certificate.clone(),
+                key: Credential(material.ca.key.0.clone()),
+            });
             assert!(material.valid(host.time.load(Ordering::Relaxed)));
             let open = |slot| {
                 let (secret_id, sealed) = e.cluster_secret(slot)?;
@@ -486,6 +494,144 @@ fn enrollment_survives_replay_and_only_current_members_can_collect_or_renew() ->
     assert!(matches!(poll(app, c, &machine)?, Status::Rejected));
     runtime.shutdown()?;
     worker.join().unwrap();
+    Ok(())
+}
+
+fn go_members(engine: &mut Engine) -> Result<()> {
+    let user = |change| Operation {
+        header: user_header(submission::ENTITY_WRITES),
+        changes: vec![change],
+        signature: None,
+    };
+    engine.submit(1, SESSION.caller, user(Mutation::Create(invite().into())))?;
+    for name in ["coflip-prod", "waiting"] {
+        let mut request = submit(&Secondary::generate().unwrap(), 1).write;
+        request.changes = vec![Mutation::Create(node(name).into())];
+        engine.submit(1, Caller::NodeInvite(1), request)?;
+    }
+    let mut member = node("coflip-prod");
+    member.unredacted.id = 2;
+    member.unredacted.status = NodeLifecycleStatus::MemberActive;
+    member.unredacted.operator.enrolled_time = Some(1);
+    engine.submit(
+        1,
+        SESSION.caller,
+        user(Mutation::Update {
+            entity: member.into(),
+            version: 2,
+        }),
+    )?;
+    Ok(())
+}
+
+fn go_certificate(
+    ca: &runtime::pki::Authority,
+    name: &str,
+    key: &Credential,
+    expired: bool,
+) -> Vec<u8> {
+    use rcgen::{CertificateParams, DnType, Issuer, KeyPair, date_time_ymd};
+    let pair = |pem: &Credential| KeyPair::from_pem(std::str::from_utf8(&pem.0).unwrap()).unwrap();
+    let mut params = CertificateParams::default();
+    params.distinguished_name.push(DnType::CommonName, name);
+    (params.not_before, params.not_after) = if expired {
+        (date_time_ymd(1969, 11, 1), date_time_ymd(1969, 12, 1))
+    } else {
+        (date_time_ymd(1970, 1, 1), date_time_ymd(2100, 1, 1))
+    };
+    params.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature];
+    params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ClientAuth];
+    let ca_pem = std::str::from_utf8(&ca.certificate).unwrap();
+    let issuer = Issuer::from_ca_cert_pem(ca_pem, pair(&ca.key)).unwrap();
+    params
+        .signed_by(&pair(key), &issuer)
+        .unwrap()
+        .pem()
+        .into_bytes()
+}
+
+#[test]
+fn a_member_of_a_go_cluster_exchanges_its_certificate_once() -> Result<()> {
+    let dir = directory("go-certificate")?;
+    let mut host = host_with(Master::generate(PositiveU32(1), CustodySuite::Tdh2a).unwrap());
+    host.settings = Some(cluster::settings(":9443", false, false));
+    host.seed = Some(go_members);
+    let authority = host.authority.clone();
+    let (mut runtime, worker) = start(&dir, host, true)?;
+    let ca = authority.get().unwrap();
+    let app = runtime.application(0);
+    let alice = admin(app, A)?;
+    let fingerprint = pin(app, alice)?;
+    let c = app.connect(A)?;
+    let machine = Secondary::generate().unwrap();
+    let renew = |app: &mut Application, tenant, certificate: Vec<u8>| {
+        let peer = app.connect_node(tenant, certificate)?;
+        app_request(app, peer, 9, Exchange::RenewCertificate)
+    };
+    let old = go_certificate(ca, "coflip-prod", &machine.key, false);
+    let other = runtime::pki::Authority::generate("opendeploy-cluster", 0).unwrap();
+    for refused in [
+        go_certificate(ca, "nobody", &machine.key, false),
+        go_certificate(ca, "waiting", &machine.key, false),
+        go_certificate(ca, "coflip-prod", &machine.key, true),
+        go_certificate(&other, "coflip-prod", &machine.key, false),
+    ] {
+        assert!(matches!(renew(app, A, refused), Err(Error::Denied)));
+    }
+    assert!(matches!(renew(app, B, old.clone()), Err(Error::Denied)));
+
+    write(
+        app,
+        alice,
+        Mutation::Create(invite().into()),
+        submission::ENTITY_WRITES,
+    )?;
+    let taken = Secondary::generate().unwrap();
+    let mut held = enroll(app, c, submit(&taken, 2))?;
+    assert_eq!(held.unredacted.id, 4);
+    held.unredacted.status = NodeLifecycleStatus::MemberActive;
+    held.unredacted.operator.enrolled_time = Some(1);
+    update(app, alice, &held, 2)?;
+    assert!(matches!(
+        renew(app, A, go_certificate(ca, "coflip-prod", &taken.key, false)),
+        Err(Error::Law(&engine::law::NODE_NODE_IDENTIFIER))
+    ));
+    assert!(matches!(poll(app, c, &machine)?, Status::Unknown));
+
+    let Reply::RenewedCertificate(exchanged) = renew(app, A, old.clone())? else {
+        panic!()
+    };
+    assert!(machine.accepts(fingerprint, &exchanged, 0));
+    assert!(matches!(renew(app, A, old), Err(Error::Denied)));
+    let Status::Accepted {
+        node_id, node_name, ..
+    } = poll(app, c, &machine)?
+    else {
+        panic!()
+    };
+    assert_eq!((node_id, node_name), (2, "coflip-prod".to_string()));
+    let Reply::RenewedCertificate(renewed) = renew(app, A, exchanged.certificate_pem.clone())?
+    else {
+        panic!()
+    };
+    assert!(machine.accepts(fingerprint, &renewed, 0));
+    runtime.shutdown()?;
+    worker.join().unwrap();
+
+    let e = Engine::open(dir.0.join("1.mat"), PageSize::new(16384).unwrap())?;
+    let row = e.latest::<Node>(2)?.unwrap();
+    let authorship = row.metadata.authorship;
+    assert_eq!(
+        (authorship.author_kind, authorship.author),
+        (AuthorKind::Node, 1)
+    );
+    let mut adopted = node("coflip-prod");
+    adopted.unredacted.id = 2;
+    adopted.unredacted.status = NodeLifecycleStatus::MemberActive;
+    adopted.unredacted.operator.enrolled_time = Some(1);
+    adopted.unredacted.reported.identifier = machine.identifier.clone();
+    assert_eq!(row.value, Some(adopted));
+    e.close()?;
     Ok(())
 }
 

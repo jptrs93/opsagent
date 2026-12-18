@@ -1,0 +1,85 @@
+#od-authority {
+  --arrow: #4870b9;
+  --related: #909cad;
+  container-type: inline-size;
+  position: relative;
+  margin: 1.5rem 0;
+  break-inside: avoid;
+  font-size: 13px;
+  line-height: 1.4;
+}
+#od-authority .timeline {
+  --block-width: 70px;
+  --gap: 24px;
+  position: relative;
+  max-width: 750px;
+  margin: auto;
+}
+#od-authority ol { list-style: none; margin: 0; padding: 0 }
+#od-authority li {
+  display: grid;
+  grid-template-columns: var(--block-width) repeat(3, minmax(0, 1fr));
+  column-gap: var(--gap);
+  align-items: center;
+  position: relative;
+  margin: 0;
+}
+#od-authority li + li { margin-top: 21px }
+#od-authority .block {
+  color: #596373;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+#od-authority li + li::before {
+  content: "";
+  position: absolute;
+  left: calc(var(--block-width) / 2 - 1px);
+  top: -12px;
+  width: 2px;
+  height: 2px;
+  border-radius: 50%;
+  background: var(--related);
+  box-shadow: 0 -4px var(--related), 0 4px var(--related);
+}
+#od-authority .event {
+  grid-column: var(--column);
+  padding: 6px 5px;
+  border: 1px solid #ccd9f3;
+  border-radius: 5px;
+  background: #f0f4fd;
+  color: #234890;
+  font-weight: 550;
+  line-height: 18px;
+  text-align: center;
+  text-wrap: balance;
+}
+#od-authority .alice { --column: 2 }
+#od-authority .ben { --column: 3 }
+#od-authority .cara { --column: 4 }
+#od-authority .admission { color: #075e4c; background: #eaf5f1; border-color: #c7e3da }
+#od-authority .context { color: #425066; background: #f6f7f9; border-color: #dce0e8 }
+#od-authority .routes { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none }
+#od-authority .legend {
+  position: absolute;
+  top: 5px;
+  right: max(0px, (100% - 750px) / 2);
+  display: grid;
+  gap: 7px;
+  color: #515b6b;
+  font-size: 12px;
+}
+#od-authority .legend span { display: flex; align-items: center; gap: 8px }
+#od-authority figcaption { color: #51555b; font-size: 14px; line-height: 1.5; margin-top: 16px }
+@container (max-width: 700px) {
+  #od-authority .timeline { --block-width: 60px; --gap: 10px }
+  #od-authority li { grid-template-columns: var(--block-width) 1fr }
+  #od-authority .event { grid-column: 2; width: min(80%, 205px); font-size: 12px }
+  #od-authority .alice { justify-self: start }
+  #od-authority .ben { justify-self: center }
+  #od-authority .cara { justify-self: end }
+  #od-authority .legend { position: static; display: flex; flex-wrap: wrap; gap: 5px 14px; margin-bottom: 14px }
+}
+@media print {
+  #od-authority { print-color-adjust: exact }
+}

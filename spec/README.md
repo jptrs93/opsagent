@@ -14,9 +14,12 @@ For §2.1 the build counts entity types (`@R`) in the [core](../datamodel/entiti
 and [reported](../datamodel/entities/reported/) modules. It counts client and
 cluster [operations](../datamodel/protocols/) plus the system operations in
 the [registry](../datamodel/wire/operation_ids.dm).
-It replaces each `{{figure id}}` with the corresponding figure from
-[block-examples.html](block-examples.html). Open that file to preview the
-diagrams. Both pages use [block-figure.css](block-figure.css).
+
+The build replaces each `{{figure id}}` with the corresponding figure from
+[block-examples.html](block-examples.html) or
+[authority-example.html](authority-example.html). Open either file to preview
+the diagram. The previews and specification share [block-figure.css](block-figure.css)
+and [authority-figure.css](authority-figure.css).
 
 ## Writing conventions
 

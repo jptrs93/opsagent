@@ -61,7 +61,8 @@ enumeration!(
     AcquireCustody,
     Prune,
     SetManagedRetention,
-    ApplyControl
+    ApplyControl,
+    AdoptNodeKey
 );
 union!(wire::OperationErrorRejection, Malformed: 1, RuleRejection: 2, AccessRejection: 3, Stale: 4, LawViolations: 5, Busy: 6);
 record!(wire::OperationError, rejection: 1);

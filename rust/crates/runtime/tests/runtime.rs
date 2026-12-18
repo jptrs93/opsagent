@@ -46,6 +46,8 @@ struct TestHost {
     settings: Option<SystemConfig>,
     bootstrap_custody: bool,
     recovery: Arc<std::sync::OnceLock<RootKey>>,
+    seed: Option<fn(&mut Engine) -> Result<()>>,
+    authority: Arc<std::sync::OnceLock<runtime::pki::Authority>>,
 }
 
 const SESSION: Identity = Identity {

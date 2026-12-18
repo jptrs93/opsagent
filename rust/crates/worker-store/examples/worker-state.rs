@@ -51,30 +51,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("{}", serde_json::json!({"head":head,"matches":count}));
         }
         "chunks" => {
-            for (kind, root) in [(2, table(false)), (3, table(true))] {
-                for entry in fs::read_dir(root)? {
-                    let day = entry?.path();
-                    if !day.is_dir() || day.ends_with("node") {
-                        continue;
+            fs::copy(path, copy.path().join(name))?;
+            let db = Shared::open(copy.path(), node)?;
+            let mut manifests = vec![];
+            db.scan(METRIC_MANIFESTS, |key, bytes| -> std::io::Result<()> {
+                let day = u32::from_be_bytes(key[1..5].try_into().unwrap());
+                manifests.push((day, bytes.to_vec()));
+                Ok(())
+            })?;
+            for (day, bytes) in manifests {
+                let m: serde_json::Value = serde_json::from_slice(&bytes)?;
+                let date = OffsetDateTime::from_unix_timestamp(i64::from(day) * 86_400)?.date();
+                let date = format!(
+                    "{:04}{:02}{:02}",
+                    date.year(),
+                    date.month() as u8,
+                    date.day()
+                );
+                for f in m["files"].as_array().ok_or("missing files")? {
+                    let name = f["name"].as_str().ok_or("missing name")?;
+                    let host = !name.starts_with('d');
+                    let file = table(host).join(&date).join(name);
+                    let actual = hex::encode(Sha256::digest(fs::read(&file)?));
+                    if f["sha256"] != actual {
+                        return Err("archive digest mismatch".into());
                     }
-                    for entry in fs::read_dir(&day)? {
-                        let manifest = entry?.path();
-                        if manifest.extension().is_none_or(|e| e != "manifest") {
-                            continue;
-                        }
-                        let m: serde_json::Value = serde_json::from_slice(&fs::read(manifest)?)?;
-                        if m["node_id"] != node {
-                            continue;
-                        }
-                        for f in m["files"].as_array().ok_or("missing files")? {
-                            let file = day.join(f["name"].as_str().ok_or("missing name")?);
-                            let actual = hex::encode(Sha256::digest(fs::read(&file)?));
-                            if f["sha256"] != actual {
-                                return Err("archive digest mismatch".into());
-                            }
-                            println!("{kind} {actual}");
-                        }
-                    }
+                    let (kind, table) = if host { (3, "metrics/node") } else { (2, "metrics") };
+                    println!("{kind} {actual} {table}/{date}/{name}");
                 }
             }
         }

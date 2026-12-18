@@ -32,13 +32,13 @@ while [[ $(date +%s) -lt $deadline ]]; do
     machine=0
     missing=0
     inventory=$(/tmp/worker-state chunks /var/lib/opendeploy) || { sleep 2; continue; }
-    while read -r kind digest; do
+    while read -r kind digest key; do
         [[ -n "$digest" ]] || continue
         case "$kind" in
             2) run=$((run+1)) ;;
             3) machine=$((machine+1)) ;;
         esac
-        url="$ARCHIVE_S3_ENDPOINT/$ARCHIVE_S3_BUCKET/$ARCHIVE_S3_PREFIX/$ARCHIVE_TENANT/$node/$digest"
+        url="$ARCHIVE_S3_ENDPOINT/$ARCHIVE_S3_BUCKET/$ARCHIVE_S3_PREFIX/$key"
         remote=$(curl -fsS --aws-sigv4 "aws:amz:$ARCHIVE_S3_REGION:s3" --user "$ARCHIVE_S3_ACCESS_KEY_ID:$ARCHIVE_S3_SECRET_ACCESS_KEY" "$url" 2>/dev/null | sha256sum | cut -d' ' -f1) || remote=
         [[ $digest == "$remote" ]] || missing=$((missing+1))
     done <<< "$inventory"
@@ -77,11 +77,7 @@ func (c *config) archiveChecks() error {
 		logf("Skipping archive checks: the flows did not turn the archive on (%s is missing)", stateFile)
 		return nil
 	}
-	tenant, err := c.vmOutput(c.PrimaryName, "sudo", "bash", "-ec", `set -- /var/lib/opendeploy/*.mat; [[ $# == 1 ]]; basename "$1" .mat`)
-	if err != nil {
-		return err
-	}
-	envs := map[string]string{"ARCHIVE_WAIT_SECONDS": "420", "ARCHIVE_TENANT": strings.TrimSpace(tenant)}
+	envs := map[string]string{"ARCHIVE_WAIT_SECONDS": "420"}
 	for _, key := range []string{"ARCHIVE_S3_ENDPOINT", "ARCHIVE_S3_BUCKET", "ARCHIVE_S3_PREFIX", "ARCHIVE_S3_REGION", "ARCHIVE_S3_ACCESS_KEY_ID", "ARCHIVE_S3_SECRET_ACCESS_KEY"} {
 		if state[key] == "" {
 			return fmt.Errorf("%s is missing from %s", key, stateFile)

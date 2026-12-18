@@ -599,6 +599,13 @@ pub(crate) fn visible_node(n: &public::Node) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn key_identifier(identifier: &str) -> bool {
+    identifier.len() == 64
+        && identifier
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 /// Machine reports can change the reported fields except the identifier.
 pub(crate) fn report_update(old: &public::Node, new: &public::Node) -> bool {
     old.signing_public_key == new.signing_public_key

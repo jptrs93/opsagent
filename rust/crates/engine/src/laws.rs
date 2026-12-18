@@ -220,6 +220,13 @@ impl Names {
         })
     }
 
+    pub(crate) fn node_identifier(&self, identifier: &str) -> Option<u64> {
+        self.staged
+            .get(&NameKey::Identifier(identifier.to_owned()), || {
+                self.node_identifiers.get(identifier).copied()
+            })
+    }
+
     pub(crate) fn check_unique(&self) -> Result<()> {
         self.staged.check_unique(
             |key| match key {

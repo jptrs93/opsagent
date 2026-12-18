@@ -190,6 +190,19 @@ impl NodeKey {
         Self::checked(cert.public_key().ok()?, cert.subject_name())
     }
 
+    pub fn from_go_peer(ca: &[u8], leaf: &[u8], now: i64) -> Option<(Self, String)> {
+        let cert = verify(ca, leaf, now, X509PurposeId::SSL_CLIENT)?;
+        let key = cert.public_key().ok()?;
+        if key.id() != Id::ED25519 {
+            return None;
+        }
+        let spki = key.public_key_to_der().ok()?;
+        let identifier = hex::encode(Sha256::digest(&spki));
+        let mut names = cert.subject_name().entries_by_nid(Nid::COMMONNAME);
+        let name = String::from_utf8(names.next()?.data().as_slice().to_vec()).ok()?;
+        (names.next().is_none() && name != identifier).then_some((Self { spki, identifier }, name))
+    }
+
     /// The transport verified the chain and possession in its handshake.
     pub fn from_handshake(leaf_der: &[u8]) -> Option<Self> {
         let cert = X509::from_der(leaf_der).ok()?;
@@ -308,6 +321,11 @@ impl Secondary {
             && NodeKey::from_peer(&certificate.ca_pem, &certificate.certificate_pem, now)
                 .is_some_and(|key| key.identifier == self.identifier)
     }
+
+    pub fn holds_go_certificate(&self, certificate: &Certificate, now: i64) -> bool {
+        NodeKey::from_go_peer(&certificate.ca_pem, &certificate.certificate_pem, now)
+            .is_some_and(|(key, _)| key.identifier == self.identifier)
+    }
 }
 
 #[cfg(test)]
@@ -350,6 +368,48 @@ mod tests {
                 .unwrap()
                 .accepts(pin, &renewed, cert.not_after)
         );
+    }
+
+    fn go_certificate(ca: &Authority, name: &str, key: &Credential, now: i64) -> Certificate {
+        let mut params = profile(name, now, YEAR).unwrap();
+        params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+        params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
+        let leaf = params
+            .signed_by(&key_pair(key).unwrap(), &ca.issuer(now).unwrap())
+            .unwrap();
+        Certificate {
+            certificate_pem: leaf.pem().into_bytes(),
+            ca_pem: ca.certificate.clone(),
+            not_after: params.not_after.unix_timestamp() * 1000,
+        }
+    }
+
+    #[test]
+    fn a_certificate_of_a_go_cluster_gives_the_key_and_the_name_it_states() {
+        let ca = Material::generate("first", NOW).unwrap().ca;
+        let node = Secondary::generate().unwrap();
+        let go = go_certificate(&ca, "coflip-prod", &node.key, NOW);
+        let (key, name) = NodeKey::from_go_peer(&ca.certificate, &go.certificate_pem, NOW).unwrap();
+        assert_eq!(
+            (key.identifier(), name.as_str()),
+            (node.identifier.as_str(), "coflip-prod")
+        );
+        assert!(node.holds_go_certificate(&go, NOW));
+        assert!(!node.accepts(fingerprint(&ca.certificate).unwrap(), &go, NOW));
+        assert!(NodeKey::from_peer(&ca.certificate, &go.certificate_pem, NOW).is_none());
+        assert!(
+            !Secondary::generate()
+                .unwrap()
+                .holds_go_certificate(&go, NOW)
+        );
+        assert!(!node.holds_go_certificate(&go, go.not_after));
+        let other = Material::generate("other", NOW).unwrap().ca;
+        assert!(NodeKey::from_go_peer(&other.certificate, &go.certificate_pem, NOW).is_none());
+
+        let exchanged = ca.issue(&key, NOW).unwrap();
+        assert!(node.accepts(fingerprint(&ca.certificate).unwrap(), &exchanged, NOW));
+        assert!(!node.holds_go_certificate(&exchanged, NOW));
+        assert!(NodeKey::from_go_peer(&ca.certificate, &exchanged.certificate_pem, NOW).is_none());
     }
 
     #[test]

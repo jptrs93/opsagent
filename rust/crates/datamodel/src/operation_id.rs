@@ -118,6 +118,7 @@ pub enum SystemOperation {
     Prune = 18,
     SetManagedRetention = 19,
     ApplyControl = 20,
+    AdoptNodeKey = 21,
 }
 pub mod system {
     pub const BOOTSTRAP_ACCESS: u32 = 0x0003_0001;
@@ -140,6 +141,7 @@ pub mod system {
     pub const PRUNE: u32 = 0x0003_0012;
     pub const SET_MANAGED_RETENTION: u32 = 0x0003_0013;
     pub const APPLY_CONTROL: u32 = 0x0003_0014;
+    pub const ADOPT_NODE_KEY: u32 = 0x0003_0015;
 }
 pub const INTERNAL: u32 = 0x0004_0000;
 /// The operation as the data model names it, for a log line.
@@ -256,6 +258,7 @@ pub fn name(id: u32) -> Option<&'static str> {
         0x0003_0012 => Some("System.Prune"),
         0x0003_0013 => Some("System.SetManagedRetention"),
         0x0003_0014 => Some("System.ApplyControl"),
+        0x0003_0015 => Some("System.AdoptNodeKey"),
         _ => None,
     }
 }

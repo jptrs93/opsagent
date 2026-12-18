@@ -2,7 +2,7 @@
 title: OpenDeploy Protocol Specification
 version: 0.1
 status: Draft
-date: 17 December 2026
+date: 18 December 2026
 ---
 
 ## Abstract
@@ -177,49 +177,26 @@ signatures.
 
 {{figure od-block-detail}}
 
-### 2.2 State and relationships
+### 2.2 State and projections
 
-Replaying the log up to any block reconstructs the cluster's state at
-that point. Some [entities](#entities) describe individual nodes and
-their capabilities. Others specify which workloads should run where,
-what configuration they should use and how they may communicate.
-The state also includes the observations each node has reported.
+The data model represents the cluster's state as a graph of
+[entities](#entities).
 
-[References](#references) connect these entities. An assignment links
-a workload to a node. Several workloads can refer to the same
-configuration, and a network policy can allow traffic between workloads
-on different nodes. These relationships determine which parts of the
-cluster's state matter to each node.
+- The cluster itself and its configuration
+- Enrolled nodes and their capabilities
+- Users and service accounts
+- Access policies and [grants](#grants) that determine who can view or
+  change each resource
+- Application workloads and the nodes assigned to run them
+- Configuration and secrets that workloads depend on
+- Network policies that govern how workloads may communicate
+- The status of nodes and workloads as reported by workers
 
-The protocol's [laws](#laws) constrain both individual entities and
-their relationships. For example, node access policies determine
-which nodes may run workloads from a given space.
+A **projection** is a view of the entity graph. A [user's projection](#viewer-state)
+contains what they are authorised to see. A [node's projection](#node-projection)
+contains what it needs to fulfil its responsibilities.
 
-### 2.3 Access and projections
-
-The cluster's state also records who may see or change it. The protocol
-defines the [permissions](#permissions) each action requires.
-[Grants](#grants) are entities that allow or deny those permissions to
-users and service accounts over particular resources. They also govern
-which permissions a user may delegate to an agent.
-
-The leader checks a proposed write against the access rules in force
-before the write. A change to a grant is itself a write, so the log
-records who changed access and when.
-
-A **projection** selects and organises information from committed
-state for a particular purpose. Projections can overlap.
-
-- A [viewer projection](#viewer-state) contains what the viewer is
-  authorised to see. Two users may see the same workload even if only
-  one may change it.
-- A [node projection](#node-projection) contains what a worker needs
-  to carry out its assignments. It includes the relevant configuration,
-  routes and network rules, even when a rule also affects other nodes.
-
-{{figure od-projections}}
-
-### 2.4 Reconciliation
+### 2.3 Reconciliation
 
 Each worker compares its node projection with what is running locally
 and acts to bring the two into agreement. It repeats this process as
@@ -230,112 +207,377 @@ in the reported stream. An observation can prompt the leader to revise
 an assignment. The resulting core write changes the projections of the
 affected workers, and they reconcile again.
 
-### 2.5 Trust and verification
+### 2.4 Trust and verification
 
-A verifier starts with an independently obtained cluster ID and checks
-that it matches the hash of the founding control statement in
-[block 1](#genesis). Each subsequent [control statement](#control-chain)
-names the leader and sets the rules for the next part of the log.
-The verifier checks that the previous rules authorised the change.
+The cluster's creator holds the **root key** independently of the
+leader. The [founding block](#genesis) commits to the root public key.
+The creator signs the initial administrators' credentials and grants
+with the root key and can use it to authorise replacement credentials
+during account recovery.
 
-By [replaying the log](#verification), the verifier can reconstruct
-the state at each block, check each write against the rules and
-permissions in force at the time, and compare the result with the
-block's seal.
+All signing credentials are asymmetric. Core state records the public
+keys and their bindings to identities. Administrators can approve
+other users' credentials. Users can delegate signing authority to
+temporary session keys.
 
-The [trust mode](#trust-modes) determines how the verifier establishes
-who authorised a change. In `TrustedLeader`, the verifier relies on the
-leader to authenticate authors. In `VerifiedWrites`, the verifier checks
-the required signatures on core proposals, the [authority](#key-chain)
-of the signing keys and the leader's signature on each block seal.
+{{figure od-authority}}
 
-In either mode, a verifier can establish what the log records about
-a worker's observations. Whether those observations were accurate is
-[beyond what the log can prove](#guarantees-limits).
+In a cluster that has used [`VerifiedWrites`](#trust-modes) since
+genesis, verification of a user-authored core write requires two checks.
+
+- **Signing authority.** The verifier validates the [signature](#write-proofs)
+  over the proposal and its ordered core mutations, traces the
+  [chain of authority](#key-chain) to the root key and checks that the
+  key was authorised to sign for the author at the time of the write.
+- **Validity of the state transition.** The verifier evaluates the
+  [access laws](#access) against the author's permissions and any limits
+  on delegation in the preceding state. It checks the mutations and
+  resulting state against the other [laws](#laws) of the data model.
+
+These checks establish authorship independently of the leader, provided
+the verifier obtained the cluster ID independently and each signer
+retains sole control of its private key. The leader's [block seal](#seal)
+covers the [consequences](#consequences) it adds but cannot substitute
+for a required author signature. In `TrustedLeader`, the verifier relies
+on the leader to authenticate authors.
 
 ## 3. Data representation
 
 ### 3.1 Canonical encoding
 
-The **canonical encoding** of a value is the single byte sequence the
-protocol permits for it. Every record has numbered fields. A union
-selects its case by tag. Fields appear in increasing tag order. A
-decoder rejects unknown, repeated or unordered tags, an explicit zero
-where omission is canonical, and unknown enum cases.
+For a declared type, `enc(x)` is the canonical byte sequence representing
+`x`. The enclosing field or protocol supplies the type and byte length.
+A decoder must consume the entire input and reject any encoding that
+differs from the rules below. Byte literals are hexadecimal.
 
-*To be written:* the encoding of each primitive type.
+#### Integers and lengths
+
+`V(n)` encodes an unsigned 64-bit integer in base 128, least significant
+group first. Each byte carries seven bits of the value. Its high bit is
+set on every byte except the last. Use the shortest representation.
+Zero encodes as `00`. A tenth byte, if present, must be `01`.
+
+`L(b)` is `V(length(b))` followed by the bytes `b`. Lengths count bytes.
+An empty sequence has length prefix `00`. A decoder must reject lengths
+that exceed the remaining input.
+
+#### Fields
+
+A record concatenates its fields in strictly increasing tag order,
+with no record prefix.
+A field with tag `t` and wire type `w` consists of `V(8t + w)` followed
+by the value below. The tag is the number following `@` on the field
+declaration. A decoder must reject unknown tags, duplicate tags and
+wire types inconsistent with the declaration.
+
+| Declared type | Wire type | Value after the field key |
+| --- | --- | --- |
+| `u8`, `u32`, `u64` | 0 | `V(n)` |
+| `i32`, `i64` | 0 | `V(2n)` for non-negative `n`, otherwise `V(−2n − 1)` (ZigZag) |
+| `bool` | 0 | `00` for false, `01` for true |
+| Enum | 0 | `V(n)` for the declared case number `n` |
+| `f64` | 1 | Eight bytes of IEEE 754 binary64, least significant byte first |
+| `string` | 2 | `L(UTF-8 bytes)` without normalisation |
+| `bytes`, `[]u8`, `[N]u8` | 2 | `L(raw bytes)`, exactly `N` payload bytes for a fixed array |
+| Record, union, list or map | 2 | `L(enc(x))` |
+
+A named scalar uses its underlying type. A reference uses the type of
+the target key. For wire types 0 and 1, `enc(x)` is the value column
+above. For wire type 2, `enc(x)` is the payload inside `L`.
+
+Decoders must reject out-of-range integers, undefined boolean or enum
+values, invalid UTF-8 and incorrect fixed lengths.
+The [laws](#laws) impose further constraints on decoded values.
+
+#### Omission and presence
+
+An ordinary field is a non-optional record field. Omit it exactly
+when its value is zero, false, an all-zero fixed byte array or a
+length-delimited value with an empty payload. Both floating-point
+zeros count as zero. Where a floating-point
+value is encoded, preserve all 64 bits. Decoding an omitted field
+supplies the corresponding default. An omitted nested record
+decodes from the empty byte sequence. An explicitly encoded default in
+an ordinary field is invalid.
+
+An optional field (`?T`) is omitted exactly when absent. If present,
+encode the field as `T` even when its value is the default. For example,
+an absent `?bytes` at tag 1 contributes no bytes. A present empty value
+contributes `0a 00`.
+
+A union (`oneof`) encodes exactly one field using the selected
+alternative's tag. The selected field is always present, including for
+false, zero or an empty record. If the alternative itself has optional
+type and its value is absent, encode its key with wire type 3 and no
+payload. An empty union is invalid. An enum must likewise select a
+declared case.
+
+A [split entity](#field-partitions) encodes as the two present fields
+of [`StoredMutationBody`](../datamodel/block/block.dm), redacted at
+tag 2 followed by unredacted at tag 3. Each partition is a record with
+the original field tags. Both fields are present even when empty.
+
+#### Lists and maps
+
+A list concatenates its items in order. A map concatenates alternating
+keys and values. Neither carries an element count. In a field, the
+outer length delimits the entire collection.
+
+Each item, key or value uses the value column above without a field key
+or default omission. This retains the length prefix of each string,
+record or nested collection. An optional item is `00` if absent or
+`01` followed by the item encoding if present. A byte list (`[]u8`)
+uses one raw byte per item.
+
+Map keys occur in strictly increasing order by value. Compare strings
+lexicographically by their unsigned UTF-8 bytes, excluding the length
+prefix. Reject duplicate or unordered keys, incomplete pairs and
+truncated items. See [Appendix D](#d-test-vectors) for examples.
 
 ### 3.2 Identifiers
 
-- An entity type is a global `u32` tag. An entity ID is a `u64` that the
-  leader assigns consecutively within each type.
-- An operation ID is a `u32`. The high 16 bits select the partition:
-  Client 1, Cluster 2, System 3, Internal 4. The low 16 bits select the
-  operation. Zero is unspecified.
+#### Cluster and entities
+
+The **cluster ID** is the 32-byte digest of the founding
+[control statement](#control-chain). It remains constant across epochs.
+
+Within a cluster, the pair `(entity_type, entity_id)` identifies an
+entity. A mutation header encodes the type as a `u32` and the ID as a
+`u64`. The type is the global number `n` in the entity declaration
+`@Rn`. For example, `PlainValue@R5` has type 5. Within the entity the
+`[key]` field uses its declared type.
+
+For leader-allocated IDs, each type has an independent consecutive
+sequence. It starts at 1 except for `Deployment` and `Instance`, where
+1 is reserved for the node proxy and allocation starts at 2. Deletion
+does not release an ID for reuse. [§](#proposals-and-id-assignment)
+defines proposal placeholders and their resolution.
+
+Some keys are fixed or derived. `SystemConfig` has ID 1.
+`NodeObservedStatus` and `NodeReportedStatus` use the node ID.
+`InstanceStatus` uses the instance ID.
+
+#### Operations
+
+An [operation ID](../datamodel/wire/operation_ids.dm) is a `u32`.
+The high 16 bits select the partition and the low 16 bits select the
+operation within it. Assignments start at 1. The full value 0 denotes
+an unspecified operation in historical writes.
+
+| Partition | Number | Source of the operation number |
+| --- | --- | --- |
+| Client | 1 | [Client protocols](../datamodel/protocols/client/) |
+| Cluster | 2 | [Cluster protocols](../datamodel/protocols/cluster/) |
+| System | 3 | [System operations](../datamodel/wire/operation_ids.dm) |
+| Internal | 4 | Private runtime calls |
+
+A write records the client, cluster or system operation that caused it.
+An internal call preserves that operation ID. For example,
+`Client.EntityWrites` has operation number 28 and ID `0x0001001c`.
 
 ### 3.3 Time and ordering
 
-Blocks are ordered by `block_seq`. Writes are ordered by `write_seq`
-within each stream. Block time is the leader's acceptance time in Unix
-milliseconds and applies to every write in the block. Author time is the
-author's clock.
+`block_seq` and `write_seq` are unsigned 64-bit sequence numbers.
+An event is the part of a write recorded in one stream.
+
+- The first block has `block_seq = 1`. Each subsequent block increments
+  it by one, including at an epoch boundary.
+- Each stream starts with `write_seq = 0` before its first write. Each
+  event increments it by one in list order. An absent stream leaves its
+  sequence unchanged.
+- The two parts of a write spanning both streams commit in the same
+  block. Each takes its own stream's next sequence number. Within a
+  block there is no ordering between events in different streams.
+- Mutations within an event follow list order and share its write
+  sequence number.
+
+Block `time` and `author_time` are signed 64-bit counts of milliseconds
+since 1970-01-01 00:00:00 UTC. The leader assigns one acceptance time
+to all writes in a block. The author supplies the time in the write
+header. Sequence numbers determine log order, including when timestamps
+coincide or clocks disagree.
 
 ### 3.4 Cryptographic primitives
 
-A **digest** is the output of a hash function. A **commitment** is a
-digest that binds the log to a particular value. A verifier can check
-a value supplied later by recomputing its commitment and comparing it
-with the one in the log.
+#### Hash inputs
 
-| Primitive | Use |
+`H(x₁, …, xₙ)` is the 32-byte SHA-256 digest of the concatenated
+byte sequences in the stated order. Concatenation adds no separators,
+lengths or padding. `H(empty)` hashes zero bytes. Digests used as inputs
+are their 32 raw bytes. Hexadecimal in examples is for display.
+
+| Notation | Bytes |
 | --- | --- |
-| SHA-256, written `H` | All commitments |
-| Ed25519 | Seals, node keys, signing keys |
-| ES256 through WebAuthn | Passkey credentials |
+| `enc(x)` | Canonical encoding from [§](#canonical-encoding) |
+| `BE32(n)`, `BE64(n)` | Exactly four or eight bytes, most significant first. Signed values use two's complement. |
+| `"text"` | Literal UTF-8 bytes without quotes or terminator |
+| `X...` | Each element in order, contributing zero bytes for an empty sequence |
 
-Each hashed structure has a domain prefix, for example
-`OpenDeploy/control/v1`. Custody suites are in [§](#secret-custody).
+A domain prefix is present only where the formula specifies it. For
+example, the digest of a control statement `s` is
+`H("OpenDeploy/control/v1", enc(s))`. The [stream hash](#stream-heads)
+instead begins with the preceding stream hash. Fixed-width integers
+in a hash input use a different encoding from integers in a record.
+For example, `BE32(300)` is `00 00 01 2c` and `V(300)` is `ac 02`.
+
+A **commitment** binds the log to a value through a digest. To check
+a disclosed value, recompute the specified digest and require byte
+equality with the commitment. [Appendix D](#d-test-vectors) gives a
+worked example for a split entity.
+
+#### Signatures
+
+| Scheme | Public key | Signature |
+| --- | --- | --- |
+| Ed25519 | 32 raw bytes | 64 raw bytes |
+| ES256 through WebAuthn | Uncompressed P-256 point, `04` followed by two 32-byte big-endian coordinates `x`, `y` | DER-encoded ECDSA pair `(r, s)` with SHA-256 |
+
+Ed25519 signs the exact message specified by the operation. Where the
+message is a digest, its 32 bytes are the input to Ed25519. For a
+WebAuthn [write proof](#write-proofs), the client data carries the
+challenge as unpadded base64url. The ES256 message is the authenticator
+data followed by `H(client_data_json)`, using the original JSON bytes. The
+[custody suites](#secret-custody) specify their own primitives.
 
 ## 4. Entities
 
 ### 4.1 Identity and versions
 
-An entity is identified by its type and ID. A mutation creates, updates,
-deletes or clones it. Create and clone start at version 1. Update and
-delete add one. A clone names its source. Each entity type belongs to
-exactly one stream.
+Each [entity type](#catalogue) belongs to one stream. The pair
+`(entity_type, entity_id)` identifies one entity throughout its
+lifetime. The [mutation header](../datamodel/block/block.dm)
+names that pair, the mutation kind and the resulting `u32` version.
+
+| Kind | Required prior state of the target | Version | Body |
+| --- | --- | --- | --- |
+| Create | ID never used | 1 | New record |
+| Clone | ID never used | 1 | New record derived from the source |
+| Update | Live at version `v` | `v + 1` | Complete replacement record |
+| Delete | Live at version `v` | `v + 1` | Absent |
+
+A clone names a live source of the same type in `source_id`. For
+every other kind `source_id` is zero. Where a body is present its
+key must equal `entity_id`. Deletion ends the entity's lifetime and
+retains its final version number. A verifier must reject an invalid
+transition, a mismatched key or a version increment that overflows.
+
+The full block records the assigned IDs and resolved references.
+There is no separate list of assignments. A verifier checks the
+assignments and reconstructs the [proposal](#proposals-and-id-assignment)
+using the preceding state, mutation order and operation rules.
 
 ### 4.2 Field partitions
 
-The **unredacted partition** contains the fields that remain visible in
-redacted history. The **redacted partition** contains the fields that
-can be withheld together and replaced by a commitment. Together the
-two partitions reconstruct the full record.
+A **split entity** has two partitions. The **unredacted partition**
+remains visible in redacted history. The **redacted partition** can be
+withheld as a unit. The entity declaration determines the split for
+every version, even when all fields on one side are absent.
 
-Each field starts in the unredacted partition. `[redact]` moves a field
-and its branch to the redacted partition. Inside that branch
-`[unredact]` moves a field back. The nearest annotation wins.
-Both partitions keep the original tags and nesting. A list, array or
-map is never split. An optional record or union that spans both
-partitions carries the same presence or case in each.
+1. Begin at the entity root with all fields unredacted. A `[redact]`
+   annotation moves the field and its descendants into the redacted
+   partition. A nested `[unredact]` restores that branch to the
+   unredacted partition. The nearest annotation wins.
+2. Preserve the original field tags and nesting on each side. A list,
+   array or map belongs entirely to one partition.
+3. Where an ancestor spans both sides, retain its structure on both.
+   Optional presence and the selected union alternative must agree.
+4. Encode each partition according to [§](#canonical-encoding).
+   Reconstruct the record by joining corresponding branches. Reject
+   a field on the wrong side or inconsistent shared structure.
 
-Partitioning determines what a holder of redacted history can see.
-Access to the full record is governed by [§](#access).
+These rules apply to history. The [access rules](#access) determine
+what each identity may read through a projection.
 
-### 4.3 References
+### 4.3 Body commitments
 
-A reference is a typed ID, not a foreign key. A lifetime rule sits on the
-delete of the target or on the referencing field.
+The full block carries the [stored mutation body](../datamodel/block/block.dm).
+A redacted core frame carries [`CoreMutation`](../datamodel/wire/core_stream.dm).
+Both representations determine the same body commitment `C` used in
+the [stream hash](#stream-heads).
 
-### 4.4 Spaces
+Let `U` be the canonical bytes of the unredacted partition or the
+entire unsplit record. Let `R` be the canonical bytes of the redacted
+partition. The table lists fields by tag within the stored body.
 
-An entity's space is fixed for life. A move clones the entity into the
-target space and deletes the source in one write.
+| Mutation | Full block | `unredacted` in the frame | `commitments` in the frame |
+| --- | --- | --- | --- |
+| Delete | Body absent | Absent | Empty |
+| Unsplit record | `payload@1 = U` | `U` | Empty |
+| Split record | `redacted@2 = R`, `unredacted@3 = U` | `U` | `H(R)` followed by any custody digests |
 
-### 4.5 Catalogue
+Presence is significant. A present empty `U` contributes the two bytes
+`0a 00` to `B` below. An empty `R` still contributes `H(empty)` to the
+list. The full block stores no separate `commitments` list. Derive the
+list from the stored fields when hashing the mutation or producing a
+redacted frame. Neither representation carries `C` as a separate field.
 
-The [entity catalogue](../datamodel/entities/) lists every entity, its
-fields, partitions and laws.
+```text
+B = 0a followed by L(U)              (MutationBody with payload present)
+
+Delete     C = H(empty)
+Unsplit    C = H(B)
+Split      C = H("OpenDeploy/parts/v2", H(B), commitments...)
+```
+
+#### Custody digests
+
+Append the following digests after `H(R)` in the order shown.
+Each element contributes exactly 32 bytes to the hash input. Other
+split records have no additional digests.
+
+| Record | Additional digests |
+| --- | --- |
+| [`Secret`](../datamodel/entities/core/secret.dm) with `CustodialSealed` | `H(V(key_id))`, `H(encrypted_value)`, `wrap_hash` |
+| [`CustodialKeyRecovery`](../datamodel/entities/core/custodial_key_recovery.dm), Standard | `H(enc(wrapped_private_key))` |
+| `CustodialKeyRecovery`, TDH2a | `H(enc(wrapped_custodian_share))`, `H(enc(wrapped_primary_share))` |
+
+For a custodial secret, hash the raw encrypted value, including its
+nonce and authentication tag. Copy `wrap_hash` directly from the
+[stored seal](#seals). It is already the digest of the inner wrap.
+
+A verifier must check body presence, the partition encoding it receives
+and the number of commitments required by the entity type and variant.
+On disclosure of the full record, derive the list again and compare
+each element in order. Checking the inner wrap against `wrap_hash`
+also requires opening the keeper seal. See [Appendix D](#custodial-secret)
+for a worked example.
+
+### 4.4 References
+
+A reference such as `Space.id` specifies the target type and key.
+The applicable laws determine when the target must exist and whether
+a reference prevents deletion. A reference alone implies no cascading
+update or delete.
+
+A [version pin](../datamodel/entities/core/supporting.dm) identifies
+an exact version of an entity. Updating the target leaves the pin
+unchanged. For example, `SecretRef` binds a secret ID and a version.
+A workload that pins version 4 continues to name version 4 when
+version 5 is created.
+
+### 4.5 Spaces
+
+A [space](../datamodel/entities/core/space.dm) groups workloads and
+their resources. Space 1 is the default space. A system secret has
+an absent `space_id`. There is no space 0.
+
+A deployment, asset, plain value or secret retains its space for its
+lifetime. A [cross-space move](../datamodel/protocols/client/writes.dm)
+is one write. It clones the source into the destination, rewrites the
+required references and deletes the source. Pins to the clone name
+its new ID and version 1.
+
+For a secret move, the writer supplies fresh encrypted parts for the
+destination. The keeper binds the new seal to the clone's assigned ID.
+A rename or directory change within the same space preserves the entire
+existing seal, even after key rotation.
+
+### 4.6 Catalogue
+
+The [core](../datamodel/entities/core/) and
+[reported](../datamodel/entities/reported/) modules declare the entity
+types in each stream. Each root declaration (`@Rn`) supplies its type
+number, key, fields, partition annotations and laws.
 
 ## 5. Laws
 
@@ -450,20 +692,24 @@ author's proof covers only the core mutations.
 ### 8.2 Stream heads
 
 A **stream head** records the latest write sequence number, the running
-hash of the stream's history and the state root. The following formula
-summarises how the hash advances. `E` covers one write's part in that
-stream.
+hash of the stream's history and the state root. Before the first block
+the sequence number is zero and each digest is 32 zero bytes.
+
+For a present stream, compute one `M` per mutation and one `E` per
+event, each in list order. Use the [hash conventions](#hash-inputs)
+from §3.4. The stream tag is 3 for core and 4 for reported. The
+`signature` input is the content of the event's signature field or
+the empty byte sequence if absent.
 
 ```text
-M    = H(H(mutation header), body commitment)
-E    = H(H(write header), M..., H(signature or empty))
-head = H(previous head, stream tag, block_seq, time, E...)
+M    = H(H(enc(mutation_header)), body_commitment)
+E    = H(H(enc(write_header)), M..., H(signature))
+hash = H(previous_hash, BE32(stream_tag), BE64(block_seq), BE64(time), E...)
 ```
 
-For each [core mutation](../datamodel/wire/core_stream.dm), replay derives
-the body commitment from `unredacted` and the ordered `commitments` list
-using the [block rules](../datamodel/block/block.dm). An absent stream
-keeps its previous head.
+`previous_hash` is the `hash` field of the preceding stream head.
+Derive `body_commitment` according to [§](#body-commitments).
+An absent stream keeps its previous head.
 
 ### 8.3 State roots
 
@@ -478,9 +724,13 @@ counts. Projections and indexes do not contribute.
 ### 8.4 Seal
 
 The **seal** records both stream heads at the end of a block. The
-leader's signature covers
-`H(cluster_id, epoch, block_seq, H(core head), H(reported head))`
-and uses Ed25519. `VerifiedWrites` requires the signature.
+leader signs the following digest with Ed25519. `VerifiedWrites`
+requires the signature.
+
+```text
+H(cluster_id, BE64(epoch), BE64(block_seq),
+  H(enc(core_head)), H(enc(reported_head)))
+```
 
 ### 8.5 Genesis
 
@@ -596,13 +846,13 @@ Outline. Order and failure handling are *to be written*.
 
 ### 10.3 Redacted verification
 
-For a split record, `unredacted` carries the unredacted partition and
-`commitments` starts with the digest of the redacted partition, even
-if that partition is empty. Any custody digests follow in order. For
-an unsplit record, `unredacted` carries the whole record. A delete omits
-`unredacted`. Both have an empty `commitments` list.
-
-The verifier checks heads, signatures and the laws it can evaluate.
+For each [core mutation](../datamodel/wire/core_stream.dm), the
+verifier derives the [body commitment](#body-commitments) from
+`unredacted` and `commitments`. It checks the resulting stream hash,
+the seal, the write proofs required by the trust mode and the laws it
+can evaluate. A matching commitment authenticates any later disclosure
+of the corresponding bytes. It cannot establish that hidden fields
+satisfy their laws.
 
 *To be written:* which laws a redacted verifier can evaluate.
 
@@ -629,10 +879,64 @@ the leader chose one valid consequence over another.
 
 ### 11.1 Seals
 
-For a `LeaderSealed` secret, the leader encrypts the value directly with
-a master key. For a `CustodialSealed` secret, the writer encrypts the
-value with a fresh data key and wraps that key under the custodial
-public key. The keeper seals the wrap.
+A `LeaderSealed` secret stores the value encrypted under a leader
+master key. A `CustodialSealed` secret uses a fresh data encryption
+key (DEK) for each new value. The stored `Secret` has `sealed` present
+and `value` absent in both cases.
+
+For a custodial value, the writer encrypts the value with the DEK and
+wraps the DEK under the custodial public key. Let `W` be the canonical
+encoding of the resulting [`DataKeyWrap`](../datamodel/protocols/client/secrets.dm),
+including the encrypted DEK, the writer's proof and the origin. The
+keeper encrypts `W` under its own key, binding the seal to the resolved
+secret ID and the content hash.
+
+The full block stores these four fields in `Secret.sealed.CustodialSealed`
+inside the redacted partition.
+
+| Field | Stored value |
+| --- | --- |
+| `key_id@1` | ID of the custodial key used by the writer |
+| `encrypted_value@2` | Value ciphertext with nonce and authentication tag |
+| `wrap_hash@3` | `H(W)` |
+| `sealed_dek_wrap@4` | Keeper key version, ciphertext of `W` and nonce |
+
+The encrypted DEK occurs only inside the keeper seal in the full block.
+Opening that seal recovers `W`. Recovering the DEK still requires the
+custodial unwrapping procedure.
+
+#### Keeper seal
+
+Let `K`, `E` and `D` be the three [custody digests](#custody-digests)
+for the secret, in order. Thus `D = wrap_hash`. The keeper uses
+XChaCha20-Poly1305 with a fresh random 24-byte nonce, plaintext `W`
+and the following associated data. Here `||` denotes concatenation
+and `size(x)` counts bytes.
+
+```text
+S       = "OpenDeploy/custody/ristretto255-xchacha20poly1305/v3"
+F(x)    = BE64(size(x)) || x
+content = H(S, F("content"), F(K), F(E), F(D))
+aad     = "OpenDeploy/keeper/v2" || BE64(secret_id) || content
+```
+
+The keeper stores the authentication tag with the ciphertext and the
+nonce separately. On opening, the keeper must use the indicated key
+version, authenticate the seal with the same associated data, decode
+the wrap and verify `H(W) = wrap_hash`. Failure at any step precludes
+release.
+
+#### Author and leader commitments
+
+For a signed custodial value write, the author commits to the three
+[custody digests](#custody-digests) before the keeper seal exists.
+The accepted mutation also commits to `H(R)`, which covers the whole
+redacted partition including the keeper seal. A verifier reconstructing
+the signed proposal omits this first digest and retains the other three.
+A redacted reader can therefore check the author's commitment without
+access to either ciphertext.
+
+#### Control material
 
 The leader and standbys each host the keeper. Each retains the
 **control material** needed after a change of leader. This includes
@@ -729,4 +1033,118 @@ built-in definition is a migration.
 - **B. Operation registry:** [operation IDs](../datamodel/wire/operation_ids.dm)
   and [protocols](../datamodel/protocols/)
 - **C. Law index:** *to be generated*
-- **D. Test vectors:** *planned*
+
+### D. Test vectors
+
+These examples are informative. Hexadecimal pairs denote bytes in
+transmission order. Spaces separate groups for readability.
+
+#### Canonical values
+
+The collection examples give the complete collection payload, before
+any enclosing field key and length.
+
+| Input | Expected bytes |
+| --- | --- |
+| `V(0)`, `V(127)`, `V(128)`, `V(300)` in sequence | `00 7f 8001 ac02` |
+| `V(2⁶⁴ − 1)` | `ff ff ff ff ff ff ff ff ff 01` |
+| `[]i64` containing `−1, 0, 1, −2` | `01 00 02 03` |
+| `[]?i64` containing absent, `0`, `−1` | `00 0100 0101` |
+| `[]?f64` containing absent, `1.0` | `00 01 000000000000f03f` |
+| `map<string, u64>` mapping `"b"` to 300 and `"aa"` to 0 | `02 6161 00 01 62 ac02` |
+| [`BoolSetting`](../datamodel/entities/core/system_config.dm) selecting `bool(false)` | `0a 02 08 00` |
+| `MutationBody` with present empty `payload` | `0a 00` |
+
+#### Write header
+
+This [`EventHeader`](../datamodel/block/block.dm) uses the author and
+operation from [§](#anatomy-of-a-log) with `author_time = −1` to
+exercise ZigZag encoding. The five rows concatenate in tag order.
+
+| Field | Value | Expected bytes |
+| --- | --- | --- |
+| `author_kind@1` | `User` | `08 01` |
+| `author@2` | 7 | `10 07` |
+| `session@3` | `AgentSession.id` (alternative 2), ID 12 | `1a 02 10 0c` |
+| `author_time@4` | −1 ms | `20 01` |
+| `operation_id@5` | `0x0001001c` | `28 9c 80 04` |
+
+#### Split mutation
+
+The [`PlainValue`](../datamodel/entities/core/plain_value.dm) update
+in [§](#anatomy-of-a-log) changes entity 18 in space 2 to version 4.
+The key is `LOG_LEVEL`, the value is `info` and `directory_id` is
+absent. Let `A` be the encoded mutation header, `R` the redacted
+partition and `U` the unredacted partition.
+
+```text
+A       08 05 10 02 18 12 20 04
+R       12 09 4c4f475f4c4556454c 22 04 696e666f
+U       08 12 18 02
+```
+
+The stored body is `12 11` followed by `R`, then `1a 04` followed by
+`U`. To compute the [body commitment](../datamodel/block/block.dm),
+encode `U` as the payload of `MutationBody`. This gives
+`B = 0a 04 08 12 18 02`. A redacted reader receives `U` and the single
+commitment `H(R)`. Both readers compute the same `C` and the same
+[mutation hash](#stream-heads) `M`.
+
+```text
+C = H("OpenDeploy/parts/v2", H(B), H(R))
+M = H(H(A), C)
+
+H(A)  f1fd644b3511fb736db0e0f71b4fdb86ead442fe5120c93c160b000c721628cd
+H(B)  d7b3b4a208e096cdd3947c0405ef7bc77a47cdbf07aefb96fffd49477a835233
+H(R)  9709b39b641c5a0e873683707a87ab4000f768ce4c29ea0d38bf11b0d0bb7203
+C     966a329bffcea9e949a3dbdc7fc1892affaede20a6519c4c7813147a4f2d67f5
+M     b40d19b1c911d8d0a30ddea5e3eb5e0b024b21f11d17ab3e576cadbc9925c05a
+```
+
+#### Custodial secret
+
+This vector tests encoding and commitment order. It uses synthetic
+bytes for ciphertexts and proofs. `xx × n` means `n` copies of the
+hexadecimal byte `xx`.
+
+Use secret ID 9, key `sample`, space ID 3 and no directory. Set
+`key_id` to 300 and `encrypted_value` to `06 × 72`. Encode a
+`DataKeyWrap` with `point = 01 × 32`, `ciphertext = 02 × 72`,
+`challenge = 03 × 32`, `response = 04 × 32`, `second` absent and
+`origin = 05 × 32`. The resulting `W` is 210 bytes.
+
+Set `wrap_hash = H(W)` in the stored `CustodialSealed` record.
+Use keeper key version 1, ciphertext `07 × 226` and nonce `08 × 24`.
+The unredacted partition `U` is `08 09 12 06 73616d706c65 18 03`.
+The four [commitments](#body-commitments) in the redacted frame are
+`H(R)`, `H(ac 02)`, `H(06 × 72)` and `H(W)`, respectively.
+
+```text
+H(R)      3cac26cbed1036604234f3c1f305e2b211381f66371a884e7eda9e49dd02cb20
+H(ac 02)  6ab5d0d823d6c395820281f3293fd1b68db260f3a861997cb2d3a42a2c9bc16a
+H(06×72)  5dc9b30dfe5f29789e8681daf25909bca763fc80195f7c7523ce3452b0c3f215
+H(W)      1f98e351c4b72889dc5aae8f6834c96da2cdf20843fb865d5ed77654ed639328
+C         c1fc7bfc32a77b2dc33bf756f099edafa02b1879cd83e9cf93d7596c1f13e991
+```
+
+Changing only the keeper ciphertext changes `H(R)` and `C`. The last
+three commitments and the [keeper's content hash](#keeper-seal)
+remain unchanged.
+
+```text
+content  1e823d236b56a21251122cd30ae098faae199364d1f05c21ae7e43b6061c41c7
+```
+
+#### Invalid encodings
+
+| Type | Rejected bytes | Reason |
+| --- | --- | --- |
+| Unsigned varint | `80 00` | Non-minimal zero |
+| Unsigned varint | `ff ff ff ff ff ff ff ff ff 02` | Exceeds 64 bits |
+| `MutationHeader` | `10 02 18 00` | Explicit zero for ordinary `entity_id` |
+| `MutationHeader` | `10 02 10 02` | Repeated `kind` |
+| `MutationHeader` | `10 01 08 05` | Decreasing field tags |
+| `MutationHeader` | `10 05` | Unknown mutation kind |
+| `MutationBody` | `0a 02 01` | Truncated payload |
+| `BoolSetting` | `0a 02 08 02` | Invalid boolean |
+| `map<string, u64>` | `01 62 01 01 61 02` | Key `"b"` precedes `"a"` |

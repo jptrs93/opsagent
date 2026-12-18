@@ -19,7 +19,7 @@ section { padding:18px 0; border-top:1px solid #dce0e8; break-inside:avoid }
 </head>
 <body>
 <header>
-<small>OpenDeploy · Protocol specification · Draft figures</small>
+<small>OpenDeploy · Protocol specification · Draft figure</small>
 <h1>System overview</h1>
 </header>
 <section id="expansion">
@@ -159,29 +159,6 @@ section { padding:18px 0; border-top:1px solid #dce0e8; break-inside:avoid }
   <figcaption><strong>Figure 1.</strong> The first core write in block 42, expanded to show one mutation. In <code>VerifiedWrites</code> mode, an agent acting for user 7 updates <code>LOG_LEVEL</code> to <code>info</code>. Times are in UTC.</figcaption>
 </figure>
 
-</section>
-<section>
-<h2>Access and projections</h2>
-<figure id="od-projections">
-  <div class="od-source">Committed cluster state</div>
-  <div class="od-branches">
-    <div class="od-viewers">
-      <h4>Viewer projections</h4>
-      <dl>
-        <dt>User 1</dt><dd>Can see Web and API</dd>
-        <dt>User 2</dt><dd>Can see API</dd>
-      </dl>
-    </div>
-    <div class="od-workers">
-      <h4>Node projections</h4>
-      <dl>
-        <dt>Worker 1</dt><dd>Web assignment and Web → API rule</dd>
-        <dt>Worker 2</dt><dd>API assignment and Web → API rule</dd>
-      </dl>
-    </div>
-  </div>
-  <figcaption><strong>Figure 2.</strong> Both users can see the API workload. The two workers have different assignments, but both need the network rule that allows Web to reach API.</figcaption>
-</figure>
 </section>
 </body>
 </html>

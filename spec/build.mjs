@@ -24,10 +24,12 @@ function operationCount() {
     + [...system.matchAll(/^\s*\w+@\d+\b/gm)].length;
 }
 
-const examples = readFileSync(join(here, 'block-examples.html'), 'utf8');
 const figures = new Map();
-for (const [html, id] of examples.matchAll(/<figure id="([^"]+)">[\s\S]*?<\/figure>/g)) {
-  figures.set(id, html);
+for (const file of ['block-examples.html', 'authority-example.html']) {
+  const examples = readFileSync(join(here, file), 'utf8');
+  for (const [html, id] of examples.matchAll(/<figure id="([^"]+)">[\s\S]*?<\/figure>/g)) {
+    figures.set(id, html);
+  }
 }
 
 const escapeHtml = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');

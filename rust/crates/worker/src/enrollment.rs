@@ -412,11 +412,27 @@ pub(crate) async fn acquire(cfg: &Config) -> Result<Identity> {
     log::info!(target: "opendeploy", "Worker identity {}", key.identifier);
     let id_path = dir.join("node.id");
     if id_path.try_exists()? {
-        let cert = Certificate {
+        let mut cert = Certificate {
             ca_pem: fs::read(dir.join("ca.pem"))?,
             certificate_pem: fs::read(dir.join("cert.pem"))?,
             not_after: 0,
         };
+        if cfg.invite.is_none() && key.holds_go_certificate(&cert, now()) {
+            let v = http2::renew_certificate(&cfg.cluster, "primary", tls(cfg)?).await?;
+            cert.certificate_pem = v.certificate_pem.clone();
+            update(
+                cfg,
+                Certificate {
+                    ca_pem: v.ca_pem,
+                    certificate_pem: v.certificate_pem,
+                    not_after: v.not_after,
+                },
+            )?;
+            log::info!(
+                target: "opendeploy",
+                "Took a certificate named by the node key for the one the Go primary issued"
+            );
+        }
         let pin = application::pki::fingerprint(&cert.ca_pem).ok_or("invalid cluster CA")?;
         if key.accepts(pin, &cert, now()) {
             return Ok(Identity {
@@ -452,6 +468,171 @@ pub(crate) async fn acquire(cfg: &Config) -> Result<Identity> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use application::pki::{Authority, Material, NodeKey};
+    use client::{Frame, protocol::framing};
+    use tokio::net::TcpListener;
+    use tokio_rustls::{
+        TlsAcceptor,
+        rustls::{
+            ServerConfig, crypto::ring, pki_types::PrivateKeyDer, server::WebPkiClientVerifier,
+        },
+    };
+
+    fn go_certificate(ca: &Authority, name: &str, key: &Credential) -> Vec<u8> {
+        use openssl::{
+            asn1::Asn1Time,
+            bn::BigNum,
+            hash::MessageDigest,
+            pkey::PKey,
+            x509::{
+                X509, X509Builder, X509NameBuilder,
+                extension::{ExtendedKeyUsage, KeyUsage},
+            },
+        };
+        let issuer = X509::from_pem(&ca.certificate).unwrap();
+        let mut subject = X509NameBuilder::new().unwrap();
+        subject.append_entry_by_text("CN", name).unwrap();
+        let mut b = X509Builder::new().unwrap();
+        b.set_version(2).unwrap();
+        let serial = BigNum::from_u32(7).unwrap().to_asn1_integer().unwrap();
+        b.set_serial_number(&serial).unwrap();
+        b.set_subject_name(&subject.build()).unwrap();
+        b.set_issuer_name(issuer.subject_name()).unwrap();
+        b.set_pubkey(&PKey::private_key_from_pem(&key.0).unwrap())
+            .unwrap();
+        b.set_not_before(&Asn1Time::from_unix(now() / 1000 - 60).unwrap())
+            .unwrap();
+        b.set_not_after(&Asn1Time::days_from_now(365).unwrap())
+            .unwrap();
+        let usage = KeyUsage::new().critical().digital_signature().build();
+        b.append_extension(usage.unwrap()).unwrap();
+        let purpose = ExtendedKeyUsage::new().client_auth().build();
+        b.append_extension(purpose.unwrap()).unwrap();
+        let ca_key = PKey::private_key_from_pem(&ca.key.0).unwrap();
+        b.sign(&ca_key, MessageDigest::null()).unwrap();
+        b.build().to_pem().unwrap()
+    }
+
+    async fn renewal(listener: &TcpListener, primary: &Material, reply: &Certificate) {
+        #[expect(deprecated, reason = "ring is the provider this workspace links")]
+        let provider = Arc::new(ring::default_provider());
+        let mut roots = RootCertStore::empty();
+        let ca = CertificateDer::from_pem_slice(&primary.ca.certificate).unwrap();
+        roots.add(ca).unwrap();
+        let verifier = WebPkiClientVerifier::builder_with_provider(roots.into(), provider.clone())
+            .build()
+            .unwrap();
+        let mut config = ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_client_cert_verifier(verifier)
+            .with_single_cert(
+                vec![CertificateDer::from_pem_slice(&primary.primary_certificate).unwrap()],
+                PrivateKeyDer::from_pem_slice(&primary.primary_key.0).unwrap(),
+            )
+            .unwrap();
+        config.alpn_protocols = vec![b"h2".to_vec()];
+        let (socket, _) = listener.accept().await.unwrap();
+        let stream = TlsAcceptor::from(Arc::new(config))
+            .accept(socket)
+            .await
+            .unwrap();
+        let mut h2 = h2::server::handshake(stream).await.unwrap();
+        let (request, mut respond) = h2.accept().await.unwrap().unwrap();
+        assert_eq!(request.uri().path(), "/renewal");
+        let mut output = respond
+            .send_response(http::Response::new(()), false)
+            .unwrap();
+        tokio::spawn(async move { while h2.accept().await.is_some() {} });
+        let mut input = request.into_body();
+        let mut decoder = framing::StreamDecoder::default();
+        let frame = loop {
+            if let Some(body) = decoder.next(framing::SESSION_LIMIT).unwrap() {
+                break Frame::decode(&body).unwrap();
+            }
+            let bytes = input.data().await.unwrap().unwrap();
+            input.flow_control().release_capacity(bytes.len()).unwrap();
+            decoder.push(&bytes);
+        };
+        assert!(matches!(
+            frame.message,
+            client::Message::RenewCertificate(msg::RenewCertificate::Request(_))
+        ));
+        let answer = Frame {
+            id: frame.id,
+            message: msg::RenewCertificate::Result(p::RenewedCertificate {
+                ca_pem: reply.ca_pem.clone(),
+                certificate_pem: reply.certificate_pem.clone(),
+                not_after: reply.not_after,
+            })
+            .into(),
+        }
+        .encode();
+        let mut wire = framing::prefix(&answer).unwrap().to_vec();
+        wire.extend_from_slice(&answer);
+        output.send_data(bytes::Bytes::from(wire), false).unwrap();
+        input.data().await;
+    }
+
+    #[tokio::test]
+    async fn a_member_adopted_from_a_go_worker_exchanges_its_certificate_once() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let primary = Material::generate("first", now()).unwrap();
+        let machine = Secondary::generate().unwrap();
+        let old = go_certificate(&primary.ca, "coflip-prod", &machine.key);
+        let (key, name) = NodeKey::from_go_peer(&primary.ca.certificate, &old, now()).unwrap();
+        assert_eq!(name, "coflip-prod");
+        let member = tmp.path().join("member");
+        fs::create_dir(&member)?;
+        fs::write(member.join("key.pem"), &machine.key.0)?;
+        fs::write(member.join("ca.pem"), &primary.ca.certificate)?;
+        fs::write(member.join("cert.pem"), &old)?;
+        fs::write(member.join("node.id"), "1")?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let cfg = Config {
+            data: tmp.path().to_owned(),
+            cluster: listener.local_addr()?.to_string(),
+            primary: None,
+            underlay_address: None,
+            web_ca: None,
+            releases: None,
+            invite: None,
+            reconciler: "opendeploy-reconciler".into(),
+            enroll_only: false,
+            observe_only: false,
+        };
+        let wait = Duration::from_secs(5);
+
+        let other = Secondary::generate().unwrap();
+        let other = NodeKey::from_request(&other.request).unwrap();
+        let wrong = primary.ca.issue(&other, now()).unwrap();
+        let (_, refused) = tokio::time::timeout(wait, async {
+            tokio::join!(renewal(&listener, &primary, &wrong), acquire(&cfg))
+        })
+        .await?;
+        assert!(refused.is_err());
+        assert_eq!(fs::read(member.join("cert.pem"))?, old);
+
+        let issued = primary.ca.issue(&key, now()).unwrap();
+        let (_, identity) = tokio::time::timeout(wait, async {
+            tokio::join!(renewal(&listener, &primary, &issued), acquire(&cfg))
+        })
+        .await?;
+        let identity = identity?;
+        assert_eq!(
+            (identity.id, &identity.identifier),
+            (1, &machine.identifier)
+        );
+        assert_eq!(fs::read(member.join("cert.pem"))?, issued.certificate_pem);
+
+        drop(listener);
+        let identity = acquire(&cfg).await?;
+        assert_eq!(
+            (identity.id, &identity.identifier),
+            (1, &machine.identifier)
+        );
+        Ok(())
+    }
     #[test]
     fn installation_preserves_the_identity_and_rejects_missing_member_keys() -> Result<()> {
         let tmp = tempfile::tempdir()?;
