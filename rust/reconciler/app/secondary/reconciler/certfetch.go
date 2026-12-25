@@ -79,7 +79,7 @@ func runCertSecretFetch(ctx context.Context, store *instances, inputs *runtimein
 		for _, ref := range missingCertSecrets(store, inputs, acme, nets.Get()) {
 			if err := inputs.EnsureSecretRefs(ctx, []apigen.ValueRef{ref}); err != nil {
 				failed = true
-				slog.DebugContext(ctx, fmt.Sprintf("fetching certificate secret %s failed; the certificate in the bundle stays", ref), "err", err)
+				slog.WarnContext(ctx, fmt.Sprintf("fetching certificate secret %s failed; the certificate in the bundle stays", ref), "err", err)
 				continue
 			}
 			fetched = true

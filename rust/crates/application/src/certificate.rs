@@ -81,7 +81,12 @@ pub fn split(pem: &[u8]) -> Option<(Vec<u8>, crate::Credential)> {
 }
 
 /// The publisher checks the recovered private key against the pinned chain.
+/// A certificate migrated from a Go primary pins no chain: its secret holds
+/// the chain with the key, and the two are checked against each other.
 pub fn bundle(mut chain: Vec<u8>, key: &[u8]) -> Option<Vec<u8>> {
+    if chain.is_empty() {
+        return split(key).map(|_| key.to_vec());
+    }
     let public = X509::from_pem(&chain).ok()?.public_key().ok()?;
     let private = PKey::private_key_from_pem_passphrase(key, b"").ok()?;
     if !public.public_eq(&private) {
@@ -119,12 +124,13 @@ mod tests {
         ec::{EcGroup, EcKey},
         hash::MessageDigest,
         nid::Nid,
+        pkey::Private,
         x509::{X509Name, extension::SubjectAlternativeName},
     };
-    #[test]
-    fn leaf_pair_hostname_and_expiry() -> Result<(), openssl::error::ErrorStack> {
+    fn sample() -> Result<(X509, EcKey<Private>), openssl::error::ErrorStack> {
         let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1)?;
-        let key = PKey::from_ec_key(EcKey::generate(&group)?)?;
+        let ec = EcKey::generate(&group)?;
+        let key = PKey::from_ec_key(ec.clone())?;
         let mut builder = X509::builder()?;
         builder.set_version(2)?;
         let serial = BigNum::from_u32(1)?.to_asn1_integer()?;
@@ -144,7 +150,14 @@ mod tests {
             .build(&builder.x509v3_context(None, None))?;
         builder.append_extension(san)?;
         builder.sign(&key, MessageDigest::sha256())?;
-        let mut pem = builder.build().to_pem()?;
+        Ok((builder.build(), ec))
+    }
+
+    #[test]
+    fn leaf_pair_hostname_and_expiry() -> Result<(), openssl::error::ErrorStack> {
+        let (leaf, ec) = sample()?;
+        let key = PKey::from_ec_key(ec)?;
+        let mut pem = leaf.to_pem()?;
         let now = 1_750_000_000_000;
         assert_eq!(
             check(&pem, "sample.example.org", now).result,
@@ -184,6 +197,30 @@ mod tests {
             check(&pem, "sample.example.org", 1_800_000_000_001).result,
             Status::Expired
         );
+        Ok(())
+    }
+
+    /// A Go primary kept the chain and the key in the secret, and the
+    /// migration left the chain of the attempt empty.
+    #[test]
+    fn a_certificate_migrated_from_a_go_primary_is_bundled_from_its_secret()
+    -> Result<(), openssl::error::ErrorStack> {
+        let (leaf, ec) = sample()?;
+        let mut secret = leaf.to_pem()?;
+        secret.push(b'\n');
+        secret.extend(ec.private_key_to_pem()?);
+        assert!(secret.windows(14).any(|w| w == b"EC PRIVATE KEY"));
+        let bundled = bundle(vec![], &secret).expect("the secret holds the chain and its key");
+        assert_eq!(bundled, secret);
+        assert_eq!(
+            check(&bundled, "sample.example.org", 1_750_000_000_000).result,
+            Status::Ok
+        );
+        let (_, other) = sample()?;
+        let mut mismatched = leaf.to_pem()?;
+        mismatched.extend(other.private_key_to_pem()?);
+        assert!(bundle(vec![], &mismatched).is_none());
+        assert!(bundle(vec![], &ec.private_key_to_pem()?).is_none());
         Ok(())
     }
 }
