@@ -4,14 +4,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
-	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jptrs93/opsagent/rust/reconciler/apigen"
+	"github.com/jptrs93/opsagent/rust/reconciler/app/secondary/core/localinputs"
 	"github.com/jptrs93/opsagent/rust/reconciler/lib/nodesoftware"
 )
 
@@ -64,6 +66,101 @@ func TestRustProjection(t *testing.T) {
 	}
 }
 
+func TestWireGuardKeyCrossesThePipeAsBase64(t *testing.T) {
+	input, err := os.ReadFile("testdata/desired.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, _, err := desired(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var one apigen.WgPublicKey
+	for i := range one {
+		one[i] = 1
+	}
+	if peers := d.Net.Value.Peers; len(peers) != 1 || peers[0].WgPublicKey != one {
+		t.Fatalf("wrong peer key: %+v", peers)
+	}
+	stated, err := json.Marshal(apigen.NodeFacts{WgPublicKey: one})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(stated), `"wg_public_key":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="`) {
+		t.Fatalf("facts state the key as %s", stated)
+	}
+	leaf, err := apigen.DecodeProjectionPeer((&apigen.ProjectionPeer{NodeID: 1, WgPublicKey: one, WgListenPort: 51820}).Encode())
+	if err != nil || leaf.WgPublicKey != one {
+		t.Fatalf("peer leaf lost the key: %+v, %v", leaf, err)
+	}
+	for _, refused := range []string{`"AQEB"`, `"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB"`, `"not base64"`, `""`} {
+		var key apigen.WgPublicKey
+		if err := json.Unmarshal([]byte(refused), &key); err == nil {
+			t.Fatalf("accepted the key %s", refused)
+		}
+	}
+}
+
+func TestPeerOfAnotherUnderlayFamilyIsLeftOutWithItsRoutes(t *testing.T) {
+	input, err := os.ReadFile("testdata/desired.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	input = bytes.Replace(input, []byte(`"10.0.0.1"`), []byte(`"fd00::1"`), 1)
+	d, _, err := desired(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	net := d.Net.Value
+	if len(d.Unreachable) != 1 || d.Unreachable[0] != 1 || len(net.Peers) != 0 || len(net.Routes) != 0 {
+		t.Fatalf("kept the peer of another family: %+v, %+v", d.Unreachable, net)
+	}
+	if len(net.Publish) != 2 || len(net.Services) != 1 || len(d.Instances) != 2 {
+		t.Fatalf("lost the rest of the network: %+v", net)
+	}
+}
+
+func TestPeersOfOneWireGuardKeyAndOfTheKeyOfThisNodeAreRead(t *testing.T) {
+	input, err := os.ReadFile("testdata/desired.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var in map[string]any
+	if err := json.Unmarshal(input, &in); err != nil {
+		t.Fatal(err)
+	}
+	own := "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI="
+	shared := "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="
+	for node, key := range map[int]string{3: shared, 4: own} {
+		in["network"] = append(in["network"].([]any),
+			map[string]any{"path": []int{4, 4, 1, node}, "peer": map[string]any{
+				"node_id": node, "underlay_address": fmt.Sprintf("10.0.0.%d", node), "wg_listen_port": 51820, "wg_public_key": key,
+			}},
+			map[string]any{"path": []int{5, 1, 13 + node, 5, 0, node}, "route": map[string]any{"hosting_node_id": node, "ordinal": 0, "serving": true}},
+		)
+	}
+	input, err = json.Marshal(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, _, err := desired(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	net := d.Net.Value
+	if len(net.Peers) != 3 || len(net.Routes) != 3 || len(d.Unreachable) != 0 {
+		t.Fatalf("left out a peer or a route: %+v", net)
+	}
+	var keys []string
+	for _, peer := range net.Peers {
+		text, _ := peer.WgPublicKey.MarshalText()
+		keys = append(keys, string(text))
+	}
+	if !slices.Equal(keys, []string{shared, shared, own}) {
+		t.Fatalf("wrong peer keys: %v", keys)
+	}
+}
+
 func TestConcurrentProviderReplies(t *testing.T) {
 	r, w := io.Pipe()
 	defer r.Close()
@@ -108,20 +205,76 @@ func TestConcurrentProviderReplies(t *testing.T) {
 	}
 }
 
-func TestSealedInputsSurviveOfflineBootAndRetention(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.Mkdir(filepath.Join(dir, "member"), 0700); err != nil {
-		t.Fatal(err)
+func TestAWriteOnAnAttemptAnswersARefusalAsStaleAlone(t *testing.T) {
+	r, w := io.Pipe()
+	defer r.Close()
+	defer w.Close()
+	b := bridge{out: json.NewEncoder(w), pending: make(map[uint64]chan frame)}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	dec := json.NewDecoder(r)
+	for _, tc := range []struct {
+		reply frame
+		stale bool
+		fails bool
+	}{
+		{frame{Data: json.RawMessage(`{}`)}, false, false},
+		{frame{Data: json.RawMessage(`{"stale":true}`)}, true, false},
+		{frame{Error: "the primary refused the write"}, false, true},
+	} {
+		go func() {
+			var call frame
+			if err := dec.Decode(&call); err != nil || call.Kind != "acme" {
+				t.Errorf("the write crossed the pipe as %+v (%v)", call, err)
+			}
+			tc.reply.ID, tc.reply.Kind = call.ID, "reply"
+			b.consume(tc.reply)
+		}()
+		refused, err := b.Write(ctx, &apigen.WriteRequest{Mutations: []apigen.Mutation{{}}})
+		stale := refused != nil && refused.Rejection.Value.Stale != nil
+		if (err != nil) != tc.fails || stale != tc.stale || refused != nil && !stale {
+			t.Fatalf("the reply %s%s is answered as %+v (%v), want stale = %v and an error = %v", tc.reply.Data, tc.reply.Error, refused, err, tc.stale, tc.fails)
+		}
 	}
+}
+
+func TestSealedInputsSurviveOfflineBootAndRetention(t *testing.T) {
 	var out bytes.Buffer
 	b := bridge{out: json.NewEncoder(&out)}
-	seed := func(items string) *json.Decoder {
-		return json.NewDecoder(strings.NewReader(`{"kind":"inputs","data":[` + items + `]}`))
+	wireguard, inputs := bytes.Repeat([]byte{7}, 32), bytes.Repeat([]byte{9}, 32)
+	keysFrame := func(wireguard, inputs []byte) string {
+		data, err := json.Marshal(map[string][]byte{"wireguard": wireguard, "inputs": inputs})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return `{"kind":"keys","data":` + string(data) + `}`
 	}
-	cache, err := b.inputs(t.Context(), dir, seed(""))
-	if err != nil {
-		t.Fatal(err)
+	boot := func(items string) *localinputs.Store {
+		dec := json.NewDecoder(strings.NewReader(keysFrame(wireguard, inputs) + "\n" + `{"kind":"inputs","data":[` + items + `]}`))
+		keys, err := readKeys(dec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(keys.WireGuard[:], wireguard) || !bytes.Equal(keys.Inputs, inputs) {
+			t.Fatal("the keys of the worker did not arrive as it sent them")
+		}
+		cache, err := b.inputs(t.Context(), keys.Inputs, dec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cache
 	}
+	for _, refused := range []string{
+		`{"kind":"inputs","data":[]}`,
+		keysFrame(wireguard[:31], inputs),
+		keysFrame(wireguard, inputs[:31]),
+		keysFrame(wireguard, nil),
+	} {
+		if _, err := readKeys(json.NewDecoder(strings.NewReader(refused))); err == nil {
+			t.Fatalf("a first frame that is not the keys of the worker was read: %d bytes", len(refused))
+		}
+	}
+	cache := boot("")
 	ref := apigen.ValueRef{ID: 25, Version: 3}
 	if err := cache.StoreRuntimeInputs(map[apigen.ValueRef]string{ref: "fixture-private-value"}, nil); err != nil {
 		t.Fatal(err)
@@ -133,10 +286,7 @@ func TestSealedInputsSurviveOfflineBootAndRetention(t *testing.T) {
 	if row.Kind != "input" || bytes.Contains(row.Data, []byte("fixture-private-value")) {
 		t.Fatal("unexpected plaintext or missing encrypted row")
 	}
-	cache, err = b.inputs(t.Context(), dir, seed(string(row.Data)))
-	if err != nil {
-		t.Fatal(err)
-	}
+	cache = boot(string(row.Data))
 	secrets, _, err := cache.LoadRuntimeInputs()
 	if err != nil || secrets[ref] != "fixture-private-value" {
 		t.Fatalf("lost sealed input after boot: %v", err)

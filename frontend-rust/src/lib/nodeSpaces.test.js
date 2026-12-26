@@ -10,7 +10,7 @@ import {
     selectableSpaces,
 } from "./nodeSpaces.js";
 
-const node = (name, allowedSpaces) => ({id: name.length, name, identifier: `${name}-id`, allowedSpaces});
+const node = (name, allowedSpaces) => ({id: name.length, name, allowedSpaces});
 
 test("nodeAllowsSpace compares numerically", () => {
     const n = node("a", [1, 7]);

@@ -4,7 +4,7 @@
 /// A practicality of the managed service, where one process writes for many
 /// tenants. The log of a tenant is a sequence of records, and a record is one
 /// Block in a frame of its own with a version, a length and two checksums.
-/// Tenant record version 3 uses StoredMutationBody and the v2 partition
+/// Tenant record version 5 adds request nonces and canonical write proof
 /// commitments. The independent outer frame format is unchanged. An
 /// outer block is one write and one sync. It is this header in a frame,
 /// followed by the record of each tenant block, unchanged. Nothing in a
@@ -13,7 +13,8 @@
 type OuterHeader@C6 {
     /// one entry for each record that follows, in the same order
     entries@1: []type OuterEntry {
-        /// The founding ControlStatement hash identifies the tenant.
+        /// The cluster ID, the control head at control_seq 1, identifies
+        /// the tenant.
         tenant@1: [32]u8
         block_seq@2: u64
     }

@@ -26,7 +26,7 @@ restore a Go backup with the Rust restore command.
 | State | Independent block log, materialisation and scoped projections. | SQLite holds the log and entity tables in the same transaction. Go calls retained versions a state tree. Its table layout and hash chain cannot serve as a Rust checkpoint. |
 | Deployment model | A container spec includes networking, upgrade strategy and service account. Source version belongs to the source. Default volume choices are explicit. A typed declaration holds the targets of environment and mount references. | References are inline. The [Rust worker](../rust/crates/worker/src/desired.rs) expands the indexes for the Go reconciler. A workload union sits beside networking. Readiness is separate. Empty strings and a disabled flag encode choices. Preserve absence, defaults, units and version pins when importing. |
 | Access | Typed selectors and effects. Cluster administrators move resources and preview locally. System secrets have no space. | Optional lists, separate checks on the source, destination and referrers, a move preview RPC and system space zero. Re-evaluate visibility and permissions after import. |
-| Secret custody | [Standard or TDH2a](engineering/secrets.md) with a keeper, scope keys and per-value encryption. | Go seals values with a cluster master key. Plan an authorised export and fresh encryption of every retained value and verify historical pins. |
+| Secret custody | [Standard or TDH2a](engineering/secrets.md) with a secret guard, scope keys and per-value encryption. | Go seals values with a cluster master key. Plan an authorised export and fresh encryption of every retained value and verify historical pins. |
 | Settings | Host kind, listener configuration, backup and explicit store choices. Existing copies pin settings versions. | Earlier sections in the primary and browser. The old large-asset check can refuse a change while content is in a bucket. Preserve historical storage locations. |
 | Assets | Logged content ID per upload with a one-time claim. | Shared objects by storage key and local placement outside the log. Copy bytes, preserve sharing across retained versions and verify digests and pins. |
 | Node lifecycle | One service runs every node, and every node runs the agent. `Node.capabilities` states whether the node runs containers. The agent and its reconciler are one release, stated with the time of its write, and an install made on the machine at a later time is kept. The proxy release is pinned apart under the containers capability, by the hash of the reconciler of that release. A node references its profile at a version or holds one inline. | The remote worker is called a secondary. Separate services and independent agent and proxy releases. A proxy digest cannot identify a reconciler. `operator.worker` and `software` on the node, a profile by id alone, and no record of an install made on the machine. |
@@ -43,8 +43,15 @@ assumptions that an endpoint mapping alone cannot resolve.
 ### Callers and authority
 
 - Resume a saved bearer with `ResumeSession` on each new tunnel. Keep
-  passkey challenges and proofs in the same exchange. Recreate a viewer
-  subscription with its current scope after reconnecting.
+  native key or passkey challenges and proofs in the same exchange.
+  Recreate a viewer subscription with its current scope after reconnecting.
+- Sign core proposals by users, agents and workloads in both trust modes.
+  Nodes sign reports, ACME submissions and creation of each workload
+  session. The workload supplies a fresh public key and signs its
+  subsequent writes. See the [authority checks](engineering/signed-core.md#authority-paths).
+- Replace agent bearer links with [signed invitations](engineering/signed-core.md#agent-request-and-pickup).
+  The owner approves each request. The agent signs activation before
+  using the bearer.
 - Replace the [move preview](../backend/app/primary/webuihandler/moves.go)
   with a local preview from an administrator's view. Submit the
   [move](../datamodel/protocols/client/writes.dm) atomically and recompute
@@ -96,6 +103,9 @@ the remote worker.
 - [ ] Convert records and operations together. Recompute affected hash
   chains, rebuild state and compare full replay with the imported head.
   Check both viewer and node projections under the new rules.
+- [ ] Identify users without an active permanent key. Passwords and
+  bearer links for users, nodes and agents cannot carry over.
+  Arrange key recovery and issue new signed links before cutover.
 - [ ] Verify root recovery, passkey compatibility, delegated sessions and
   re-enrolment. Check stored credentials against the [Rust passkey adapter](../rust/crates/application/README.md)
   before deciding whether users must register fresh keys. Confirm each worker can fetch its pinned inputs. Keep the
@@ -139,34 +149,34 @@ column gives the corresponding operation or retirement. See the
 | GetV1AuthMethods | [AuthMethods](../datamodel/protocols/client/authentication.dm) |
 | PostV1AuthPasskeyLoginStart | [PasskeyLogin](../datamodel/protocols/client/authentication.dm) · Begin |
 | PostV1AuthPasskeyLoginFinish | [PasskeyLogin](../datamodel/protocols/client/authentication.dm) · Proof |
-| PostV1AuthPasswordLogin | [PasswordLogin](../datamodel/protocols/client/authentication.dm) |
+| PostV1AuthPasswordLogin | Retired. A native key can use [KeyLogin](../datamodel/protocols/client/authentication.dm). |
 | GetV1AuthCurrentSession | [ResumeSession](../datamodel/protocols/client/tunnel.dm) |
 | PostV1UserSessionsRevoke | [RevokeSession](../datamodel/protocols/client/authentication.dm) |
 | GetV1Account | [Account](../datamodel/protocols/client/authentication.dm) |
-| PostV1AccountRename | [RenameAccount](../datamodel/protocols/client/authentication.dm) |
-| PostV1AccountPassword | [ChangePassword](../datamodel/protocols/client/authentication.dm) |
-| PostV1AuthPasskeyRegisterStart | [PasskeyRegister](../datamodel/protocols/client/authentication.dm) · Begin |
-| PostV1AuthPasskeyRegisterFinish | [PasskeyRegister](../datamodel/protocols/client/authentication.dm) · Proof |
-| PostV1AccountPasskeysDelete | [DeletePasskey](../datamodel/protocols/client/authentication.dm) |
+| PostV1AccountRename | [EntityWrites](../datamodel/protocols/client/writes.dm) · complete user update |
+| PostV1AccountPassword | Retired. Rust holds no account password hashes. |
+| PostV1AuthPasskeyRegisterStart | Register locally with WebAuthn. |
+| PostV1AuthPasskeyRegisterFinish | [RegisterUserKey](../datamodel/protocols/client/writes.dm) signed by an existing permanent key |
+| PostV1AccountPasskeysDelete | [RevokeUserKey](../datamodel/protocols/client/writes.dm) |
 
 ### Bootstrap, invitations and recovery
 
 | Go RPC | Rust client destination |
 | --- | --- |
 | PostV1RootAdminsList | [RootAdmins](../datamodel/protocols/client/bootstrap.dm) |
-| PostV1RootAdminsCreate | [CreateRootAdmin](../datamodel/protocols/client/bootstrap.dm) |
+| PostV1RootAdminsCreate | [AdmitAdmin](../datamodel/protocols/client/authentication.dm) with the signatures of the threshold of root signers |
 | PostV1RootAdminsRecover | [RecoverRootAdmin](../datamodel/protocols/client/bootstrap.dm) |
-| PostV1RootKeyRotate | [RotateRootKey](../datamodel/protocols/client/bootstrap.dm) |
-| PostV1AuthLinkInfo | [LinkInfo](../datamodel/protocols/client/links.dm) |
-| PostV1AuthLinkPasskeyStart | [AcceptInvite](../datamodel/protocols/client/links.dm), [RedeemRecovery](../datamodel/protocols/client/links.dm) · Begin |
-| PostV1AuthInviteAccept | [AcceptInvite](../datamodel/protocols/client/links.dm) |
-| PostV1AuthRecoveryRedeem | [RedeemRecovery](../datamodel/protocols/client/links.dm) |
-| PostV1UserInvitesCreate | [CreateInvite](../datamodel/protocols/client/links.dm) |
-| PostV1UserRecoveriesCreate | [CreateRecovery](../datamodel/protocols/client/links.dm) |
+| PostV1RootKeyRotate | Retired. A control decision replaces a root signer or the key of a wrapping recipient. [SubmitControl](../datamodel/protocols/client/bootstrap.dm) relays it. |
+| PostV1AuthLinkInfo | [CheckSignedLink](../datamodel/protocols/client/links.dm) with proof of the copy key |
+| PostV1AuthLinkPasskeyStart | Register locally with WebAuthn after checking the signed link. |
+| PostV1AuthInviteAccept | [RegisterLinkKey and SubmitSignedLink](../datamodel/protocols/client/links.dm) with `AcceptInvite` |
+| PostV1AuthRecoveryRedeem | [RegisterLinkKey and SubmitSignedLink](../datamodel/protocols/client/links.dm) with `RedeemRecovery` |
+| PostV1UserInvitesCreate | [CreateSignedLink](../datamodel/protocols/client/links.dm) with `CreateInvite` |
+| PostV1UserRecoveriesCreate | [CreateSignedLink](../datamodel/protocols/client/links.dm) with `CreateRecovery` |
 | GetV1AgentSessionsInstructions | No Rust route |
 | PostV1AgentSessionsRequestStart | [RequestAgentSession](../datamodel/protocols/client/agents.dm) |
 | PostV1AgentSessionsGetSession | [CollectAgentSession](../datamodel/protocols/client/agents.dm) |
-| PostV1AgentSessionsCreate | [CreateAgentSession](../datamodel/protocols/client/agents.dm) |
+| PostV1AgentSessionsCreate | Retired. Use [request, owner approval and collection](engineering/signed-core.md#agent-request-and-pickup). |
 | PostV1AgentSessionsRevoke | [RevokeAgentSession](../datamodel/protocols/client/agents.dm) |
 
 ### State, reads and subscriptions
@@ -206,10 +216,10 @@ column gives the corresponding operation or retirement. See the
 | Go RPC | Rust client destination |
 | --- | --- |
 | PostV1SecretsGenerate | [Generate locally](../rust/crates/client/src/secrets.rs) and submit [SecretValue](../datamodel/protocols/client/writes.dm) |
-| PostV1SecretsReveal | [PrepareReveal and RevealSecret](../datamodel/protocols/client/secrets.dm) |
+| PostV1SecretsReveal | [RevealSecret](../datamodel/protocols/client/secrets.dm) with a locally constructed release request |
 | PostV1SecretsCheckCertificate | [CheckCertificate](../datamodel/protocols/client/secrets.dm) |
-| PostV1SecretsUnlock | [UnlockSecrets](../datamodel/protocols/client/secrets.dm) |
-| GetV1NodeInvitesClusterCa | [ClusterCaFingerprint](../datamodel/protocols/client/enrollment.dm) |
+| PostV1SecretsUnlock | No Rust route. [RestoreCustody](engineering/secrets.md#restoring-custody) gives a custodial key to an entitled principal from a recovery copy. The unlock of the keys of a lost leader is **planned**. |
+| GetV1NodeInvitesClusterCa | Retired. [EnrollmentStatus](../datamodel/protocols/client/enrollment.dm) returns the control sequence. |
 | PostV1NodesEnrollmentsRequest | [EnrollmentRequest](../datamodel/protocols/client/enrollment.dm) |
 | PostV1NodesEnrollmentsCertificate | [EnrollmentStatus](../datamodel/protocols/client/enrollment.dm) |
 | Get | HTTP static files |
@@ -219,8 +229,8 @@ column gives the corresponding operation or retirement. See the
 ## Cluster endpoint review
 
 The worker opens the connection. Handle the [selected mode and replay](../rust/crates/runtime/README.md#node-subscriptions)
-before live delivery. A custodian also uses AcquireCustody, TransferCustody
-and Contribute on the member tunnel. The primary can initiate log,
+before live delivery. A custodian also uses AcquireCustody, TransferCustody,
+Contribute and RewrapCustody on the member tunnel. The primary can initiate log,
 metric and preparation queries over that connection.
 
 | Go RPC | Rust cluster destination |
@@ -248,7 +258,11 @@ existing key pair before provisioning one.
 Go v0.0.657 collects the founding key material of the new format while
 the cluster runs. See [preparing a Go cluster](engineering/go-migration-preparation.md).
 No Go release converts the history. The [migration tool](engineering/go-primary-migration.md)
-of the Rust bundle converts the store of the stopped primary.
+of a released Rust bundle, v0.0.667 or earlier, converts the store of the
+stopped primary to the Rust format of those releases. The conversion to
+the control model is **planned**: the tool of a build of `main` stops
+with `the conversion of an earlier cluster to the control model is not
+built yet`.
 
 ## Go format 7 to 8
 

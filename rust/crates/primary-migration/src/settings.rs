@@ -12,6 +12,7 @@ use crate::{
     convert::{Converter, create},
     deployment::{PLAIN_VALUE, SECRET},
     history::DEPLOYMENT,
+    legacy::NOT_WRITTEN,
     schema::{self as old, core_entity::Value},
     source,
 };
@@ -61,8 +62,6 @@ pub(crate) struct SettingSecrets {
     pub(crate) system: HashSet<u64>,
     /// The secrets of a space the settings and a deployment name.
     pub(crate) shared: HashSet<u64>,
-    /// The seal the Go primary gave each version of a shared secret.
-    pub(crate) seals: HashMap<(u64, u32), old::SealedSecret>,
     copies: BTreeMap<(u64, u32), (u64, u32)>,
     /// Whether the last block states a version of the settings.
     closing: bool,
@@ -305,6 +304,7 @@ impl Converter<'_> {
                     author: primary,
                     session: None,
                     author_time: at,
+                    nonce: None,
                     operation_id,
                 }
             }
@@ -329,15 +329,6 @@ impl Converter<'_> {
                     next += 1;
                     (next - 1, 1)
                 });
-            let seal = &self.setting_secrets.seals[&(source, source_version)];
-            let sealed = match self.keys {
-                Some(keys) => keys.seal(copy, None, &keys.value(source, seal)?)?,
-                None => SecretSealed::PrimarySealed(PrimarySealed {
-                    master_key_version: PositiveU32(seal.smk_version),
-                    ciphertext: NonEmptyBytes(seal.ciphertext.clone()),
-                    nonce: NonEmptyBytes(seal.nonce.clone()),
-                }),
-            };
             let name = self.setting_secrets.secrets[&source]
                 .1
                 .last()
@@ -348,8 +339,7 @@ impl Converter<'_> {
                     id: copy,
                     key: FileName(name),
                     space_id: None,
-                    sealed: Some(sealed),
-                    value: None,
+                    sealed: Some(Err(NOT_WRITTEN)?),
                     directory_id: None,
                 })
                 .into(),
@@ -498,8 +488,7 @@ impl Converter<'_> {
                         .setting_secret(s.repo.unwrap_or_default().github_token, stage)?,
                 },
                 auth: AuthSettings {
-                    require_passkey: self
-                        .bool_setting(s.auth.unwrap_or_default().require_passkey)?,
+                    public_origin: None,
                 },
                 archive: if self.enabled(&archive.enabled)? {
                     ClusterSettingsArchive::ArchiveOn(ArchiveOn {

@@ -4,6 +4,7 @@ use super::change::internal;
 use super::*;
 use crate::permissions::grants;
 use crate::{Rule, law};
+use datamodel::custody::Holder;
 use datamodel::laws::Law;
 use deployments::host;
 
@@ -11,17 +12,21 @@ use deployments::host;
 pub(super) enum Claim {
     CopyKey([u8; 32]),
     Name(u32, String),
-    Identifier(String),
+    TlsKey([u8; 32]),
+    WgKey([u8; 32]),
     UnderlayV6(bool),
     DeploymentName(u64, String),
     Volume(u64),
     Forward(u64, PortForwardProtocol, Port),
     Listener(u64, Port),
     Serving(u64, u32),
-    AgentKey(u64),
+    AgentKey([u8; 32]),
     Credential(Vec<u8>),
     PublicKey(u64, Vec<u8>),
     Secret(Option<SpaceNumber>, Option<u64>, String),
+    Principal(u32),
+    Copy(Key, u32, u32),
+    Pair(u64, Holder),
 }
 
 pub(super) fn directory(v: &Value) -> (SpaceNumber, u32, Option<u64>) {
@@ -49,14 +54,18 @@ impl Row {
                         claim.push(Claim::Credential(w.credential_id.0.clone()));
                         claim.push(Claim::PublicKey(k.user_id, w.public_key.0.clone()));
                     }
+                    UserKeyMaterial::P256SigningKey(w) => {
+                        claim.push(Claim::PublicKey(k.user_id, w.public_key.to_vec()))
+                    }
                     UserKeyMaterial::ExternalSigningKey(w) => {
                         claim.push(Claim::PublicKey(k.user_id, w.public_key.to_vec()))
                     }
                 },
                 Entity::UserInviteKey(k) => claim.push(Claim::CopyKey(k.public_key)),
                 Entity::NodeInviteKey(k) => claim.push(Claim::CopyKey(k.public_key)),
+                Entity::AgentSessionInviteKey(k) => claim.push(Claim::CopyKey(k.public_key)),
                 Entity::UserRecoveryKey(k) => claim.push(Claim::CopyKey(k.public_key)),
-                Entity::AgentSigningKey(k) => claim.push(Claim::AgentKey(k.agent_session_id)),
+                Entity::AgentSigningKey(k) => claim.push(Claim::AgentKey(k.public_key)),
                 Entity::Instance(i) if i.state == InstanceTarget::RunServing => claim.push(
                     Claim::Serving(i.deployment.deployment_id, i.instance_ordinal),
                 ),
@@ -92,6 +101,7 @@ impl Row {
                 Entity::NodeAccessPolicy(p) => {
                     claim.push(Claim::Name(NODE_ACCESS_POLICY, p.name.0.clone()))
                 }
+                Entity::CustodianPair(p) => claim.push(Claim::Pair(p.key_id, p.holder())),
                 _ => {}
             },
             Value::Deployment(d) => {
@@ -117,9 +127,13 @@ impl Row {
                         n.reported.underlay_address,
                         NodeReportedUnderlayAddress::IPv6Address(_)
                     )));
+                    claim.push(Claim::WgKey(n.reported.wg_public_key));
                 }
                 claim.push(Claim::Name(NODE, n.operator.name.0.clone()));
-                claim.push(Claim::Identifier(n.reported.identifier.clone()));
+                claim.push(Claim::TlsKey(n.reported.tls_key_fingerprint));
+                if let Some(principal) = n.principal_id {
+                    claim.push(Claim::Principal(principal));
+                }
                 if let Some(r) = n.profile_reference() {
                     add(NODE_PROFILE, r.profile_id);
                 }
@@ -137,18 +151,27 @@ impl Row {
                     add(USER_INVITE, id);
                 }
             }
-            Value::UserRecovery(r) => add(USER, r.user_id),
             Value::UserInvite(i) if self.version == 1 => {
                 references::invite(i, |(s, id)| add(s, id))
             }
             Value::UserInvite(_) => {}
             Value::AgentSessionInvite(i) => add(USER, i.user_id),
-            Value::SecretKeyslot(s) => match &s.recipient {
-                public::SecretKeyslotRecipient::Recovery(r) => add(ROOT_KEY, r.root_key_id),
-                public::SecretKeyslotRecipient::Machine(m) => add(NODE, m.node_id),
-            },
+            Value::GuardKeyRecovery(r) => {
+                let to = &r.recipient;
+                claim.push(Claim::Copy(
+                    (GUARD_KEY, r.guard_key_id),
+                    to.recipient_id,
+                    to.version.0,
+                ));
+                add(GUARD_KEY, r.guard_key_id);
+            }
             Value::CustodialKeyRecovery(r) => {
-                add(ROOT_KEY, r.root_key_id);
+                let to = &r.recipient;
+                claim.push(Claim::Copy(
+                    (CUSTODIAL_KEY, r.key_id),
+                    to.recipient_id,
+                    to.version.0,
+                ));
                 add(CUSTODIAL_KEY, r.key_id);
             }
             Value::VaultDirectory(_)
@@ -187,6 +210,37 @@ impl CoreVerifier {
             .map(|(_, source)| *source)
     }
 
+    pub(super) fn owner(&self, claim: Claim) -> Option<Key> {
+        let (_, key) = self
+            .claims
+            .range((claim.clone(), LOW)..=(claim, HIGH))
+            .next()?;
+        Some(*key)
+    }
+
+    pub(super) fn bound(&self, principal: u32) -> Option<u64> {
+        let (_, node) = self.owner(Claim::Principal(principal))?;
+        Some(node)
+    }
+
+    fn check_retired(
+        &self,
+        copy: &WrappingKeyRef,
+        current: &datamodel::control::RecipientEntry,
+        material: Key,
+        law: &'static Law,
+    ) -> Result<()> {
+        let current = WrappingKeyRef::from(current);
+        let stays = self
+            .referring(material)
+            .any(|k| match self.rows[&k].value.as_ref() {
+                Some(Value::CustodialKeyRecovery(c)) => c.recipient == current,
+                Some(Value::GuardKeyRecovery(c)) => c.recipient == current,
+                _ => false,
+            });
+        crate::hold(*copy != current && stays, law)
+    }
+
     fn check_pin(
         &self,
         k: Key,
@@ -220,10 +274,13 @@ impl CoreVerifier {
 
     pub(super) fn check_row(
         &self,
+        control: &::control::Verified,
+        proof_head: [u8; 32],
         key: Key,
         previous: Option<&Value>,
         creates: &BTreeSet<Key>,
     ) -> Result<()> {
+        let state = &control.state;
         let row = &self.rows[&key];
         let Some(v) = &row.value else {
             if let Some(by) = self
@@ -236,7 +293,21 @@ impl CoreVerifier {
                     by,
                 });
             }
-            return Ok(());
+            return match previous {
+                Some(Value::CustodialKeyRecovery(old)) => self.check_retired(
+                    &old.recipient,
+                    ::control::custody_recipient(state),
+                    (CUSTODIAL_KEY, old.key_id),
+                    &law::CUSTODIAL_KEY_RECOVERY_DELETE_NEEDS_CURRENT_COPY,
+                ),
+                Some(Value::GuardKeyRecovery(old)) => self.check_retired(
+                    &old.recipient,
+                    ::control::guard_recipient(state),
+                    (GUARD_KEY, old.guard_key_id),
+                    &law::GUARD_KEY_RECOVERY_DELETE_NEEDS_CURRENT_COPY,
+                ),
+                _ => Ok(()),
+            };
         };
         for c in &row.claims {
             let owners = |claim: Claim| self.claims.range((claim.clone(), LOW)..=(claim, HIGH));
@@ -295,7 +366,8 @@ impl CoreVerifier {
                             &law::NODE_ACCESS_POLICY_NODE_ACCESS_POLICY_NAME
                         }
                         Claim::Name(..) => &law::NODE_NODE_NAME,
-                        Claim::Identifier(_) => &law::NODE_NODE_IDENTIFIER,
+                        Claim::TlsKey(_) => &law::NODE_TLS_KEY,
+                        Claim::WgKey(_) => &law::NODE_MEMBER_WG_PUBLIC_KEY,
                         Claim::DeploymentName(..) => &law::DEPLOYMENT_DEPLOYMENT_IDENTITY,
                         Claim::Volume(_) => &law::DEPLOYMENT_VOLUME_HELD_ONCE,
                         Claim::Forward(..) | Claim::Listener(..) => {
@@ -304,6 +376,13 @@ impl CoreVerifier {
                         Claim::Serving(..) => &law::INSTANCE_SERVING_SLOT,
                         Claim::AgentKey(_) => &law::AGENT_SIGNING_KEY_ONE_KEY,
                         Claim::Secret(..) => &law::SECRET_SECRET_SIBLING_KEY,
+                        Claim::Principal(_) => &law::NODE_ONE_NODE_PER_PRINCIPAL,
+                        Claim::Copy((GUARD_KEY, _), ..) => &law::GUARD_KEY_RECOVERY_ONE_PER_KEY,
+                        Claim::Copy(..) => &law::CUSTODIAL_KEY_RECOVERY_ONE_PER_KEY,
+                        Claim::Pair(_, Holder::Entitlement(_)) => {
+                            &law::CUSTODIAN_PAIR_ONE_PER_ENTITLEMENT
+                        }
+                        Claim::Pair(..) => &law::CUSTODIAN_PAIR_ONE_LEADER_PAIR,
                         // The three link keys state this law in the same words.
                         Claim::CopyKey(_) => &law::USER_INVITE_KEY_UNIQUE_COPY,
                         Claim::Credential(_) | Claim::PublicKey(..) | Claim::UnderlayV6(_) => {
@@ -337,8 +416,20 @@ impl CoreVerifier {
                     Some(Value::Deployment(old)) => Some(old.as_ref()),
                     _ => None,
                 };
-                validation::deployment::placement(d, n)?;
-                validation::deployment::capacity(d, prior, n)?;
+                validation::deployment::placement(d, n.status)?;
+                if let Some(request) = validation::deployment::changed_resources(d, prior) {
+                    let host = n
+                        .reported
+                        .capacity
+                        .as_ref()
+                        .ok_or(Error::Law(&law::DEPLOYMENT_RESOURCES_WITHIN_NODE_CAPACITY))?;
+                    validation::deployment::capacity(
+                        request,
+                        host.memory_bytes,
+                        host.cpu_count,
+                        |kind| host.devices.iter().filter(|dev| dev.kind == kind).count(),
+                    )?;
+                }
                 self.dependencies(d)?;
                 for k in self.referring(key) {
                     match self.get(k)? {
@@ -399,6 +490,68 @@ impl CoreVerifier {
                 }
             }
             Value::Whole(Entity::AuthzGrant(g)) => self.binding(g)?,
+            Value::Whole(Entity::CustodianPair(p)) => {
+                let Value::Whole(Entity::CustodialKey(k)) = self.get((CUSTODIAL_KEY, p.key_id))?
+                else {
+                    unreachable!()
+                };
+                let Value::SystemConfig(config) = self.get((SYSTEM_CONFIG, 1))? else {
+                    unreachable!()
+                };
+                let suite = config.custody_suite;
+                crate::custody::check_pair(control, proof_head, suite, (**k).clone(), p)?;
+            }
+            Value::CustodialKeyRecovery(r) if previous.is_none() => {
+                let Value::Whole(Entity::CustodialKey(k)) = self.get((CUSTODIAL_KEY, r.key_id))?
+                else {
+                    unreachable!()
+                };
+                crate::hold(
+                    k.public_key().is_some(),
+                    &law::CUSTODIAL_KEY_RECOVERY_ACTIVE_RECIPIENT,
+                )?;
+                let Value::SystemConfig(config) = self.get((SYSTEM_CONFIG, 1))? else {
+                    unreachable!()
+                };
+                crate::hold(
+                    (config.custody_suite == CustodySuite::Standard)
+                        == matches!(
+                            r.material,
+                            public::CustodialKeyRecoveryMaterial::Standard(_)
+                        ),
+                    &law::CUSTODIAL_KEY_RECOVERY_SUITE,
+                )?;
+                if let public::CustodialKeyRecoveryMaterial::Threshold(points) = &r.material {
+                    crate::hold(
+                        k.public_key().is_some_and(|public| {
+                            crate::custody::sums(
+                                points.custodian_point,
+                                points.leader_point,
+                                public,
+                            )
+                        }),
+                        &law::CUSTODIAL_KEY_RECOVERY_BINDING,
+                    )?;
+                }
+                crate::hold(
+                    r.recipient == ::control::custody_recipient(state).into(),
+                    &law::RECOVERY_COVERAGE_CURRENT_RECIPIENT,
+                )?;
+            }
+            Value::GuardKeyRecovery(r) if previous.is_none() => {
+                let Value::Whole(Entity::GuardKey(k)) = self.get((GUARD_KEY, r.guard_key_id))?
+                else {
+                    unreachable!()
+                };
+                crate::hold(
+                    k.commitment.is_some(),
+                    &law::GUARD_KEY_RECOVERY_ESTABLISHED_VERSION,
+                )?;
+                crate::hold(
+                    r.recipient == ::control::guard_recipient(state).into(),
+                    &law::RECOVERY_COVERAGE_CURRENT_RECIPIENT,
+                )?;
+            }
             Value::Whole(Entity::AuthzGrantTemplate(_)) => {
                 for k in self.referring(key) {
                     if let Value::Whole(Entity::AuthzGrant(g)) = self.get(k)? {
@@ -414,7 +567,7 @@ impl CoreVerifier {
                             (s, id),
                             version,
                             None,
-                            &law::SYSTEM_CONFIG_PRIMARY_CREDENTIALS,
+                            &law::SYSTEM_CONFIG_SYSTEM_CREDENTIALS,
                         );
                     }
                 });
@@ -511,10 +664,21 @@ impl CoreVerifier {
             return Err(Error::Law(&law::DEPLOYMENT_PLACEMENT_NODES_ARE_MEMBERS));
         }
         for a in &d.dependencies.addresses {
-            validation::deployment::address(d, a, self.deployment(a.deployment_id)?)?;
+            let other = self.deployment(a.deployment_id)?;
+            validation::deployment::address(
+                d,
+                a,
+                other.space_id,
+                other.spec.as_container().networking.mode,
+            )?;
         }
         for m in &d.dependencies.volumes {
-            validation::deployment::mount(d, self.deployment(m.deployment_id)?)?;
+            let other = self.deployment(m.deployment_id)?;
+            let has_volume = !matches!(
+                other.spec.as_container().container.runtime.default_volume,
+                public::ContainerRuntimeDefaultVolume::NoVolume(_)
+            );
+            validation::deployment::mount(d, other.id, other.space_id, host(other), has_volume)?;
         }
         let mut result = Ok(());
         deployments::pins(&d.dependencies, |s, id, v| {

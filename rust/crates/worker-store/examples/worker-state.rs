@@ -76,7 +76,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     if f["sha256"] != actual {
                         return Err("archive digest mismatch".into());
                     }
-                    let (kind, table) = if host { (3, "metrics/node") } else { (2, "metrics") };
+                    let (kind, table) = if host {
+                        (3, "metrics/node")
+                    } else {
+                        (2, "metrics")
+                    };
                     println!("{kind} {actual} {table}/{date}/{name}");
                 }
             }

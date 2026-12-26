@@ -6,7 +6,7 @@ type NodeReceipt {
 }
 
 type CertificateWrite {
-    write@1: AuthoredWrite
+    write@1: ProposedWrite
     parts@2: CustodialWriteParts
 }
 
@@ -15,7 +15,7 @@ protocol Cluster@2 {
     /// A create uses the existing instance ID.
     operation InstanceStatuses@10 {
         messages {
-            Request@1: AuthoredWrite
+            Request@1: ProposedWrite
             Written@2: NodeReceipt
             Refused@3: wire.OperationError
         }
@@ -36,7 +36,7 @@ protocol Cluster@2 {
     /// Record a failed issuance attempt from the primary node.
     operation AcmeAttemptFailure@15 {
         messages {
-            Request@1: AuthoredWrite
+            Request@1: ProposedWrite
             Written@2: NodeReceipt
             Refused@3: wire.OperationError
         }
@@ -49,7 +49,7 @@ protocol Cluster@2 {
 
         laws access {
             primary_node@1 {
-                prose "The author is the node of the primary."
+                prose "The author is the node of the leader."
             }
         }
     }
@@ -57,7 +57,7 @@ protocol Cluster@2 {
     /// Report the node’s part of an issuance attempt.
     operation AcmeAttemptReport@16 {
         messages {
-            Request@1: AuthoredWrite
+            Request@1: ProposedWrite
             Written@2: NodeReceipt
             Refused@3: wire.OperationError
         }
@@ -101,7 +101,7 @@ protocol Cluster@2 {
     /// Update the node’s self-reported configuration.
     operation NodeReport@18 {
         messages {
-            Request@1: AuthoredWrite
+            Request@1: ProposedWrite
             Written@2: NodeReceipt
             Refused@3: wire.OperationError
         }
@@ -123,7 +123,7 @@ protocol Cluster@2 {
     /// A create uses the existing node ID.
     operation NodeStatus@19 {
         messages {
-            Request@1: AuthoredWrite
+            Request@1: ProposedWrite
             Written@2: NodeReceipt
             Refused@3: wire.OperationError
         }
@@ -144,7 +144,7 @@ protocol Cluster@2 {
     /// Create a service-account session for an instance on this node.
     operation InstanceSession@20 {
         messages {
-            Request@1: AuthoredWrite
+            Request@1: ProposedWrite
             Written@2: NodeReceipt
             Refused@3: wire.OperationError
         }

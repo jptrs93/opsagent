@@ -11,8 +11,11 @@
 
 <section id="identity" class="page">
 <h2>Who is acting?</h2>
-<p>A password or passkey establishes a user session. Following an invite sets up credentials. An administrator must approve the account before the user can sign in. Recovery also requires approval. The root key provides a separate way to create or recover an administrator.</p>
-<p>An agent session acts for a user with the permissions that apply to delegated access. A workload can act for the service account named by its deployment through its instance session. It does not inherit the permissions of whoever deployed it.</p>
+<p>You sign in with a permanent key. The web UI supports passkeys and 12-word signing phrases. Both sign a fresh challenge to open a read session. If you use a phrase, the browser derives the signing key locally. The cluster receives the signature and public key. A read session can last up to 48 hours.</p>
+<p>The first time you make an ordinary change in a tab, the browser asks you to authorise a temporary signing key. The tab can use it for up to 12 hours. Some changes always require a permanent key, including approving a user or node, changing grants and adding or revoking a permanent key.</p>
+<p>To let an agent act for you, check that the approval code under <strong>Sessions</strong> matches the code the agent shows. Approval lets the agent activate its own signing key and read session. Only permissions delegated to agents apply.</p>
+<p>Read sessions and temporary signing keys can be revoked independently. To cut off both, revoke the session under <strong>User sessions</strong> or <strong>Agent sessions</strong> and any affected keys under <strong>Signing keys</strong>. Manage your permanent keys under <strong>Users &amp; access</strong>, <strong>You</strong>. See <a href="{base}/reference/user-and-access-rule/#recovery">account recovery</a> if you lose access to all of them.</p>
+<p>A workload can act for the service account named by its deployment through its instance session. It does not inherit the permissions of whoever deployed it.</p>
 </section>
 
 <section id="grants" class="page">

@@ -8,6 +8,7 @@ import {
     pickupExpired,
     requestExpired,
     sessionExpired,
+    sessionExpiresAt,
     sessionLive,
     sessionPending,
     sessionStatus,
@@ -17,12 +18,14 @@ import {
 const NOW = new Date("2026-08-06T12:00:00Z").getTime();
 const at = (offsetHours) => new Date(NOW + offsetHours * 3600 * 1000);
 
-const session = (id, {hoursLeft = 6, status = STATUS.APPROVED} = {}) => ({
+const session = (id, {hoursLeft = 6, status = STATUS.ACTIVE} = {}) => ({
     id,
     sessionId: `s-${id}`,
-    createdAt: at(-1),
+    createdAt: at(hoursLeft - 6.1),
+    updatedAt: at(hoursLeft - 6),
     status,
-    token: {prefix: `tok${id}`, expiresAt: at(hoursLeft)},
+    requestedSigningKey: new Uint8Array(32),
+    token: {prefix: `tok${id}`, lifetime: 6 * 3600_000},
 });
 
 const pending = (id) => ({
@@ -30,28 +33,42 @@ const pending = (id) => ({
     sessionId: `s-${id}`,
     createdAt: at(-0.05),
     status: STATUS.PENDING,
+    requestedSigningKey: new Uint8Array(32),
+    token: {prefix: `tok${id}`, lifetime: 6 * 3600_000},
     approvalCode: "K7M-4QP2",
     requestingAddress: "10.0.0.4",
 });
 
-test("an approved session with time left is live", () => {
+test("an active session with time left is live", () => {
     assert.equal(sessionLive(session("a"), NOW), true);
     assert.equal(sessionExpired(session("a"), NOW), false);
 });
 
 test("expiry is treated as exclusive", () => {
-    const expiring = {...session("a"), token: {prefix: "tok", expiresAt: new Date(NOW)}};
+    const expiring = session("a", {hoursLeft: 0});
     assert.equal(sessionExpired(expiring, NOW), true);
     assert.equal(sessionLive(expiring, NOW), false);
 });
 
-// A pending or uncollected session has no token yet. Reading that as "expired"
-// would show every fresh request as dead on arrival.
-test("a missing token is not treated as expired", () => {
-    assert.equal(sessionExpired({}, NOW), false);
-    assert.equal(sessionExpired({token: undefined}, NOW), false);
-    assert.equal(sessionExpired({token: {prefix: "tok", expiresAt: new Date(0)}}, NOW), false);
-    assert.equal(sessionPending(pending("p"), NOW), true);
+test("the token lifetime only starts when activation is accepted", () => {
+    const request = pending("a");
+    assert.equal(sessionExpiresAt(request), null);
+    const approved = {...request, status: STATUS.APPROVED, updatedAt: at(-0.04)};
+    assert.equal(sessionExpiresAt(approved), null);
+    const active = {...approved, status: STATUS.ACTIVE, updatedAt: at(-0.01)};
+    assert.deepEqual(sessionExpiresAt(active), at(5.99));
+    assert.equal(sessionExpiresAt({...active, status: STATUS.REVOKED}), null);
+});
+
+test("an older uncollected request missing a public key or prepared bearer must be made again", () => {
+    for (const status of [STATUS.PENDING, STATUS.APPROVED]) {
+        for (const missing of ["requestedSigningKey", "token"]) {
+            const old = {...pending("a"), status, [missing]: undefined};
+            assert.equal(sessionStatus(old, NOW).label, "New request required");
+            assert.equal(sessionPending(old, NOW), false);
+            assert.equal(sessionLive(old, NOW), false);
+        }
+    }
 });
 
 test("status reports why a session stopped, not just that it did", () => {
@@ -62,10 +79,11 @@ test("status reports why a session stopped, not just that it did", () => {
     assert.equal(sessionStatus(session("d"), NOW).label, "Active");
 });
 
-test("an approved session with no token is waiting to be collected", () => {
-    const approved = {...session("a"), token: undefined};
+test("an approved session is waiting to be collected", () => {
+    const approved = session("a", {status: STATUS.APPROVED});
     assert.equal(sessionStatus(approved, NOW).label, "Approved, not collected");
-    assert.equal(sessionLive(approved, NOW), true);
+    assert.equal(sessionLive(approved, NOW), false);
+    assert.equal(sessionStoppable(approved, NOW), true);
 });
 
 test("pending requests sort above live sessions, and dead ones sink", () => {
@@ -114,12 +132,13 @@ test("a request older than its time to be approved is expired, with nothing writ
 });
 
 test("an approval that was not collected in time is expired", () => {
-    const approved = {...session("a"), token: undefined, approvedAt: new Date(NOW - PICKUP_TTL_MS)};
+    const approved = {...session("a", {status: STATUS.APPROVED}), updatedAt: new Date(NOW - PICKUP_TTL_MS)};
     assert.equal(pickupExpired(approved, NOW), true);
+    assert.equal(sessionStoppable(approved, NOW), false);
     assert.equal(sessionLive(approved, NOW), false);
     assert.equal(sessionStatus(approved, NOW).label, "Expired, not collected");
-    const waiting = {...approved, approvedAt: new Date(NOW - PICKUP_TTL_MS + 1000)};
+    const waiting = {...approved, updatedAt: new Date(NOW - PICKUP_TTL_MS + 1000)};
     assert.equal(pickupExpired(waiting, NOW), false);
     assert.equal(sessionStatus(waiting, NOW).label, "Approved, not collected");
-    assert.equal(pickupExpired({...session("b"), approvedAt: new Date(NOW - 2 * PICKUP_TTL_MS)}, NOW), false);
+    assert.equal(pickupExpired({...session("b"), updatedAt: new Date(NOW - 2 * PICKUP_TTL_MS)}, NOW), false);
 });

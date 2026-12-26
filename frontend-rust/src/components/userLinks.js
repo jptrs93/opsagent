@@ -2,7 +2,7 @@ import van from "vanjs-core";
 import {api} from "../browser/index.js";
 import {approveUser} from "../state/write.js";
 import {spinnerButton} from "./spinnerbutton.js";
-import {DEFAULT_LINK_USES, MAX_LINK_USES, daysLeft, linkUrl, linkUses, userRecovering, userUnapproved} from "../lib/userLinks.js";
+import {DEFAULT_LINK_USES, MAX_LINK_USES, linkUrl, linkUses, userRecovering, userUnapproved} from "../lib/userLinks.js";
 import {checkIcon, closeIcon, copyIcon, lifeBuoyIcon, plusIcon} from "../lib/icons.js";
 
 const {button, div, h2, input, option, p, select, span} = van.tags;
@@ -56,23 +56,31 @@ export const frame = ({title, testid, onClose}, ...body) => div(
             }, closeIcon({class: "h-4 w-4"}))),
         div({class: "app-scroll min-h-0 flex-1 overflow-y-auto px-4 py-4"}, div({class: "flex flex-col gap-4"}, ...body))));
 
-export const copyButton = (value, testid = "user-link-copy", label = "Copy") => {
+export const copyButton = (value, testid = "user-link-copy", label = "Copy", onFailure) => {
     const copied = van.state(false);
+    const manual = van.state(false);
     return button({
         type: "button",
         class: "auth-wbtn inline-flex h-7 flex-none cursor-pointer items-center gap-1 rounded-md px-2 text-[11px]",
         "data-testid": testid,
         onclick: async () => {
-            try { await navigator.clipboard.writeText(value); } catch {}
+            try {
+                await navigator.clipboard.writeText(value);
+            } catch {
+                copied.val = false;
+                manual.val = true;
+                onFailure?.();
+                return;
+            }
+            manual.val = false;
             copied.val = true;
             setTimeout(() => { copied.val = false; }, 1500);
         },
-    }, () => copied.val ? checkIcon({class: "h-3 w-3 text-green-400"}) : copyIcon({class: "h-3 w-3"}), () => copied.val ? "Copied" : label);
+    }, () => copied.val ? checkIcon({class: "h-3 w-3 text-green-400"}) : copyIcon({class: "h-3 w-3"}), () => copied.val ? "Copied" : manual.val ? "Copy manually" : label);
 };
 
 const linkPanel = ({kind, created, text, onClose}) => {
     const url = linkUrl(kind, created.token, window.location.origin);
-    const days = daysLeft(created.expiresAt);
     return div({class: "flex flex-col gap-4"},
         notice("ok", text),
         div({class: "flex flex-col gap-1.5"},
@@ -81,9 +89,7 @@ const linkPanel = ({kind, created, text, onClose}) => {
                 span({class: "min-w-0 flex-1 truncate font-mono text-xs text-gray-200", "data-testid": "user-link"}, url),
                 copyButton(url)),
             p({class: "text-[11px] text-gray-500"},
-                created.token.startsWith("signed.")
-                    ? "The link requires your live signing key. Copy a fresh link from Invites after signing out."
-                    : `Expires in ${days} day${days === 1 ? "" : "s"}. Copy this link now. It is only shown once.`)),
+                "Each copy has its own key. Revoking the link disables all copies. You can make a fresh copy from Invites.")),
         actionRow(actionButton("Done", onClose, {primary: true, testid: "user-link-done"})));
 };
 
@@ -165,7 +171,7 @@ export function linkChoiceOverlay({onInvite, onRecover, onClose}) {
             choiceCard({
                 icon: lifeBuoyIcon({class: "h-4 w-4"}),
                 title: "Recover a user",
-                text: "A link that lets one existing user set new credentials, once. For someone who lost a password or a passkey.",
+                text: "A one-use link for someone who lost access to their signing keys.",
                 testid: "link-choice-recover",
                 onclick: onRecover,
             })));
@@ -278,7 +284,7 @@ export function recoveryOverlay({user, users = [], onClose, onBack}) {
                 user ? "" : picker(),
                 p({class: "text-sm text-gray-300"},
                     () => `Create a link that lets ${who()} set new credentials. Nothing about the account changes until the link is followed. ` +
-                    "When it is, every passkey and session of the account is dropped and the account is locked until a cluster admin approves it."),
+                    "Recovery revokes the old keys and sessions and locks the account until a cluster admin approves it."),
                 actionRow(
                     onBack ? quietButton("Back", onBack, "recovery-back") : quietButton("Cancel", onClose, "recovery-cancel"),
                     actionButton("Create recovery link", create, {primary: true, testid: "recovery-create", disabledWhen: () => !picked.val}))));

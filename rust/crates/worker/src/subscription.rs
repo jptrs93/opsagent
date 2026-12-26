@@ -8,10 +8,12 @@ use client::{
     payload::SubscriptionMode::{self, Entities, Full, Projection, Redacted},
 };
 
+pub(crate) type SharedVerifier = std::sync::Arc<std::sync::Mutex<engine::verifier::CoreVerifier>>;
+
 pub(crate) struct Subscription {
-    mode: SubscriptionMode,
+    pub(crate) mode: SubscriptionMode,
     head: u64,
-    verifier: engine::verifier::CoreVerifier,
+    pub(crate) verifier: SharedVerifier,
     replay: Option<projection::EntityReplay>,
     pub(crate) projection: NodeProjection,
     pub(crate) live: bool,
@@ -34,12 +36,14 @@ impl Subscription {
         let mut sub = Self {
             mode,
             head,
-            verifier: store
-                .authority
-                .clone()
-                .map(engine::verifier::CoreVerifier::authenticated)
-                .unwrap_or_default(),
-            replay: (mode == Entities).then(projection::EntityReplay::default),
+            verifier: std::sync::Arc::new(std::sync::Mutex::new(
+                store
+                    .authority
+                    .clone()
+                    .map(engine::verifier::CoreVerifier::authenticated)
+                    .unwrap_or_default(),
+            )),
+            replay: (mode == Entities).then(|| projection::EntityReplay::new(store.node)),
             projection: NodeProjection::default(),
             live: false,
         };
@@ -54,16 +58,29 @@ impl Subscription {
         identity: &crate::enrollment::Identity,
         signer: &auth::authority::NodeSigner,
     ) -> Result<()> {
-        self.verifier
-            .check_member(identity.id, &identity.identifier, signer.public_key())?;
+        self.verifier.lock().unwrap().check_member(
+            identity.id,
+            &identity.key.fingerprint,
+            &datamodel::entities::core::NodeSigningKey::ed25519(signer.public_key()),
+        )?;
         Ok(())
     }
 
     fn catch_up(&mut self, frame: &datamodel::wire::CoreStreamFrame) -> Result<()> {
-        self.verifier.apply(frame)?;
+        self.verifier.lock().unwrap().apply(frame)?;
         if let Some(replay) = &mut self.replay {
             replay.core(frame)?;
         }
+        Ok(())
+    }
+
+    fn verify_live(&self, frame: &datamodel::wire::CoreStreamFrame) -> Result<()> {
+        // The verifier accepts gaps for catch-up. Reject a live gap before
+        // advancing the history shared with the custodian.
+        if self.projection.block_seq.checked_add(1) != Some(frame.block_seq) {
+            return Err("missing live core frame".into());
+        }
+        self.verifier.lock().unwrap().apply(frame)?;
         Ok(())
     }
 
@@ -76,16 +93,16 @@ impl Subscription {
             (Projection | Redacted, false, Connect::Snapshot(frame)) => (frame, None),
             (Entities, false, Connect::EntitySnapshot(entities)) => {
                 let replay = self.replay.as_mut().unwrap();
-                let frame = replay.snapshot(store.node, &entities)?;
+                let frame = replay.snapshot(&entities)?;
                 (frame, None)
             }
             (Projection | Redacted, true, Connect::Update(update)) => {
                 (update.projection, update.core)
             }
             (Entities, true, Connect::EntityUpdate(update)) => {
+                self.verify_live(&update.core)?;
                 let replay = self.replay.as_mut().unwrap();
-                self.verifier.apply(&update.core)?;
-                (replay.update(store.node, &update)?, Some(update.core))
+                (replay.update(&update)?, Some(update.core))
             }
             _ => return Err("unexpected worker subscription message".into()),
         };
@@ -98,20 +115,27 @@ impl Subscription {
             if core.is_some() {
                 return Err("unexpected core in projection mode".into());
             }
-            store.save_control(&frame.control, snapshot)?;
+            store.save_control(frame.control.as_ref(), snapshot)?;
         } else if snapshot {
+            store.check_replayed_control(self.verifier.lock().unwrap().control())?;
             if frame.block_seq != store.core_cursor()? {
                 return Err("snapshot does not match replay".into());
             }
         } else if core.as_ref().map(|c| c.block_seq) != Some(frame.block_seq) {
             return Err("core and projection differ".into());
         } else if self.mode == Redacted {
-            self.verifier.apply(core.as_ref().unwrap())?;
+            self.verify_live(core.as_ref().unwrap())?;
         }
         let desired = snapshot || !frame.entries.is_empty();
         self.projection.apply(frame, snapshot)?;
         let custody = match core {
-            Some(c) => store.save_core(self.projection.block_seq, [c])?,
+            Some(c) => {
+                let changed = store.save_core(self.projection.block_seq, [c])?;
+                if changed {
+                    store.check_active_ca()?;
+                }
+                changed
+            }
             None => snapshot && self.mode != Projection,
         };
         self.live = true;

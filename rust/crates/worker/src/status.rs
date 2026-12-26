@@ -2,11 +2,13 @@
 //! optimistic updates of the node itself. Status streams have independent
 //! durable version sequences, resumed from the primary's opening message.
 use crate::{
-    Result, desired, enrollment, machine::Machine, now, pipe::Frame, session::write, store::Store,
+    Result, desired, enrollment, machine::Machine, normal, now, pipe::Frame, session::write,
+    store::Store,
 };
 use client::{ClusterClient, cluster::NodeProjection, payload::NetworkProgress};
 use datamodel::{
     entities::{core::*, reported::*},
+    operation_id::cluster,
     operations::{Entity, Mutation},
 };
 use openssl::base64::decode_block;
@@ -20,8 +22,35 @@ fn list(v: &Value) -> &[Value] {
 fn text(v: &Value) -> String {
     v.as_str().unwrap_or_default().to_owned()
 }
-fn strings(v: &Value) -> Vec<String> {
-    list(v).iter().map(text).collect()
+fn image(v: &Value) -> Option<ImageReference> {
+    let reference = v.as_str().filter(|s| normal::image_reference(s))?;
+    Some(ImageReference(reference.into()))
+}
+fn version(v: &Value) -> Option<SoftwareVersion> {
+    normal::software_version(v.as_str()?).map(SoftwareVersion)
+}
+fn devices(v: &Value) -> Vec<DeviceId> {
+    let ids = list(v).iter().filter_map(Value::as_str);
+    let ids = ids.filter(|id| normal::device_id(id));
+    normal::first(
+        ids.map(|id| DeviceId(id.into())).collect(),
+        normal::MAX_DEVICES,
+        Clone::clone,
+    )
+}
+fn cause<T: Copy>(v: &Value, alternatives: &[T]) -> Result<Option<T>> {
+    match v.as_u64() {
+        None | Some(0) => Ok(None),
+        _ => choice(v, alternatives).map(Some),
+    }
+}
+// A status that an earlier release stored states a list or a text here.
+fn record(v: &Value) -> Result<&Value> {
+    if v.is_null() || v.is_object() {
+        Ok(v)
+    } else {
+        Err("a status in the form of another release".into())
+    }
 }
 fn number(v: &Value) -> Result<u64> {
     v.as_u64()
@@ -71,7 +100,7 @@ pub(crate) fn activity(v: &Value) -> Result<worker_logs::Activity> {
 fn preparer(v: &Value) -> Result<PreparerStatus> {
     use ImageStatus::*;
     Ok(PreparerStatus {
-        artifact: text(&v["artifact"]),
+        artifact: image(&v["artifact"]),
         inputs: choice(
             &v["inputs"],
             &[
@@ -91,70 +120,132 @@ fn runner(v: &Value) -> Result<RunnerStatus> {
     use RunningStatus::*;
     Ok(RunnerStatus {
         running_pid: optional(&v["running_pid"], positive)?,
-        running_artifact: text(&v["running_artifact"]),
+        running_artifact: image(&v["running_artifact"]),
         status: choice(
             &v["status"],
             &[NoDeployment, Running, Stopped, Starting, Crashed],
         )?,
         number_of_restarts: v["number_of_restarts"].as_u64().unwrap_or(0).try_into()?,
         last_restart_at: optional(&v["last_restart_at"], millis)?,
-        network_diagnostics: strings(&v["network_diagnostics"]),
         exit_code: v["exit_code"].as_i64().map(i32::try_from).transpose()?,
-        crash_reason: match v["crash_reason"].as_u64() {
-            None | Some(0) => None,
-            _ => Some(choice(
-                &v["crash_reason"],
-                &[
-                    NetworkRecoveryFailed,
-                    NetworkPublishFailed,
-                    ReadinessListenerFailed,
-                    ReadinessTimedOut,
-                    StartFailed,
-                    OomKilled,
-                    NodeOutOfMemory,
-                    DeviceUnavailable,
-                ],
-            )?),
-        },
-        devices: strings(&v["devices"]),
+        crash_reason: cause(
+            &v["crash_reason"],
+            &[
+                NetworkRecoveryFailed,
+                NetworkPublishFailed,
+                ReadinessListenerFailed,
+                ReadinessTimedOut,
+                StartFailed,
+                OomKilled,
+                NodeOutOfMemory,
+                DeviceUnavailable,
+            ],
+        )?,
+        devices: devices(&v["devices"]),
     })
 }
 
-fn node_status(node: u64, v: &Value) -> Result<NodeReportedStatus> {
-    use ReconcilePart::*;
-    let mut failures = vec![];
-    for failure in list(&v["failures"]) {
-        failures.push(ReconcileFailure {
-            part: choice(
-                &failure["part"],
-                &[Release, Proxy, ProfileSsh, ProfileSudo, Dependencies],
-            )?,
-            reason: text(&failure["reason"]),
-        });
-    }
+/// The status of the node of what the machine and the worker state. Every
+/// value is given its form, so the primary refuses none.
+pub(crate) fn node_status(node: u64, v: &Value) -> Result<NodeReportedStatus> {
+    let failures = record(&v["failures"])?;
+    let runtimes = record(&v["runtime_versions"])?;
+    let accounts = list(&v["missing_accounts"])
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|name| normal::account_name(name))
+        .map(|name| AccountName(name.into()))
+        .collect();
+    let proxy = &v["proxy"];
+    let proxy = match version(&proxy["version"]) {
+        Some(version) => Some(ProxyStatus {
+            version,
+            preparer: optional(&proxy["preparer"], preparer)?,
+            runner: optional(&proxy["runner"], runner)?,
+        }),
+        None => None,
+    };
     Ok(NodeReportedStatus::from(
         datamodel::entities::reported::LogicalNodeReportedStatus {
             node_id: node,
             node_version: positive(&v["node_version"])?,
-            missing_accounts: strings(&v["missing_accounts"]),
-            failures,
-            proxy: optional(&v["proxy"], |p| {
-                Ok(ProxyStatus {
-                    version: text(&p["version"]),
-                    preparer: optional(&p["preparer"], preparer)?,
-                    runner: optional(&p["runner"], runner)?,
-                })
-            })?,
-            runtime_versions: text(&v["runtime_versions"]),
+            missing_accounts: normal::first(accounts, normal::MAX_MISSING_ACCOUNTS, Clone::clone),
+            failures: {
+                ReconcileFailures {
+                    release: cause(
+                        &failures["release"],
+                        &[
+                            ReleaseFailure::Unknown,
+                            ReleaseFailure::NotFound,
+                            ReleaseFailure::DownloadFailed,
+                            ReleaseFailure::HashMismatch,
+                            ReleaseFailure::VersionMismatch,
+                            ReleaseFailure::InstallFailed,
+                        ],
+                    )?,
+                    proxy: cause(
+                        &failures["proxy"],
+                        &[
+                            ProxyFailure::Unknown,
+                            ProxyFailure::NotFound,
+                            ProxyFailure::DownloadFailed,
+                            ProxyFailure::HashMismatch,
+                            ProxyFailure::InstallFailed,
+                            ProxyFailure::ImageFailed,
+                            ProxyFailure::Crashed,
+                        ],
+                    )?,
+                    profile_ssh: cause(
+                        &failures["profile_ssh"],
+                        &[
+                            ProfileSshFailure::Unknown,
+                            ProfileSshFailure::NoMainConfig,
+                            ProfileSshFailure::NoInclude,
+                            ProfileSshFailure::WriteFailed,
+                            ProfileSshFailure::CheckFailed,
+                            ProfileSshFailure::Overridden,
+                            ProfileSshFailure::ReloadFailed,
+                        ],
+                    )?,
+                    profile_sudo: cause(
+                        &failures["profile_sudo"],
+                        &[
+                            ProfileSudoFailure::Unknown,
+                            ProfileSudoFailure::NoMainConfig,
+                            ProfileSudoFailure::NoInclude,
+                            ProfileSudoFailure::WriteFailed,
+                            ProfileSudoFailure::CheckFailed,
+                        ],
+                    )?,
+                    dependencies: cause(
+                        &failures["dependencies"],
+                        &[
+                            DependenciesFailure::Unknown,
+                            DependenciesFailure::DownloadFailed,
+                            DependenciesFailure::HashMismatch,
+                            DependenciesFailure::InstallFailed,
+                            DependenciesFailure::StartFailed,
+                        ],
+                    )?,
+                }
+            },
+            proxy,
+            runtime_versions: RuntimeVersions {
+                containerd: version(&runtimes["containerd"]),
+                runc: version(&runtimes["runc"]),
+            },
+            nvidia_driver_version: version(&v["nvidia_driver_version"]),
+            nvidia_container_toolkit_version: version(&v["nvidia_container_toolkit_version"]),
         },
     ))
 }
 
-fn instance_status(id: u64, v: &Value) -> Result<InstanceStatus> {
+/// A status that states no time is of the time `at`.
+fn instance_status(id: u64, v: &Value, at: i64) -> Result<InstanceStatus> {
     Ok(InstanceStatus::from(
         datamodel::entities::reported::LogicalInstanceStatus {
             instance_id: id,
-            updated_at: optional(&v["updated_at"], millis)?.unwrap_or_else(now),
+            updated_at: optional(&v["updated_at"], millis)?.unwrap_or(at),
             preparer: optional(&v["preparer"], preparer)?,
             runner: optional(&v["runner"], runner)?,
         },
@@ -169,17 +260,134 @@ fn mutation(entity: Entity, version: u32) -> Mutation {
     }
 }
 
-pub(crate) async fn flush(client: &ClusterClient, store: &mut Store, instance: u64) -> Result<()> {
-    for (version, v) in store.pending(instance)? {
-        let report = if instance == 0 {
-            let change = mutation(node_status(store.node, &v)?.into(), version);
-            client.node_status(write(store.node, change)).await
+/// How long the node waits before it sends again what the primary was too
+/// busy for.
+pub(crate) const BUSY_RETRY: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The primary is over a limit and applied nothing of the request.
+pub(crate) fn busy(e: &client::Error) -> bool {
+    match e {
+        client::Error::Refused(failure) => failure.reason == client::payload::Reason::Busy,
+        client::Error::Rejected(error) => matches!(
+            error.rejection,
+            datamodel::wire::OperationErrorRejection::Busy(_)
+        ),
+        _ => false,
+    }
+}
+
+/// Send the statuses of an instance, or of the node for instance 0. An
+/// instance goes behind the instances that already wait for the primary.
+pub(crate) async fn report(client: &ClusterClient, store: &mut Store, instance: u64) -> Result<()> {
+    let behind = instance != 0 && !store.waiting.is_empty();
+    if behind || !flush(client, store, instance).await? {
+        store.wait(instance);
+    }
+    Ok(())
+}
+
+/// Send what the primary was too busy for: the status and the facts of the
+/// node, then the instances, the one that waited longest first.
+pub(crate) async fn retry(
+    client: &ClusterClient,
+    store: &mut Store,
+    p: &NodeProjection,
+    release: &RunningRelease,
+) -> Result<()> {
+    store.retry_at = None;
+    if std::mem::take(&mut store.node_waits) {
+        report(client, store, 0).await?;
+    }
+    if store.facts_wait {
+        send_facts(client, store, p, release).await?;
+    }
+    while let Some(&instance) = store.waiting.front() {
+        if p.leaves.contains_key(&[2, store.node, 2, instance][..])
+            && !flush(client, store, instance).await?
+        {
+            store.retry_later();
+            break;
+        }
+        store.waiting.pop_front();
+    }
+    Ok(())
+}
+
+fn subject(instance: u64) -> String {
+    match instance {
+        0 => "the node".into(),
+        id => format!("instance {id}"),
+    }
+}
+
+/// The primary holds the status as the latest version of its entity.
+fn repeat(e: &client::Error) -> bool {
+    use datamodel::wire::{OperationErrorRejection::RuleRejection, OperationRule::Unchanged};
+    matches!(e, client::Error::Rejected(error)
+        if matches!(&error.rejection, RuleRejection(r) if r.rule == Unchanged))
+}
+
+/// False when the primary was too busy for a version. It stays stored.
+///
+/// The primary refuses a status that states what it holds, and it compares
+/// what a status states, which two bodies of the reconciler can state
+/// alike. So a status is compared here as the primary compares it, and one
+/// that states what the primary holds is not sent.
+async fn flush(client: &ClusterClient, store: &mut Store, instance: u64) -> Result<bool> {
+    let (node, at) = (store.node, now());
+    let read = |v: &Value| -> Result<Entity> {
+        Ok(if instance == 0 {
+            node_status(node, v)?.into()
         } else {
-            let change = mutation(instance_status(instance, &v)?.into(), version);
-            client.instance_statuses(write(store.node, change)).await
+            instance_status(instance, v, at)?.into()
+        })
+    };
+    loop {
+        let pending = store.pending(instance)?;
+        let (Some((version, first)), Some((_, newest))) = (pending.first(), pending.last()) else {
+            break;
+        };
+        let version = *version;
+        let held = store.held(instance)?.and_then(|v| read(&v).ok());
+        if held.is_some() && held == Some(read(newest)?) {
+            store.settle(instance)?;
+            break;
+        }
+        let entity = read(first)?;
+        if held.as_ref() == Some(&entity) {
+            store.repeats(instance, version)?;
+            continue;
+        }
+        let operation = if instance == 0 {
+            cluster::NODE_STATUS
+        } else {
+            cluster::INSTANCE_STATUSES
+        };
+        let mut op = write(node, operation, mutation(entity, version));
+        store
+            .signer()
+            .sign(&mut op, None)
+            .ok_or("signing status report")?;
+        let before = store.sending(instance, version);
+        let report = if instance == 0 {
+            client.node_status(op).await
+        } else {
+            client.instance_statuses(op).await
         };
         match report {
             Ok(_) => store.accepted(instance, version),
+            Err(e) if busy(&e) => {
+                store.unsent(instance, before);
+                return Ok(false);
+            }
+            // The primary holds what the status states, and this store
+            // did not hold it to compare: the primary restated its history,
+            // or the store is not the one that sent the version before.
+            Err(e) if repeat(&e) => {
+                log::warn!(target: "opendeploy", "The primary holds what version {version} of the status of {} states. The node keeps the version the primary holds.", subject(instance));
+                store.unsent(instance, before);
+                store.repeats(instance, version)?;
+            }
             // An assignment can be finalized between the observation and
             // the write. The next projection will no longer include it.
             Err(client::Error::Refused(e)) if instance != 0 => {
@@ -189,7 +397,7 @@ pub(crate) async fn flush(client: &ClusterClient, store: &mut Store, instance: u
             Err(e) => return Err(e.into()),
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 fn address(v: &Value) -> Result<IpAddr> {
@@ -205,10 +413,15 @@ fn address(v: &Value) -> Result<IpAddr> {
 fn capacity(v: &Value) -> Result<NodeCapacity> {
     let mut devices = vec![];
     for device in list(&v["devices"]) {
+        let id = device["id"].as_str().filter(|id| normal::device_id(id));
+        let model = device["model"].as_str().and_then(normal::device_model);
+        let (Some(id), Some(model)) = (id, model) else {
+            continue;
+        };
         devices.push(NodeDevice {
             kind: choice(&device["kind"], &[DeviceKind::NvidiaGpu])?,
-            id: NonEmptyString(text(&device["id"])),
-            model: NonEmptyString(text(&device["model"])),
+            id: DeviceId(id.into()),
+            model: DeviceModel(model),
             memory_bytes: device["memory_bytes"].as_u64().map(PositiveU64),
         })
     }
@@ -216,11 +429,11 @@ fn capacity(v: &Value) -> Result<NodeCapacity> {
         cpu_count: positive(&v["cpu_count"])?,
         memory_bytes: PositiveU64(number(&v["memory_bytes"])?),
         disk_bytes: PositiveU64(number(&v["disk_bytes"])?),
-        devices,
+        devices: normal::first(devices, normal::MAX_DEVICES, |d| (d.kind, d.id.clone())),
     })
 }
 
-fn facts(
+pub(crate) fn facts(
     n: &mut datamodel::partitions::unredacted::NodeReported,
     v: &Value,
     release: &RunningRelease,
@@ -229,12 +442,11 @@ fn facts(
         n.underlay_address = enrollment::underlay(addr)
     }
     if v["host_addresses_unknown"] != true {
-        let mut hosts = list(&v["host_addresses"])
+        let hosts = list(&v["host_addresses"])
             .iter()
             .map(address)
             .collect::<Result<Vec<_>>>()?;
-        hosts.sort_by_key(IpAddr::to_string);
-        n.host_addresses = hosts
+        n.host_addresses = normal::first(hosts, normal::MAX_HOST_ADDRESSES, IpAddr::to_string)
             .into_iter()
             .map(|addr| match enrollment::underlay(addr) {
                 NodeReportedUnderlayAddress::IPv4Address(ip) => {
@@ -247,7 +459,9 @@ fn facts(
             .collect();
     }
     if let Some(key) = v["wg_public_key"].as_str() {
-        n.wg_public_key = key.into()
+        n.wg_public_key = decode_block(key)?
+            .try_into()
+            .map_err(|_| "WireGuard key is not 32 bytes")?;
     }
     if !v["architecture"].is_null() {
         n.architecture = Some(choice(
@@ -266,13 +480,13 @@ fn facts(
 pub(crate) enum Action {
     Facts,
     Status(u64),
-    Network(u64, Option<String>),
+    Network(u64, bool),
     None,
 }
 
 /// Record the status of the version the node is told once every part of
 /// the machine has an outcome of it.
-pub(crate) fn settle(store: &Store, machine: &Machine) -> Result<()> {
+pub(crate) fn settle(store: &mut Store, machine: &Machine) -> Result<()> {
     if let Some(v) = machine.outcome() {
         node_status(store.node, &v)?;
         store.record(0, &v)?;
@@ -287,14 +501,12 @@ pub(crate) async fn ingest(
     frame: Frame,
     logs: &worker_logs::Store,
 ) -> Result<Action> {
-    let v = frame.data;
+    let mut v = frame.data;
+    normal::exact(&frame.kind, &mut v);
     Ok(match frame.kind.as_str() {
         "network" => Action::Network(
             number(&v["block_seq"])?,
-            v["err"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(String::from),
+            v["err"].as_str().is_some_and(|s| !s.is_empty()),
         ),
         "node_status" => {
             machine.child_status(v);
@@ -308,7 +520,7 @@ pub(crate) async fn ingest(
         }
         "instance" => {
             let id = number(&v["instance_id"])?;
-            let status = instance_status(id, &v)?;
+            let status = instance_status(id, &v, now())?;
             logs.activity(
                 id,
                 output_activity(
@@ -351,6 +563,7 @@ pub(crate) async fn send_facts(
     let mut node = own.node;
     let prev = node.unredacted.reported.clone();
     let previous_keys = node.redacted.reported.clone();
+    store.facts_wait = false;
     if own.version < store.sent_version {
         return Ok(());
     }
@@ -365,13 +578,19 @@ pub(crate) async fn send_facts(
             entity: node.into(),
             version: own.version + 1,
         };
-        let mut op = write(store.node, change);
-        if let Some(s) = &store.signer {
-            s.sign(datamodel::operation_id::cluster::NODE_REPORT, &mut op, None)
-                .ok_or("signing node report")?;
+        let mut op = write(store.node, cluster::NODE_REPORT, change);
+        store
+            .signer()
+            .sign(&mut op, None)
+            .ok_or("signing node report")?;
+        match client.node_report(op).await {
+            Ok(_) => store.sent_version = own.version + 1,
+            Err(e) if busy(&e) => {
+                store.facts_wait = true;
+                store.retry_later();
+            }
+            Err(e) => return Err(e.into()),
         }
-        client.node_report(op).await?;
-        store.sent_version = own.version + 1;
     }
     Ok(())
 }
@@ -384,19 +603,19 @@ pub(crate) async fn send(
     release: &RunningRelease,
 ) -> Result<()> {
     match action {
-        Action::Network(seq, error) => {
+        Action::Network(seq, failed) => {
             client
                 .network_status(NetworkProgress {
                     applied_seq: seq,
                     // The durable snapshot precedes this network command.
                     // A newer frame on the tunnel may have no local changes.
                     persisted_seq: seq,
-                    reconciliation_error: error,
+                    reconciliation_error: failed,
                 })
                 .await?;
         }
         Action::Status(id) if id == 0 || p.leaves.contains_key(&[2, store.node, 2, id][..]) => {
-            flush(client, store, id).await?
+            report(client, store, id).await?
         }
         Action::Facts => send_facts(client, store, p, release).await?,
         Action::None | Action::Status(_) => {}
@@ -432,8 +651,20 @@ fn attempt(v: &Value) -> Result<AcmeIssuanceAttempt> {
         )?,
         challenge: optional(&v["challenge"], |x| {
             Ok(AcmeChallengeAnswer {
-                token: NonEmptyString(text(&x["token"])),
-                key_authorization: NonEmptyString(text(&x["key_authorization"])),
+                token: AcmeToken(
+                    x["token"]
+                        .as_str()
+                        .filter(|s| normal::acme_token(s))
+                        .ok_or("the token of the challenge is outside its form")?
+                        .into(),
+                ),
+                key_authorization: AcmeKeyAuthorization(
+                    x["key_authorization"]
+                        .as_str()
+                        .filter(|s| normal::acme_key_authorization(s))
+                        .ok_or("the key authorization of the challenge is outside its form")?
+                        .into(),
+                ),
             })
         })?,
         certificate: optional(&v["certificate"], |x| {
@@ -448,8 +679,24 @@ fn attempt(v: &Value) -> Result<AcmeIssuanceAttempt> {
             })
         })?,
         failure: optional(&v["failure"], |x| {
+            use AcmeFailureReason::*;
             Ok(AcmeIssuanceFailure {
-                reason: text(&x["reason"]),
+                reason: choice(
+                    &x["reason"],
+                    &[
+                        Unknown,
+                        HostnameUnclaimed,
+                        PublisherChanged,
+                        DeadlineExceeded,
+                        InitiatorDisconnected,
+                        OrderLost,
+                        CaUnreachable,
+                        RateLimited,
+                        OrderRefused,
+                        ChallengeNotOffered,
+                        ValidationFailed,
+                    ],
+                )?,
                 retry_after: millis(&x["retry_after"])?,
             })
         })?,
@@ -457,19 +704,21 @@ fn attempt(v: &Value) -> Result<AcmeIssuanceAttempt> {
     })
 }
 
+/// The write of the reconciler on an ACME attempt. A write the primary
+/// refuses as stale is answered as such, and the reconciler makes it again
+/// on the attempt it reads next.
 pub(crate) async fn acme(
     client: &ClusterClient,
     node: u64,
     input: &Value,
-    signer: Option<&auth::authority::NodeSigner>,
+    signer: &auth::authority::NodeSigner,
 ) -> Result<Value> {
-    use datamodel::operation_id::cluster;
+    use datamodel::wire::OperationErrorRejection::Stale;
     let (last, rest) = list(input).split_last().ok_or("empty ACME report")?;
     let payload = |v: &Value| v["body"]["payload"]["value"].clone();
     let version = |v: &Value| positive(&v["header"]["version"]).map(|n| n.0);
     let mut a = attempt(&payload(last)["acme_issuance_attempt"])?;
-    let state = a.state;
-    let receipt = if let [s] = rest {
+    let written = if let [s] = rest {
         let v = &payload(s)["secret"];
         let bundle = application::Credential(decode_block(
             v["value"].as_str().ok_or("missing certificate")?,
@@ -481,50 +730,52 @@ pub(crate) async fn acme(
             .ok_or("missing certificate reference")?
             .certificate_chain = chain;
         let public = client.ingress_key().await?;
-        if public.key.space_id.is_some() {
-            return Err("expected system custody key".into());
+        if public.key.scope() != datamodel::custody::Scope::Ingress {
+            return Err("expected the key of the ingress scope".into());
         }
         let secret = Secret::from(LogicalSecret {
             id: number(&v["id"])?,
             space_id: None,
             key: FileName(text(&v["fs"]["key"])),
             directory_id: None,
-            value: None,
             sealed: None,
         });
-        let mut op = write(node, mutation(a.into(), version(last)?));
+        let mut op = write(
+            node,
+            cluster::ACME_ATTEMPT_CERTIFICATE,
+            mutation(a.into(), version(last)?),
+        );
         op.mutations
             .insert(0, mutation(secret.into(), version(s)?).into());
-        let origin = op
-            .custody_origin(datamodel::operation_id::cluster::ACME_ATTEMPT_CERTIFICATE)
-            .unwrap();
+        let origin = op.custody_origin().unwrap();
         let parts =
             custody::encrypt(public, origin, &key.0).ok_or("failed to encrypt ingress key")?;
-        if let Some(s) = signer {
-            s.sign(cluster::ACME_ATTEMPT_CERTIFICATE, &mut op, Some(&parts))
-                .ok_or("signing certificate")?;
-        }
+        signer
+            .sign(&mut op, Some(&parts))
+            .ok_or("signing certificate")?;
         client
             .acme_attempt_certificate(client::payload::CertificateWrite { write: op, parts })
-            .await?
+            .await
     } else if rest.is_empty() {
-        let mut op = write(node, mutation(a.into(), version(last)?));
-        if let Some(s) = signer {
-            let id = if state == AcmeIssuanceState::Failed {
-                cluster::ACME_ATTEMPT_FAILURE
-            } else {
-                cluster::ACME_ATTEMPT_REPORT
-            };
-            s.sign(id, &mut op, None)
-                .ok_or("signing certificate report")?;
-        }
-        if state == AcmeIssuanceState::Failed {
-            client.acme_attempt_failure(op).await?
-        } else {
-            client.acme_attempt_report(op).await?
-        }
+        // The failure of an attempt is a report too. The operation for the
+        // failure of an attempt takes the node of the primary alone.
+        let mut op = write(
+            node,
+            cluster::ACME_ATTEMPT_REPORT,
+            mutation(a.into(), version(last)?),
+        );
+        signer
+            .sign(&mut op, None)
+            .ok_or("signing certificate report")?;
+        client.acme_attempt_report(op).await
     } else {
         return Err("unexpected ACME mutations".into());
     };
-    Ok(json!(receipt.entity_ids))
+    match written {
+        Ok(_) => Ok(json!({})),
+        Err(client::Error::Rejected(e)) if matches!(e.rejection, Stale(_)) => {
+            Ok(json!({"stale": true}))
+        }
+        Err(e) => Err(e.into()),
+    }
 }

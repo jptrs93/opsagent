@@ -1,4 +1,4 @@
-"""e2e inspect datamodel | python3 -B rust/crates/datamodel/generate_entities.py"""
+"""bunait inspect datamodel | python3 -B rust/crates/datamodel/generate_entities.py"""
 import json
 import re
 import subprocess
@@ -6,6 +6,8 @@ import sys
 from pathlib import Path
 
 from generate_partitions import Schema, generate
+from generate_views import generate_views
+from generate_patch import generate as generate_patch
 
 docs = json.load(sys.stdin)
 schema = Schema(docs)
@@ -26,7 +28,8 @@ def rust(ty, name=''):
     if k == 'Key':
         return rust(keys[v['target']])
     if k == 'Named':
-        return ('core::' if v['name'].startswith('core.') else '') + v['name'].split('.')[-1]
+        home = schema.defs[v['target']][0]
+        return ('' if home == module else home + '::') + v['name'].split('.')[-1]
     if k == 'Array':
         return f"[{rust(v['inner'])};{v['length']}]"
     if k == 'Map':
@@ -53,13 +56,17 @@ def rust(ty, name=''):
     raise ValueError(ty)
 
 
-for module in ('core', 'reported'):
-    directory = src / 'generated/entities' / module
+PATHS = {'core': 'crate::generated::entities::core', 'reported': 'crate::generated::entities::reported',
+         'control': 'crate::generated::control'}
+for model in ('entities/core', 'entities/reported', 'control'):
+    module = model.split('/')[-1]
+    directory = src / 'generated' / model
+    directory.mkdir(exist_ok=True)
     modules = {}
-    sources = {name:p.stem for p in (base/'entities'/module).glob('*.dm')
+    sources = {name:p.stem for p in (base/model).glob('*.dm')
                for name in re.findall(r'^(?:type|enum|scalar) (\w+)', p.read_text(), re.M)}
     for doc in docs:
-        if doc['module'] != 'entities/' + module:
+        if doc['module'] != model:
             continue
         types = []
         for m in doc['definitions']:
@@ -80,7 +87,7 @@ for module in ('core', 'reported'):
                 for f in members:
                     name = f['name']
                     union = n + ''.join(w.capitalize() for w in name.split('_'))
-                    if union in schema.declared:
+                    if union in schema.declared[module]:
                         union += 'Choice'
                     ty = rust(f['ty'], union)
                     lines.append(f'pub {name}: {ty},')
@@ -92,8 +99,10 @@ for module in ('core', 'reported'):
                                  "}")
                     n = "Logical" + n
                     path = module + "::" + n
-                default = '#[derive(Default)] ' if n == 'DeploymentDependencies' else ''
-                types.extend([f'{default}{derive} pub struct {n} {{' + ''.join(lines) + '}', *unions])
+                default = '#[derive(Default)] ' if n in ('DeploymentDependencies', 'ReconcileFailures', 'RuntimeVersions',
+                                                         'AllocationCounters', 'ControlHistory') else ''
+                attr = derive if members else ordered
+                types.extend([f'{default}{attr} pub struct {n} {{' + ''.join(lines) + '}', *unions])
                 if not (m["root"] and m["name"] in split):
                     fields.append(f'record!({path}, ' + ', '.join(tags) + ');')
         if types:
@@ -101,20 +110,24 @@ for module in ('core', 'reported'):
     exports = {file:re.findall(r'pub (?:struct|enum) (\w+)', body) for file,body in modules.items()}
     names = {n for group in exports.values() for n in group}
     for file,body in modules.items():
-        lines = [f'// @generated from datamodel/entities/{module}/{file}.dm. Do not edit.']
-        imports = sorted((set(re.findall(r'\w+',re.sub(r'\w+ = \d+,','',body))) & names) - set(exports[file]))
+        lines = [f'// @generated from datamodel/{model}/{file}.dm. Do not edit.']
+        local = re.sub(r'\b(?:' + '|'.join(PATHS) + r')::\w+|\w+ = \d+,', '', body)
+        imports = sorted((set(re.findall(r'\w+', local)) & names) - set(exports[file]))
         if imports:
             lines.append('use super::{' + ','.join(imports) + '};')
-        if 'core::' in body:
-            lines.append('use crate::generated::entities::core;')
+        for other, path in PATHS.items():
+            if other != module and other + '::' in body:
+                lines.append(f'use {path};')
         if 'BTreeMap' in body:
             lines.append('use std::collections::BTreeMap;')
         (directory / (file+'.rs')).write_text('\n\n'.join([*lines, body]))
     mod = directory.with_suffix('.rs')
-    mod.write_text(f'// @generated from the module entities/{module} of datamodel/model.root. Do not edit.\n\n' +
+    mod.write_text(f'// @generated from the module {model} of datamodel/model.root. Do not edit.\n\n' +
                    ''.join(f'mod {f};\n' for f in modules) + '\n' +
                    ''.join('pub use '+f+'::{'+','.join(v)+'};\n' for f,v in exports.items()))
     subprocess.run(['rustfmt','--edition','2024',mod], cwd=src, check=True)
 (src/'records/entities.rs').write_text('\n'.join(fields)+'\n')
 subprocess.run(['rustfmt','--edition','2024',src/'records/entities.rs'], cwd=src, check=True)
 generate(docs)
+generate_views(schema)
+generate_patch(schema)

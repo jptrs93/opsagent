@@ -67,9 +67,9 @@ workload() {
 }
 curl -fsS --retry 5 --retry-connrefused "http://127.0.0.1:$port/health"
 # Read the address first. Inside the pipeline its ssh would share the pipe
-# with the client and could take the root key from it.
+# with the client and could take the root phrase from it.
 address=$(inside hostname -I </dev/null | awk '{print $1}')
-inside sed -n 's/^Root key: //p' /root/installation.log | workload setup "$address"
+inside cat /root/root-phrase | workload setup "$address"
 inside bash /tmp/guest-systemd.sh session | workload recreate
 inside bash /tmp/guest-systemd.sh verify
 inside bash /tmp/guest-systemd.sh reject-upgrade "$next"

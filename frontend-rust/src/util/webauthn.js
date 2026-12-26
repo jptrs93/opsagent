@@ -20,6 +20,11 @@ const bytes = buffer => new Uint8Array(buffer);
 const verification = options => options.requireUserVerification ? 'required' : 'preferred';
 
 export async function assertPasskey(options) {
+    // Login carries a random challenge. A write names a specific credential
+    // and binds the 16-byte leader prefix to the 32-byte proposal digest.
+    if (options.challenge.byteLength !== (options.credentialId ? 48 : 32)) {
+        throw new Error("Unexpected passkey challenge length.");
+    }
     const credential = await navigator.credentials.get({publicKey: {
         challenge: options.challenge,
         rpId: options.relyingPartyId,
@@ -39,6 +44,7 @@ export async function assertPasskey(options) {
 
 export async function enrollPasskey(request) {
     const {options} = request;
+    if (options.challenge.byteLength !== 32) throw new Error("Unexpected registration challenge length.");
     const credential = await navigator.credentials.create({publicKey: {
         challenge: options.challenge,
         rp: {id: options.relyingPartyId, name: request.relyingPartyName},
@@ -51,16 +57,8 @@ export async function enrollPasskey(request) {
         },
     }});
     const {rawId, response} = credential;
-    if (request.exportPublicKey) {
-        const spki = response.getPublicKey?.();
-        if (!spki || response.getPublicKeyAlgorithm() !== -7) throw new Error("An ES256 passkey is required.");
-        const key = await crypto.subtle.importKey("spki", spki, {name: "ECDSA", namedCurve: "P-256"}, true, ["verify"]);
-        return {credentialId: bytes(rawId), publicKey: bytes(await crypto.subtle.exportKey("raw", key))};
-    }
-    return {
-        credentialId: bytes(rawId),
-        clientDataJson: bytes(response.clientDataJSON),
-        attestationObject: bytes(response.attestationObject),
-        transports: response.getTransports?.() || [],
-    };
+    const spki = response.getPublicKey?.();
+    if (!spki || response.getPublicKeyAlgorithm() !== -7) throw new Error("An ES256 passkey is required.");
+    const key = await crypto.subtle.importKey("spki", spki, {name: "ECDSA", namedCurve: "P-256"}, true, ["verify"]);
+    return {credentialId: bytes(rawId), publicKey: bytes(await crypto.subtle.exportKey("raw", key))};
 }

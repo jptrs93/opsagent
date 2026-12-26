@@ -4,21 +4,23 @@ export const DEPLOYMENT = 1, INSTANCE = 2, NODE = 3, SECRET = 4, PLAIN_VALUE = 5
     VAULT_DIRECTORY = 10, ASSET_DIRECTORY = 11, AUTHZ_GRANT_TEMPLATE = 12, AUTHZ_GRANT = 13, SYSTEM_CONFIG = 14,
     INSTANCE_STATUS = 15, NODE_OBSERVED_STATUS = 16, NODE_REPORTED_STATUS = 31, AGENT_SESSION = 17, USER_SESSION = 18, SPACE_DOMAIN_POLICY = 21,
     NODE_ACCESS_POLICY = 22, ACME_ISSUANCE_ATTEMPT = 26, USER_INVITE = 27, USER_RECOVERY = 28, NODE_INVITE = 29, NODE_PROFILE = 30, SERVICE_ACCOUNT = 32, INSTANCE_SESSION = 33, AGENT_SESSION_INVITE = 35,
-    CUSTODIAL_KEY = 37, CUSTODIAL_KEY_RECOVERY = 38, CUSTODY_ASSIGNMENT = 39, CUSTODIAN_PAIR = 40, CUSTODIAN_CONTRIBUTION = 41, CONTROL_RECORD = 42, INGRESS = 43,
-    USER_KEY = 44, USER_SIGNING_KEY = 45, AGENT_SIGNING_KEY = 46,
-    NIX_STORE_GENERATION = 19, SECRET_KEYSLOT = 20, ROOT_KEY = 34, LOG_CHUNK = 23, DEPLOYMENT_METRICS_CHUNK = 24, NODE_METRICS_CHUNK = 25;
+    CUSTODIAL_KEY = 37, CUSTODIAL_KEY_RECOVERY = 38, CUSTODIAN_PAIR = 40, CUSTODIAN_CONTRIBUTION = 41, INGRESS = 43,
+    USER_KEY = 44, USER_SIGNING_KEY = 45, AGENT_SIGNING_KEY = 46, USER_INVITE_KEY = 47, USER_RECOVERY_KEY = 48, NODE_INVITE_KEY = 49, AGENT_SESSION_INVITE_KEY = 50,
+    NIX_STORE_GENERATION = 19, GUARD_KEY = 51, GUARD_KEY_RECOVERY = 52, CONTROL_WRITE = 53, LOG_CHUNK = 23, DEPLOYMENT_METRICS_CHUNK = 24, NODE_METRICS_CHUNK = 25;
 
 // The kind a leaf states, as the entity type it holds and the field of the
 // entity beside its metadata. A status is the leaf itself. A leaf
 // of a kind that is not listed is not folded: the id of an element, a
 // hostname, a nix store reset. The descriptor of a list is kept as its
-// count, and the count leaf of an entity type as its counts.
+// count, and the count leaf of an entity type as its counts. The fields 32
+// and 35 of the core counts are retired.
 export const coreCounts = [null, DEPLOYMENT, INSTANCE, NODE, SECRET, PLAIN_VALUE, ASSET, NETWORK_POLICY, SPACE, USER,
     VAULT_DIRECTORY, ASSET_DIRECTORY, AUTHZ_GRANT_TEMPLATE, AUTHZ_GRANT, SYSTEM_CONFIG, AGENT_SESSION, USER_SESSION,
-    NIX_STORE_GENERATION, SECRET_KEYSLOT, SPACE_DOMAIN_POLICY, NODE_ACCESS_POLICY, ACME_ISSUANCE_ATTEMPT, USER_INVITE,
-    USER_RECOVERY, NODE_INVITE, NODE_PROFILE, SERVICE_ACCOUNT, INSTANCE_SESSION, ROOT_KEY, AGENT_SESSION_INVITE,
-    CUSTODIAL_KEY, CUSTODIAL_KEY_RECOVERY, CUSTODY_ASSIGNMENT, CUSTODIAN_PAIR, CUSTODIAN_CONTRIBUTION, CONTROL_RECORD, INGRESS,
-    USER_KEY, USER_SIGNING_KEY, AGENT_SIGNING_KEY];
+    NIX_STORE_GENERATION, GUARD_KEY, SPACE_DOMAIN_POLICY, NODE_ACCESS_POLICY, ACME_ISSUANCE_ATTEMPT, USER_INVITE,
+    USER_RECOVERY, NODE_INVITE, NODE_PROFILE, SERVICE_ACCOUNT, INSTANCE_SESSION, GUARD_KEY_RECOVERY, AGENT_SESSION_INVITE,
+    CUSTODIAL_KEY, CUSTODIAL_KEY_RECOVERY, null, CUSTODIAN_PAIR, CUSTODIAN_CONTRIBUTION, null, INGRESS,
+    USER_KEY, USER_SIGNING_KEY, AGENT_SIGNING_KEY, USER_INVITE_KEY, USER_RECOVERY_KEY, NODE_INVITE_KEY, AGENT_SESSION_INVITE_KEY,
+    CONTROL_WRITE];
 export const reportedCounts = [null, INSTANCE_STATUS, NODE_OBSERVED_STATUS, NODE_REPORTED_STATUS, LOG_CHUNK,
     DEPLOYMENT_METRICS_CHUNK, NODE_METRICS_CHUNK];
 const kinds = {
@@ -62,21 +64,20 @@ export const emptyRows = () => ({
     blockSeq: 0,
     entities: new Map(),
     wrote: new Map(),
-    head: {blockSeq: 0, time: 0, core: 0, reported: 0, logBytes: 0},
+    head: {blockSeq: 0, time: 0, writeSeq: 0, logBytes: 0},
     ...Object.fromEntries(maps.map(name => [name, new Map()])),
     systemConfig: undefined,
     ...Object.fromEntries(sidecars.map(name => [name, undefined])),
 });
 
-const AUTHOR_USER = 1, AUTHOR_SERVICE_ACCOUNT = 7;
+const AUTHOR_USER = 1, AUTHOR_SERVICE_ACCOUNT = 7, AUTHOR_AGENT = 9;
 
-// authorOf is who made a write, as the pages read it: the user, and whether
-// the write came through an agent session of that user. A write of a service
-// account names the account in place of a user, and a write of a node or of
-// the root key names neither.
+// Agents name their owner in the author field. Historical writes can
+// instead identify the agent through a read session on a user event.
 export const authorOf = (authorship) => {
     const kind = Number(authorship?.authorKind || 0), id = Number(authorship?.author || 0);
-    const author = {user: kind === AUTHOR_USER ? id : 0, agent: authorship?.session?.value?.agentSession != null};
+    const agent = kind === AUTHOR_AGENT || (kind === AUTHOR_USER && authorship?.session?.value?.agentSession != null);
+    const author = {user: kind === AUTHOR_USER || agent ? id : 0, agent};
     if (kind === AUTHOR_SERVICE_ACCOUNT) author.serviceAccount = id;
     return author;
 };
@@ -236,7 +237,11 @@ for (const [type, [name, idField]] of Object.entries(histories)) {
     };
 }
 for (const [type, name] of Object.entries(documents)) {
-    reducers[type] = entries(name, leaf => ({...leaf.entity, createdAt: new Date(leaf.meta.createdTime), author: leaf.meta.author}));
+    reducers[type] = entries(name, leaf => {
+        const entry = {...leaf.entity, createdAt: new Date(leaf.meta.createdTime), author: leaf.meta.author};
+        if (leaf.type === AGENT_SESSION) entry.updatedAt = new Date(leaf.meta.updatedTime);
+        return entry;
+    });
 }
 
 // The trees of a block frame: each has a frame of its own.
@@ -280,7 +285,7 @@ export function presentation(snapshot) {
         const meta = block.block;
         tree.head = {
             blockSeq: meta.blockSeq, time: meta.time,
-            core: meta.seal.core.writeSeq, reported: meta.seal.reported.writeSeq, logBytes: block.logSizeBytes,
+            writeSeq: meta.seal.writeSeq, logBytes: block.logSizeBytes,
         };
         for (const [root, frame] of [[CORE, block.core], [REPORTED, block.reported]]) {
             for (const change of frame.changes) {

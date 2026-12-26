@@ -8,6 +8,7 @@ mod view;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use client::{Client, Error, msg, payload as p, viewer::Viewer};
 use datamodel::{
+    custody::Scope,
     operations::{EntityType, Mutation},
     wire::BlockFrame,
 };
@@ -16,6 +17,7 @@ use model::{Model, bad, get, pair, read, set};
 use std::{cell::RefCell, sync::Arc};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{JsFuture, spawn_local};
+use zeroize::Zeroizing;
 
 type Result<T> = std::result::Result<T, JsValue>;
 
@@ -57,11 +59,14 @@ pub fn has_session() -> Result<bool> {
 }
 
 #[wasm_bindgen]
+pub fn node_fingerprint(signing_key: JsValue) -> Result<String> {
+    Ok(read::<datamodel::entities::core::NodeSigningKey>(&signing_key)?.fingerprint())
+}
+
+#[wasm_bindgen]
 pub struct Browser {
     client: Client,
     session: RefCell<Option<p::SessionInfo>>,
-    keyed: RefCell<bool>,
-    verified: RefCell<bool>,
     viewer: RefCell<Viewer>,
 }
 
@@ -77,8 +82,6 @@ pub async fn connect(url: String, on_close: Function) -> Result<Browser> {
     Ok(Browser {
         client,
         session: RefCell::default(),
-        keyed: RefCell::default(),
-        verified: RefCell::default(),
         viewer: RefCell::default(),
     })
 }
@@ -113,25 +116,36 @@ fn change<T: Model>(path: &[u64], leaf: &T) -> JsValue {
 }
 
 impl Browser {
+    fn space_secret(&self, pin: &datamodel::entities::core::SecretRef) -> Result<bool> {
+        let viewer = self.viewer.borrow();
+        let kind = EntityType::Secret;
+        let value = viewer
+            .version(kind, pin.secret_id, pin.version.0)
+            .or_else(|| viewer.edit_base(kind, pin.secret_id).map(|(_, v)| v));
+        match value {
+            Some(datamodel::wire::CoreStateLeafValue::SecretWrapper(v)) => {
+                Ok(v.value.unredacted.space_id.is_some())
+            }
+            _ => Err(bad("The secret is no longer visible")),
+        }
+    }
+
     async fn signed_in(&self, result: p::SignedIn) -> Result<JsValue> {
         let account = self.client.account().await.map_err(failure)?;
-        // A recovery revokes the passkeys of a user. With none active the
-        // next one is registered by the session, as a first passkey is.
-        let keyed = account.signing.as_ref().is_some_and(|c| {
-            use datamodel::entities::core::UserKeyMaterial::WebAuthnKey;
-            c.credentials
-                .iter()
-                .any(|k| k.revoked_at.is_none() && matches!(k.material, WebAuthnKey(_)))
-        });
-        self.keyed.replace(keyed);
-        // A cluster that trusts its primary keeps the links the primary
-        // makes and the password of a user who also holds a passkey.
-        let verified = account.signing.as_ref().is_some_and(|c| {
-            c.write_trust == datamodel::entities::core::WriteTrust::VerifiedWrites
-        });
-        self.verified.replace(verified);
+        if let Some(ctx) = &account.signing {
+            if ctx.tenant != result.session.cluster || ctx.write_trust != result.session.write_trust
+            {
+                return Err(bad(
+                    "Cluster identity or trust mode changed. Sign in again.",
+                ));
+            }
+            let _ = signing::current(ctx, &result.session);
+        } else {
+            signing::clear();
+        }
+        let verified = result.session.write_trust == datamodel::control::WriteTrust::VerifiedWrites;
         let info = account.js();
-        set(&info, "signedWrites", verified.into());
+        set(&info, "verifiedWrites", verified.into());
         set(
             &info,
             "expiry",
@@ -159,8 +173,22 @@ impl Browser {
         &self,
         operation: &str,
         changes: JsValue,
+        value: Option<Zeroizing<Vec<u8>>>,
         assertion: &Function,
     ) -> Result<JsValue> {
+        use datamodel::operation_id::client as op;
+        let op = match operation {
+            "entityWrites" => op::ENTITY_WRITES,
+            "deploymentMove" => op::DEPLOYMENT_MOVE,
+            "plainValueMove" => op::PLAIN_VALUE_MOVE,
+            "assetMove" => op::ASSET_MOVE,
+            "secretValue" => op::SECRET_VALUE,
+            "secretPlacement" => op::SECRET_PLACEMENT,
+            "secretMove" => op::SECRET_MOVE,
+            "revokeLink" => op::REVOKE_LINK,
+            "userApproval" => op::USER_APPROVAL,
+            _ => return Err(bad("Unknown operation")),
+        };
         let mutations = Array::from(&changes)
             .iter()
             .map(mutation)
@@ -170,8 +198,8 @@ impl Browser {
             .borrow()
             .as_ref()
             .ok_or_else(|| bad("Please sign in"))?
-            .write(Date::now() as i64, mutations);
-        self.send(operation, write, assertion).await
+            .write(op, Date::now() as i64, mutations);
+        self.send(write, value, assertion).await
     }
 }
 
@@ -181,6 +209,16 @@ impl Browser {
         self.client.close();
         self.session.replace(None);
         self.viewer.replace(Viewer::default());
+    }
+
+    pub fn enrollment_signed(&self, node: JsValue) -> Result<bool> {
+        let node: datamodel::entities::core::Node = read(&node)?;
+        let session = self.session.borrow();
+        let cluster = &session
+            .as_ref()
+            .ok_or_else(|| bad("Please sign in"))?
+            .cluster;
+        Ok(auth::node::verify_enrollment(cluster, &node.unredacted))
     }
 
     pub fn edit(&self, kind: u32, id: f64) -> Result<JsValue> {
@@ -240,30 +278,6 @@ impl Browser {
                 c.$method($arg).await.map_err(failure)?.js()
             };
         }
-        macro_rules! ceremony {
-            ($exchange:expr,$kind:ident,$complete:ident) => {{
-                use msg::$kind as Step;
-                let mut exchange = $exchange.map_err(failure)?;
-                loop {
-                    match exchange.next().await.map_err(failure)? {
-                        Step::$complete(value) => break value,
-                        Step::Challenge(challenge) => {
-                            let promise = interact.call1(&JsValue::UNDEFINED, &challenge.js())?;
-                            let proof = JsFuture::from(Promise::resolve(&promise)).await?;
-                            if operation == "passkeyLogin" {
-                                signing::remember_passkey(&read::<Vec<u8>>(&get(
-                                    &proof,
-                                    "credentialId",
-                                ))?)?;
-                            }
-                            exchange.send(Step::Proof(read(&proof)?)).map_err(failure)?;
-                        }
-                        Step::Refused(e) => return Err(failure(e.into())),
-                        _ => unreachable!(),
-                    }
-                }
-            }};
-        }
         Ok(match operation.as_str() {
             "authMethods" => query!(auth_methods),
             "resumeSession" => {
@@ -286,95 +300,75 @@ impl Browser {
                 })
                 .await?
             }
-            "passwordLogin" => {
-                self.signed_in(c.password_login(read(&input)?).await.map_err(failure)?)
+            "keyLogin" => self.signed_in(self.key_login(input).await?).await?,
+            "rootAdmins" => self.root_admins(input).await?,
+            "admitAdmin" | "recoverRootAdmin" => {
+                self.admit_admin(input, &interact, operation == "recoverRootAdmin")
                     .await?
             }
-            "admitAdmin" => {
-                self.admit_admin(input, &interact).await?;
-                JsValue::UNDEFINED
+            "controlStatus" => query!(control_status),
+            "verifyControl" => self.verify_control(input).await?,
+            "controlFileStatus" | "signControl" => {
+                self.signer_file(input, operation == "signControl").await?
             }
-            "rootAdmins" => query!(root_admins, read(&input)?),
-            "createRootAdmin" => {
-                self.signed_in(c.create_root_admin(read(&input)?).await.map_err(failure)?)
-                    .await?
-            }
-            "recoverRootAdmin" => {
-                self.signed_in(c.recover_root_admin(read(&input)?).await.map_err(failure)?)
-                    .await?
-            }
-            "rotateRootKey" => query!(rotate_root_key),
+            "submitControl" => self.submit_control(input).await?,
+            "rotateClusterCa" => self.rotate_cluster_ca(input).await?,
+            "checkRecovery" => self.check_recovery(input).await?,
+            "rotateRecipient" => self.rotate_recipient(input).await?,
+            "rewrapRecovery" => self.rewrap_recovery(input).await?,
             "passkeyLogin" => {
-                self.signed_in(ceremony!(c.passkey_login(), PasskeyLogin, Authenticated))
-                    .await?
-            }
-            "passkeyRegister" if *self.keyed.borrow() => {
-                self.register(&interact, &assertion).await?;
-                JsValue::UNDEFINED
-            }
-            "passkeyRegister" => ceremony!(c.passkey_register(), PasskeyRegister, Registered).js(),
-            "acceptInvite" => ceremony!(
-                c.accept_invite(read(&input)?),
-                AcceptInvite,
-                PendingApproval
-            )
-            .js(),
-            "redeemRecovery" => ceremony!(
-                c.redeem_recovery(read(&input)?),
-                RedeemRecovery,
-                PendingApproval
-            )
-            .js(),
-            "account" => {
-                let mut a = c.account().await.map_err(failure)?;
-                if let Some(ctx) = a.signing.take() {
-                    for k in ctx.credentials {
-                        if k.revoked_at.is_none()
-                            && let datamodel::entities::core::UserKeyMaterial::WebAuthnKey(m) =
-                                k.material
-                        {
-                            a.passkeys.push(p::AccountPasskey {
-                                id: m.credential_id.0,
-                                label: format!("User key {}", k.id),
-                                created_at: 0,
-                                last_used_at: None,
-                            });
+                use msg::PasskeyLogin as Step;
+                let mut exchange = c.passkey_login().map_err(failure)?;
+                loop {
+                    match exchange.next().await.map_err(failure)? {
+                        Step::Authenticated(value) => break self.signed_in(value).await?,
+                        Step::Challenge(challenge) => {
+                            let promise = interact.call1(&JsValue::UNDEFINED, &challenge.js())?;
+                            let proof = JsFuture::from(Promise::resolve(&promise)).await?;
+                            exchange.send(Step::Proof(read(&proof)?)).map_err(failure)?;
                         }
+                        Step::Refused(e) => return Err(failure(e.into())),
+                        _ => unreachable!(),
                     }
                 }
-                a.js()
             }
-            "renameAccount" if *self.keyed.borrow() => {
-                self.rename(read(&input)?, &assertion).await?
+            "registerKey" => {
+                self.register(input, &interact, &assertion).await?;
+                JsValue::UNDEFINED
             }
-            "renameAccount" => {
-                self.received(c.rename_account(read(&input)?).await.map_err(failure)?)?
-            }
-            "changePassword" => query!(change_password, read(&input)?),
-            "deletePasskey" if *self.keyed.borrow() => {
+            "account" => signing::account_view(c.account().await.map_err(failure)?),
+            "revokeUserKey" => {
                 self.remove_key(read(&input)?, &assertion).await?;
                 JsValue::UNDEFINED
             }
-            "deletePasskey" => query!(delete_passkey, read(&input)?),
-            "revokeSession" => {
-                self.revoke(read(&input)?, &assertion).await?;
+            "revokeSession" => self
+                .revoke_session(p::SessionKind::User, read(&input)?)
+                .await?
+                .into(),
+            "signingKeys" => self.signing_keys().await?,
+            "revokeSigningKey" => {
+                self.revoke_signing_key(
+                    read(&get(&input, "id"))?,
+                    read(&get(&input, "agent"))?,
+                    &assertion,
+                )
+                .await?;
                 JsValue::UNDEFINED
             }
-            "revokeAgentSession" => {
-                self.revoke_agent(read(&input)?, &assertion).await?;
-                JsValue::UNDEFINED
-            }
+            "copyAgentLink" => self.copy_agent_link(read(&input)?, &assertion).await?,
+            "approveAgentSession" => self.approve_agent(read(&input)?, &assertion).await?,
+            "revokeAgentSession" => self
+                .revoke_session(p::SessionKind::Agent, read(&input)?)
+                .await?
+                .into(),
             "copyNodeLink" => self.copy_node_link(input, &assertion).await?,
             "copySignedLink" => self.copy_link(input, &assertion).await?,
             "signedLinkInfo" => self.signed_link(input, false, &interact).await?,
             "redeemSignedLink" => self.signed_link(input, true, &interact).await?,
-            "createInvite" | "createRecovery" if *self.verified.borrow() => {
+            "createInvite" | "createRecovery" => {
                 self.issue_link(input, operation == "createRecovery", &assertion)
                     .await?
             }
-            "createInvite" => query!(create_invite, read(&input)?),
-            "createRecovery" => query!(create_recovery, read(&input)?),
-            "linkInfo" => query!(link_info, read(&input)?),
             "deploymentHistory" => query!(deployment_history, read(&input)?),
             "recentlyDeleted" => query!(recently_deleted, read(&input)?),
             "deploymentVersions" => query!(deployment_versions, read(&input)?),
@@ -412,23 +406,67 @@ impl Browser {
                     }
                 }
             }
+            "rotateCustodialKeys" => {
+                use datamodel::operation_id::client::ROTATE_CUSTODIAL_KEYS;
+                let session = self
+                    .session
+                    .borrow()
+                    .clone()
+                    .ok_or_else(|| bad("Please sign in"))?;
+                let scope = match input.as_string().as_deref() {
+                    Some("ingress") => Scope::Ingress,
+                    Some("leader") => Scope::Leader,
+                    _ => Scope::Space(read(&input)?),
+                };
+                let current = c.custodial_key(scope).await.map_err(failure)?;
+                let next = current
+                    .next_epoch()
+                    .ok_or_else(|| bad("Cannot advance the custodial key epoch"))?;
+                let write = session.write(
+                    ROTATE_CUSTODIAL_KEYS,
+                    Date::now() as i64,
+                    vec![Mutation::Create(next.into())],
+                );
+                self.send(write, None, &assertion).await?
+            }
             "generateSecret" => {
                 let session = self
                     .session
                     .borrow()
                     .clone()
                     .ok_or_else(|| bad("Please sign in"))?;
-                let write = Client::generated_value(&session, Date::now() as i64, read(&input)?)
-                    .map_err(failure)?;
-                self.send("secretValue", write, &assertion).await?
+                let (write, value) =
+                    Client::generated_value(&session, Date::now() as i64, read(&input)?)
+                        .map_err(failure)?;
+                self.send(write, Some(value), &assertion).await?
             }
-            "revealSecret" => query!(reveal_secret, read(&input)?),
-            "checkCertificate" => query!(check_certificate, read(&input)?),
-            "unlockSecrets" => query!(unlock_secrets, read(&input)?),
-            "clusterCaFingerprint" => query!(cluster_ca_fingerprint),
+            "revealSecret" => {
+                let signer = self.release_signer(&assertion).await?;
+                c.reveal(read(&input)?, &signer, signing::relayed)
+                    .await
+                    .map_err(failure)?
+                    .js()
+            }
+            "checkCertificate" => {
+                let query: p::CertificateQuery = read(&input)?;
+                if self.space_secret(&query.secret)? {
+                    let signer = self.release_signer(&assertion).await?;
+                    c.check_space_certificate(query, &signer, signing::relayed)
+                        .await
+                        .map_err(failure)?
+                        .js()
+                } else {
+                    c.check_certificate_wire(query).await.map_err(failure)?.js()
+                }
+            }
             "uploadAsset" => transfer::upload(c, input).await?,
             "downloadAsset" => transfer::download(c, read(&input)?).await?,
-            _ => self.write(&operation, input, &assertion).await?,
+            "secretValue" => {
+                let value = Zeroizing::new(read(&get(&input, "value"))?);
+                self.write(&operation, get(&input, "changes"), Some(value), &assertion)
+                    .await?
+            }
+            _ => self.write(&operation, input, None, &assertion).await?,
         })
     }
 }

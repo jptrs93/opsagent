@@ -61,13 +61,13 @@ export function pathOf(type, id, where = {}) {
 }
 
 // metadataOf states the write of an entity. author is the id of a user, and
-// 0 for a write of the primary; agentSession is the agent session of that
-// user the write came through. version is the place of a deployment or a
+// 0 for a write of the primary. An agent names the user it acts for.
+// version is the place of a deployment or a
 // value in its path and is left out for everything else.
-export const metadataOf = ({blockSeq = 0, time = blockSeq * 1000, author = 0, agentSession = 0, createdTime = 0, version = 0} = {}) => ({
+export const metadataOf = ({blockSeq = 0, time = blockSeq * 1000, author = 0, agent = false, createdTime = 0, version = 0} = {}) => ({
     acceptance: {blockSeq, writeSeq: blockSeq, time},
     authorship: author
-        ? {authorKind: 1, author, version, time, session: {value: agentSession ? {agentSession} : {userSession: 1}}}
+        ? {authorKind: agent ? 9 : 1, author, version, time}
         : {authorKind: 2, author: 1, version, time},
     createdTime,
 });
@@ -123,12 +123,10 @@ export const gone = (type, id, where = {}) => ({...pathOf(type, id, where), remo
 export const goneElement = (type, id, where = {}) => ({...elementOf(type, id, where), removed: true, leaf: new Uint8Array()});
 export const gonePath = (tree, path) => ({tree, path, removed: true, leaf: new Uint8Array()});
 
-// blockMeta is a block as a block frame states it: its number, its epoch,
-// its time and its seal. The event number of each stream stands at the block
-// number unless it is given.
-export const blockMeta = (blockSeq, {time = blockSeq * 1000, core = blockSeq, reported = blockSeq} = {}) => ({
+// Fixtures assume one write per block unless given the final write sequence.
+export const blockMeta = (blockSeq, {time = blockSeq * 1000, writeSeq = blockSeq} = {}) => ({
     blockSeq, epoch: 1, time,
-    seal: {core: {writeSeq: core, hash: new Uint8Array(32)}, reported: {writeSeq: reported, hash: new Uint8Array(32)}},
+    seal: {writeSeq, core: {hash: new Uint8Array(32)}, reported: {hash: new Uint8Array(32)}},
 });
 
 // blockFrame is the changes as a block frame states them: a frame for each
@@ -251,7 +249,7 @@ export function applyMessage(tree, message, opening = false) {
         fillDeleted(tree, deployments);
         tree.head = {
             blockSeq: Number(meta.blockSeq || 0), time: Number(meta.time || 0),
-            core: Number(meta.seal?.core?.writeSeq || 0), reported: Number(meta.seal?.reported?.writeSeq || 0),
+            writeSeq: Number(meta.seal?.writeSeq || 0),
             logBytes: Number(block.logSizeBytes || 0),
         };
     }

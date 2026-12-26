@@ -9,7 +9,7 @@ laws global retention@G1 {
         prose "Forever never qualifies. Days qualifies when block time minus the start time is at least days times 86400000 milliseconds. Use mathematical integers without wraparound. Acceptance means the time of the block that committed a version. Never consult a local clock."
     }
     configuration@3 {
-        prose "For every core type except Instance, keep the current live version. Test superseded versions against configuration from acceptance of their immediate successor, including a delete. Test a deletion record from its own acceptance. Keep the deletion record while any version of that entity survives."
+        prose "For every core type except Instance and ControlWrite, keep the current live version. ControlWrite keeps every version under its own retention law. Test superseded versions against configuration from acceptance of their immediate successor, including a delete. Test a deletion record from its own acceptance. Keep the deletion record while any version of that entity survives."
     }
     instances@4 {
         prose "Keep every version of an Instance until Finalized. Test the whole history together against instances from acceptance of Finalized."
@@ -27,9 +27,9 @@ laws global retention@G1 {
         prose "A surviving InstanceStatus requires its Instance. A surviving Instance requires the exact deployment version it names. Follow every SecretRef, PlainValueRef and AssetRef, including those in retained deployments, ingress configurations, settings and issued ACME attempts. Keep the AssetContent of each retained Asset and the SystemConfig version named by each retained AssetArchive or ChunkArchive."
     }
     keys@9 {
-        prose "Preserve the CustodialKey, CustodianContribution, recovery and SecretKeyslot coverage required by the key retention laws for every retained Secret version. Pruning grants no access, revives no retired pair and changes no active role or root."
+        prose "Preserve the CustodialKey, CustodianContribution, recovery and GuardKey coverage required by the key retention laws for every retained Secret version. Pruning grants no access, revives no retired pair and changes no active role or root."
     }
     result@10 {
-        prose "Remove all other versions in both streams at this block. Increment each type's pruned.versions by the number removed and pruned.entities once for each ID losing its last version. Preserve allocation counters and version numbers. Commit the resulting roots even when neither set changed."
+        prose "Remove all other versions in both partitions at this block. Increment each type's pruned.versions by the number removed and pruned.entities once for each ID losing its last version. Preserve allocation counters and version numbers. Commit the resulting roots even when neither set changed."
     }
 }

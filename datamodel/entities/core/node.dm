@@ -1,12 +1,22 @@
-/// A worker joins by enrolment. Genesis and a signed ControlRecord can
-/// admit a control-only member directly. A control member can also be
-/// an existing worker. See docs/engineering/api.md, Node enrolment.
+import "control"
+
+/// A worker joins by enrolment. A control decision admits a control-only
+/// member directly: the System.ApplyControl write that makes its principal
+/// the leader or a standby creates the node. The leader or a standby can
+/// also be an existing worker. See docs/engineering/api.md, Node enrolment.
 ///
 /// - The request is a write of the operation of enrolment requests,
 /// authored by the node invite whose link the machine followed. It states
 /// the node whole, in the status EnrollmentRequested.
-/// - identifier is the SHA-256 of the public key of the node, so no other
-/// machine can ask for it, and it is unique.
+/// - A machine holds one seed and derives its signing, TLS and WireGuard
+/// keys from it. The three public halves are fixed for the life of the
+/// node. reported.tls_key_fingerprint is the SHA-256 of the TLS public key
+/// in DER SubjectPublicKeyInfo and serves to recognise a connection.
+/// - enrollment_signature is by signing_key over the SHA-256 of
+/// OpenDeploy/node-enrolment/v1, the cluster ID, the big-endian u64 ID of
+/// the invite, the canonical signing_key, the TLS key fingerprint and the
+/// WireGuard public key. The operator compares the fingerprint of the
+/// signing key, so one comparison vouches for all three keys.
 /// - A user accepts a request, which names the node, states the time it was
 /// enrolled and makes it a member, or rejects it, which leaves it
 /// EnrollmentCancelled for good. Each is an update of the node through the
@@ -28,8 +38,17 @@
 /// - capabilities is what the node is equipped to run, and is fixed when
 /// the node is admitted. containers makes the node a worker: workloads are
 /// placed on it, and it runs the container runtime and the proxy. A
-/// control-only member has no capability. Primary and keeper membership
-/// come from the current ControlStatement alone.
+/// control-only member has no capability. The control state names the
+/// principals of the leader and the standbys, which run the secret guard.
+/// - principal_id binds a member to the live control principal that has its
+/// signing key. The binding is one-to-one and follows the key: a control
+/// decision that creates, deletes or re-keys the principal updates the node
+/// in the same write, and the write that makes a node a member or evicts it
+/// states the binding. The leader sets it: a proposal states principal_id
+/// as the state holds it, the stored mutation states the result, and a
+/// verifier reverses that before it checks the proof of the author. Only a
+/// bound node can serve an assignment or an entitlement of its principal.
+/// Enrolment grants no control role and no custody.
 /// - release pins the release a member runs, whatever its capabilities: the
 /// Rust agent and its Go reconciler, which the node installs together and
 /// restarts into. A member with no release runs what it was installed
@@ -70,9 +89,9 @@ type Node@R3 {
         enrolled_time@2: ?i64
     }
     reported@4: type NodeReported {
-        identifier@1: string
+        tls_key_fingerprint@1: [32]u8
         underlay_address@2: oneof { IPv4Address@1 | IPv6Address@2 }
-        wg_public_key@3: string
+        wg_public_key@3: [32]u8
         host_addresses@4: []oneof { IPv4Address@1 | IPv6Address@2 }
         architecture@5: ?enum CpuArchitecture { Amd64@1 | Arm64@2 }
         capacity@6: ?type NodeCapacity@C37 {
@@ -85,8 +104,8 @@ type Node@R3 {
             devices@4: []type NodeDevice {
                 kind@1: DeviceKind
                 /// the UUID of an NVIDIA GPU
-                id@2: NonEmptyString
-                model@3: NonEmptyString
+                id@2: DeviceId
+                model@3: DeviceModel
                 /// absent when the node cannot read it
                 memory_bytes@4: ?PositiveU64
             }
@@ -94,11 +113,14 @@ type Node@R3 {
                 devices_sorted_unique@1 {
                     prose "devices are in ascending order of kind and then id, and no kind and id are there twice."
                 }
+                devices_max@2 {
+                    assert devices.len() <= 64
+                }
             }
         }
         /// the release of the agent that runs
         release@7: ?type RunningRelease {
-            version@1: NonEmptyString
+            version@1: SoftwareVersion
             /// of the binary that runs
             sha256@2: [32]u8
             /// when an installer that ran on the machine installed this
@@ -109,15 +131,18 @@ type Node@R3 {
         /// The complete inventory of locally usable material, by ID only.
         /// Absent on enrolment, before a successful check and on a node
         /// with neither duties nor material. A holder that checked its
-        /// store and found nothing reports four empty lists.
+        /// store and found nothing reports four empty lists. A node states
+        /// it in its own Cluster.NodeReport, the node of the leader included.
+        /// Under TDH2a a custody write of the leader also keeps the
+        /// leader shares of the leader's own node.
         key_material@8: ?type KeyMaterialStatus@C57 {
-            /// Locally usable PrimaryMaster and Keeper slots for this node.
-            machine_slots@1: []SecretKeyslot.id
+            /// The guard versions this node holds in its local store.
+            guard_keys@1: []GuardKey.id
             /// Standard custody. Each ID names an established key held locally.
             private_keys@2: []CustodialKey.id
-            /// Every primary replica needs its side of every live TDH2a
-            /// pair. Custodian shares require a separate assignment.
-            primary_shares@3: []CustodianPair.id
+            /// The leader and each standby need the leader share of every
+            /// live TDH2a pair. A custodian share requires an entitlement.
+            leader_shares@3: []CustodianPair.id
             custodian_shares@4: []CustodianPair.id
             laws value {
                 sorted_unique@1 {
@@ -156,9 +181,8 @@ type Node@R3 {
     }
     /// Public key for node-authored events and mint offers. A verifier
     /// uses the key from the accepted node history. Certificate renewal
-    /// preserves it. The node generates the signing key separately from
-    /// its transport credentials and any custody material.
-    signing_public_key@8: NonEmptyBytes
+    /// preserves it.
+    signing_key@8: NodeSigningKey
     capabilities@9: type NodeCapabilities {
         /// The node runs containers and the proxy that serves them.
         containers@1: ?type ContainerCapability {
@@ -175,13 +199,23 @@ type Node@R3 {
             }
         }
     }
+    /// Present on a node that followed an invite, and fixed from its request.
+    enrollment_signature@10: ?[64]u8
+    /// The live control principal that has signing_key, on a member.
+    principal_id@11: ?control.ControlPrincipal.id
     laws value {
+        enrollment_signed@15 {
+            assert (invite is present) == (enrollment_signature is present)
+        }
         enrollment_is_worker@2 {
             forbid status == EnrollmentRequested && capabilities.containers is absent
         }
         control_only@3 where capabilities.containers is absent {
             assert invite is absent
             assert status in [MemberActive, MemberEvicted]
+        }
+        host_addresses_max@13 {
+            assert reported.host_addresses.len() <= 256
         }
         one_reconciler_of_a_release@9 {
             forbid release is NodeRelease r && capabilities.containers?.proxy is NodeCapabilities.ContainerCapability.ProxyRelease p && p.version == r.version && p.sha256 != r.reconciler_sha256
@@ -195,34 +229,63 @@ type Node@R3 {
             prose "Stating a new value of release requires release.time to be within 300000 milliseconds of the time of the block that holds the write."
         }
         signing_identity@7 on update {
-            immutable (signing_public_key)
+            prose "signing_key, reported.tls_key_fingerprint, reported.wg_public_key, invite and enrollment_signature are fixed. Only System.ApplyControl changes a key: signing_key to the new key of the bound principal, and all three keys on the node of a leader whose key the decision replaces."
+        }
+        profile_from_entity_write@14 on change {
+            prose "Changing profile requires a Client.EntityWrites write. A report of the node and a write of the leader keep the profile. A member has the full body of each version of its own node and refuses a profile that changed in another write."
         }
     }
     laws entity {
         node_name@5 {
             unique (operator.name)
         }
-        node_identifier@6 {
-            unique (reported.identifier)
+        tls_key@6 {
+            prose "No two nodes state the same reported.tls_key_fingerprint."
+        }
+        member_wg_public_key@12 where status in [MemberActive, MemberDraining] {
+            prose "No two nodes whose status is MemberActive or MemberDraining report the same wg_public_key."
+        }
+        one_node_per_principal@17 where principal_id is present {
+            unique (principal_id)
         }
     }
     laws global {
-        primary_not_drained@1 {
-            prose "Keep the current leader and standbys active. Remove a node from control before draining or evicting it. Evict a departing control-only member in the same control change. A departing worker retains its worker membership."
+        control_member_active@1 {
+            prose "Every principal that the LeaderAssignment or a StandbyAssignment names is bound to a Node, and that node is MemberActive."
         }
         profile_reference_current@11 {
             prose "Every Node that references a NodeProfile states the current version of that profile."
         }
+        enrollment_proof@16 {
+            prose "enrollment_signature verifies under signing_key for this cluster, invite, signing_key, reported.tls_key_fingerprint and reported.wg_public_key. The writer, every verifier and the client that accepts the request check it."
+        }
         membership@8 {
-            prose "An active node with no capability must be the leader or a standby in the current control statement. Admission binds the new node ID and signing key to the statement and verifies the machine identity. This path creates no worker, grant or custody assignment."
+            prose "Every MemberActive Node with no capability is bound to a principal that the LeaderAssignment or a StandbyAssignment names. Its admission creates no worker, grant or entitlement."
+        }
+        node_identity@18 {
+            prose "principal_id of a Node that is MemberActive or MemberDraining names the live ControlPrincipal that has the signing key of the node, and is absent when no live principal has that key. A Node of any other status states no principal_id."
+        }
+        eviction_needs_no_appointment@19 on update {
+            prose "A Node cannot become MemberEvicted while the principal bound to it holds the LeaderAssignment, a StandbyAssignment or a CustodyEntitlement."
         }
     }
     laws access {
         permissions@1 {
-            prose "Viewing or updating a Node requires node.view or deployment.view in at least one space allowed to run on that node. A deployment.view grant for an exact deployment counts in its space. Both decisions use effective permissions after denies. A client viewer receives reported.key_material only with cluster.view."
+            prose "Viewing or updating a Node requires node.view or deployment.view in at least one space allowed to run on that node. A deployment.view grant for an exact deployment counts in its space. Both decisions use effective permissions after denies."
         }
         changes@2 on update {
-            prose "Control-only admission and removal follow ControlRecord. For ordinary worker writes accepting or rejecting an enrolment request requires node.enrol. Evicting a worker requires node.evict. Any other update requires node.update. Changing its release or the proxy of its containers capability also requires node.upgrade. Changing its profile also requires cluster.configure."
+            prose "Admitting and evicting a control-only node requires System.ApplyControl. For ordinary worker writes accepting or rejecting an enrolment request requires node.enrol. Evicting a worker requires node.evict. Any other update requires node.update. Changing its release or the proxy of its containers capability also requires node.upgrade. Changing its profile also requires cluster.configure."
+        }
+    }
+}
+
+/// The scheme is stated so that a later scheme can sit beside it.
+type NodeSigningKey@C70 {
+    scheme@1: enum NodeSignatureScheme { Ed25519@1 }
+    public_key@2: NonEmptyBytes
+    laws value {
+        key_length@1 {
+            prose "An Ed25519 public key holds 32 bytes."
         }
     }
 }

@@ -21,6 +21,12 @@ const WAIT: Duration = Duration::from_secs(5);
 
 const NAME: &str = "acme.clusters.example";
 
+// These two TLS tests use the system clock instead of the default zero.
+fn submitted_at(now: i64, mut write: Operation) -> Exchange {
+    write.header.author_time = now;
+    Exchange::Write(write)
+}
+
 /// A client of the cluster authority that presents no certificate.
 fn anonymous(certificate: &runtime::pki::Certificate) -> Arc<ClientConfig> {
     #[expect(deprecated, reason = "ring is the provider linked into this test")]
@@ -69,37 +75,61 @@ async fn refused(addr: std::net::SocketAddr, name: &str, tls: Arc<ClientConfig>)
 fn a_worker_reaches_the_primary_over_mutual_tls_and_http2() -> Result<()> {
     let dir = directory("cluster-h2")?;
     let members = Arc::new(edge::cluster::Directory::default());
-    let mut host = host_with(
-        Master::generate(
-            PositiveU32(1),
-            datamodel::entities::core::CustodySuite::Tdh2a,
-        )
-        .unwrap(),
-    );
+    let mut host = host_with(NodeKeys::new(LEADER.clone(), CustodySuite::Tdh2a));
     // The TLS handshake checks certificates against the system clock.
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_millis() as i64;
     host.time.store(now, Ordering::Relaxed);
-    host.settings = Some(settings(":9443", false, false));
+    host.settings = Some(settings(":9443", false));
     host.cluster = Some(members.clone());
     let (mut rt, worker) = start(&dir, host, true)?;
     let app = rt.application(0);
-    let alice = admin(app, A)?;
-    write(
+    let alice = admin(app, *A)?;
+    let change = |change| {
+        submitted_at(
+            now,
+            Operation {
+                header: user_header(submission::ENTITY_WRITES),
+                changes: vec![change],
+                signature: None,
+            },
+        )
+    };
+    app_request(
         app,
         alice,
-        Mutation::Create(invite().into()),
-        submission::ENTITY_WRITES,
+        41,
+        change(Mutation::Create(invite().into()).into()),
     )?;
-    let machine = Secondary::generate().unwrap();
-    let guest = app.connect(A)?;
-    let mut node = enroll(app, guest, submit(&machine, 1))?;
+    let seed = Seed::generate().unwrap();
+    let machine = Secondary::of(&seed).unwrap();
+    let guest = app.connect(*A)?;
+    let issuer = issuer_reader(app)?;
+    app_request(
+        app,
+        issuer,
+        42,
+        Exchange::RegisterLinkKey(registration(*A, 1, now).try_into().unwrap()),
+    )?;
+    let enrollment = submit_at(&seed, 1, now);
+    let mut node = enroll(app, guest, enrollment)?;
     node.unredacted.status = NodeLifecycleStatus::MemberActive;
     node.unredacted.operator.enrolled_time = Some(1);
     node.unredacted.operator.name = Label("worker".into());
-    update(app, alice, &node, 2)?;
+    app_request(
+        app,
+        alice,
+        41,
+        change(
+            Mutation::Update {
+                entity: node.clone().into(),
+                version: 2,
+            }
+            .into(),
+        ),
+    )?;
     let Status::Accepted { certificate, .. } = poll(app, guest, &machine)? else {
         panic!()
     };
@@ -109,9 +139,9 @@ fn a_worker_reaches_the_primary_over_mutual_tls_and_http2() -> Result<()> {
         // One listener serves several tenants by name. The other is that
         // of a self-hosted primary, which a worker may reach by address.
         let shared = Arc::new(edge::names::Names::default());
-        shared.set(NAME, A);
+        shared.set(NAME, *A);
         let own = Arc::new(edge::names::Names::default());
-        own.set_default(Some(A));
+        own.set_default(Some(*A));
         let mut servers = vec![];
         let mut addresses = vec![];
         for names in [shared, own] {
@@ -159,24 +189,24 @@ fn a_worker_reaches_the_primary_over_mutual_tls_and_http2() -> Result<()> {
             timeout(WAIT, control.next()).await.unwrap().unwrap(),
             msg::Connect::Resets(items) if items.is_empty()
         ));
-        let mut through = 0;
-        let snapshot = loop {
-            match timeout(WAIT, control.next()).await.unwrap().unwrap() {
-                msg::Connect::Replay(batch) => {
-                    assert_eq!(batch.first, through + 1);
-                    through = batch.through;
-                }
-                msg::Connect::Snapshot(frame) => break frame,
-                _ => panic!("expected replay or snapshot"),
-            }
+        // A worker with no entitlement follows the projection: no replay
+        // precedes the snapshot, which carries the control sequence.
+        let msg::Connect::Snapshot(snapshot) =
+            timeout(WAIT, control.next()).await.unwrap().unwrap()
+        else {
+            panic!("expected the snapshot")
         };
-        assert_eq!(through, snapshot.block_seq);
         assert!(snapshot.snapshot && !snapshot.entries.is_empty());
+        let sequence = snapshot.control.as_ref().unwrap();
+        let position = ::client::root::verify(&A, None, sequence).unwrap();
+        assert_eq!((position.cluster_id, position.control_seq), (*A, 2));
+        let worker = seed.principal_key();
+        assert!(control::principal_by_key(&position.state, &worker).is_none());
         app_request(
             rt.application(0),
             alice,
             3,
-            Exchange::Write(create_space("workloads")),
+            submitted_at(now, create_space("workloads")),
         )
         .unwrap();
         let msg::Connect::Update(next) = timeout(WAIT, control.next()).await.unwrap().unwrap()
@@ -190,7 +220,7 @@ fn a_worker_reaches_the_primary_over_mutual_tls_and_http2() -> Result<()> {
             client.network_status(p::NetworkProgress {
                 applied_seq: next.block_seq,
                 persisted_seq: next.block_seq,
-                reconciliation_error: None,
+                reconciliation_error: false,
             }),
         )
         .await
@@ -234,11 +264,80 @@ fn a_worker_reaches_the_primary_over_mutual_tls_and_http2() -> Result<()> {
                 .unwrap(),
             Ok(msg::Connect::Refused(_))
         ));
-        renewer.close();
-        timeout(WAIT, renewal).await.unwrap().unwrap().unwrap();
+        // Start a second handshake but withhold the client certificate.
+        // Reading a server flight puts this socket past TLS configuration
+        // selection and before completion of mutual authentication.
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut partial = TcpStream::connect(addr).await.unwrap();
+        let mut hello_bytes = vec![];
+        tokio_rustls::rustls::ClientConnection::new(
+            tls.clone(),
+            ServerName::try_from(NAME).unwrap(),
+        )
+        .unwrap()
+        .write_tls(&mut hello_bytes)
+        .unwrap();
+        partial.write_all(&hello_bytes).await.unwrap();
+        timeout(WAIT, partial.read_u8()).await.unwrap().unwrap();
+
+        // Both live tunnels, including renewal, and the unfinished handshake
+        // must end without another client request or the handshake timeout.
+        let replacement = runtime::pki::Material::generate(
+            &primary().unredacted.reported.tls_key_fingerprint,
+            now,
+        )
+        .unwrap();
+        members.set_material(*A, &replacement);
+        let _ = timeout(WAIT, tunnel).await.unwrap().unwrap();
+        let _ = timeout(WAIT, renewal).await.unwrap().unwrap();
+        let _ = timeout(WAIT, partial.read_to_end(&mut vec![]))
+            .await
+            .unwrap();
+        // Reuse the client configuration, including any cached TLS tickets.
+        assert!(refused(addr, NAME, tls.clone()).await);
+        let old_leaf = http2::identity(
+            &replacement.ca.certificate,
+            &certificate.certificate_pem,
+            &machine.key.0,
+        )
+        .unwrap();
+        assert!(refused(direct, "primary", old_leaf).await);
+
+        let fresh = replacement
+            .ca
+            .issue(
+                &runtime::pki::NodeKey::from_request(&machine.request).unwrap(),
+                now,
+            )
+            .unwrap();
+        let tls = member(&fresh, &machine.key);
+        let (worker, driver) = http2::connect(addr, NAME, tls.clone(), |_| {})
+            .await
+            .unwrap();
+        let tunnel = tokio::spawn(driver);
+        let mut control = worker.client.connect(hello()).unwrap();
+        loop {
+            match timeout(WAIT, control.next()).await.unwrap().unwrap() {
+                msg::Connect::Welcome(_) | msg::Connect::Resets(_) | msg::Connect::Replay(_) => {}
+                msg::Connect::Snapshot(_) => break,
+                _ => panic!("expected snapshot under the replacement CA"),
+            }
+        }
 
         node.unredacted.status = NodeLifecycleStatus::MemberEvicted;
-        update(rt.application(0), alice, &node, 3).unwrap();
+        app_request(
+            rt.application(0),
+            alice,
+            41,
+            change(
+                Mutation::Update {
+                    entity: node.clone().into(),
+                    version: 3,
+                }
+                .into(),
+            ),
+        )
+        .unwrap();
         assert!(matches!(
             timeout(WAIT, control.next()).await.unwrap().unwrap(),
             msg::Connect::Evicted(_)
@@ -257,7 +356,7 @@ fn a_worker_reaches_the_primary_over_mutual_tls_and_http2() -> Result<()> {
         }
     });
     // Drain the second application inbox and the tenant queue before shutdown.
-    admin(rt.application(1), A)?;
+    admin(rt.application(1), *A)?;
     rt.shutdown()?;
     worker.join().unwrap();
     let e = Engine::open(dir.0.join("1.mat"), PageSize::new(16384).unwrap())?;
@@ -275,93 +374,7 @@ fn a_worker_reaches_the_primary_over_mutual_tls_and_http2() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn a_certificate_of_a_go_cluster_opens_the_renewal_until_it_is_exchanged() -> Result<()> {
-    let dir = directory("cluster-go-certificate")?;
-    let members = Arc::new(edge::cluster::Directory::default());
-    let mut host = host_with(Master::generate(PositiveU32(1), CustodySuite::Tdh2a).unwrap());
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as i64;
-    host.time.store(now, Ordering::Relaxed);
-    host.settings = Some(settings(":9443", false, false));
-    host.cluster = Some(members.clone());
-    host.seed = Some(go_members);
-    let authority = host.authority.clone();
-    let (mut rt, worker) = start(&dir, host, true)?;
-    let ca = authority.get().unwrap();
-    // The test host loads the directory at the first publication.
-    let alice = admin(rt.application(0), A)?;
-    app_request(
-        rt.application(0),
-        alice,
-        3,
-        Exchange::Write(create_space("workloads")),
-    )?;
-    let machine = Secondary::generate().unwrap();
-    let old = runtime::pki::Certificate {
-        ca_pem: ca.certificate.clone(),
-        certificate_pem: go_certificate(ca, "coflip-prod", &machine.key, false),
-        not_after: 0,
-    };
-    let gateway = rt.gateway();
-    let io = rt.io_handle().clone();
-    io.block_on(async {
-        let names = Arc::new(edge::names::Names::default());
-        names.set_default(Some(A));
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(edge::cluster::serve(
-            listener,
-            names,
-            members.clone(),
-            gateway.clone(),
-        ));
-        let tls = member(&old, &machine.key);
-        assert!(refused(addr, "primary", tls.clone()).await);
-        let renew = |tls| timeout(WAIT, http2::renew_certificate(addr, "primary", tls));
-        let v = renew(tls.clone()).await.unwrap().unwrap();
-        let exchanged = runtime::pki::Certificate {
-            ca_pem: v.ca_pem,
-            certificate_pem: v.certificate_pem,
-            not_after: v.not_after,
-        };
-        let pin = runtime::pki::fingerprint(&ca.certificate).unwrap();
-        assert!(machine.accepts(pin, &exchanged, now));
-        assert!(renew(tls.clone()).await.unwrap().is_err());
-        assert!(refused(addr, "primary", tls).await);
-
-        let tls = member(&exchanged, &machine.key);
-        let (worker, driver) = http2::connect(addr, "primary", tls.clone(), |_| {})
-            .await
-            .unwrap();
-        let tunnel = tokio::spawn(driver);
-        let mut control = worker.client.connect(hello()).unwrap();
-        assert!(matches!(
-            timeout(WAIT, control.next()).await.unwrap().unwrap(),
-            msg::Connect::Welcome(_)
-        ));
-        let again = renew(tls).await.unwrap().unwrap();
-        assert_ne!(again.certificate_pem, exchanged.certificate_pem);
-        worker.client.close();
-        timeout(WAIT, tunnel).await.unwrap().unwrap().unwrap();
-        server.abort();
-    });
-    admin(rt.application(1), A)?;
-    rt.shutdown()?;
-    worker.join().unwrap();
-    let e = Engine::open(dir.0.join("1.mat"), PageSize::new(16384).unwrap())?;
-    let node = e.latest::<Node>(2)?.unwrap().value.unwrap();
-    assert_eq!(node.unredacted.reported.identifier, machine.identifier);
-    e.close()?;
-    Ok(())
-}
-
-pub(super) fn settings(cluster: &str, require_passkey: bool, backup: bool) -> SystemConfig {
-    let flag = |value| BoolSetting {
-        value: BoolSettingValue::Bool(value),
-    };
+pub(crate) fn settings(cluster: &str, backup: bool) -> SystemConfig {
     let text = |value: &str| StringSetting {
         value: StringSettingValue::String(value.into()),
     };
@@ -375,7 +388,7 @@ pub(super) fn settings(cluster: &str, require_passkey: bool, backup: bool) -> Sy
             assets: ClusterSettingsAssets::HostStore(HostStore {}),
             archive: ClusterSettingsArchive::ArchiveOff(ArchiveOff {}),
             auth: AuthSettings {
-                require_passkey: flag(require_passkey),
+                public_origin: None,
             },
             host: ClusterSettingsHost::SelfHosted(SelfHosted {
                 keep_local_copy: BoolSetting {
@@ -410,7 +423,12 @@ pub(super) fn settings(cluster: &str, require_passkey: bool, backup: bool) -> Sy
     })
 }
 
-fn change(app: &Application, c: ConnectionId, config: SystemConfig, version: u32) -> Result<()> {
+fn change(
+    app: &mut Application,
+    c: ConnectionId,
+    config: SystemConfig,
+    version: u32,
+) -> Result<()> {
     write(
         app,
         c,
@@ -425,45 +443,46 @@ fn change(app: &Application, c: ConnectionId, config: SystemConfig, version: u32
 #[test]
 fn a_self_hosted_primary_restarts_for_its_listeners_and_a_managed_host_fixes_them() -> Result<()> {
     let dir = directory("host-settings")?;
-    let mut host = host_with(
-        Master::generate(
-            PositiveU32(1),
-            datamodel::entities::core::CustodySuite::Tdh2a,
-        )
-        .unwrap(),
-    );
+    let mut host = host_with(NodeKeys::new(LEADER.clone(), CustodySuite::Tdh2a));
     let managed = host.managed.clone();
     let restart = Arc::new(Notify::new());
     host.listeners = Some(edge::listeners::Watch {
         bound: Some(Listeners {
+            public_origin: None,
             public: ":8080".into(),
             tls: PublicListenerTls::PlainHttp(PlainHttp {}),
             cluster: ":9443".into(),
         }),
         changed: restart.clone(),
     });
-    host.settings = Some(settings(":9443", true, false));
+    host.settings = Some(settings(":9443", false));
     let (mut rt, worker) = start(&dir, host, true)?;
     let app = rt.application(0);
-    let alice = admin(app, A)?;
+    let alice = admin(app, *A)?;
     let pending = || restart.notified().now_or_never().is_some();
 
-    change(app, alice, settings(":9443", false, false), 2)?;
+    let mut config = settings(":9443", false);
+    let datamodel::partitions::redacted::ClusterSettingsHost::SelfHosted(host) =
+        &mut config.redacted.settings.host
+    else {
+        unreachable!()
+    };
+    host.keep_local_copy.value = BoolSettingValue::Bool(true);
+    change(app, alice, config, 2)?;
     assert!(!pending());
-    change(app, alice, settings(":9444", false, false), 3)?;
+    change(app, alice, settings(":9444", false), 3)?;
     assert!(pending());
 
     managed.store(true, Ordering::Relaxed);
-    for fixed in [
-        settings(":9445", false, false),
-        settings(":9444", false, true),
-    ] {
+    for fixed in [settings(":9445", false), settings(":9444", true)] {
         assert!(matches!(
             change(app, alice, fixed, 4),
             Err(Error::Law(&engine::law::SYSTEM_CONFIG_HOST_KIND_FIXED))
         ));
     }
-    change(app, alice, settings(":9444", true, false), 4)?;
+    let mut config = settings(":9444", false);
+    config.unredacted.settings.auth.public_origin = Some("https://example.org".into());
+    change(app, alice, config, 4)?;
     rt.shutdown()?;
     worker.join().unwrap();
     Ok(())
@@ -474,42 +493,22 @@ fn only_a_dedicated_log_follows_the_tenants_backup_settings() -> Result<()> {
     use runtime::backup::Config;
     // Leave the bucket's response pending while the engine serves more writes.
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
-    for ids in [&[A][..], &[A, B][..]] {
+    for ids in [&[*A][..], &[*A, *B][..]] {
         let dir = directory("backup-settings")?;
-        let mut host = host_with(
-            Master::generate(
-                PositiveU32(1),
-                datamodel::entities::core::CustodySuite::Tdh2a,
-            )
-            .unwrap(),
-        );
-        host.settings = Some(settings(":9443", true, false));
+        let mut host = host_with(NodeKeys::new(LEADER.clone(), CustodySuite::Tdh2a));
+        host.settings = Some(settings(":9443", false));
         let (mut rt, worker) = start_for(&dir, host, true, Default::default(), ids)?;
         let target = rt.backup.config.clone();
         let app = rt.application(0);
-        let alice = admin(app, A)?;
+        let alice = admin(app, *A)?;
         app_request(app, alice, 2, Exchange::Write(create_space("backup")))?;
         app_request(
             app,
             alice,
             3,
-            Exchange::Write(Operation {
-                header: user_header(submission::SECRET_VALUE),
-                changes: vec![Mutation::Create(
-                    Secret::from(LogicalSecret {
-                        id: 0,
-                        space_id: None,
-                        key: FileName("bucket".into()),
-                        directory_id: None,
-                        sealed: None,
-                        value: Some(NonEmptyBytes(vec![42; 20])),
-                    })
-                    .into(),
-                )],
-                signature: None,
-            }),
+            protected_in(app, alice, None, "bucket", &[42; 20])?,
         )?;
-        let mut config = settings(":9443", true, true);
+        let mut config = settings(":9443", true);
         let datamodel::partitions::redacted::ClusterSettingsHost::SelfHosted(h) =
             &mut config.redacted.settings.host
         else {
@@ -531,12 +530,12 @@ fn only_a_dedicated_log_follows_the_tenants_backup_settings() -> Result<()> {
             let Config::Enabled(first) = target.borrow().clone() else {
                 panic!("expected tenant backup")
             };
-            config.unredacted.settings.auth.require_passkey.value = BoolSettingValue::Bool(false);
+            config.unredacted.settings.auth.public_origin = Some("https://example.com".into());
             change(app, alice, config, 3)?;
             assert!(
                 matches!(&*target.borrow(), Config::Enabled(store) if Arc::ptr_eq(&first, store))
             );
-            change(app, alice, settings(":9443", false, false), 4)?;
+            change(app, alice, settings(":9443", false), 4)?;
         }
         assert!(matches!(*target.borrow(), Config::Disabled));
         rt.shutdown()?;

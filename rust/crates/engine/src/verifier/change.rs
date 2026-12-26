@@ -4,9 +4,33 @@ use crate::{Rule, law};
 use datamodel::block::MutationKind::*;
 use deployments::host;
 
+/// The reported portion of a mixed write is committed in full. We can
+/// check its encoding and identity without knowing its prior version.
+pub(super) fn check_reported(m: &CoreMutation) -> Result<()> {
+    let h = &m.header;
+    if (h.kind == Clone) != (h.source_id != 0)
+        || (h.kind == Delete) != m.unredacted.is_none()
+        || h.entity_id == 0
+        || h.version == 0
+    {
+        return Err(Error::Malformed);
+    }
+    let split = datamodel::partitions::is_split(h.entity_type);
+    if m.commitments.len() != usize::from(split && h.kind != Delete) {
+        return Err(Error::Malformed);
+    }
+    if let Some(bytes) = &m.unredacted
+        && datamodel::operations::reported_key(h.entity_type, bytes)? != h.entity_id
+    {
+        return Err(Error::Malformed);
+    }
+    Ok(())
+}
+
 impl CoreVerifier {
     pub(super) fn change(
         &self,
+        control: &::control::Verified,
         event: &CoreEvent,
         m: &CoreMutation,
         staged: &[(Key, Option<Row>)],
@@ -34,21 +58,28 @@ impl CoreVerifier {
         if before.is_none()
             && (matches!(key.0, USER_KEY | USER_SIGNING_KEY | AGENT_SIGNING_KEY)
                 || h.kind == Clone
+                || op == crate::control::APPLY_CONTROL
+                    && matches!(key.0, NODE | GUARD_KEY | CUSTODIAL_KEY | CUSTODIAN_PAIR)
                 || matches!(
                     op,
                     client::ENTITY_WRITES
+                        | client::ROTATE_CUSTODIAL_KEYS
+                        | client::ROTATE_GUARD_KEY
                         | client::ADMIT_ADMIN
                         | client::CREATE_ROOT_ADMIN
                         | client::RECOVER_ROOT_ADMIN
+                        | client::REWRAP_RECOVERY
                         | client::SECRET_VALUE
                         | client::ACCEPT_INVITE
                         | client::USER_APPROVAL
                         | client::CREATE_INVITE
                         | client::CREATE_RECOVERY
+                        | client::REGISTER_LINK_KEY
                         | client::ENROLLMENT_REQUEST
                         | client::REQUEST_AGENT_SESSION
-                        | client::CREATE_AGENT_SESSION
                         | cluster::INSTANCE_SESSION
+                        | cluster::REWRAP_CUSTODY
+                        | system::REWRAP_GUARD_KEY
                         | system::SCHEDULE_INSTANCES
                 ))
             && key.1 != self.next_id(key.0)
@@ -60,8 +91,23 @@ impl CoreVerifier {
             _ => None,
         };
         match &value {
-            None => validation::validate_delete(key.0, key.1, previous)?,
-            Some(Value::Whole(e)) => validation::validate_value(e, previous)?,
+            None => validation::validate_delete(key.0, key.1, previous.map(Into::into).as_ref())?,
+            Some(Value::Whole(e)) => {
+                validation::validate_value(&e.into(), previous.map(Into::into).as_ref())?;
+                // The key's own approval sets the collection window.
+                if let Entity::AgentSigningKey(k) = e
+                    && k.status == AgentSigningKeyStatus::Active
+                {
+                    crate::hold(
+                        op == client::COLLECT_AGENT_SESSION
+                            && datamodel::authority::agent_collection_open(
+                                before.unwrap().accepted_at,
+                                time,
+                            ),
+                        &law::AGENT_SIGNING_KEY_TRANSITION,
+                    )?;
+                }
+            }
             _ => {}
         }
         if op == client::DEPLOYMENT_MOVE && matches!(key.0, GRANT | GRANT_TEMPLATE) {
@@ -72,7 +118,7 @@ impl CoreVerifier {
         }
         let mut row = Row {
             version: h.version,
-            created_at: before.map_or(time, |r| r.created_at),
+            accepted_at: time,
             value,
             parts: m.commitments.clone(),
             references: BTreeSet::new(),
@@ -110,7 +156,7 @@ impl CoreVerifier {
         }
         match v {
             Value::Whole(e) => {
-                references::references(e, |target| {
+                references::references(&e.into(), |target| {
                     row.references.insert(target);
                 });
                 match e {
@@ -138,6 +184,17 @@ impl CoreVerifier {
                         }
                     }
                     Entity::Instance(_) => row.references.clear(),
+                    Entity::UserRecovery(r) => {
+                        // A legacy trusted recovery can omit an unchanged
+                        // profile only if it is already awaiting approval.
+                        if op == client::REDEEM_RECOVERY
+                            && event.mutations[0].header.entity_type == USER_RECOVERY
+                            && !matches!(self.get((USER,r.user_id))?,Value::User(u) if u.status==UserStatus::RecoveringLocked)
+                        {
+                            return Err(Error::Denied);
+                        }
+                        sessions::change(event, v, old, false)?;
+                    }
                     Entity::Ingress(i) => {
                         let d = i.deployment_id().ok_or(Error::Malformed)?;
                         let next = self.deployment(d)?;
@@ -165,12 +222,6 @@ impl CoreVerifier {
                             }
                         }
                     }
-                    Entity::ControlRecord(c)
-                        if c.id != c.statement.sequence.0
-                            || c.id != self.next_id(CONTROL_RECORD) =>
-                    {
-                        return Err(Error::Chain("control sequence mismatch"));
-                    }
                     Entity::AuthzGrant(g) if op == client::USER_APPROVAL => {
                         let id = event.mutations[0].header.entity_id;
                         crate::hold(
@@ -182,7 +233,7 @@ impl CoreVerifier {
                         }
                     }
                     _ if h.kind == Create && op == client::ENTITY_WRITES => {
-                        crate::submission::check_builtin(e)?
+                        crate::submission::check_builtin(&e.into())?
                     }
                     _ => {}
                 }
@@ -192,6 +243,9 @@ impl CoreVerifier {
                     Some(Value::Deployment(p)) => Some(p.as_ref()),
                     _ => None,
                 };
+                if h.kind == Create {
+                    crate::hold(d.volume_id.is_none(), &law::DEPLOYMENT_VOLUME_FROM_MOVE)?;
+                }
                 validation::deployment::visible_change(d, previous)?;
                 if !d.dependencies.distinct() {
                     return Err(Error::Law(&law::DEPLOYMENT_EXACT_DEPENDENCIES));
@@ -223,33 +277,11 @@ impl CoreVerifier {
                             if !validation::report_update(p, n) {
                                 return Err(Error::Rule(Rule::NodeReportChangesMore));
                             }
-                        }
-                        crate::control::APPLY_CONTROL => {
-                            let mut expected = p.clone();
-                            expected.status = NodeLifecycleStatus::MemberEvicted;
-                            if expected != *n || p.worker() {
-                                return Err(Error::Law(&law::NODE_PRIMARY_NOT_DRAINED));
+                            if !validation::reported_form(&n.reported) {
+                                return Err(Error::Rule(Rule::NodeReportForm));
                             }
                         }
-                        system::ADOPT_NODE_KEY => {
-                            let mut expected = p.clone();
-                            expected.reported.identifier = n.reported.identifier.clone();
-                            if expected != *n
-                                || validation::key_identifier(&p.reported.identifier)
-                                || !validation::key_identifier(&n.reported.identifier)
-                                || !p.worker()
-                                || !matches!(
-                                    p.status,
-                                    NodeLifecycleStatus::MemberActive
-                                        | NodeLifecycleStatus::MemberDraining
-                                )
-                                || before.unwrap().parts != row.parts
-                            {
-                                return Err(Error::Chain(
-                                    "adoption is not the key identifier of a member",
-                                ));
-                            }
-                        }
+                        crate::control::APPLY_CONTROL => {}
                         _ if p != n => {
                             return Err(Error::Chain("inventory changes visible node fields"));
                         }
@@ -260,6 +292,11 @@ impl CoreVerifier {
                 } else if n.status != NodeLifecycleStatus::MemberActive {
                     return Err(Error::Chain("invalid initial member"));
                 }
+                let previous = match old {
+                    Some(Value::Node(p)) => Some(p.as_ref()),
+                    _ => None,
+                };
+                node_laws(&control.state, n, previous)?;
             }
             Value::SystemConfig(c) => {
                 let previous = match old {
@@ -276,8 +313,13 @@ impl CoreVerifier {
                     Some(Value::Secret(p)) => Some(p.as_ref()),
                     _ => None,
                 };
+                if let Some(prior) = previous {
+                    let held = datamodel::views::of(prior);
+                    let stated = datamodel::views::of(s.as_ref());
+                    crate::cluster::check_ca_slot(op, &held.as_ref(), Some(&stated.as_ref()))?;
+                }
                 validation::validate_file_change(
-                    &s.key,
+                    &s.key.0,
                     s.space_id,
                     previous.map(|p| p.space_id),
                     &crate::law::SECRET_FIXED_AFTER_CREATION,
@@ -312,11 +354,11 @@ impl CoreVerifier {
                 }
             }
             Value::InstanceSession(s) => {
-                if s.signing_public_key
-                    .as_ref()
-                    .is_some_and(|key| !super::proof::valid_public(key))
-                {
-                    return Err(Error::Denied);
+                // Historical trusted sessions can be bearer-only. A node
+                // endorsement must bind the workload's signing key.
+                match &s.signing_public_key {
+                    Some(key) => super::proof::require(super::proof::valid_public(key))?,
+                    None => super::proof::require(event.signature.is_none())?,
                 }
                 let k = (INSTANCE, s.instance_id);
                 let Value::Whole(Entity::Instance(i)) = self.get(k)? else {
@@ -332,9 +374,6 @@ impl CoreVerifier {
                 }
                 self.get((SERVICE_ACCOUNT, s.service_account_id))?;
             }
-            Value::SecretKeyslot(s) if s.key_version.0 == 0 => {
-                return Err(Error::Law(&law::POSITIVE_U32_POSITIVE));
-            }
             Value::AssetContent(content) => {
                 let prior = match old {
                     Some(Value::AssetContent(p)) => Some(p.as_ref()),
@@ -347,23 +386,63 @@ impl CoreVerifier {
             }
             Value::User(_)
             | Value::UserInvite(_)
-            | Value::UserRecovery(_)
             | Value::AgentSessionInvite(_)
             | Value::NodeInvite(_) => {
                 sessions::change(event, v, old, before.is_some_and(|r| r.parts != row.parts))?
             }
-            Value::SecretKeyslot(_) | Value::CustodialKeyRecovery(_) | Value::NodeProfile(_) => {}
+            Value::GuardKeyRecovery(_) => {
+                crate::hold(before.is_none(), &law::GUARD_KEY_RECOVERY_NEVER_UPDATED)?;
+            }
+            Value::CustodialKeyRecovery(_) => {
+                crate::hold(before.is_none(), &law::CUSTODIAL_KEY_RECOVERY_NEVER_UPDATED)?;
+            }
+            Value::NodeProfile(_) => {}
         }
         row.index()?;
         Ok(row)
     }
 
-    fn next_id(&self, s: u32) -> u64 {
+    pub(super) fn next_id(&self, s: u32) -> u64 {
         self.rows
             .range((s, 0)..=(s, u64::MAX))
             .next_back()
             .map_or(crate::writer::first_id(s), |((_, id), _)| id + 1)
     }
+}
+
+pub(crate) fn node_laws(
+    state: &datamodel::control::ControlState,
+    n: &public::Node,
+    previous: Option<&public::Node>,
+) -> Result<()> {
+    use NodeLifecycleStatus::*;
+    if n.status == MemberEvicted
+        && let Some(p) = previous
+        && p.status != MemberEvicted
+    {
+        crate::hold(
+            p.principal_id.is_none_or(|id| {
+                !::control::is_member(state, id) && ::control::entitlement(state, id).is_none()
+            }),
+            &law::NODE_EVICTION_NEEDS_NO_APPOINTMENT,
+        )?;
+    }
+    let principal = if matches!(n.status, MemberActive | MemberDraining) {
+        let key = crate::control::principal_key(&n.signing_key);
+        ::control::principal_by_key(state, &key).map(|p| p.id)
+    } else {
+        None
+    };
+    crate::hold(n.principal_id == principal, &law::NODE_NODE_IDENTITY)?;
+    let member = principal.is_some_and(|id| ::control::is_member(state, id));
+    crate::hold(
+        !member || n.status == MemberActive,
+        &law::NODE_CONTROL_MEMBER_ACTIVE,
+    )?;
+    crate::hold(
+        n.worker() || n.status != MemberActive || member,
+        &law::NODE_MEMBERSHIP,
+    )
 }
 
 pub(super) fn internal(s: &public::Secret) -> bool {
@@ -375,7 +454,7 @@ pub(super) fn internal(s: &public::Secret) -> bool {
 fn part_count(v: Option<&Value>) -> usize {
     match v {
         None | Some(Value::Whole(_)) => 0,
-        Some(Value::Secret(s)) if validation::custodial_secret(s) => 4,
+        Some(Value::Secret(_)) => 4,
         Some(Value::CustodialKeyRecovery(c)) => match c.material {
             public::CustodialKeyRecoveryMaterial::Standard(_) => 2,
             public::CustodialKeyRecoveryMaterial::Threshold(_) => 3,

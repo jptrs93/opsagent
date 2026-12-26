@@ -1,4 +1,4 @@
-"""e2e inspect datamodel | python3 -B rust/crates/datamodel/generate_redaction_report.py
+"""bunait inspect datamodel | python3 -B rust/crates/datamodel/generate_redaction_report.py
 
 Use the codec generator's inventory. Each unredacted branch needs exactly
 one reason. Shared option and union tags are listed separately.
@@ -34,8 +34,9 @@ WHY = {
         ("O", "pending_resource ending", "Explain placement delays and how an instance ended."),
     ],
     "Node": [
-        ("WC", "id status operator invite reported.identifier signing_public_key",
-         "Trace enrolment, distinguish worker and control roles, resolve node signatures and exclude evicted members. Operator labels travel with membership."),
+        ("WC", "id status operator invite reported.tls_key_fingerprint signing_key enrollment_signature",
+         "Trace enrolment, check that the node signed its own request, distinguish worker and control roles, resolve node signatures and exclude evicted members. Operator labels travel with membership."),
+        ("WC", "principal_id", "Bind the node to its principal of the control state, which names the leader, the standbys and the holders of custody entitlements."),
         ("W", "reported.underlay_address reported.wg_public_key", "Derive WireGuard peers."),
         ("WC", "reported.host_addresses", "Resolve ingress selectors against the worker’s addresses and check eligibility for certificate release."),
         ("W", "reported.architecture reported.capacity", "Check whether a proposed placement fits this machine and its devices."),
@@ -66,7 +67,7 @@ WHY = {
         ("O", "name", "Keep a readable label for operators and viewers."),
     ],
     "User": [
-        ("WC", "id status invite", "Follow account creation and suspension. Check whether the principal can request a write or a release."),
+        ("WC", "id status invite", "Follow account creation and suspension. Check whether the user can request a write or a release."),
     ],
     "VaultDirectory": [
         ("WC", "id space_id parent_id", "Check that value and secret references resolve under the expected space and directory ancestry."),
@@ -98,20 +99,24 @@ WHY = {
         ("O", "node_id updated_at is_connected last_connected_at", "Track connectivity separately from node membership."),
     ],
     "AgentSession": [
-        ("O", "requested_signing_key", "Compare the approved agent key with the exact key in the request."),
-        ("O", "id session_id user_id status approved_at token.expires_at invite",
+        ("O", "requested_signing_key signing_key_id", "Compare the approved agent key with the exact key in the request."),
+        ("O", "id session_id user_id status token.lifetime invite",
          "Trace delegation to the approving user and check approval, expiry and revocation at a proposed action."),
         ("O", "token.prefix", "Identify an issued token for audit without disclosing its hash."),
     ],
     "UserSession": [
-        ("O", "id session_id user_id expires_at revoked_at", "Associate a session with its owner and bound its validity in the observed history."),
+        ("O", "id session_id user_id lifetime status", "Associate a session with its owner and bound its validity in the observed history."),
+        ("O", "user_key_id", "Identify the passkey used at sign-in, if any."),
     ],
     "NixStoreGeneration": [
         ("W", "id repo", "Bind a cache reset to its repository and apply the latest generation from the record version."),
     ],
-    "SecretKeyslot": [
-        ("C", "id purpose key_version recipient.Machine.node_id recipient.Recovery.root_key_id",
-         "Inventory keeper and primary master key copies by version and intended recipient. Only opening a wrap can test its contents."),
+    "GuardKey": [
+        ("C", "id version commitment", "Tell an established version from a pending one and check received key material against its commitment."),
+    ],
+    "GuardKeyRecovery": [
+        ("C", "id guard_key_id recipient",
+         "Inventory the copies of each guard version by the recipient reference they are sealed to. Only opening a copy can test its contents."),
     ],
     "SpaceDomainPolicy": [
         ("WC", "id disabled rule", "Check whether a space may publish an ingress hostname or receive its certificate."),
@@ -128,14 +133,14 @@ WHY = {
         ("O", "failure", "Explain an unsuccessful attempt."),
     ],
     "UserInvite": [
-        ("WC", "id max_uses uses expires_at revoked_at", "Trace valid enrolment windows and use limits for new users."),
+        ("WC", "id max_uses uses expires_at status", "Trace valid enrolment windows and use limits for new users."),
         ("O", "grants", "Record grant suggestions for approval. Only a subsequent grant gives authority."),
     ],
     "UserRecovery": [
-        ("WC", "id user_id expires_at revoked_at redeemed_at", "Recognise a one-time identity reset and trace its effect on prior sessions."),
+        ("WC", "id user_id expires_at status", "Recognise a one-time identity reset and trace its effect on prior sessions."),
     ],
     "NodeInvite": [
-        ("WC", "id max_uses uses expires_at revoked_at", "Trace worker admission to an available invitation at enrolment."),
+        ("WC", "id max_uses uses expires_at status", "Trace worker admission to an available invitation at enrolment."),
     ],
     "NodeProfile": [
         ("W", "id", "Resolve the assigned profile. Only an assigned worker needs the full SSH and sudo configuration."),
@@ -149,55 +154,51 @@ WHY = {
         ("WC", "id service_account_id instance_id node_id", "Tie the session to a specific node, live instance and permitted workload identity."),
     ],
     "UserKey": [
-        ("WC", "id user_id material revoked_at", "Verify the admitted credential, new-key proofs and cascading revocation."),
+        ("WC", "id user_id material status", "Verify the admitted credential, new-key proofs and cascading revocation."),
+        ("O", "label", "Distinguish credentials when reviewing a user's keys."),
     ],
     "UserSigningKey": [
-        ("WC", "id user_id user_key_id session_id public_key expires_at revoked_at", "Verify the exact delegation and the signing key of each write, including expiry and revocation."),
+        ("WC", "id user_id user_key_id public_key lifetime status", "Verify the exact delegation and the signing key of each write, including expiry and revocation."),
     ],
     "UserInviteKey": [
         ("WC", "id invite_id issuer_signing_key_id public_key", "Verify the signed creation of an invitation copy and bind each acceptance to its issuer and shared invitation."),
     ],
+    "AgentSessionInviteKey": [
+        ("WC", "id invite_id issuer_signing_key_id public_key", "Bind each agent request to a registered invitation copy. Approval of the agent’s own key is separate."),
+    ],
     "NodeInviteKey": [
-        ("WC", "id invite_id issuer_signing_key_id public_key ca_fingerprint", "Verify the node.enrol delegation, cluster CA pin and the signed request for this worker identity."),
+        ("WC", "id invite_id issuer_signing_key_id public_key", "Verify the node.enrol delegation and the signed request for this worker identity."),
     ],
     "UserRecoveryKey": [
         ("WC", "id recovery_id issuer_signing_key_id public_key target_user_id", "Check the exact account, issuer and copy key before accepting credential replacement and revocation."),
     ],
     "AgentSigningKey": [
-        ("WC", "id agent_session_id user_key_id public_key expires_at user_id activated_at revoked_at", "Verify the owner, endorsed key, pickup, expiry and revocation independently of reported sessions."),
-    ],
-    "RootKey": [
-        ("WC", "signing_public_key", "Verify administrative creation and recovery from pinned genesis."),
-        ("C", "id recovery_public_key revoked_at", "Identify the active recipient for custodial recovery. Control signing has its own trust root."),
-        ("O", "kdf_salt smk_recovery", "Describe the customer’s recovery derivation and master key wrapping strategy."),
+        ("WC", "id user_key_id public_key lifetime user_id status", "Verify the owner, endorsed key, pickup, expiry and revocation independently of reported sessions."),
     ],
     "AgentSessionInvite": [
-        ("WC", "id max_uses uses expires_at revoked_at user_id", "Trace an agent request to its owner and an available invitation. Approval remains separate."),
+        ("WC", "id max_uses uses expires_at status user_id", "Check ownership and enforce the shared lifetime and request budget across all copies."),
     ],
     "AssetContent": [
         ("W", "id sha256 size_bytes", "Check the content and size of fetched bytes before local use."),
         ("O", "state", "Track attachment eligibility, including the uploading session and expiry while unclaimed."),
     ],
     "CustodialKey": [
-        ("C", "id space_id epoch state", "Resolve an established public key, detect a pending rotation and distinguish old retained epochs."),
+        ("C", "id scope epoch state", "Resolve an established public key, detect a pending rotation and distinguish old retained epochs."),
     ],
     "CustodialKeyRecovery": [
-        ("C", "id key_id root_key_id material.Threshold.custodian_point material.Threshold.primary_point",
-         "Bind recovery to the right key and root. TDH2a exposes both public points for comparison with establishment evidence."),
-    ],
-    "CustodyAssignment": [
-        ("C", "id holder spaces system", "Check who may serve each scope and when that designation ends. Assignment alone grants no reveal."),
+        ("C", "id key_id recipient material.Threshold.custodian_point material.Threshold.leader_point",
+         "Bind recovery to the right key and to the recipient reference the copy is sealed to. TDH2a exposes both public points for comparison with establishment evidence."),
     ],
     "CustodianPair": [
-        ("C", "id key_id assignment_id custodian_point primary_point custodian_proof primary_proof",
+        ("C", "id key_id holder custodian_point leader_point custodian_proof leader_proof",
          "Identify a live TDH2a pair, the two public contributions and their proofs of possession. Retirement removes that pair."),
     ],
     "CustodianContribution": [
         ("C", "id offer custodian_point proof recovery_hash",
          "Bind the mint to the signed offer, holder contribution and recovery wrap digest for the reserved key."),
     ],
-    "ControlRecord": [
-        ("WC", "id statement signatures", "Follow leadership, standby membership and signing policy from a pinned genesis across changes of control."),
+    "ControlWrite": [
+        ("WC", "changes signatures", "Follow the root signers, the leader, the standbys, custody entitlements, wrapping recipients, the cluster CA and the verification policy from a pinned cluster ID or control checkpoint across every control decision. An entitlement alone grants no reveal."),
     ],
 }
 for name in ("LogChunk", "DeploymentMetricsChunk", "NodeMetricsChunk"):
@@ -248,7 +249,7 @@ def entry(row):
 
 
 HEAD = """<!doctype html>
-<!-- Generated by rust/crates/datamodel/generate_redaction_report.py from e2e inspect datamodel. -->
+<!-- Generated by rust/crates/datamodel/generate_redaction_report.py from bunait inspect datamodel. -->
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Entity redaction · OpenDeploy</title>
@@ -307,25 +308,25 @@ footer{font-size:13px;color:var(--sub);margin-top:24px}
 </style></head><body><main>
 <header><span>OpenDeploy &nbsp; / &nbsp; Data model review &nbsp; / &nbsp; @inventory</span>
 <h1>Entity redaction</h1>
-<p>The redacted core stream exposes topology and policy across the cluster. A worker can reconstruct its projection with a few complete records. <strong>Reconstruction does not authenticate the primary or authorise execution.</strong></p></header>
+<p>The redacted core stream exposes topology and policy across the cluster. A worker can reconstruct its projection with a few complete records. <strong>Reconstruction does not authenticate the leader or authorise execution.</strong></p></header>
 <section>
 <article><h2>Worker · local execution</h2>
 <p>The <a href="../../datamodel/protocols/cluster/connection.dm">Entities subscription</a> pairs replay with a snapshot of the worker’s own Node, its assigned NodeProfile and each Deployment version pinned by a local instance. This includes historical and terminating assignments. Pending and finalised instances need no payload. Live changes arrive atomically with each core block.</p>
 <p>The <a href="../../rust/crates/projection/src/node/topology/local.rs">local builder</a> also uses Instance, NetworkPolicy, Ingress, AcmeIssuanceAttempt and SystemConfig. The intended check is whether a placement is allowed. It need never repeat the scheduler’s choice.</p></article>
 <article><h2>Custodian · release evidence</h2>
-<p>Core exposes assignments, public keys, epochs, proofs and recovery wrap digests. For a custodially sealed Secret, <code>commitments</code> lists the redacted partition digest, key ID digest, encrypted value digest and wrap hash in that order. These let a verifier compare proposed inputs.</p>
-<p>Every subscriber sees the dependency graph. A custodian can look up an exact secret ID and version in the assigned Deployment’s declaration. It still needs authenticated, fresh history and proof of recipient entitlement. Only a full reader can check the private indexes against the declaration. Neither check establishes that a process consumed the value.</p>
+<p>Core exposes the control decisions with their custody entitlements, and the public keys, epochs, proofs and recovery wrap digests. For a custodially sealed Secret, <code>commitments</code> lists the redacted partition digest, key ID digest, encrypted value digest and wrap hash in that order. These let a verifier compare proposed inputs.</p>
+<p>Every subscriber sees the dependency graph. A custodian can look up an exact secret ID and version in the assigned Deployment’s declaration. It still needs authenticated, fresh history and proof that the requester may receive the value. Only a full reader can check the private indexes against the declaration. Neither check establishes that a process consumed the value.</p>
 <p>The separate <a href="../../rust/crates/engine/src/resources.rs">system GitHub token rule</a> depends on the private image source. A reader needs additional evidence to check it.</p></article>
 </section>
 <div class="guide">
 <p><strong>Read each path as the whole branch beneath it.</strong> Fields start unredacted. The nearest <code>[redact]</code> or <code>[unredact]</code> wins. Lists, arrays and maps stay whole. The <a href="../../rust/crates/datamodel/src/partitions.rs">codec</a> preserves field tags. Split options and unions reveal presence or variant on both sides, which must agree to merge.</p>
-<p><strong>What travels.</strong> For a split <a href="../../datamodel/wire/core_stream.dm">core mutation</a>, <code>unredacted</code> carries the unredacted partition. The first digest in <code>commitments</code> is SHA-256 of the redacted partition, even if empty. Unsplit records carry the whole value in <code>unredacted</code>. Deletes omit it. Both have an empty <code>commitments</code> list. A <a href="../../datamodel/block/block.dm">secret move</a> changes the unredacted pin in place. The private indexes keep the same digest through ID assignment. Reported entities have log partitions too. Only the reported head digest accompanies each core block, including reported-only blocks.</p>
+<p><strong>What travels.</strong> For a split <a href="../../datamodel/wire/core_stream.dm">core mutation</a>, <code>unredacted</code> carries the unredacted partition. The first digest in <code>commitments</code> is SHA-256 of the redacted partition, even if empty. Unsplit records carry the whole value in <code>unredacted</code>. Deletes omit it. Both have an empty <code>commitments</code> list. A <a href="../../datamodel/block/block.dm">secret move</a> changes the unredacted pin in place. The private indexes keep the same digest through ID assignment. Mixed writes carry every mutation under the same field redaction rules. Each core frame includes the reported head digest. Historical subscriptions may skip reported-only blocks, except before an epoch change and at the end of a batch.</p>
 <p><strong>Roles explain why a field stays visible.</strong> Worker and Custodian include proposed checks. Other covers administration, viewer labels and reported data. Every redacted core subscriber sees the same unredacted fields, including names, infrastructure addresses and the access graph. Client views have separate access rules. A digest can expose equality and allow guesses about short values.</p>
-<p><strong>Verification boundary.</strong> Workers receiving core history check <a href="../../rust/crates/engine/README.md#redacted-core-state">disclosed state transitions</a> before accepting frames. Each verifier needs only the protocol laws relevant to its guarantee. Entities mode checks full records against their commitments. The experimental <a href="../engineering/signed-core.md">authenticated mode</a> checks history, authority and visible permissions. Ordinary browser writes still lack these proofs. Freshness and release entitlement need separate checks. Fetched inputs, software updates and reset commands also need checks before use.</p>
+<p><strong>Verification boundary.</strong> Workers receiving core history check <a href="../../rust/crates/engine/README.md#redacted-core-state">disclosed state transitions</a> before accepting frames. Each verifier needs only the protocol laws relevant to its guarantee. Entities mode checks full records against their commitments. The experimental <a href="../engineering/signed-core.md">authenticated mode</a> checks history, authority and visible permissions. Ordinary browser writes still lack these proofs. Freshness and the authority for a release need separate checks. Fetched inputs, software updates and reset commands also need checks before use.</p>
 </div>
 <div class="tools">
 <input id="search" type="search" placeholder="Search entities, fields or reasons" aria-label="Search inventory">
-<select id="stream" aria-label="Stream"><option value="">All streams</option><option value="core">Core</option><option value="reported">Reported</option></select>
+<select id="stream" aria-label="Partition"><option value="">All partitions</option><option value="core">Core</option><option value="reported">Reported</option></select>
 <select id="role" aria-label="Reason"><option value="">All roles</option><option value="W">Worker</option><option value="C">Custodian</option><option value="O">Other</option></select>
 <select id="shape" aria-label="Partition shape"><option value="">Any shape</option><option>Split</option><option>Whole</option></select>
 <button id="toggle" type="button">Expand all</button>

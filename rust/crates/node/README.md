@@ -1,8 +1,9 @@
 # OpenDeploy node
 
 `opendeploy-node` is the Rust executable for self-hosted machines. It includes
-the installer and the offline restore command. The [primary installation guide](../primary)
-covers building a Linux bundle, TLS, root keys and disaster recovery.
+the installer, the [`root` commands](../../../docs/engineering/secrets.md#the-root)
+of a trusted device and the offline restore command. The [primary installation guide](../primary)
+covers building a Linux bundle, TLS, the root and disaster recovery.
 
 ## Linux host requirements
 
@@ -22,11 +23,13 @@ is fully static.
 | --- | --- | --- |
 | `opendeploy-node install primary` | The node hosts it | Yes |
 | `opendeploy-node install primary --no-local-worker` | The node hosts it | No |
-| `opendeploy-node install worker --cluster-addr HOST:PORT --invite LINK` | The node subscribes to it | Yes |
+| `opendeploy-node install worker --cluster-addr HOST:PORT --invite LINK --trusted-genesis HEX [--verify-history]` | The node subscribes to it | Yes |
 
 Run installation as root. The primary installer expects the extracted
 bundle. A remote worker can start from the node executable downloaded
-from the primary. The [worker guide](../worker) covers enrollment. For a
+from the primary. The [worker guide](../worker) covers enrollment.
+`--trusted-checkpoint SEQ:HEX` pins a control checkpoint in place of the
+cluster ID and excludes `--verify-history`. For a
 private web CA, configure trust for that first download and pass `--web-ca`
 to the installer.
 
@@ -47,8 +50,14 @@ The installer writes `run.json` in the node's data directory, normally
 `/var/lib/opendeploy`. It records whether the node hosts the feed of the
 cluster state or subscribes to it, with the paths and addresses the host
 supplies. Cluster listener settings live in the log. The invite lives in a
-separate private file until enrollment succeeds. The installer prints a
-newly created root key to its caller once.
+separate private file until enrollment succeeds. Each node keeps its
+seed in the private file `node.seed`, from which it derives its signing,
+TLS and WireGuard keys. The installer of a primary takes the public keys
+of the root from `--root-bundle FILE`, which `opendeploy-node root create`
+writes. Each other signer of a root with several signers adds its
+signature with `root sign-bundle`, and the installer refuses a file that
+lacks one. Without `--root-bundle` the installer generates a root phrase
+and prints it once, before the first block. See [creating a root](../../../docs/engineering/secrets.md#creating-a-root).
 
 Systemd starts `/usr/local/lib/opendeploy/current/opendeploy-node run` with
 the installed data directory. One unit serves every node. Every node runs
@@ -136,8 +145,8 @@ replaces it.
 For a fresh self-hosted cluster, `init --custody standard` selects trusted
 holders. Select `tdh2a` for threshold custody. The default is
 `standard`. A restart or restore uses the original suite. Read the
-[custody guide](../custody/README.md) for the limits of the unsigned
-implementation and the root recovery records.
+[custody guide](../custody/README.md) for the trust boundary of each
+suite and the recovery copies.
 
 ## Scope
 

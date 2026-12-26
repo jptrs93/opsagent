@@ -2,7 +2,7 @@
 // agent follows to request a session. Kept free of VanJS and browser client imports so
 // they can be unit tested outside a browser.
 
-import {DEFAULT_LINK_USES, linkToken, linkUses} from "./userLinks.js";
+import {DEFAULT_LINK_USES, LINK_ACTIVE, linkUses} from "./userLinks.js";
 export {inviteStatus as agentLinkStatus, inviteUses as agentLinkUses} from "./userLinks.js";
 
 export const DEFAULT_AGENT_LINK_DAYS = 90;
@@ -11,26 +11,22 @@ export const MAX_AGENT_LINK_DAYS = 365;
 
 const INSTRUCTIONS_PATH = "/agent-instructions.txt";
 
-// The token of an agent link, from the link as the state holds it.
-export const agentLinkToken = (link) => linkToken("ai_", link);
-
 // The one line a user gives an agent: the URL of the instructions, which
 // carries the token of the link.
 export const agentLinkInstructionsUrl = (origin, token) =>
-    `${String(origin || "").replace(/\/+$/, "")}${INSTRUCTIONS_PATH}?invite=${encodeURIComponent(token)}`;
+    `${String(origin || "").replace(/\/+$/, "")}${INSTRUCTIONS_PATH}#invite=${encodeURIComponent(token)}`;
 
 // What a user pastes to an agent with the link: the URL and what to do with
 // it.
 export const agentLinkPrompt = (url) =>
     `Read the OpenDeploy API instructions at ${url} and follow them to request a session. Show me the approval code and wait for me to approve it. Keep the link and the token of the session private.`;
 
-// The agent session invite a create states, from what the form gave, the
-// user it is for and the key of its link.
-export function agentLinkEntity({label, maxUses, expiresInDays}, userId, linkKey, now = Date.now()) {
+// The parent holds the request limit and expiry shared by all copies.
+export function agentLinkEntity({label, maxUses, expiresInDays}, userId, now = Date.now()) {
     return {
-        id: 0, label, linkKey, maxUses, uses: 0,
+        id: 0, label, maxUses, uses: 0,
         expiresAt: new Date(Math.floor(now / 1000) * 1000 + expiresInDays * 86400000),
-        revokedAt: undefined,
+        status: LINK_ACTIVE,
         userId: Number(userId),
     };
 }

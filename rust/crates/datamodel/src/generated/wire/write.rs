@@ -107,6 +107,7 @@ pub enum MalformedReason {
     Body = 4,
     EntityTwice = 5,
     ValueType = 6,
+    TooManyMutations = 7,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -172,7 +173,6 @@ pub enum OperationRule {
     NodeReportForm = 50,
     NodeReportUnderlayFamily = 51,
     NodeStatusShape = 52,
-    NodeStatusForm = 53,
     InstanceSessionShape = 54,
     InstanceSessionAccount = 55,
     AgentSessionRequestShape = 56,
@@ -214,6 +214,7 @@ pub enum AccessRejectionItemPermission {
     AuthzClusterPermission(core::AuthzClusterPermission),
     AuthzUserPermission(core::AuthzUserPermission),
     AuthzAccessPermission(core::AuthzAccessPermission),
+    AuthzCustodyPermission(core::AuthzCustodyPermission),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

@@ -3,7 +3,7 @@
 Start with [cluster state](../../user-docs/src/routes/design/cluster-state/+page.svelte)
 and the [client](../../datamodel/protocols/client/) or
 [cluster](../../datamodel/protocols/cluster/) operation being changed.
-Use `e2e operations datamodel` for the operation catalogue.
+Use `bunait operations datamodel` for the operation catalogue.
 
 ## Connection ownership
 
@@ -31,7 +31,7 @@ commits. See the [write and shutdown contract](../../rust/crates/runtime/README.
 | --- | --- | --- |
 | [Commit notifications](../../datamodel/protocols/client/tunnel.dm) | `Subscribe` returns the published head. | A block number for each commit or each block touching the selected series. |
 | [Viewer](../../datamodel/protocols/client/state.dm) | `SubscribeState` sends sidecars then the scoped snapshot at the same head. | Visible path changes and sidecars. Losing access removes paths. Invisible blocks can be skipped. |
-| [Member](../../datamodel/protocols/cluster/connection.dm) | `Connect` selects Projection, Redacted, Entities or Full from committed duties and the worker request. Named standbys receive Full. | Every live block advances the position, including an empty projection delta. |
+| [Member](../../datamodel/protocols/cluster/connection.dm) | `Connect` selects Projection, Redacted, Entities or Full from committed duties and the worker request. The node of a standby receives Full. A worker that asks for Entities receives it. Otherwise a node whose principal holds a custody entitlement receives Redacted, except the leader's own node. Every other node receives Projection. | Every live block advances the position, including an empty projection delta. |
 
 A client connection has one [subscription slot](primary-protocol.md#subscription-example)
 through opening, following and stopping. `StateSnapshot` is a one-shot
@@ -43,16 +43,18 @@ snapshot at the same head and scope. Trace [session rechecks](../../rust/crates/
 For a stalled member compare its durable cursor with the selected history.
 The [engine](../../rust/crates/runtime/src/node_subscription.rs) queues
 replay through a published head and switches to live delivery in one
-turn. The handoff can be later than the head in `Welcome`. Both redacted
-modes carry a frame per block. A reported-only block has no core events.
-The worker persists that position and matches its snapshot to it.
+turn. The handoff can be later than the head in `Welcome`. Redacted and
+Entities replay may skip reported-only blocks. Each batch ends with a
+frame at `through`. The worker persists that position and matches the
+snapshot to the final replay cursor. Live delivery includes every block,
+with an empty core event list for reported-only blocks.
 
 A worker requesting `Entities` via `NodeHello.entities` receives a
 snapshot of the full versions needed for [local reconstruction](../../rust/crates/projection/README.md#local-worker-projection).
 Thereafter, one `EntityUpdate` carries both the core frame and the exact
 versions entering or leaving scope. An empty change set still advances
-the cursor. Other workers retain the existing defaults. Cluster protocol
-27 requires matching peers.
+the cursor. Other workers retain the existing defaults. Peers must agree
+on the [cluster protocol version](../../rust/crates/datamodel/src/lib.rs).
 
 The [handover](../future-work/primary-replication-and-acceptance-rule.md#replication-and-publication)
 binds replay cursors to the accepted branch. The protocol uses

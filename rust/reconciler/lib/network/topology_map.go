@@ -5,6 +5,7 @@ import (
 
 	"github.com/jptrs93/opsagent/rust/reconciler/apigen"
 	"golang.org/x/sys/unix"
+	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
 
 // Remote is the kernel intent a node reads from its projection: the remote
@@ -31,6 +32,13 @@ func (r Remote) Apply(reconcile func(Topology) error, setPolicyRules func([]Poli
 }
 
 func (m *Manager) ApplyRemote(r Remote) error {
+	// The first rebuild after a start renders the chains of the attachments
+	// it adopts from the kernel, and it runs before SetPolicyRules.
+	m.mu.Lock()
+	if !m.nftAdopted {
+		m.policyRules = r.Rules
+	}
+	m.mu.Unlock()
 	return r.Apply(m.ReconcileTopology, m.SetPolicyRules, m.SetNetproxyPublish)
 }
 
@@ -48,7 +56,7 @@ func RemoteOf(n *apigen.NodeNet, local int32) (Remote, error) {
 		Publish:  make([]IngressPublish, 0, len(n.Publish)),
 	}
 	for _, p := range n.Peers {
-		r.Topology.Peers = append(r.Topology.Peers, Peer{NodeID: int32(p.NodeID), Endpoint: p.UnderlayAddress.Addr(), WGKey: p.WgPublicKey, WGPort: uint16(p.WgListenPort)})
+		r.Topology.Peers = append(r.Topology.Peers, Peer{NodeID: int32(p.NodeID), Endpoint: p.UnderlayAddress.Addr(), WGKey: wgtypes.Key(p.WgPublicKey), WGPort: uint16(p.WgListenPort)})
 	}
 	for _, route := range n.Routes {
 		r.Topology.Routes = append(r.Topology.Routes, RemoteRoute{Prefix: route.Prefix.Prefix(), NodeID: int32(route.NodeID)})

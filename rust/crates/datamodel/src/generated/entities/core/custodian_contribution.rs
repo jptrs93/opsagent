@@ -1,6 +1,8 @@
 // @generated from datamodel/entities/core/custodian_contribution.dm. Do not edit.
 
-use super::{CustodySuite, NonEmptyBytes, PositiveU64, ShareProof, SpaceNumber};
+use super::{CustodySuite, LeaderAndStandbys, PositiveU64, ShareProof, WrappingKeyRef};
+
+use crate::generated::control;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CustodianContribution {
@@ -14,21 +16,27 @@ pub struct CustodianContribution {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct MintOffer {
     pub terms: MintTerms,
-    pub signature: Option<NonEmptyBytes>,
+    pub signature: [u8; 64],
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct MintTerms {
     pub cluster: [u8; 32],
-    pub leader: u64,
-    pub leadership_epoch: u64,
-    pub assignment_id: u64,
+    pub leader: u32,
+    pub leadership_epoch: control::EntityVersion,
+    pub holder: MintTermsHolder,
     pub suite: CustodySuite,
     pub key_id: u64,
-    pub space_id: Option<SpaceNumber>,
+    pub scope: control::CustodyScopeId,
     pub key_epoch: PositiveU64,
-    pub root_id: u64,
+    pub recovery_recipient: WrappingKeyRef,
     pub recovery_key_hash: [u8; 32],
-    pub primary_point: Option<[u8; 32]>,
+    pub leader_point: Option<[u8; 32]>,
     pub attempt: [u8; 32],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum MintTermsHolder {
+    CustodyEntitlementId(u32),
+    LeaderAndStandbys(LeaderAndStandbys),
 }

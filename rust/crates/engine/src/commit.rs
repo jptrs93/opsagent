@@ -1,12 +1,13 @@
 //! One committer per engine thread. The shared appender receives only framed
 //! bytes. Prepared MatDB records and caller replies stay on this thread.
 use crate::replica::{Replicate, Replication, receipt_digest};
-use crate::{Engine, Error, Proposal, Result, writer::Sealed};
+use crate::{Engine, Error, Proposal, Result, hold, law, writer::Sealed};
+use ::control::{leader, leadership_epoch, standbys};
 use blocklog::{Appender, Durable, Notices, Record, TenantId};
 use datamodel::{
     block::Block,
     block_codec::{decode_block, encode_block},
-    entities::core::NonEmptyBytes,
+    entities::core::{ControlWrite, NonEmptyBytes},
 };
 use std::{
     collections::BTreeMap,
@@ -16,8 +17,9 @@ use std::{
 };
 type Receipt = (TenantId, Result<NonEmptyBytes>);
 
-// Version 4 records the epoch's write policy and allows unsigned seals.
-pub(crate) const BLOCK_VERSION: u16 = 4;
+/// Version 5 introduces request nonces, canonical write proof commitments
+/// and the entity encodings in the same release. Upgrade v4 offline.
+pub const BLOCK_VERSION: u16 = 5;
 
 /// The log record of a sealed block.
 pub fn record(id: TenantId, block: &Block) -> io::Result<Record> {
@@ -67,20 +69,18 @@ pub struct EntityChange {
 fn changes(engine: &Engine, block: &Block) -> EntityChanges {
     let entities = &engine.indexes().entities;
     let mut result = EntityChanges::new();
-    for stream in block.core.iter().chain(&block.reported) {
-        for event in &stream.events {
-            for mutation in &event.mutations {
-                let h = &mutation.header;
-                let key = (h.entity_type, h.entity_id);
-                result.entry(h.entity_type).or_default().insert(
-                    h.entity_id,
-                    EntityChange {
-                        previous: entities.versions.get(&key).copied(),
-                        version: h.version,
-                        deleted: h.kind == datamodel::block::MutationKind::Delete,
-                    },
-                );
-            }
+    for event in &block.writes {
+        for mutation in &event.mutations {
+            let h = &mutation.header;
+            let key = (h.entity_type, h.entity_id);
+            result.entry(h.entity_type).or_default().insert(
+                h.entity_id,
+                EntityChange {
+                    previous: entities.versions.get(&key).copied(),
+                    version: h.version,
+                    deleted: h.kind == datamodel::block::MutationKind::Delete,
+                },
+            );
         }
     }
     result
@@ -107,7 +107,7 @@ impl<R> Committer<R> {
     ) -> Result<()> {
         assert!(
             !self.tenants.contains_key(&id) && engine.scheduler.is_none(),
-            "attach a recovered tenant once, before primary startup"
+            "attach a recovered tenant once, before leader startup"
         );
         engine.recover_log(&self.appender.reader, id, verify)?;
         if let Some(head) = engine.head()
@@ -156,32 +156,26 @@ impl<R> Committer<R> {
         let Some(mut writer) = tenant.engine.pending_writer()? else {
             return Ok(Some(replies));
         };
+        if let Some((route, key)) = &tenant.replica
+            && !standbys(&writer.verified().state).any(|p| {
+                p.signing_key.public_key == key.0 && writer.bound_node(p.id) == Some(route.node)
+            })
+        {
+            return Err(Error::Host(
+                "replace the durability peer before removing it",
+            ));
+        }
         // Check the configured signer before appending, including the first
         // seal after a promotion. A retired target cannot receive this block.
-        let control = writer
-            .view()
-            .latest::<datamodel::entities::core::ControlRecord>(writer.epoch)?;
         let sealed = writer.seal(sign)?;
-        if let Some(record) = control {
-            let s = record.statement;
-            if let Some((route, key)) = &tenant.replica
-                && !s
-                    .standbys
-                    .iter()
-                    .any(|m| m.node_id == route.node && m.signing_public_key == *key)
-            {
-                return Err(Error::Host(
-                    "replace the durability peer before removing it",
-                ));
-            }
-            let b = &sealed.block;
-            crate::control::verify_seal(
-                &s,
-                &id,
-                &crate::control::reference(b.epoch, b.block_seq, &b.seal),
-                &b.seal.signature,
-            )?;
-        }
+        let b = &sealed.block;
+        crate::control::verify_seal(
+            sealed.control.as_ref().unwrap_or_else(|| writer.verified()),
+            b.epoch,
+            &crate::control::reference(b.block_seq.0, &b.seal),
+            crate::control::replaces_leader(b),
+            &b.seal.signature,
+        )?;
         let record = record(id, &sealed.block)?;
         let size = record.encoded_len() as u64;
         self.appender.submit(record, &self.notices)?;
@@ -195,14 +189,12 @@ impl<R> Committer<R> {
     /// fallback to local durability when this peer disconnects.
     pub fn require_replica(&mut self, id: TenantId, route: Replication) -> Result<()> {
         let engine = self.ready(&id).ok_or(Error::Busy)?;
-        let control = engine.control()?.ok_or(Error::Denied)?;
-        let member = control
-            .statement
-            .standbys
-            .into_iter()
-            .find(|m| m.node_id == route.node)
+        let control = engine.control().ok_or(Error::Denied)?;
+        let standby = standbys(&control.state)
+            .find(|p| engine.bound_node(p.id) == Some(route.node))
             .ok_or(Error::Denied)?;
-        self.tenants.get_mut(&id).unwrap().replica = Some((route, member.signing_public_key));
+        let key = NonEmptyBytes(standby.signing_key.public_key.clone());
+        self.tenants.get_mut(&id).unwrap().replica = Some((route, key));
         Ok(())
     }
 
@@ -256,15 +248,29 @@ impl<R> Committer<R> {
     pub fn retire(
         &mut self,
         id: TenantId,
-        decision: &datamodel::entities::core::ControlRecord,
+        control_seq: u32,
+        write: &ControlWrite,
     ) -> Result<Engine> {
         let engine = self.ready(&id).ok_or(Error::Busy)?;
-        let current = engine.control()?.ok_or(Error::Denied)?.statement;
-        engine.check_successor(&id, Some(&current), decision)?;
-        if !current.standbys.contains(&decision.statement.leader) {
+        let current = engine.control().ok_or(Error::Denied)?;
+        let next = ::control::accept(
+            current,
+            control_seq,
+            &write.changes,
+            &write.signatures,
+            crate::control::verify_signing_key,
+        )?;
+        let Some(resume_from) = ::control::resume_from(&write.changes) else {
+            return Err(Error::Law(&law::CONTROL_WRITE_LEADERSHIP));
+        };
+        hold(
+            engine.block_reference().as_ref() == Some(resume_from),
+            &law::CONTROL_WRITE_LEADERSHIP,
+        )?;
+        if leader(&next.state).id == leader(&current.state).id {
             return Err(Error::Denied);
         }
-        let epoch = current.sequence.0;
+        let epoch = u64::from(leadership_epoch(&current.state));
         self.tenants.get_mut(&id).unwrap().engine.sync()?;
         self.appender.reader.fence(&id, epoch)?;
         let mut engine = self.detach(&id);
@@ -274,11 +280,16 @@ impl<R> Committer<R> {
 
     fn accept(&mut self, notice: Durable) -> Result<Committed<R>> {
         let tenant = self.tenants.get_mut(&notice.tenant).unwrap();
-        let (Sealed { block, groups }, replies, record_bytes) = *tenant.in_flight.take().unwrap();
+        let (sealed, replies, record_bytes) = *tenant.in_flight.take().unwrap();
+        let Sealed {
+            block,
+            groups,
+            control,
+        } = sealed;
         assert_eq!(notice.seq, block.block_seq.0);
         self.outstanding -= 1;
         let changes = changes(&tenant.engine, &block);
-        tenant.engine.publish(&block, groups)?;
+        tenant.engine.publish(&block, groups, control)?;
         Ok(Committed {
             tenant: notice.tenant,
             changes,
@@ -307,45 +318,22 @@ impl Engine {
         self.recover(log, id, |_, id, b| verify(id, b))
     }
 
+    /// Recovery under the control sequence: the cluster ID is the pinned
+    /// one, the leader of the committed state sealed the head and each
+    /// later block is authenticated before it is replayed.
     pub fn recover_controlled(&mut self, log: &blocklog::Reader, id: TenantId) -> Result<()> {
-        self.recover_history(log, id, crate::control::ControlVerification::Required)
-    }
-
-    pub fn recover_history(
-        &mut self,
-        log: &blocklog::Reader,
-        id: TenantId,
-        mode: crate::control::ControlVerification,
-    ) -> Result<()> {
-        if let Some(head) = self.head() {
-            let mut prior = None;
-            for epoch in 1..=head.epoch {
-                let record = self
-                    .latest::<datamodel::entities::core::ControlRecord>(epoch)?
-                    .and_then(|v| v.value)
-                    .ok_or(Error::Chain("missing control record"))?;
-                datamodel::control::verify_history(
-                    &id,
-                    prior.as_ref(),
-                    &record,
-                    mode,
-                    |key, hash, sig| crate::control::verify(key, hash, sig).is_ok(),
-                )
-                .map_err(Error::Chain)?;
-                prior = Some(record.statement);
-            }
-            crate::control::verify_seal(
-                &prior.ok_or(Error::Chain("missing control genesis"))?,
-                &id,
-                &self.block_reference().unwrap(),
-                &head.seal.signature,
+        if self.head().is_some() {
+            hold(
+                self.verified().cluster_id == id,
+                &law::CONTROL_WRITE_COMMITMENT,
             )?;
+            self.verify_head_seal()?;
         }
         self.recover(log, id, |e, id, b| {
             if e.head().is_some_and(|h| h.block_seq == b.block_seq) {
                 Ok(())
             } else {
-                e.authenticate_history(id, b, mode)
+                e.authenticate(id, b)
             }
         })
     }
@@ -362,21 +350,90 @@ impl Engine {
             return Err(Error::Chain("MatDB is ahead of the block log"));
         }
         for seq in anchor.max(1)..=head {
-            let record = log.get(id, seq)?;
-            if record.version() != BLOCK_VERSION {
-                return Err(Error::Chain("unsupported tenant block version"));
-            }
-            let block = decode_block(record.payload())?;
-            if block.block_seq.0 != seq {
-                return Err(Error::Chain("outer header and block sequence disagree"));
-            }
+            let block = read_block(log, id, seq)?;
             verify(self, &id, &block)?;
             if seq == anchor {
                 self.catch_up([&block])?;
+                self.replay = restore_requests(log, id, block)?;
             } else {
                 self.replay(&block)?;
             }
         }
         Ok(())
     }
+}
+
+fn read_block(log: &blocklog::Reader, id: TenantId, seq: u64) -> Result<Block> {
+    let record = log.get(id, seq)?;
+    if record.version() != BLOCK_VERSION {
+        return Err(Error::Chain("unsupported tenant block version"));
+    }
+    let block = decode_block(record.payload())?;
+    if block.block_seq.0 != seq {
+        return Err(Error::Chain("outer header and block sequence disagree"));
+    }
+    Ok(block)
+}
+
+/// Walk the recent suffix backwards from the authenticated MatDB anchor.
+/// An altered header or omitted request would change a stream hash.
+fn restore_requests(
+    log: &blocklog::Reader,
+    id: TenantId,
+    mut block: Block,
+) -> Result<crate::verifier::admission::ReplayWindow> {
+    use crate::verifier::admission::{REQUEST_WINDOW, ReplayWindow, committed_marker};
+    use datamodel::block_codec::{CORE_TAG, REPORTED_TAG, history_hash};
+
+    let mut window = ReplayWindow::default();
+    let at = block.time;
+    loop {
+        let seq = block.block_seq.0;
+        let previous = if seq > 1 {
+            Some(read_block(log, id, seq - 1)?)
+        } else {
+            None
+        };
+        if previous.as_ref().is_some_and(|b| b.time > block.time) {
+            return Err(Error::Chain("block time went backwards"));
+        }
+        let first = previous.as_ref().map_or(0, |b| b.seal.write_seq);
+        if first.checked_add(block.writes.len() as u64) != Some(block.seal.write_seq) {
+            return Err(Error::Chain("non-contiguous write sequence"));
+        }
+        for (field, head, prior) in [
+            (
+                CORE_TAG,
+                &block.seal.core,
+                previous.as_ref().map(|b| &b.seal.core),
+            ),
+            (
+                REPORTED_TAG,
+                &block.seal.reported,
+                previous.as_ref().map(|b| &b.seal.reported),
+            ),
+        ] {
+            let before = prior.map_or([0; 32], |p| p.hash);
+            let hash = history_hash(
+                &before,
+                field,
+                seq,
+                block.time,
+                block.seal.write_seq,
+                &block.writes,
+            );
+            if hash != head.hash {
+                return Err(Error::Chain("request history diverges from stream head"));
+            }
+        }
+        window.advance(at, block.writes.iter().filter_map(committed_marker));
+        let Some(prev) = previous else { break };
+        // Authenticate the boundary block before trusting its time.
+        if at.saturating_sub(block.time) > REQUEST_WINDOW {
+            window.recovered_from(block.time);
+            break;
+        }
+        block = prev;
+    }
+    Ok(window)
 }

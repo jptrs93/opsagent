@@ -7,7 +7,7 @@ URL the user gave you.
 
 Rules
 
-- Keep the invite URL, the pickup secret and the session credential out of
+- Keep the invite URL, the pickup secret, private key and bearer out of
   logs, command lines you print and chat. Show the user only the approval
   code.
 - Each request spends one of the uses of the invite, even when the user
@@ -19,17 +19,18 @@ Rules
 
 Quick start with Python
 
-The module needs Python 3.9 or later and nothing else. It keeps the
+The module needs Python 3.9 or later and cryptography 40 or later. It keeps the
 session files in ~/.opendeploy/<host>/, readable by you alone. It keeps
 the schema of the primary there too: after an upgrade of the primary,
 fetch the module again and remove schema.json from that directory.
 
+    python3 -m pip install 'cryptography>=40'
     curl -fsSO <origin>/agent/opendeploy.py
     python3 opendeploy.py request '<the URL the user gave you>'
 
 Show the approval code it prints. The user approves the matching request
-on the Sessions page within ten minutes. Send no signing key: see
-/agent/guide/session.txt. Then:
+on the Sessions page within ten minutes. The module generates the
+key pair locally. To collect and use the session, run
 
     python3 opendeploy.py collect <origin>
     python3 opendeploy.py list <origin> Deployment
@@ -65,9 +66,9 @@ beside it, so opendeploy-agent/agent/opendeploy.py runs from there.
 
 Not covered by a guide
 
-Sign-in, passkeys, the root key, user and node invites, moves between
+Sign-in, passkeys, the root, user and node invites, moves between
 spaces, secrets, metrics and the upload of an asset have an operation
-page and no guide, and were not tried from the module. A session with a
-signing key has no helper in the module: see /agent/guide/session.txt.
+page and no guide, and were not tried from the module. For activation and signed
+writes see /agent/guide/session.txt.
 The module does not write a Secret through EntityWrites, as the state
 shows a secret without its value.

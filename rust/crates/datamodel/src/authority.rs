@@ -1,4 +1,4 @@
-//! Canonical public evidence for an independent reader of core.
+//! Canonical public evidence for an independent reader of the log.
 //! See datamodel/wire/authority.dm. Only the client ever sees a link seed.
 use crate::{Record, block_codec, entities::core::UserKey, wire::CoreEvent};
 use sha2::{Digest, Sha256};
@@ -6,34 +6,73 @@ use sha2::{Digest, Sha256};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WriteProof {
     pub key_id: u64,
-    pub nonce: [u8; 32],
+    pub scheme: ProofScheme,
     pub signature: Vec<u8>,
-    pub assertion: Option<WebAuthnAssertion>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WebAuthnAssertion {
-    pub authenticator_data: Vec<u8>,
+    pub authenticator_data: [u8; 37],
     pub client_data_json: Vec<u8>,
 }
 
-/// Typed view of the single mutation in a copied link. Only the ordinary
-/// AuthoredWrite is encoded, signed and subsequently recorded in core.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CopyKey {
-    Invite(UserInviteKey),
-    Node(NodeInviteKey),
-    Recovery(UserRecoveryKey),
+mod passkey;
+#[cfg(test)]
+mod tests;
+pub use passkey::{ProofScheme, passkey_challenge};
+
+pub const MAX_USER_SESSION_LIFETIME: i64 = 48 * 60 * 60_000;
+pub const MAX_USER_KEY_LIFETIME: i64 = 12 * 60 * 60_000;
+pub const MAX_AGENT_LIFETIME: i64 = 6 * 60 * 60_000;
+
+pub fn agent_expires_at(activated_at: i64, lifetime: i64) -> i64 {
+    activated_at.saturating_add(lifetime)
 }
 
+/// The approval version of the agent session and the creation of its
+/// signing key share the same block time. Either can start this window.
+pub fn agent_collection_open(approval: i64, now: i64) -> bool {
+    (0..15 * 60_000).contains(&now.saturating_sub(approval))
+}
+
+pub use crate::protocols::CopyKey;
+
 impl CopyKey {
+    pub fn id(&self) -> u64 {
+        match self {
+            Self::Invite(k) => k.id,
+            Self::Recovery(k) => k.id,
+            Self::Node(k) => k.id,
+            Self::Agent(k) => k.id,
+        }
+    }
+
+    pub fn agent_proposal(
+        issuer: &UserSigningKey,
+        at: i64,
+        invite_id: u64,
+        public_key: [u8; 32],
+    ) -> crate::protocols::ProposedWrite {
+        Self::create(
+            issuer,
+            at,
+            AgentSessionInviteKey {
+                id: 0,
+                invite_id,
+                issuer_signing_key_id: issuer.id,
+                public_key,
+            }
+            .into(),
+        )
+    }
+
     pub fn proposal(
         issuer: &UserSigningKey,
         at: i64,
         parent: u64,
         target: u64,
         public_key: [u8; 32],
-    ) -> crate::protocols::AuthoredWrite {
+    ) -> crate::protocols::ProposedWrite {
         let issuer_signing_key_id = issuer.id;
         let entity = if target == 0 {
             UserInviteKey {
@@ -60,9 +99,8 @@ impl CopyKey {
         issuer: &UserSigningKey,
         at: i64,
         invite_id: u64,
-        ca_fingerprint: [u8; 32],
         public_key: [u8; 32],
-    ) -> crate::protocols::AuthoredWrite {
+    ) -> crate::protocols::ProposedWrite {
         Self::create(
             issuer,
             at,
@@ -71,48 +109,57 @@ impl CopyKey {
                 invite_id,
                 issuer_signing_key_id: issuer.id,
                 public_key,
-                ca_fingerprint,
             }
             .into(),
         )
     }
 
-    fn create(issuer: &UserSigningKey, at: i64, entity: Entity) -> crate::protocols::AuthoredWrite {
-        crate::protocols::AuthoredWrite {
-            author_kind: crate::block::AuthorKind::User,
-            author: issuer.user_id,
-            session: Some(crate::block::EventHeaderSession::UserSessionId(
-                issuer.session_id,
-            )),
-            author_time: at,
+    fn create(issuer: &UserSigningKey, at: i64, entity: Entity) -> crate::protocols::ProposedWrite {
+        crate::protocols::ProposedWrite {
+            header: crate::protocols::ProposalHeader {
+                operation_id: client::REGISTER_LINK_KEY,
+                author_kind: crate::block::AuthorKind::User,
+                author: issuer.user_id,
+                session: None,
+                author_time: at,
+                nonce: crate::protocols::ProposedWrite::fresh_nonce(),
+            },
             mutations: vec![crate::operations::Mutation::Create(entity).into()],
             signature: None,
         }
     }
 
-    pub fn from_create(w: &crate::protocols::AuthoredWrite) -> Result<Self, Malformed> {
-        use crate::operations::Mutation;
+    pub fn from_create(w: &crate::protocols::ProposedWrite) -> Result<Self, Malformed> {
         let [m] = w.mutations.as_slice() else {
             return Err(Malformed);
         };
-        if m.header.entity_id != 0
-            || w.author_kind != crate::block::AuthorKind::User
-            || !matches!(
-                w.session,
-                Some(crate::block::EventHeaderSession::UserSessionId(_))
-            )
+        Self::created(&w.header.clone().into(), &m.clone().try_into()?)
+    }
+
+    /// The copy that the one change of a registration creates.
+    pub fn created(
+        header: &crate::block::EventHeader,
+        change: &crate::operations::Change,
+    ) -> Result<Self, Malformed> {
+        use crate::operations::{Change, EntityView};
+        if header.operation_id != client::REGISTER_LINK_KEY
+            || header.author_kind != crate::block::AuthorKind::User
+            || header.session.is_some()
         {
             return Err(Malformed);
         }
-        let change = Mutation::try_from(m.clone())?;
-        if crate::block::Mutation::from(change.clone()) != *m {
+        let Change::Create(entity) = change else {
+            return Err(Malformed);
+        };
+        if entity.id() != 0 {
             return Err(Malformed);
         }
-        match change {
-            Mutation::Create(Entity::NodeInviteKey(k)) => Ok(Self::Node(*k)),
-            Mutation::Create(Entity::UserInviteKey(k)) => Ok(Self::Invite(*k)),
-            Mutation::Create(Entity::UserRecoveryKey(k)) if k.target_user_id != 0 => {
-                Ok(Self::Recovery(*k))
+        match entity {
+            EntityView::NodeInviteKey(k) => Ok(Self::Node(k.owned())),
+            EntityView::AgentSessionInviteKey(k) => Ok(Self::Agent(k.owned())),
+            EntityView::UserInviteKey(k) => Ok(Self::Invite(k.owned())),
+            EntityView::UserRecoveryKey(k) if k.target_user_id() != 0 => {
+                Ok(Self::Recovery(k.owned()))
             }
             _ => Err(Malformed),
         }
@@ -122,6 +169,7 @@ impl CopyKey {
         match self {
             Self::Invite(_) => client::ACCEPT_INVITE,
             Self::Node(_) => client::ENROLLMENT_REQUEST,
+            Self::Agent(_) => client::REQUEST_AGENT_SESSION,
             Self::Recovery(_) => client::REDEEM_RECOVERY,
         }
     }
@@ -129,6 +177,7 @@ impl CopyKey {
         match self {
             Self::Invite(k) => k.invite_id,
             Self::Node(k) => k.invite_id,
+            Self::Agent(k) => k.invite_id,
             Self::Recovery(k) => k.recovery_id,
         }
     }
@@ -136,6 +185,7 @@ impl CopyKey {
         match self {
             Self::Invite(k) => k.issuer_signing_key_id,
             Self::Node(k) => k.issuer_signing_key_id,
+            Self::Agent(k) => k.issuer_signing_key_id,
             Self::Recovery(k) => k.issuer_signing_key_id,
         }
     }
@@ -143,6 +193,7 @@ impl CopyKey {
         match self {
             Self::Invite(k) => &k.public_key,
             Self::Node(k) => &k.public_key,
+            Self::Agent(k) => &k.public_key,
             Self::Recovery(k) => &k.public_key,
         }
     }
@@ -150,6 +201,7 @@ impl CopyKey {
         match self {
             Self::Invite(_) => 0,
             Self::Node(_) => 0,
+            Self::Agent(_) => 0,
             Self::Recovery(k) => k.target_user_id,
         }
     }
@@ -157,6 +209,7 @@ impl CopyKey {
         match self {
             Self::Invite(k) => UserInviteKey { id, ..*k }.into(),
             Self::Node(k) => NodeInviteKey { id, ..*k }.into(),
+            Self::Agent(k) => AgentSessionInviteKey { id, ..*k }.into(),
             Self::Recovery(k) => UserRecoveryKey { id, ..*k }.into(),
         }
     }
@@ -177,9 +230,11 @@ use crate::{
     codec::Malformed,
     entities::core::*,
     operation_id::{client, cluster},
-    operations::{CoreValue, Entity, EntityType as T},
+    operations::{Entity, EntityType as T},
+    views::{Listed, core::*, unredacted},
     wire::CoreMutation,
 };
+use std::collections::BTreeMap;
 
 impl CoreEvent {
     /// Select the proof for an ordinary client write in VerifiedWrites.
@@ -187,8 +242,8 @@ impl CoreEvent {
     pub fn requires_user_key<E: From<Malformed>>(
         &self,
         mut node_status: impl FnMut(u64) -> Result<NodeLifecycleStatus, E>,
+        mut public_origin: impl FnMut() -> Result<Option<String>, E>,
     ) -> Result<bool, E> {
-        use crate::partitions::unredacted;
         for m in &self.mutations {
             let h = &m.header;
             if h.entity_type == T::AuthzGrant as u32
@@ -200,17 +255,29 @@ impl CoreEvent {
             if h.kind != Update {
                 continue;
             }
+            if self.header.operation_id == client::ENTITY_WRITES
+                && h.entity_type == T::SystemConfig as u32
+            {
+                let config = unredacted::SystemConfigView::validate(
+                    m.unredacted.as_deref().ok_or(Malformed)?,
+                )?;
+                if config.settings().auth().public_origin() != public_origin()?.as_deref() {
+                    return Ok(true);
+                }
+            }
             if self.header.operation_id == client::USER_APPROVAL && h.entity_type == T::User as u32
             {
-                let user = unredacted::User::decode(m.unredacted.as_deref().ok_or(Malformed)?)?;
-                if user.status == UserStatus::Active {
+                let user =
+                    unredacted::UserView::validate(m.unredacted.as_deref().ok_or(Malformed)?)?;
+                if user.status() == UserStatus::Active {
                     return Ok(true);
                 }
             }
             if self.header.operation_id == client::ENTITY_WRITES && h.entity_type == T::Node as u32
             {
-                let node = unredacted::Node::decode(m.unredacted.as_deref().ok_or(Malformed)?)?;
-                if node.status == NodeLifecycleStatus::MemberActive
+                let node =
+                    unredacted::NodeView::validate(m.unredacted.as_deref().ok_or(Malformed)?)?;
+                if node.status() == NodeLifecycleStatus::MemberActive
                     && node_status(h.entity_id)? == NodeLifecycleStatus::EnrollmentRequested
                 {
                     return Ok(true);
@@ -221,25 +288,29 @@ impl CoreEvent {
     }
 }
 
-/// Core receipts and their public replay frames share this inverse.
+/// Proposals and accepted writes share the same signature input.
 /// Only typed reference slots may name a newly allocated ID.
 fn restore(
     m: &mut CoreMutation,
     op: u32,
     index: usize,
-    created: &[CoreMutation],
+    created: &Created,
 ) -> Result<(), Malformed> {
     let ty = m.header.entity_type;
     let Some(payload) = m.unredacted.as_mut() else {
         return Ok(());
     };
-    let create = matches!(m.header.kind, Create | Clone);
-    if create {
-        let mut v = CoreValue::decode(ty, payload)?;
-        if v.id() != m.header.entity_id {
-            return Err(Malformed);
-        }
-        *payload = v.unassigned()?;
+    // Status records are keyed by an existing instance or node. Their
+    // keys come from the author, even on the first report. A singleton
+    // has the ID 1 in its proposal.
+    if matches!(m.header.kind, Create | Clone)
+        && !matches!(
+            T::from_tag(ty),
+            Some(T::InstanceStatus | T::NodeReportedStatus | T::NodeObservedStatus)
+        )
+        && !T::is_singleton(ty)
+    {
+        *payload = crate::operations::unassigned(ty, m.header.entity_id, payload)?;
         m.header.entity_id = 0;
     }
     if index == 0
@@ -249,72 +320,72 @@ fn restore(
             client::SECRET_VALUE | client::SECRET_MOVE | cluster::ACME_ATTEMPT_CERTIFICATE
         )
     {
-        // Drop the redacted partition digest, which includes the keeper's
+        // Drop the redacted partition digest, which includes the guard
         // seal. The author commits to the key ID, ciphertext and inner wrap.
         if m.commitments.len() != 4 {
             return Err(Malformed);
         }
         m.commitments.remove(0);
-    } else if m.header.kind == Update
-        && match op {
-            client::SECRET_PLACEMENT => ty == T::Secret as u32,
-            client::ENTITY_WRITES => ty == T::Node as u32,
-            client::USER_APPROVAL | client::REDEEM_RECOVERY => ty == T::User as u32,
-            client::VIEWED_UPDATES => [
-                T::UserInvite,
-                T::UserRecovery,
-                T::AgentSessionInvite,
-                T::NodeInvite,
-            ]
-            .iter()
-            .any(|t| *t as u32 == ty),
-            _ => false,
-        }
-    {
+    } else if m.header.kind == Update && op == client::SECRET_PLACEMENT && ty == T::Secret as u32 {
         m.commitments = vec![Sha256::digest([]).into()];
     }
-    if !matches!(
-        op,
-        client::ADMIT_ADMIN
-            | client::CREATE_ROOT_ADMIN
-            | client::ACCEPT_INVITE
-            | client::SECRET_MOVE
-            | client::PLAIN_VALUE_MOVE
-            | client::ASSET_MOVE
-            | client::DEPLOYMENT_MOVE
-            | cluster::ACME_ATTEMPT_CERTIFICATE
-    ) {
-        return Ok(());
+    if let Some(restored) = created.placeholders(op, ty, payload)? {
+        *payload = restored;
     }
-    for (pos, prior) in created.iter().enumerate() {
-        let h = &prior.header;
-        if !matches!(h.kind, Create | Clone) || h.entity_id == 0 {
-            continue;
+    Ok(())
+}
+
+/// The placeholder of each entity that an earlier mutation of the write
+/// created. The first mutation to create an ID names it.
+#[derive(Default)]
+struct Created(BTreeMap<(u32, u64), u64>);
+
+impl Created {
+    fn add(&mut self, pos: usize, m: &CoreMutation) {
+        let h = &m.header;
+        if matches!(h.kind, Create | Clone) && h.entity_id != 0 {
+            self.0
+                .entry((h.entity_type, h.entity_id))
+                .or_insert((1 << 52) + pos as u64);
         }
-        let new_id = (1u64 << 52) + pos as u64;
-        let replace = |id: &mut u64, expected: T| {
-            if expected as u32 == h.entity_type && *id == h.entity_id {
-                *id = new_id;
-            }
-        };
-        if matches!(
+    }
+
+    fn any(&self, ty: T) -> bool {
+        let ty = ty as u32;
+        self.0.range((ty, 0)..=(ty, u64::MAX)).next().is_some()
+    }
+
+    fn proposed(&self, ty: T, id: u64) -> u64 {
+        self.0.get(&(ty as u32, id)).copied().unwrap_or(id)
+    }
+
+    fn placeholders(&self, op: u32, ty: u32, payload: &[u8]) -> Result<Option<Vec<u8>>, Malformed> {
+        let ty = T::from_tag(ty);
+        let restored = if matches!(
             op,
             client::ADMIT_ADMIN | client::CREATE_ROOT_ADMIN | client::ACCEPT_INVITE
-        ) && h.entity_type == T::User as u32
-        {
-            let mut entity = Entity::decode(ty, payload)?;
-            match &mut entity {
-                Entity::UserKey(k) => replace(&mut k.user_id, T::User),
-                Entity::AuthzGrant(g) => {
-                    if let AuthzGrantUsers::AuthzExactUsers(u) = &mut g.users {
-                        for id in &mut u.users {
-                            replace(id, T::User);
-                        }
-                    }
+        ) {
+            if !self.any(T::User) {
+                return Ok(None);
+            }
+            match ty {
+                Some(T::UserKey) => {
+                    let k = UserKeyView::validate(payload)?;
+                    k.with(|e| e.user_id(self.proposed(T::User, k.user_id())))?
+                        .into_bytes()
+                }
+                Some(T::AuthzGrant) => {
+                    let g = AuthzGrantView::validate(payload)?;
+                    let AuthzGrantUsersView::AuthzExactUsers(u) = g.users() else {
+                        return Ok(None);
+                    };
+                    let users = u.users().map(|id| self.proposed(T::User, id));
+                    let u = u.with(|e| e.users(Listed(users)))?;
+                    g.with(|e| e.users(AuthzGrantUsersView::AuthzExactUsers(u.as_ref())))?
+                        .into_bytes()
                 }
                 _ => return Err(Malformed),
             }
-            *payload = entity.encoded();
         } else if matches!(
             op,
             client::SECRET_MOVE
@@ -323,119 +394,171 @@ fn restore(
                 | client::DEPLOYMENT_MOVE
                 | cluster::ACME_ATTEMPT_CERTIFICATE
         ) {
-            match CoreValue::decode(ty, payload)? {
-                CoreValue::Deployment(mut v) => {
-                    for pin in &mut v.dependencies.secrets {
-                        replace(&mut pin.secret_id, T::Secret);
-                    }
-                    for pin in &mut v.dependencies.assets {
-                        replace(&mut pin.asset_id, T::Asset);
-                    }
-                    for pin in &mut v.dependencies.plain_values {
-                        replace(&mut pin.plain_value_id, T::PlainValue);
-                    }
-                    for a in &mut v.dependencies.addresses {
-                        replace(&mut a.deployment_id, T::Deployment);
-                    }
-                    for a in &mut v.dependencies.volumes {
-                        replace(&mut a.deployment_id, T::Deployment);
-                    }
-                    *payload = v.encoded();
+            if self.0.is_empty() {
+                return Ok(None);
+            }
+            match ty {
+                Some(T::Deployment) => {
+                    let v = unredacted::DeploymentView::validate(payload)?;
+                    let d = v.dependencies();
+                    let d = d.with(|e| {
+                        e.secrets(Listed(d.secrets().map(|pin| {
+                            let mut pin = pin.owned();
+                            pin.secret_id = self.proposed(T::Secret, pin.secret_id);
+                            pin
+                        })));
+                        e.assets(Listed(d.assets().map(|pin| {
+                            let mut pin = pin.owned();
+                            pin.asset_id = self.proposed(T::Asset, pin.asset_id);
+                            pin
+                        })));
+                        e.plain_values(Listed(d.plain_values().map(|pin| {
+                            let mut pin = pin.owned();
+                            pin.plain_value_id = self.proposed(T::PlainValue, pin.plain_value_id);
+                            pin
+                        })));
+                        e.addresses(Listed(d.addresses().map(|a| {
+                            let mut a = a.owned();
+                            a.deployment_id = self.proposed(T::Deployment, a.deployment_id);
+                            a
+                        })));
+                        e.volumes(Listed(d.volumes().map(|a| {
+                            let mut a = a.owned();
+                            a.deployment_id = self.proposed(T::Deployment, a.deployment_id);
+                            a
+                        })));
+                    })?;
+                    v.with(|e| e.dependencies(d.as_ref()))?.into_bytes()
                 }
-                CoreValue::Whole(Entity::Ingress(mut v)) => {
-                    if let IngressConfig::HttpsConfig(c) = &mut v.config
-                        && let Some(HttpsConfigCertSource::SecretCertSource(s)) = &mut c.cert_source
-                    {
-                        replace(&mut s.secret.secret_id, T::Secret);
-                    }
-                    *payload = v.encoded();
+                Some(T::Ingress) => {
+                    let v = IngressView::validate(payload)?;
+                    let IngressConfigView::HttpsConfig(c) = v.config() else {
+                        return Ok(None);
+                    };
+                    let Some(HttpsConfigCertSourceView::SecretCertSource(s)) = c.cert_source()
+                    else {
+                        return Ok(None);
+                    };
+                    let mut s = s.owned();
+                    s.secret.secret_id = self.proposed(T::Secret, s.secret.secret_id);
+                    let c = c.with(|e| {
+                        e.cert_source(Some(HttpsConfigCertSource::SecretCertSource(s)))
+                    })?;
+                    v.with(|e| e.config(IngressConfigView::HttpsConfig(c.as_ref())))?
+                        .into_bytes()
                 }
-                CoreValue::Whole(Entity::NetworkPolicy(mut v)) => {
-                    for peer in [&mut v.source, &mut v.destination] {
+                Some(T::NetworkPolicy) => {
+                    let v = NetworkPolicyView::validate(payload)?;
+                    let peer = |peer: NetworkPolicyPeerView<&[u8]>| {
+                        let mut peer = peer.owned();
                         if let NetworkPolicyPeerTarget::DeploymentPeer(d) = &mut peer.target {
-                            replace(&mut d.deployment_id, T::Deployment);
+                            d.deployment_id = self.proposed(T::Deployment, d.deployment_id);
                         }
-                    }
-                    *payload = v.encoded();
+                        peer
+                    };
+                    v.with(|e| {
+                        e.source(peer(v.source()));
+                        e.destination(peer(v.destination()));
+                    })?
+                    .into_bytes()
                 }
-                CoreValue::Whole(Entity::AcmeIssuanceAttempt(mut v)) => {
-                    if let Some(c) = &mut v.certificate {
-                        replace(&mut c.secret.secret_id, T::Secret);
-                    }
-                    *payload = v.encoded();
+                Some(T::AcmeIssuanceAttempt) => {
+                    let v = AcmeIssuanceAttemptView::validate(payload)?;
+                    let Some(c) = v.certificate() else {
+                        return Ok(None);
+                    };
+                    let mut c = c.owned();
+                    c.secret.secret_id = self.proposed(T::Secret, c.secret.secret_id);
+                    v.with(|e| e.certificate(Some(c)))?.into_bytes()
                 }
                 _ => return Err(Malformed),
             }
-        }
+        } else {
+            return Ok(None);
+        };
+        Ok(Some(restored))
     }
-    Ok(())
 }
 
 impl WriteProof {
-    /// The reported half of a combined login contains a bearer hash. Only
-    /// the core delegation is signed. It includes the public session handle.
+    /// The author signs all proposed mutations in their original order.
+    /// A mixed write has the same proof on both sides of the log.
     pub fn challenge(
         &self,
         tenant: &[u8; 32],
         event: &CoreEvent,
         approved: Option<[u8; 32]>,
     ) -> Result<[u8; 32], Malformed> {
-        let mut h = Sha256::new()
-            .chain_update(b"OpenDeploy/authored-write/v1")
-            .chain_update(tenant)
-            .chain_update(block_codec::CORE_FIELD.to_be_bytes())
-            .chain_update(self.key_id.to_be_bytes())
-            .chain_update(self.nonce)
-            .chain_update(Sha256::digest(block_codec::encoded_header(&event.header)));
-        h.update([0, approved.is_some() as u8]);
+        Ok(Sha256::digest(self.challenge_input(tenant, event, approved)?).into())
+    }
+
+    pub fn challenge_input(
+        &self,
+        tenant: &[u8; 32],
+        event: &CoreEvent,
+        approved: Option<[u8; 32]>,
+    ) -> Result<Vec<u8>, Malformed> {
+        let mut h = Vec::new();
+        h.extend_from_slice(b"OpenDeploy/authored-write/v3");
+        h.extend_from_slice(tenant);
+        h.extend_from_slice(&self.key_id.to_be_bytes());
+        h.extend_from_slice(&Sha256::digest(block_codec::encoded_header(&event.header)));
+        h.extend([0, approved.is_some() as u8]);
         if let Some(keys) = approved {
-            h.update(keys);
+            h.extend(keys);
         }
-        // Installing a replacement machine slot retires only the matching
-        // previous slots. Replay checks that exact set against prior state.
-        let proposed = if event.header.operation_id == cluster::ACQUIRE_PRIMARY_MATERIAL {
-            std::slice::from_ref(event.mutations.last().ok_or(Malformed)?)
-        } else {
-            event.mutations.as_slice()
-        };
-        let mutations: Vec<_> = proposed
-            .iter()
-            .filter(|m| !T::is_reported(m.header.entity_type))
-            .cloned()
-            .collect();
-        if mutations.is_empty() {
-            return Err(Malformed);
-        }
-        h.update(
-            u32::try_from(mutations.len())
-                .map_err(|_| Malformed)?
-                .to_be_bytes(),
-        );
-        let op = event.header.operation_id;
-        for (i, m) in mutations.iter().enumerate() {
-            let mut proposed = m.clone();
-            restore(&mut proposed, op, i, &mutations[..i])?;
-            h.update(proposed.mutation_hash());
-        }
-        Ok(h.finalize().into())
+        proposed_mutations(event, &mut h)?;
+        Ok(h)
     }
 }
 
-impl crate::protocols::AuthoredWrite {
+/// The count of the mutations and the hash of each as it was proposed.
+fn proposed_mutations(event: &CoreEvent, h: &mut Vec<u8>) -> Result<(), Malformed> {
+    let mutations = &event.mutations[..];
+    h.extend(
+        u32::try_from(mutations.len())
+            .map_err(|_| Malformed)?
+            .to_be_bytes(),
+    );
+    let op = event.header.operation_id;
+    let mut created = Created::default();
+    for (i, m) in mutations.iter().enumerate() {
+        let mut proposed = m.clone();
+        restore(&mut proposed, op, i, &created)?;
+        h.extend(proposed.mutation_hash());
+        created.add(i, m);
+    }
+    Ok(())
+}
+
+impl RootWriteProof {
+    /// What every signer of a write of the root signs: the cluster, the
+    /// control head whose root signers approve it and the proposal. The
+    /// header names the control_seq of that head as the author.
+    pub fn challenge(
+        cluster: &[u8; 32],
+        control_head: &[u8; 32],
+        event: &CoreEvent,
+    ) -> Result<[u8; 32], Malformed> {
+        let mut h = Vec::new();
+        h.extend_from_slice(b"OpenDeploy/root-write/v1");
+        h.extend_from_slice(cluster);
+        h.extend_from_slice(control_head);
+        h.extend_from_slice(&Sha256::digest(block_codec::encoded_header(&event.header)));
+        proposed_mutations(event, &mut h)?;
+        Ok(Sha256::digest(h).into())
+    }
+}
+
+impl crate::protocols::ProposedWrite {
     /// Build the proposal that replay reconstructs from the accepted mutations.
     pub fn signing_event(
         &self,
-        operation_id: u32,
         parts: Option<&crate::protocols::CustodialWriteParts>,
     ) -> Result<CoreEvent, Malformed> {
         let mut e = CoreEvent {
-            header: crate::block::EventHeader {
-                author_kind: self.author_kind,
-                author: self.author,
-                session: self.session.clone(),
-                author_time: self.author_time,
-                operation_id,
-            },
+            write_seq: 0,
+            header: self.header.clone().into(),
             signature: None,
             mutations: self.mutations.iter().map(CoreMutation::from_full).collect(),
         };
@@ -443,7 +566,7 @@ impl crate::protocols::AuthoredWrite {
             let first = e.mutations.first_mut().ok_or(Malformed)?;
             if first.commitments.len() != 1
                 || first.header.entity_type != T::Secret as u32
-                || self.custody_origin(operation_id) != Some(parts.wrap.origin)
+                || self.custody_origin() != Some(parts.wrap.origin)
             {
                 return Err(Malformed);
             }
@@ -457,20 +580,73 @@ impl crate::protocols::AuthoredWrite {
     }
 }
 
+impl From<WebAuthnKey> for UserKeyMaterial {
+    fn from(value: WebAuthnKey) -> Self {
+        Self::WebAuthnKey(value)
+    }
+}
+
+/// A login proof is scoped to this challenge, account and exact credential.
+/// The username byte count separates the two variable fields.
+pub fn login_input(ctx: &crate::protocols::KeyChallenge, name: &str, public: &[u8]) -> Vec<u8> {
+    [
+        b"OpenDeploy/key-login/v1".as_slice(),
+        &ctx.tenant,
+        &ctx.challenge,
+        &(name.len() as u64).to_be_bytes(),
+        name.as_bytes(),
+        public,
+    ]
+    .concat()
+}
+
+pub fn login_digest(ctx: &crate::protocols::KeyChallenge, name: &str, public: &[u8]) -> [u8; 32] {
+    Sha256::digest(login_input(ctx, name, public)).into()
+}
+
+pub fn root_admins_digest(ctx: &crate::protocols::KeyChallenge) -> [u8; 32] {
+    Sha256::new()
+        .chain_update(b"OpenDeploy/root-admins/v1")
+        .chain_update(ctx.tenant)
+        .chain_update(ctx.challenge)
+        .finalize()
+        .into()
+}
+
+/// A short-lived inventory lookup cannot authorise a control decision.
+pub fn root_recovery_digest(ctx: &crate::protocols::KeyChallenge) -> [u8; 32] {
+    Sha256::new()
+        .chain_update(b"OpenDeploy/root-recovery-read/v1")
+        .chain_update(ctx.tenant)
+        .chain_update(ctx.challenge)
+        .finalize()
+        .into()
+}
+
+pub fn recovery_copies_digest(ctx: &crate::protocols::KeyChallenge) -> [u8; 32] {
+    Sha256::new()
+        .chain_update(b"OpenDeploy/recovery-copies/v1")
+        .chain_update(ctx.tenant)
+        .chain_update(ctx.challenge)
+        .finalize()
+        .into()
+}
+
 /// Both the browser and the writer use this exact shape. New grants and
 /// credentials refer to the user created in position zero.
 pub fn admin_proposal(
+    control_seq: u64,
     at: i64,
+    nonce: [u8; 8],
     name: String,
     handle: Vec<u8>,
-    material: WebAuthnKey,
-) -> crate::protocols::AuthoredWrite {
+    material: impl Into<UserKeyMaterial>,
+) -> crate::protocols::ProposedWrite {
     use crate::operations::Mutation;
     let user = User::from(LogicalUser {
         id: 0,
         name: Some(NonEmptyString(name)),
         email: None,
-        password_hash: None,
         status: UserStatus::Active,
         invite: None,
         web_authn_id: handle,
@@ -491,15 +667,19 @@ pub fn admin_proposal(
     let key = UserKey {
         id: 0,
         user_id: 1 << 52,
-        material: UserKeyMaterial::WebAuthnKey(material),
-        revoked_at: None,
+        material: material.into(),
+        status: UserKeyStatus::Active,
         label: String::new(),
     };
-    crate::protocols::AuthoredWrite {
-        author_kind: crate::block::AuthorKind::RootKey,
-        author: 1,
-        session: None,
-        author_time: at,
+    crate::protocols::ProposedWrite {
+        header: crate::protocols::ProposalHeader {
+            operation_id: client::ADMIT_ADMIN,
+            author_kind: crate::block::AuthorKind::Root,
+            author: control_seq,
+            session: None,
+            author_time: at,
+            nonce,
+        },
         signature: None,
         mutations: [Entity::from(user), grant.into(), key.into()]
             .into_iter()
@@ -508,95 +688,221 @@ pub fn admin_proposal(
     }
 }
 
-/// Canonical public redemption. On recovery the primary copies the user's
-/// redacted profile partition from the predecessor.
+/// The administrative root can directly replace an administrator's keys.
+/// A locked administrator is reactivated without a second approval.
+pub fn root_recovery(
+    control_seq: u64,
+    at: i64,
+    nonce: [u8; 8],
+    admin: &crate::protocols::RootAdmin,
+    material: UserKeyMaterial,
+) -> Result<crate::protocols::ProposedWrite, Malformed> {
+    use crate::operations::Mutation;
+    let mut user = admin.user.clone();
+    let id = user.unredacted.id;
+    if id == 0
+        || admin.user_id != id
+        || admin.status != user.unredacted.status
+        || admin.name != user.redacted.name.as_ref().map_or("", |n| &n.0)
+        || !matches!(
+            admin.status,
+            UserStatus::Active | UserStatus::RecoveringLocked
+        )
+    {
+        return Err(Malformed);
+    }
+    let mut changes = Vec::new();
+    if admin.status == UserStatus::RecoveringLocked {
+        user.unredacted.status = UserStatus::Active;
+        changes.push(Mutation::Update {
+            entity: user.into(),
+            version: admin.user_version.checked_add(1).ok_or(Malformed)?,
+        });
+    }
+    replace_credentials(&mut changes, id, &admin.credentials, material)?;
+    Ok(crate::protocols::ProposedWrite {
+        header: crate::protocols::ProposalHeader {
+            operation_id: client::RECOVER_ROOT_ADMIN,
+            author_kind: crate::block::AuthorKind::Root,
+            author: control_seq,
+            session: None,
+            author_time: at,
+            nonce,
+        },
+        signature: None,
+        mutations: changes.into_iter().map(Into::into).collect(),
+    })
+}
+
+fn replace_credentials(
+    changes: &mut Vec<crate::operations::Mutation>,
+    user_id: u64,
+    keys: &[UserKey],
+    material: UserKeyMaterial,
+) -> Result<(), Malformed> {
+    use crate::operations::Mutation;
+    let mut previous = 0;
+    for mut old in keys.iter().cloned() {
+        if old.id <= previous || old.status != UserKeyStatus::Active || old.user_id != user_id {
+            return Err(Malformed);
+        }
+        previous = old.id;
+        old.status = UserKeyStatus::Revoked;
+        changes.push(Mutation::Update {
+            entity: old.into(),
+            version: 2,
+        });
+    }
+    changes.push(Mutation::Create(
+        UserKey {
+            id: 0,
+            user_id,
+            material,
+            status: UserKeyStatus::Active,
+            label: String::new(),
+        }
+        .into(),
+    ));
+    Ok(())
+}
+
+impl crate::protocols::SignedLinkCheck {
+    /// Registration is public. Only a holder can sign this
+    /// separate request for the recovery target's complete profile.
+    pub fn digest(operation_id: u32, key_id: u64) -> [u8; 32] {
+        Sha256::new()
+            .chain_update(b"OpenDeploy/check-signed-link/v2")
+            .chain_update(operation_id.to_be_bytes())
+            .chain_update(key_id.to_be_bytes())
+            .finalize()
+            .into()
+    }
+}
+
+impl crate::protocols::RecoveryPlan {
+    pub fn validate(&self, link: &CopyKey) -> Result<(), Malformed> {
+        let r = &self.record;
+        if link.operation_id() != client::REDEEM_RECOVERY
+            || link.target_user_id() != r.user_id
+            || link.parent_id() != r.id
+            || r.status != UserRecoveryStatus::Active
+            || self.user.unredacted.id != r.user_id
+            || self.user.unredacted.status != UserStatus::Active
+            || !(1..=64).contains(&self.user.redacted.web_authn_id.len())
+            || self
+                .credentials
+                .iter()
+                .any(|k| k.user_id != r.user_id || k.status != UserKeyStatus::Active)
+        {
+            return Err(Malformed);
+        }
+        Ok(())
+    }
+}
+
+/// Both invitation and recovery sign the complete account document.
 pub fn redemption(
     link: &CopyKey,
     ctx: &crate::protocols::RedemptionContext,
     at: i64,
     name: Option<NonEmptyString>,
     handle: Vec<u8>,
-    key: WebAuthnKey,
-) -> Result<crate::protocols::AuthoredWrite, Malformed> {
-    use crate::{block::AuthorKind, operations::Mutation, protocols::AuthoredWrite};
+    key: impl Into<UserKeyMaterial>,
+) -> Result<crate::protocols::ProposedWrite, Malformed> {
+    use crate::{block::AuthorKind, operations::Mutation, protocols::ProposedWrite};
     let mut changes: Vec<Mutation> = vec![];
-    let mut user = LogicalUser {
-        id: 0,
-        name,
-        email: None,
-        password_hash: None,
-        web_authn_id: handle,
-        status: UserStatus::UnapprovedLocked,
-        invite: Some(link.parent_id()),
-    };
     let (author_kind, user_id) = if let Some(plan) = &ctx.recovery {
+        plan.validate(link)?;
         let mut r = plan.record.clone();
-        let id = r.unredacted.user_id;
-        if link.operation_id() != client::REDEEM_RECOVERY
-            || link.target_user_id() != id
-            || link.parent_id() != r.unredacted.id
-            || !r.redacted.link_key.is_empty()
-            || r.unredacted.redeemed_at.is_some()
-            || r.unredacted.revoked_at.is_some()
-            || user.name.is_some()
-            || !user.web_authn_id.is_empty()
-            || plan.credentials.is_empty()
-        {
+        let id = r.user_id;
+        let mut user = plan.user.clone();
+        if name.is_some() || (!handle.is_empty() && handle != user.redacted.web_authn_id) {
             return Err(Malformed);
         }
-        user.id = id;
-        user.invite = plan.invite;
-        user.status = UserStatus::RecoveringLocked;
-        r.unredacted.redeemed_at = Some(at);
+        user.unredacted.status = UserStatus::RecoveringLocked;
+        r.status = UserRecoveryStatus::Redeemed;
         changes.push(Mutation::Update {
-            entity: User::from(user).into(),
+            entity: user.into(),
             version: plan.user_version.checked_add(1).ok_or(Malformed)?,
         });
         changes.push(Mutation::Update {
             entity: r.into(),
             version: 2,
         });
-        for mut old in plan.credentials.clone() {
-            if old.user_id != id || old.revoked_at.is_some() {
-                return Err(Malformed);
-            }
-            old.revoked_at = Some(at);
-            changes.push(Mutation::Update {
-                entity: old.into(),
-                version: 2,
-            });
-        }
         (AuthorKind::UserRecovery, id)
     } else {
         if link.operation_id() != client::ACCEPT_INVITE
             || link.target_user_id() != 0
-            || user.web_authn_id.len() != 32
-            || user
-                .name
+            || handle.len() != 32
+            || name
                 .as_ref()
                 .is_none_or(|n| n.0.is_empty() || n.0.trim() != n.0)
         {
             return Err(Malformed);
         }
+        let user = LogicalUser {
+            id: 0,
+            name,
+            email: None,
+            web_authn_id: handle,
+            status: UserStatus::UnapprovedLocked,
+            invite: Some(link.parent_id()),
+        };
         changes.push(Mutation::Create(User::from(user).into()));
         (AuthorKind::UserInvite, 1 << 52)
     };
-    changes.push(Mutation::Create(
-        UserKey {
-            id: 0,
-            user_id,
-            material: UserKeyMaterial::WebAuthnKey(key),
-            revoked_at: None,
-            label: String::new(),
-        }
-        .into(),
-    ));
-    Ok(AuthoredWrite {
-        author_kind,
-        author: link.parent_id(),
-        session: None,
-        author_time: at,
+    let keys = ctx
+        .recovery
+        .as_ref()
+        .map_or(&[][..], |plan| plan.credentials.as_slice());
+    replace_credentials(&mut changes, user_id, keys, key.into())?;
+    Ok(ProposedWrite {
+        header: crate::protocols::ProposalHeader {
+            operation_id: link.operation_id(),
+            author_kind,
+            author: link.parent_id(),
+            session: None,
+            author_time: at,
+            nonce: crate::protocols::ProposedWrite::fresh_nonce(),
+        },
         signature: None,
         mutations: changes.into_iter().map(Into::into).collect(),
     })
+}
+
+impl crate::protocols::ClusterCaRequest {
+    pub fn digest(&self, cluster: &[u8; 32]) -> [u8; 32] {
+        Sha256::new()
+            .chain_update(b"OpenDeploy/cluster-ca-request/v2")
+            .chain_update(cluster)
+            .chain_update(self.control_head)
+            .chain_update(self.nonce)
+            .chain_update(self.signer_id.to_be_bytes())
+            .finalize()
+            .into()
+    }
+}
+
+impl crate::protocols::CustodyRestoreRequest {
+    pub fn digest(&self, cluster: &[u8; 32]) -> [u8; 32] {
+        let mut unsigned = self.clone();
+        unsigned.signature = [0; 64];
+        Sha256::new()
+            .chain_update(b"OpenDeploy/custody-restore/v2")
+            .chain_update(cluster)
+            .chain_update(unsigned.encoded())
+            .finalize()
+            .into()
+    }
+}
+
+impl crate::protocols::ClusterCaOffer {
+    pub fn digest(&self, request: &[u8; 32]) -> [u8; 32] {
+        Sha256::new()
+            .chain_update(b"OpenDeploy/cluster-ca-offer/v1")
+            .chain_update(request)
+            .chain_update(self.fingerprint)
+            .finalize()
+            .into()
+    }
 }

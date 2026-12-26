@@ -3,6 +3,7 @@
 //! states of the node either way.
 mod install;
 mod restore;
+mod root;
 
 use anyhow::{Context, Result};
 use application::local::persist;
@@ -37,9 +38,6 @@ enum Action {
     Run {
         #[arg(long, default_value = DATA)]
         data: PathBuf,
-        /// Check historical primary control signatures (required, warn or disabled).
-        #[arg(long, value_parser = primary::parse_verification, default_value = "required")]
-        control_verification: primary::ControlVerification,
         /// Connect the agent without reconciling the machine.
         #[arg(long)]
         observe_only: bool,
@@ -54,6 +52,21 @@ enum Action {
         cluster_addr: String,
         #[arg(long)]
         invite: Option<String>,
+        /// Public wss://host/tunnel for certificate recovery, overriding the saved endpoint.
+        #[arg(long, value_parser = worker::parse_recovery_endpoint)]
+        recovery_endpoint: Option<String>,
+        /// Pin the cluster's genesis digest (64 hex digits) for enrolment.
+        #[arg(long)]
+        trusted_genesis: Option<String>,
+        /// Pin a control checkpoint as SEQ:HEX, the sequence number of a
+        /// decision and the 64 hex digits of its checkpoint digest. The
+        /// node then verifies control from the checkpoint in place of
+        /// genesis.
+        #[arg(long)]
+        trusted_checkpoint: Option<String>,
+        /// Follow and verify core history against the pinned genesis.
+        #[arg(long)]
+        verify_history: bool,
         #[arg(long)]
         observe_only: bool,
         #[arg(long)]
@@ -61,6 +74,9 @@ enum Action {
         #[arg(long)]
         reconciler: Option<PathBuf>,
     },
+    /// Make and use the root keys of a cluster from a trusted device.
+    #[command(subcommand)]
+    Root(root::Action),
     /// Stage a release using the installed source and restart the node.
     Upgrade(install::Upgrade),
     /// Replay physical backups into a new data directory.
@@ -79,6 +95,7 @@ enum Feed {
     Subscribe {
         cluster: String,
         release_url: String,
+        recovery_endpoint: Option<String>,
         underlay_address: Option<IpAddr>,
         web_ca: Option<PathBuf>,
     },
@@ -121,13 +138,17 @@ fn initialize(mut options: primary::Options) -> Result<()> {
         &mut options.key,
         &mut options.web_ca,
         &mut options.backup_directory,
+        &mut options.root_bundle,
     ]
     .into_iter()
     .flatten()
     {
         *path = std::path::absolute(&*path)?;
     }
-    primary::initialize(&options)?;
+    primary::initialize(&options, || match &options.root_bundle {
+        Some(path) => root::bundle(path),
+        None => root::generate(),
+    })?;
     let data = options.data.clone();
     Feed::Host {
         options: Box::new(options),
@@ -139,11 +160,7 @@ fn sibling() -> Result<PathBuf> {
     Ok(env::current_exe()?.with_file_name("opendeploy-reconciler"))
 }
 
-async fn run(
-    data: PathBuf,
-    observe_only: bool,
-    control_verification: primary::ControlVerification,
-) -> Result<()> {
+async fn run(data: PathBuf, observe_only: bool) -> Result<()> {
     let feed = Feed::load(&data)?;
     let releases = feed.source();
     let reconciler = sibling()?;
@@ -152,7 +169,6 @@ async fn run(
         // listener of its own process.
         Feed::Host { mut options } => {
             options.data = data.clone();
-            options.control_verification = control_verification;
             let underlay_address = Some(options.underlay_address);
             let web_ca = options.web_ca.clone();
             primary::run(*options, move |endpoint, signer| {
@@ -161,6 +177,7 @@ async fn run(
                     cluster: endpoint.to_string(),
                     primary: Some(std::sync::Arc::new(signer)),
                     invite: None,
+                    recovery_endpoint: None,
                     reconciler,
                     enroll_only: false,
                     observe_only,
@@ -173,6 +190,7 @@ async fn run(
         }
         Feed::Subscribe {
             cluster,
+            recovery_endpoint,
             underlay_address,
             web_ca,
             ..
@@ -188,6 +206,7 @@ async fn run(
                 cluster,
                 primary: None,
                 invite,
+                recovery_endpoint,
                 reconciler,
                 enroll_only: false,
                 observe_only,
@@ -220,13 +239,9 @@ async fn main() -> Result<()> {
     }
     match action {
         Action::Install(cmd) => install::install(cmd).await,
-        Action::Run {
-            data,
-            observe_only,
-            control_verification,
-        } => {
+        Action::Run { data, observe_only } => {
             let evicted = data.join("member/evicted");
-            let result = run(data, observe_only, control_verification).await;
+            let result = run(data, observe_only).await;
             if evicted.exists() {
                 if let Err(error) = &result {
                     eprintln!("Error: {error:#}");
@@ -236,23 +251,42 @@ async fn main() -> Result<()> {
             result
         }
         Action::Init(options) => initialize(options),
+        Action::Root(cmd) => root::run(cmd).await,
         Action::Upgrade(cmd) => install::upgrade(cmd).await,
         Action::Restore(args) => restore::run(args),
         Action::Worker {
             data_dir,
             cluster_addr,
             invite,
+            recovery_endpoint,
+            trusted_genesis,
+            trusted_checkpoint,
+            verify_history,
             observe_only,
             enroll_only,
             reconciler,
         } => {
+            let invite = invite.or_else(|| env::var("OPENDEPLOY_NODE_INVITE").ok());
+            let pinned = trusted_genesis.is_some() || trusted_checkpoint.is_some();
+            if invite.is_some() || pinned || verify_history {
+                worker::initialize_identity(&data_dir).map_err(anyhow::Error::from_boxed)?;
+                worker::configure_trust(
+                    &data_dir,
+                    invite.as_deref(),
+                    trusted_genesis.as_deref(),
+                    trusted_checkpoint.as_deref(),
+                    verify_history,
+                )
+                .map_err(anyhow::Error::from_boxed)?;
+            }
             agent(worker::Config {
                 data: data_dir,
                 cluster: cluster_addr,
                 primary: None,
                 observe_only,
                 enroll_only,
-                invite: invite.or_else(|| env::var("OPENDEPLOY_NODE_INVITE").ok()),
+                invite,
+                recovery_endpoint,
                 reconciler: reconciler.unwrap_or(sibling()?),
                 underlay_address: env::var("OPENDEPLOY_UNDERLAY_ADDRESS")
                     .ok()
@@ -262,6 +296,64 @@ async fn main() -> Result<()> {
                 releases: None,
             })
             .await
+        }
+    }
+}
+
+#[test]
+fn the_arguments_of_every_command_are_consistent() {
+    use clap::CommandFactory;
+    Cli::command().debug_assert();
+}
+
+#[test]
+fn worker_enrolment_accepts_a_genesis_pin_with_or_without_replay() {
+    use clap::CommandFactory;
+    let digest = "ab".repeat(32);
+    let checkpoint = format!("7:{}", "cd".repeat(32));
+    for prefix in [vec!["worker"], vec!["install", "worker"]] {
+        let args = ["opendeploy-node"]
+            .into_iter()
+            .chain(prefix)
+            .chain([
+                "--cluster-addr",
+                "host:9443",
+                "--invite",
+                "https://host/node-invite/#copy",
+                "--trusted-genesis",
+                digest.as_str(),
+                "--trusted-checkpoint",
+                checkpoint.as_str(),
+                "--recovery-endpoint",
+                "wss://public.example/tunnel",
+            ])
+            .collect::<Vec<_>>();
+        let mut invalid = args.clone();
+        *invalid.last_mut().unwrap() = "wss://public.example/tunnel#invite";
+        assert!(Cli::command().try_get_matches_from(invalid).is_err());
+        for replay in [false, true] {
+            let matches = Cli::command()
+                .try_get_matches_from(
+                    args.iter()
+                        .copied()
+                        .chain(replay.then_some("--verify-history")),
+                )
+                .unwrap();
+            let worker = matches
+                .subcommand_matches("install")
+                .unwrap_or(&matches)
+                .subcommand_matches("worker")
+                .unwrap();
+            assert_eq!(worker.get_one::<String>("trusted_genesis"), Some(&digest));
+            assert_eq!(
+                worker.get_one::<String>("trusted_checkpoint"),
+                Some(&checkpoint)
+            );
+            assert_eq!(worker.get_flag("verify_history"), replay);
+            assert_eq!(
+                worker.get_one::<String>("recovery_endpoint").unwrap(),
+                "wss://public.example/tunnel"
+            );
         }
     }
 }

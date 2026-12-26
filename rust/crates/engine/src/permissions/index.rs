@@ -1,6 +1,6 @@
 //! Enabled grants by subject. Broad grants are kept once per tenant.
-use crate::{Entity, staging::Staged};
-use datamodel::entities::core::{AuthzGrant, AuthzGrantUsers};
+use crate::{EntityView, staging::Staged};
+use datamodel::views::core::{AuthzGrantUsersView, AuthzGrantView};
 use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -17,25 +17,25 @@ pub(crate) struct GrantIndex {
 }
 
 impl GrantIndex {
-    pub(crate) fn stage(&mut self, entity: &Entity, add: bool) {
-        if let Entity::AuthzGrant(grant) = entity
-            && !grant.disabled
+    pub(crate) fn stage(&mut self, entity: &EntityView, add: bool) {
+        if let EntityView::AuthzGrant(grant) = entity
+            && !grant.disabled()
         {
             self.selectors(grant, add);
         }
     }
 
-    fn selectors(&mut self, grant: &AuthzGrant, add: bool) {
-        let mut put = |subject| self.staged.entries.push(((subject, grant.id), add));
-        match &grant.users {
-            AuthzGrantUsers::AuthzExactUsers(v) => {
-                for &id in &v.users {
+    fn selectors(&mut self, grant: &AuthzGrantView, add: bool) {
+        let mut put = |subject| self.staged.entries.push(((subject, grant.id()), add));
+        match grant.users() {
+            AuthzGrantUsersView::AuthzExactUsers(v) => {
+                for id in v.users() {
                     put(Subject::User(id));
                 }
             }
-            AuthzGrantUsers::AuthzAllUsers(_) => put(Subject::AllUsers),
-            AuthzGrantUsers::AuthzExactServiceAccounts(v) => {
-                for &id in &v.service_accounts {
+            AuthzGrantUsersView::AuthzAllUsers(_) => put(Subject::AllUsers),
+            AuthzGrantUsersView::AuthzExactServiceAccounts(v) => {
+                for id in v.service_accounts() {
                     put(Subject::ServiceAccount(id));
                 }
             }

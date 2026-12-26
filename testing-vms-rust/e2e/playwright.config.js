@@ -14,9 +14,11 @@ export default defineConfig({
     baseURL,
     actionTimeout: 5 * 1000,
     navigationTimeout: 10 * 1000,
-    trace: 'retain-on-failure',
-    screenshot: 'only-on-failure',
-    video: process.env.OPD_SELF_HOSTED_DIR ? 'off' : 'retain-on-failure',
+    // The sign-in and recovery flows display disposable private words.
+    // Trace snapshots, automatic screenshots and video cannot mask them.
+    trace: 'off',
+    screenshot: 'off',
+    video: 'off',
     ignoreHTTPSErrors: process.env.OPD_IGNORE_HTTPS_ERRORS === 'true',
   },
   projects: [

@@ -2,6 +2,8 @@ use super::*;
 use crate::tests::{deployment, https};
 use AcmeIssuanceState::*;
 
+const KEY_AUTHORIZATION: &str = "token.tttttttttttttttttttttttttttttttttttttttttt_";
+
 #[test]
 fn only_accepted_work_opens_a_batch_and_rejections_preserve_it() -> Result<()> {
     let (_file, mut e) = File::create("implicit");
@@ -53,13 +55,16 @@ fn wake_checks_the_clock_even_with_an_older_pending_write() -> Result<()> {
 }
 
 fn with_route(e: &mut Engine) -> Result<()> {
-    let d = deployment(0, 1, 1);
+    route_on(e, 1)
+}
+
+fn route_on(e: &mut Engine, node: u64) -> Result<()> {
+    let d = deployment(0, 1, node);
     e.write(10, |w| {
         fixture(
             w,
             vec![
                 Mutation::Create(space(1, "default").into()),
-                Mutation::Create(node().into()),
                 Mutation::Create(allow_nodes().into()),
             ],
         )
@@ -77,7 +82,7 @@ fn with_route(e: &mut Engine) -> Result<()> {
         op(vec![Mutation::Create(https(2, "/").into())]),
         |_, _| Ok(()),
     )?;
-    e.node_connected(20, 1, "addr".into())?;
+    e.node_connected(20, node, "addr".into())?;
     assert_eq!(e.next_wakeup(), None);
     e.set_secrets_unlocked(20, true)?;
     assert_eq!(e.next_wakeup(), Some(20));
@@ -85,7 +90,7 @@ fn with_route(e: &mut Engine) -> Result<()> {
     e.commit(&mut Log::default())?;
     let a = e.latest::<AcmeIssuanceAttempt>(1)?.unwrap().value.unwrap();
     assert_eq!(a.state, Requested);
-    assert_eq!(a.answering_nodes, [1]);
+    assert_eq!(a.answering_nodes, [node]);
     assert_eq!(e.next_wakeup(), Some(300_010));
     Ok(())
 }
@@ -136,7 +141,7 @@ fn startup_disconnects_stale_sessions_and_fails_their_open_orders() -> Result<()
     e.close()?;
     let mut e = file.reopen();
     assert_eq!(e.next_wakeup(), None);
-    e.start_primary(1, 2, 50)?;
+    e.start_primary(1, 1, 50)?;
     e.commit(&mut Log::default())?;
     assert!(
         !e.latest::<NodeObservedStatus>(1)?
@@ -180,18 +185,36 @@ fn a_challenge_answer_states_its_token_and_its_key_authorization() -> Result<()>
     let answered = |token: &str, key_authorization: &str| {
         let mut a = a.clone();
         a.challenge = Some(AcmeChallengeAnswer {
-            token: NonEmptyString(token.into()),
-            key_authorization: NonEmptyString(key_authorization.into()),
+            token: AcmeToken(token.into()),
+            key_authorization: AcmeKeyAuthorization(key_authorization.into()),
         });
         scheduler::report(submission::ACME_ATTEMPT_REPORT, vec![attempt(&a, 2)])
     };
-    for (token, key_authorization) in [("", "token.thumbprint"), ("token", "")] {
+    let long = "t".repeat(257);
+    for token in ["", "to ken", "token.", "tok\n", &long] {
         assert!(matches!(
-            e.submit_fixture(30, answered(token, key_authorization), |_, _| Ok(())),
-            Err(Error::Law(&law::NON_EMPTY_STRING_NOT_EMPTY))
+            e.submit_fixture(30, answered(token, KEY_AUTHORIZATION), |_, _| Ok(())),
+            Err(Error::Law(&law::ACME_TOKEN_FORM))
         ));
     }
-    e.submit_fixture(30, answered("token", "token.thumbprint"), |_, _| Ok(()))?;
+    let thumbprint = &KEY_AUTHORIZATION[6..];
+    for key_authorization in [
+        String::new(),
+        "token".into(),
+        format!(".{thumbprint}"),
+        format!("token.{}", &thumbprint[1..]),
+        format!("token.{thumbprint}t"),
+        format!("token.{}=", &thumbprint[1..]),
+        format!("to ken.{thumbprint}"),
+        format!("token.token.{thumbprint}"),
+        format!("{long}.{thumbprint}"),
+    ] {
+        assert!(matches!(
+            e.submit_fixture(30, answered("token", &key_authorization), |_, _| Ok(())),
+            Err(Error::Law(&law::ACME_KEY_AUTHORIZATION_FORM))
+        ));
+    }
+    e.submit_fixture(30, answered("token", KEY_AUTHORIZATION), |_, _| Ok(()))?;
     Ok(())
 }
 
@@ -199,11 +222,12 @@ fn a_challenge_answer_states_its_token_and_its_key_authorization() -> Result<()>
 fn issuer_reports_ready_and_issues_then_renewal_waits_for_a_publisher() -> Result<()> {
     let (_file, mut e) = File::create("cert-issued");
     with_route(&mut e)?;
+    e.write(20, |w| fixture_keys(w, 0))?;
     let mut a = e.latest::<AcmeIssuanceAttempt>(1)?.unwrap().value.unwrap();
     a.state = ChallengePosted;
     a.challenge = Some(AcmeChallengeAnswer {
-        token: NonEmptyString("token".into()),
-        key_authorization: NonEmptyString("token.thumbprint".into()),
+        token: AcmeToken("token".into()),
+        key_authorization: AcmeKeyAuthorization(KEY_AUTHORIZATION.into()),
     });
     let report = |a: &AcmeIssuanceAttempt, version| {
         scheduler::report(submission::ACME_ATTEMPT_REPORT, vec![attempt(a, version)])
@@ -233,7 +257,7 @@ fn issuer_reports_ready_and_issues_then_renewal_waits_for_a_publisher() -> Resul
         not_before: 100,
         not_after: 3100,
     });
-    let request = || {
+    let stated = |a: &AcmeIssuanceAttempt| {
         scheduler::report(
             submission::ACME_ATTEMPT_CERTIFICATE,
             vec![
@@ -243,26 +267,37 @@ fn issuer_reports_ready_and_issues_then_renewal_waits_for_a_publisher() -> Resul
                         space_id: None,
                         key: FileName("internal.acme.cert.example.org".into()),
                         directory_id: None,
-                        value: None,
                         sealed: None,
                     })
                     .into(),
                 ),
-                attempt(&a, 5),
+                attempt(a, 5),
             ],
         )
     };
+    let request = || stated(&a);
     assert!(
         e.submit_certificate(50, Caller::Node(1), request(), |_, _, _| Err(Error::Denied))
             .is_err()
     );
+    assert!(!e.has_pending_writes());
+    let mut long = a.clone();
+    long.certificate.as_mut().unwrap().certificate_chain = vec![1; 65537];
+    assert!(matches!(
+        e.submit_certificate(50, Caller::Node(1), stated(&long), |_, _, _| Ok(
+            crate::tests::ingress_content()
+        )),
+        Err(Error::Law(
+            &law::ACME_ISSUED_CERTIFICATE_CERTIFICATE_CHAIN_MAX
+        ))
+    ));
     assert!(!e.has_pending_writes());
     e.submit_certificate(60, Caller::Node(1), request(), |id, name, cert| {
         assert_eq!(id, 1);
         assert_eq!(name, &a.hostname);
         assert_eq!(cert.secret.secret_id, id);
         assert_eq!(cert.certificate_chain, b"public certificate");
-        Ok(crate::tests::content(None))
+        Ok(crate::tests::ingress_content())
     })?;
     assert_eq!(e.next_wakeup(), Some(2100));
     e.node_disconnected(70, 1)?;
@@ -296,7 +331,7 @@ fn issuer_reports_ready_and_issues_then_renewal_waits_for_a_publisher() -> Resul
     };
     let inputs = fetch_certificate(&e)?;
     assert_eq!(inputs.certificates[&(1, PositiveU32(1))], chain);
-    assert_eq!(inputs.secrets[0].1, crate::tests::content(None));
+    assert_eq!(inputs.secrets[0].1, crate::tests::ingress_content());
     e.wake(2100)?;
     assert!(!e.has_pending_writes());
     assert_eq!(e.next_wakeup(), None);
@@ -437,7 +472,7 @@ fn an_initiator_failure_obeys_the_retry_limit_and_replays_without_a_timer() -> R
     let mut a = e.latest::<AcmeIssuanceAttempt>(1)?.unwrap().value.unwrap();
     a.state = Failed;
     a.failure = Some(AcmeIssuanceFailure {
-        reason: "order rejected".into(),
+        reason: AcmeFailureReason::OrderRefused,
         retry_after: 360_011,
     });
     let report = |a: &AcmeIssuanceAttempt| {
@@ -446,7 +481,7 @@ fn an_initiator_failure_obeys_the_retry_limit_and_replays_without_a_timer() -> R
     assert!(e.submit_fixture(40, report(&a), |_, _| Ok(())).is_err());
     assert_eq!(e.next_wakeup(), Some(300_010));
     a.failure.as_mut().unwrap().retry_after = 50_000;
-    e.submit_fixture(41, report(&a), |_, _| Ok(()))?;
+    e.submit_fixture(41, report(&a).at(41), |_, _| Ok(()))?;
     let block = e.commit(&mut Log::default())?.unwrap();
     assert_eq!(e.next_wakeup(), Some(50_000));
     drop(e);
@@ -458,9 +493,58 @@ fn an_initiator_failure_obeys_the_retry_limit_and_replays_without_a_timer() -> R
         recovered.latest::<AcmeIssuanceAttempt>(1)?.unwrap().value,
         Some(a)
     );
-    recovered.start_primary(1, 2, 45)?;
+    recovered.start_primary(1, 1, 45)?;
     recovered.set_secrets_unlocked(46, true)?;
     assert_eq!(recovered.next_wakeup(), Some(50_000));
+    Ok(())
+}
+
+#[test]
+fn an_initiator_that_is_not_the_node_of_the_primary_fails_its_order_with_a_report_alone()
+-> Result<()> {
+    let failed = |e: &Engine, node| -> Result<AcmeIssuanceAttempt> {
+        let mut a = e.latest::<AcmeIssuanceAttempt>(1)?.unwrap().value.unwrap();
+        assert_eq!((a.initiator, a.state), (node, Requested));
+        a.state = Failed;
+        a.failure = Some(AcmeIssuanceFailure {
+            reason: AcmeFailureReason::OrderRefused,
+            retry_after: 50_000,
+        });
+        Ok(a)
+    };
+    let stated = |operation_id, a: &AcmeIssuanceAttempt| {
+        let mut request = scheduler::report(operation_id, vec![attempt(a, 2)]);
+        request.header.author = a.initiator;
+        request
+    };
+
+    let (_file, mut e) = File::create("cert-remote-failure");
+    let mut worker = cluster::member_node(&cluster::pair(7), 7, true);
+    worker.unredacted.id = 7;
+    e.write(10, |w| fixture(w, vec![Mutation::Create(worker.into())]))?;
+    route_on(&mut e, 7)?;
+    let a = failed(&e, 7)?;
+    assert!(matches!(
+        e.submit_fixture(41, stated(submission::ACME_ATTEMPT_FAILURE, &a), |_, _| Ok(
+            ()
+        )),
+        Err(Error::Denied)
+    ));
+    assert!(!e.has_pending_writes());
+    e.submit_fixture(41, stated(submission::ACME_ATTEMPT_REPORT, &a), |_, _| {
+        Ok(())
+    })?;
+    e.commit(&mut Log::default())?;
+    assert_eq!(e.latest::<AcmeIssuanceAttempt>(1)?.unwrap().value, Some(a));
+
+    let (_file, mut e) = File::create("cert-primary-failure");
+    with_route(&mut e)?;
+    let a = failed(&e, 1)?;
+    e.submit_fixture(41, stated(submission::ACME_ATTEMPT_FAILURE, &a), |_, _| {
+        Ok(())
+    })?;
+    e.commit(&mut Log::default())?;
+    assert_eq!(e.latest::<AcmeIssuanceAttempt>(1)?.unwrap().value, Some(a));
     Ok(())
 }
 
@@ -494,8 +578,8 @@ fn route_edits_leave_workloads_and_compatible_orders_alone() -> Result<()> {
     let mut old = e.latest::<AcmeIssuanceAttempt>(1)?.unwrap().value.unwrap();
     old.state = ChallengePosted;
     old.challenge = Some(AcmeChallengeAnswer {
-        token: NonEmptyString("token".into()),
-        key_authorization: NonEmptyString("token.thumb".into()),
+        token: AcmeToken("token".into()),
+        key_authorization: AcmeKeyAuthorization(KEY_AUTHORIZATION.into()),
     });
     let late = scheduler::report(submission::ACME_ATTEMPT_REPORT, vec![attempt(&old, 2)]);
     assert!(matches!(

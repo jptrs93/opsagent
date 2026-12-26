@@ -2,7 +2,9 @@ import van from "vanjs-core";
 import {written, SECRET, SYSTEM_CONFIG} from "../state/tree.js";
 import {createSecret, setSecret, update, write} from "../state/write.js";
 import {api} from "../browser/index.js";
-import {rootKeyDialog} from "../components/rootKeyRotate.js";
+import {canRotateCustody} from "../access/live.js";
+import {rotateCustodialKeys} from "../components/custodialKeyRotate.js";
+import {rotateClusterCa} from "../components/clusterCaRotate.js";
 import {codeBlock} from "../components/codeBlock.js";
 import {referencePicker} from "../components/referencePicker.js";
 import {spinnerButton} from "../components/spinnerbutton.js";
@@ -84,9 +86,7 @@ const emptySettings = () => ({
     cluster: {
         listen: stringSetting(":9443"),
     },
-    auth: {
-        requirePasskey: boolSetting(false),
-    },
+    auth: {},
     repo: {
         githubToken: secretSetting(),
     },
@@ -198,7 +198,12 @@ const settingsSections = [
         key: "auth",
         title: "Authentication",
         settings: [
-            {label: "Require passkey sign-in", key: "REQUIRE_PASSKEY", type: "bool", setting: (cfg) => cfg.auth?.requirePasskey, apply: applyTo("auth", "requirePasskey")},
+            {
+                label: "Public origin", key: "PUBLIC_ORIGIN", type: "text",
+                setting: (cfg) => stringSetting(cfg.auth?.publicOrigin),
+                apply: (doc, item) => { (doc.auth ||= {}).publicOrigin = item.value.trim() || undefined; },
+                placeholder: "https://cluster.example.org",
+            },
         ],
     },
     {
@@ -264,6 +269,7 @@ const settingsSections = [
 
 const settings = settingsSections.flatMap((section) => section.settings);
 const literalOnly = new Set([
+    "PUBLIC_ORIGIN",
     "WEB_HTTPS_ENABLED", "WEB_HTTPS_LISTEN", "WEB_TLS_SELF_MANAGED", "CLUSTER_LISTEN",
     "BACKUP_ENABLED", "LARGE_ASSETS_USE_SEPARATE_S3", "ARCHIVE_ENABLED", "ARCHIVE_USE_SEPARATE_S3",
 ]);
@@ -366,7 +372,6 @@ export function settingsPage() {
     const error = van.state(null);
     const saving = van.state(false);
     const search = van.state("");
-    const newRootKey = van.state("");
     const createSecretTarget = van.state(null);
     const editSecretTarget = van.state(null);
     const openingSecretKey = van.state("");
@@ -490,6 +495,8 @@ export function settingsPage() {
             saving.val = true;
             error.val = null;
             const changes = dirtySettings();
+            if (changes.some(({setting}) => setting.key === "PUBLIC_ORIGIN") &&
+                !window.confirm("Changing the public origin permanently revokes all passkeys and restarts the server. Make sure a signer of the root has the phrase for recovery. Continue?")) return;
             const receipt = await write(update(SYSTEM_CONFIG, 1, (config) => {
                 config.settings = statedSettings(config.settings);
                 changes.forEach(({setting, item}) => setting.apply(config.settings, item, setting));
@@ -500,15 +507,6 @@ export function settingsPage() {
             error.val = e.message;
         } finally {
             saving.val = false;
-        }
-    };
-
-    const rotateRootKey = async () => {
-        try {
-            error.val = null;
-            newRootKey.val = (await api.rotateRootKey()).rootKey;
-        } catch (e) {
-            error.val = e.message;
         }
     };
 
@@ -531,11 +529,18 @@ export function settingsPage() {
             'aws s3 ls "$base/" ' + options,
             'aws s3 sync "$base/${LOG_ID:?Set LOG_ID to the chosen directory name}/" ' + RESTORE_BLOCKS_DIR + " " + options,
             "",
-            "# Use a new data directory. Save the current root key in a private file.",
-            "sudo ./opendeploy-node restore " + RESTORE_BLOCKS_DIR + " /var/lib/opendeploy --single",
+            "# Use a new data directory. Save the phrase of a signer of the root in a private file.",
+            "# Set CLUSTER_ID to the trusted genesis you recorded. The first command stops and prints the head of this history.",
+            "# Compare that head with one seen elsewhere. The second command refuses any other head than HEAD.",
+            "# The restore on a host without the node seed of the leader is not built yet. The second command stops there.",
+            "sudo ./opendeploy-node root replace-leader-identity --backup " + RESTORE_BLOCKS_DIR +
+                " --trusted-genesis \"$CLUSTER_ID\" --phrase-file /run/private/root-phrase",
+            "sudo ./opendeploy-node root replace-leader-identity --accept-head \"$HEAD\"" +
+                " --trusted-genesis \"$CLUSTER_ID\" --phrase-file /run/private/root-phrase",
+            "# A root with a threshold above one: add --submission decision.txt to the second command.",
+            "# It writes the decision for the signers and stops. Run it again with the same file once they have signed.",
             "# Restore local asset files separately and supply the original host and TLS settings.",
-            "sudo ./opendeploy-node install primary --root-key-file /run/private/root-key " +
-                "--origin " + shellQuote(window.location.origin) + " --underlay-address \"$NODE_IP\"" +
+            "sudo ./opendeploy-node install primary --origin " + shellQuote(window.location.origin) + " --underlay-address \"$NODE_IP\"" +
                 (window.location.protocol === "https:" ? " --cert /etc/tls/web-chain.pem --key /etc/tls/web-key.pem" : ""),
         ].join("\n");
     };
@@ -602,6 +607,7 @@ export function settingsPage() {
             },
             option({value: "value", selected: () => (item()?.mode || "value") === "value"}, "Value"),
             option({value: "plainValue", selected: () => item()?.mode === "plainValue"}, "Plain value"))
+            : literalOnly.has(setting.key) ? span({class: "text-[11px] text-gray-500"}, "Value")
             : span({class: "inline-flex h-6 items-center gap-1 px-1 text-[11px] text-gray-500"},
                 secretKeyIcon({class: "h-3 w-3 text-purple-300"}), "Secret"));
 
@@ -623,6 +629,7 @@ export function settingsPage() {
     const textControl = (setting, item, patch) => input({
         class: controlClass,
         type: "text",
+        placeholder: setting.placeholder || "",
         "aria-label": setting.label,
         disabled: () => saving.val,
         value: () => item()?.value || "",
@@ -739,25 +746,14 @@ export function settingsPage() {
         td({class: cellClass, colspan: 2}, content),
     );
 
-    const rootKeyRow = () => {
+    const guardKeyRow = () => {
         const status = secretsStatusS.val;
         if (!status) return span({class: mutedClass}, "Loading…");
-        if (!status.unlocked) {
-            return span({class: "text-[11px] text-amber-300"}, "Unlock the secrets store on the Secrets page before rotating the root key.");
-        }
-        const missing = !status.rootKeyConfigured;
-        const due = missing || Boolean(status.rootKeyRotationDue);
-        const rotate = spinnerButton(missing ? "Make a root key" : "Rotate root key", rotateRootKey,
-            due ? "border-transparent bg-brand/15 text-gray-300 outline outline-gray-600 -outline-offset-1 hover:bg-brand/30 hover:text-gray-100" : rowButtonTone,
-            "button", undefined, {base: rowButtonBase});
-        rotate.dataset.testid = "root-key-rotate";
         return div({class: "flex min-w-0 flex-wrap items-center gap-2"},
-            rotate,
-            missing
-                ? span({class: "text-[11px] text-amber-300", "data-testid": "root-key-missing"}, "This cluster has no root key. Make one and keep it safe.")
-                : due
-                ? span({class: "text-[11px] text-amber-300", "data-testid": "root-key-rotation-due"}, "The cluster has no record that one of its users made this root key. Rotate it and keep the new one safe.")
-                : span({class: mutedClass}, "Creates or recovers a cluster admin when nobody can sign in, and unlocks secrets after a restore. Rotating it ends the old key."));
+            span({class: "text-gray-300", "data-testid": "guard-key-version"}, `Version ${status.guardVersion}`),
+            span({class: mutedClass}, status.unlocked
+                ? "This node holds it. Every secret key of a scope is stored under it."
+                : "This node does not hold it, so no secret can be read or written."));
     };
 
     const restoreCommandRow = div({class: "flex max-w-4xl flex-col gap-1.5 py-1"},
@@ -800,8 +796,21 @@ export function settingsPage() {
                 + extras.filter((r) => matchesSearch(section, r.label)).length,
         };
     });
-    const recoverySection = {key: "recovery", title: "Root key and recovery"};
-    const recoveryRows = [["ROOT_KEY", "Root key", rootKeyRow, {}], ["RESTORE_COMMAND", "Restore command", restoreCommandRow, {top: true}]];
+    const recoverySection = {key: "recovery", title: "Root and recovery"};
+    const caRow = () => {
+        const bytes = secretsStatusS.val?.clusterCaFingerprint;
+        if (!bytes) return span({class: mutedClass}, "No CA fingerprint available");
+        const pin = Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+        return div({class: "flex min-w-0 flex-wrap items-center gap-2"},
+            span({class: "break-all font-mono text-xs text-gray-400 select-all", title: "SHA-256 of the cluster CA public key"}, pin),
+            spinnerButton("Rotate cluster CA", rotateClusterCa, rowButtonTone,
+                "button", undefined, {base: rowButtonBase}));
+    };
+    const recoveryRows = [
+        ["GUARD_KEY", "Guard key", guardKeyRow, {}],
+        ["CLUSTER_CA", "Cluster CA", caRow, {}],
+        ["RESTORE_COMMAND", "Restore command", restoreCommandRow, {top: true}],
+    ];
     groups.push({
         section: recoverySection,
         rows: recoveryRows.map(([key, label, content, opts]) => actionRow(recoverySection, key, label, content, opts)),
@@ -846,10 +855,19 @@ export function settingsPage() {
             infoIcon({class: "h-3 w-3 flex-none"}),
             "A setting holds a value typed here or follows a plain value from Vault; secrets are always references. Nothing applies until saved.");
 
+    // A cluster-wide custody grant does not require cluster.view.
+    const systemCustody = () => canRotateCustody(SYSTEM_SPACE_ID);
+    const custody = {key: "custody", title: "Cluster custody"};
+    const custodyLabels = {ingress: "Ingress custodial keys", leader: "Cluster credential custodial keys"};
+    const custodyRows = Object.entries(custodyLabels).map(([scope, label]) => actionRow(custody, `${scope.toUpperCase()}_CUSTODY`, label,
+        spinnerButton("Rotate custodial keys", () => rotateCustodialKeys(scope), rowButtonTone,
+            "button", undefined, {base: rowButtonBase})));
     const body = div(
         {class: "app-scroll flex-1 min-h-0 overflow-auto"},
-        () => loaded.val ? "" : p({class: "px-3 py-3 text-xs text-gray-500"}, "Loading…"),
+        () => loaded.val || systemCustody() ? "" : p({class: "px-3 py-3 text-xs text-gray-500"}, "Loading…"),
         div({class: () => loaded.val ? "flex flex-col" : "hidden"}, ...sections),
+        groupEl(custody, custodyRows, () => Number(systemCustody()) * Object.values(custodyLabels).filter(label => matchesSearch(custody, label)).length,
+            () => loaded.val && firstShown() >= 0),
     );
 
     return div(
@@ -859,9 +877,8 @@ export function settingsPage() {
             () => error.val ? p(
                 {class: "flex-none border-b border-red-500/30 bg-red-500/10 px-3 py-1.5 text-xs text-red-300"},
                 `Error: ${error.val}`) : "",
-            statusLine,
+            () => loaded.val ? statusLine() : "",
             body),
-        rootKeyDialog(newRootKey),
         createSecretDialog,
         editSecretDialog,
     );

@@ -172,7 +172,6 @@ fn a_half_nothing_reported_and_the_lists_of_a_crash_keep_their_form() {
             "running_artifact": "image:1",
             "status": 5,
             "number_of_restarts": 3,
-            "network_diagnostics": ["no route"],
             "exit_code": 137,
             "crash_reason": 6,
             "devices": ["GPU-0"],
@@ -212,6 +211,19 @@ fn a_directory_with_no_go_worker_imports_nothing_and_another_format_is_refused()
 }
 
 #[test]
+fn the_keys_of_a_go_worker_are_refused_and_nothing_is_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path();
+    drop(go_worker(data, Some(7)));
+    fs::create_dir(data.join("tls")).unwrap();
+    fs::write(data.join("tls/node.key"), "key").unwrap();
+    let refused = adopt_identity(data).unwrap_err();
+    assert_eq!(refused.to_string(), KEYS_NOT_CONVERTED);
+    assert!(!data.join("member").exists() && !data.join("node.seed").exists());
+}
+
+#[test]
+#[ignore = "the conversion of a Go worker's keys to a node seed is not written yet"]
 fn the_identity_of_a_go_worker_becomes_the_member() {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path();

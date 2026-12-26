@@ -39,7 +39,7 @@ export const revealToggle = (passwordInput) => {
     return button({
         type: "button",
         tabindex: -1,
-        title: () => shown.val ? "Hide password" : "Show password",
+        title: () => shown.val ? "Hide" : "Show",
         class: "shrink-0 cursor-pointer text-gray-500 transition-colors hover:text-gray-200",
         onclick: () => { shown.val = !shown.val; passwordInput.type = shown.val ? "text" : "password"; },
     }, () => shown.val ? eyeOffIcon({class: "h-4 w-4"}) : eyeOpenIcon({class: "h-4 w-4"}));

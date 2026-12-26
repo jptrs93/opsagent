@@ -5,6 +5,7 @@ use datamodel::{
     Record,
     codec::{self, Malformed, Reader},
     operation_id::{client, cluster},
+    views::Buffer,
 };
 use std::collections::HashMap;
 
@@ -32,7 +33,7 @@ impl From<Malformed> for Error {
 }
 
 macro_rules! catalog {
-    ($($op:ident = $partition:ident::$id:ident {
+    ($($op:ident = $partition:ident::$id:ident [$($arm:ident = $tag:literal),+] {
         $($from:ident $role:ident $variant:ident => $to:ident,)+
     })*) => {
         #[derive(Clone, Debug, PartialEq)]
@@ -64,24 +65,97 @@ macro_rules! catalog {
                     _ => Err(Error::UnknownOperation)
                 }
             }
-            pub(super) fn transition(&self, state: &str, sender: Peer) -> Result<&'static str, Error> {
-                match self {
-                    $(Self::$op(v) => match (state, sender, v) {
-                        $((stringify!($from), Peer::$role, msg::$op::$variant(_)) => Ok(stringify!($to)),)+
-                        _ => Err(Error::UnexpectedMessage)
-                    },)*
-                }
+            pub fn tag(&self) -> u32 {
+                match self { $(Self::$op(v) => match v { $(msg::$op::$arm(_) => $tag,)+ },)* }
+            }
+        }
+
+        /// The tag of each arm of a message, by operation.
+        #[allow(non_snake_case, non_upper_case_globals)]
+        pub mod tag {
+            $(pub mod $op { $(pub const $arm: u32 = $tag;)+ })*
+        }
+
+        pub(super) fn transition(header: Header, state: &str, sender: Peer) -> Result<&'static str, Error> {
+            match header.operation {
+                $($partition::$id => match (state, sender, header.tag) {
+                    $((stringify!($from), Peer::$role, tag::$op::$variant) => Ok(stringify!($to)),)+
+                    _ => Err(Error::UnexpectedMessage)
+                },)*
+                _ => Err(Error::UnknownOperation)
             }
         }
     }
 }
 mod catalog;
-pub use catalog::Message;
+pub use catalog::{Message, Received, tag};
+pub use datamodel::views::messages as view;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Frame {
     pub id: ExchangeId,
     pub message: Message,
+}
+
+/// The message of a peer, sent on as the bytes that its validation read.
+#[derive(Debug, Clone)]
+pub struct Forwarded {
+    pub header: Header,
+    pub value: Buffer,
+}
+
+/// What a tunnel sends.
+#[derive(Debug, Clone)]
+pub enum Sent {
+    Frame(Frame),
+    Forwarded(Forwarded),
+}
+
+impl From<Frame> for Sent {
+    fn from(frame: Frame) -> Self {
+        Self::Frame(frame)
+    }
+}
+
+impl Sent {
+    pub fn header(&self) -> Header {
+        match self {
+            Self::Frame(frame) => frame.header(),
+            Self::Forwarded(v) => v.header,
+        }
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        let Forwarded { header, value } = match self {
+            Self::Frame(frame) => return frame.encode(),
+            Self::Forwarded(v) => v,
+        };
+        let value = value.as_ref();
+        let body = codec::len_field_len(header.tag, value.len());
+        let mut out = Vec::with_capacity(body + 30);
+        codec::put_varint(&mut out, header.id.0);
+        codec::put_varint(&mut out, header.operation.into());
+        codec::put_varint(&mut out, body as u64);
+        codec::put_len_field(&mut out, header.tag, value);
+        out
+    }
+}
+
+/// The front of a frame. The exchange graph reads nothing else of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Header {
+    pub id: ExchangeId,
+    pub operation: u32,
+    pub tag: u32,
+}
+
+impl Header {
+    pub fn decode(self, body: &[u8]) -> Result<Frame, Error> {
+        Ok(Frame {
+            id: self.id,
+            message: Message::decode(self.operation, body)?,
+        })
+    }
 }
 
 impl Frame {
@@ -91,19 +165,41 @@ impl Frame {
         codec::put_varint(&mut out, self.message.operation_id().into());
         let mut body = Vec::new();
         self.message.encode(&mut body);
+        debug_assert_eq!(Reader::new(&body).next_tag(), Ok(Some(self.message.tag())));
         codec::put_len_prefixed(&mut out, &body);
         out
     }
     pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
+        let (id, operation, body) = Self::parts(bytes)?;
+        Ok(Self {
+            id,
+            message: Message::decode(operation, body)?,
+        })
+    }
+
+    pub fn header(&self) -> Header {
+        Header {
+            id: self.id,
+            operation: self.message.operation_id(),
+            tag: self.message.tag(),
+        }
+    }
+
+    /// The header and the message as it was sent. The message is not decoded.
+    pub fn split(bytes: &[u8]) -> Result<(Header, &[u8]), Error> {
+        let (id, operation, body) = Self::parts(bytes)?;
+        let tag = Reader::new(body).next_tag()?.ok_or(Malformed)?;
+        let header = Header { id, operation, tag };
+        Ok((header, body))
+    }
+
+    fn parts(bytes: &[u8]) -> Result<(ExchangeId, u32, &[u8]), Error> {
         let mut r = Reader::new(bytes);
         let id = ExchangeId(r.varint()?);
         let operation = codec::u32_of(r.varint()?)?;
         let body = r.len_prefixed()?;
         r.finish()?;
-        Ok(Self {
-            id,
-            message: Message::decode(operation, body)?,
-        })
+        Ok((id, operation, body))
     }
 }
 
@@ -120,8 +216,12 @@ impl Exchanges {
 
     /// Check before accepting or emitting a frame. A refusal ends only that exchange.
     pub fn advance(&mut self, sender: Peer, frame: &Frame) -> Result<(), Error> {
-        let id = frame.id;
-        let operation = frame.message.operation_id();
+        self.admit(sender, frame.header())
+    }
+
+    /// The same check from the header, before the message of a peer is decoded.
+    pub fn admit(&mut self, sender: Peer, header: Header) -> Result<(), Error> {
+        let Header { id, operation, .. } = header;
         let state = match self.live.get(&id) {
             Some((op, state)) if *op == operation => *state,
             Some(_) => return Err(Error::UnexpectedMessage),
@@ -132,7 +232,7 @@ impl Exchanges {
                 "start"
             }
         };
-        let next = frame.message.transition(state, sender)?;
+        let next = catalog::transition(header, state, sender)?;
         if next == "end" {
             self.live.remove(&id);
         } else {

@@ -1,4 +1,5 @@
 import "block"
+import "control"
 import "entities/core"
 import "wire"
 
@@ -9,25 +10,24 @@ type NodeHello {
     /// to its history since block numbers can recur after failover.
     redacted_through@3: ?type RedactedCursor {
         block_seq@1: core.PositiveU64
-        control_hash@2: [32]u8
+        /// The control head in force at that block.
+        control_head@2: [32]u8
     }
-    full_through@4: ?core.BlockReference
+    full_through@4: ?control.BlockReference
     /// Ask for complete, scoped worker entities instead of projection
     /// frames. Only an admitted worker is eligible. Standbys remain Full.
     entities@5: bool
+    /// The control checkpoint the node starts from in place of genesis. A
+    /// control sequence sent on its own then starts with that checkpoint.
+    checkpoint@6: ?wire.CheckpointPin
 }
 
 type NodeWelcome {
     cluster_protocol_version@1: u32
     api@2: wire.ApiEndpoint
     opening@3: wire.WriteStreamOpening
-    /// The primary selects the mode from committed responsibilities.
-    mode@4: enum SubscriptionMode {
-        Projection@1
-        Redacted@2
-        Full@3
-        Entities@4
-    }
+    /// The leader selects the mode from committed responsibilities.
+    mode@4: enum SubscriptionMode { Projection@1 | Redacted@2 | Full@3 | Entities@4 }
     /// Published head at admission. A replay can catch up to a later head
     /// before the snapshot or CaughtUp message.
     head@5: u64
@@ -44,7 +44,8 @@ type StoreReset {
 type NetworkProgress {
     persisted_seq@1: u64
     applied_seq@2: u64
-    reconciliation_error@3: ?string
+    /// the last reconciliation of the network failed
+    reconciliation_error@3: bool
 }
 
 /// One contiguous, inclusive range of tenant block numbers. The first
@@ -56,8 +57,10 @@ type ReplayBatch@C3 {
     format@3: enum BatchFormat { Plain@1 }
     /// Plain is a canonical list of length-prefixed records in block order.
     /// Full carries []block.Block, one per block in the range.
-    /// Redacted and Entities carry []wire.CoreStreamFrame, one per block
-    /// in the range. Reported-only blocks have an empty core event list.
+    /// Redacted and Entities carry []wire.CoreStreamFrame in increasing order.
+    /// Include genesis, every core change, the predecessor of each epoch
+    /// transition and the final block of the range. Other reported-only
+    /// blocks may be omitted. Verify continuity against the core history.
     data@4: bytes
     laws value {
         range@1 {
@@ -90,6 +93,9 @@ type EntityEntry {
 /// newly relevant versions and removes versions that left scope, including
 /// when a policy or assignment changed without a write to those entities.
 /// Unchanged entries are omitted. No key occurs twice in a frame.
+/// The snapshot also carries every earlier version of the member's own
+/// Node, and a live delta every version of it written in that block,
+/// oldest first. These versions prove its profile and never enter scope.
 type EntityFrame {
     block_seq@1: u64
     entries@2: []EntityEntry
@@ -101,13 +107,88 @@ type EntityUpdate {
     core@2: wire.CoreStreamFrame
 }
 
-/// Acquire one committed epoch. Use a fresh transfer recipient and,
-/// for TDH2a, a fresh offset known only to this requester and primary.
+/// What a principal asks a holder of key material for. The receiver makes
+/// a fresh X-Wing key pair for each request and signs SHA-256 of
+/// "OpenDeploy/key-request/v2", the cluster ID and this record with a
+/// signature of zeros. The key is the Ed25519 key of the principal, which is
+/// the signing key of the node bound to it. A sender checks the signature
+/// against the principal in its own verified control state, that the request
+/// names the control head it holds, and that the appointment gives the
+/// principal the material. Authority is checked on receipt and again before
+/// completion. A request under another head is refused as stale, and the
+/// receiver signs a new one.
+type KeyRequest@C5 {
+    /// The control head as the receiver holds it.
+    control_head@1: [32]u8
+    principal_id@2: control.ControlPrincipal.id
+    /// ScopeShare is the key or share of an entitled custodian, under the
+    /// entitlement it names. The others are for a standby: a version of the
+    /// guard key, the leader share of a live pair, and what the leader and
+    /// the standbys hold of a key of the leader scope, which is the private
+    /// key under Standard and the custodian share of its pair under TDH2a.
+    material@3: oneof {
+        type ScopeShare {
+            entitlement_id@1: control.CustodyEntitlement.id
+            key_id@2: core.CustodialKey.id
+        }@1
+        core.GuardKey.id@2
+        core.CustodianPair.id@3
+        type LeaderScopeKey {
+            key_id@1: core.CustodialKey.id
+        }@4
+    }
+    /// The appointment of a standby, for every material but a ScopeShare.
+    standby_assignment_id@4: ?control.StandbyAssignment.id
+    recipient@5: core.NonEmptyBytes
+    signature@6: [64]u8
+    laws value {
+        appointment@1 {
+            assert (material is ScopeShare) == (standby_assignment_id is absent)
+        }
+        authority@2 {
+            prose "The request names the current control head. The appointment it names is live and belongs to principal_id: an entitlement that covers the scope of the key of a ScopeShare, or the StandbyAssignment for any other material. The signature verifies under the Ed25519 key of that principal."
+        }
+    }
+}
+
+/// Where a key or a share comes from, or where it went.
+type CustodySource@C6 {
+    holder@1: oneof {
+        control.CustodyEntitlement.id@1
+        core.CustodianPair.id@2
+        core.LeaderAndStandbys@3
+    }
+    laws value {
+        source@1 {
+            prose "Under Standard the holder is the live entitlement of the sending principal that covers the scope of the key, or LeaderAndStandbys for a key of the leader scope. Under Tdh2a the holder is a live CustodianPair of the key. Naming a source gives no authority to release."
+        }
+    }
+}
+
+/// The material of one request, sealed to its one-time key and bound to
+/// the digest of the request. A principal that sends names itself and signs
+/// SHA-256 of "OpenDeploy/key-transfer/v2" and this record without its
+/// signature, with its Ed25519 key. A holder of a recovery key has no
+/// signature: the receiver checks the material against its public key,
+/// point or commitment.
+type KeyTransfer@C7 {
+    request_hash@1: [32]u8
+    sender@2: ?control.ControlPrincipal.id
+    encapsulation@3: core.NonEmptyBytes
+    ciphertext@4: core.NonEmptyBytes
+    signature@5: ?[64]u8
+    laws value {
+        signed_sender@1 {
+            assert (sender is present) == (signature is present)
+        }
+    }
+}
+
+/// Acquire one committed epoch. For TDH2a add a fresh offset known only to
+/// this requester and the leader. No donor sees it.
 type AcquireRequest {
-    assignment_id@1: core.CustodyAssignment.id
-    key_id@2: core.CustodialKey.id
-    recipient@3: ReleaseRecipient
-    offset_seed@4: ?[32]u8
+    request@1: KeyRequest
+    offset_seed@2: ?[32]u8
 }
 
 type ShareProof {
@@ -117,12 +198,12 @@ type ShareProof {
 
 type JoinOffer {
     custody@1: CustodyKeyContext
-    node@2: core.Node.id
+    /// The principal that joins.
+    principal_id@2: control.ControlPrincipal.id
     join_id@3: [32]u8
-    /// Only a threshold join has a complementary primary share.
-    primary@4: ?ShareProof
-    ephemeral@5: [32]u8
-    ciphertext@6: bytes
+    /// Only a threshold join has a complementary leader share.
+    leader@4: ?ShareProof
+    transfer@5: KeyTransfer
 }
 
 type JoinConfirmation {
@@ -133,31 +214,45 @@ type JoinConfirmation {
 /// Sign the single CustodianContribution create with the node write digest.
 /// The attachment opens its recovery commitment.
 type MintConfirmation {
-    write@1: AuthoredWrite
-    recovery@2: core.AsymmetricWrap
+    write@1: ProposedWrite
+    recovery@2: core.SealedCopy
 }
 
-/// A donor receives the recipient and attempt binding, never its offset.
+/// A donor receives the signed request and the attempt binding, never
+/// the offset of the receiver.
 type TransferRequest {
     custody@1: CustodyKeyContext
-    source@2: oneof { core.CustodyAssignment.id@1 | core.CustodianPair.id@2 }
-    node@3: core.Node.id
-    assignment_id@4: core.CustodyAssignment.id
-    recipient@5: ReleaseRecipient
-    join_id@6: [32]u8
+    source@2: CustodySource
+    request@3: KeyRequest
+    join_id@4: [32]u8
 }
 
 type CustodyTransfer {
-    ephemeral@1: [32]u8
-    ciphertext@2: bytes
-    /// A fresh contribution to the primary's new pair, TDH2a only.
-    mask@3: ?bytes
+    transfer@1: KeyTransfer
+    /// A fresh contribution to the leader's new pair, TDH2a only.
+    mask@2: ?bytes
 }
 
 type ContributionRequest {
     request@1: ReleaseRequest
-    source@2: oneof { core.CustodyAssignment.id@1 | core.CustodianPair.id@2 }
+    source@2: CustodySource
     parts@3: CustodialWriteParts
+}
+
+/// What the leader asks a holder for: a recovery copy of one established
+/// key for the custody recipient of RecoveryPolicy at its current version.
+/// The holder takes the public key of the recipient from its own verified
+/// control state and seals its key or share to it.
+type RewrapRequest {
+    custody@1: CustodyKeyContext
+    recipient@2: core.WrappingKeyRef
+    /// Under TDH2a a live pair of the holder, with the leader share of it
+    /// that the leader sealed to the same recipient. The holder states the
+    /// points of that pair and includes the sealed leader share unchanged.
+    pair@3: ?type RewrapPair {
+        pair_id@1: core.CustodianPair.id
+        wrapped_leader_share@2: core.SealedCopy
+    }
 }
 
 protocol Cluster@2 {
@@ -174,9 +269,9 @@ protocol Cluster@2 {
     /// Full receives Replay after full_through through H, then CaughtUp(H)
     /// and one Full per live block. Full consumers derive their own views.
     /// A matching cursor at H skips replay. If the stored position is
-    /// outside the accepted prefix, return the succeeding control
-    /// evidence. Rebuild from a common prefix before resuming.
-    /// On a mode change the primary ends the connection. Negotiate again.
+    /// outside the accepted prefix, return the accepted control sequence.
+    /// Rebuild from a common prefix before resuming.
+    /// On a mode change the leader ends the connection. Negotiate again.
     /// A downgrade suspends service but cannot authorize key destruction.
     operation Connect@8 {
         messages {
@@ -191,7 +286,7 @@ protocol Cluster@2 {
             Update@9: NodeUpdate
             CaughtUp@10: u64
             Full@11: block.Block
-            Rebase@12: []core.ControlRecord
+            Rebase@12: wire.ControlSequence
             EntitySnapshot@13: EntityFrame
             EntityUpdate@14: EntityUpdate
         }
@@ -215,10 +310,10 @@ protocol Cluster@2 {
 
         laws access {
             member@1 {
-                prose "An evicted member receives Evicted. A current standby receives Full and derives any worker or custodian views locally. Other workers can request Entities for their own scope. By default they receive Projection, or Redacted with their projection when assigned custody. A voter needs only Projection and signed control evidence. A cursor never grants access."
+                prose "An evicted member receives Evicted. A node bound to the principal of a StandbyAssignment receives Full and derives any worker or custodian views locally. Other workers can request Entities for their own scope. By default they receive Projection, or Redacted with their projection when the principal bound to the node holds a CustodyEntitlement. A cursor never grants access."
             }
             accepted_prefix@2 {
-                prose "Check the full reference or redacted position against the accepted history at the requested block. Rebase supplies the accepted control chain from genesis. Verify its signatures and the exact handover before discarding a superseded tail. A stale or conflicting chain cannot authorise a rewind."
+                prose "Check the full reference or redacted position against the accepted history at the requested block. Rebase supplies the accepted control sequence from genesis, or from the checkpoint the node pinned. Verify its signatures and the exact handover before discarding a superseded tail. A stale or conflicting sequence cannot authorise a rewind."
             }
         }
     }
@@ -298,8 +393,8 @@ protocol Cluster@2 {
     /// A holder reconciles one missing epoch. The leader admits a single
     /// mint for a pending key. Established keys always require a donor.
     /// For MintConfirmation sign SHA-256 of "OpenDeploy/node-write/v1",
-    /// tenant ID, big-endian u32 operation ID and canonical AuthoredWrite
-    /// with signature absent.
+    /// tenant ID, big-endian u32 operation ID and the fixed signing
+    /// fields in Appendix F. The proposal header must name AcquireCustody.
     operation AcquireCustody@22 {
         messages {
             Request@1: AcquireRequest
@@ -307,7 +402,7 @@ protocol Cluster@2 {
             Join@3: JoinOffer
             RetryAfter@4: u32
             ConfirmMint@5: MintConfirmation
-            Acquired@6: oneof { core.CustodyAssignment.id@1 | core.CustodianPair.id@2 }
+            Acquired@6: CustodySource
             Refused@7: Failure
             ConfirmJoin@8: JoinConfirmation
         }
@@ -325,16 +420,16 @@ protocol Cluster@2 {
         }
 
         laws access {
-            assigned@1 {
-                prose "Authenticate the member and require its assignment to cover the key. Recheck the attempt, assignment, epoch and mint recovery recipient on confirmation. Return the durable source after commit. RetryAfter is a delay in milliseconds."
+            entitled@1 {
+                prose "The author is a member node bound to a principal whose live entitlement covers the scope of the key, or the node of the leader for a key of the leader scope. The request names the current control head. Recheck the attempt, the entitlement, the epoch and the mint recovery recipient on confirmation. Return the durable source after commit. RetryAfter is a delay in milliseconds."
             }
             mint@2 {
-                prose "Before generating material verify the signed offer against the committed cluster, leader, leadership epoch, assignment, suite, pending key and active root. Use that root's recovery key after verifying its hash. Persist the material before signing the contribution. Only accept the exact outstanding offer from the assigned author. Expiry, disconnect or a change of leader invalidates the reservation."
+                prose "Before generating material verify the signed offer against the committed cluster, leader principal, leadership epoch, entitlement, suite, pending key and the custody recipient of RecoveryPolicy at its current version. Use the key of that recipient after verifying its hash. Persist the material before signing the contribution. Only accept the exact outstanding offer from the entitled author. Expiry, disconnect, a change of leader or a change of the recovery recipient invalidates the reservation."
             }
         }
     }
 
-    /// The primary routes an established key request to an existing holder.
+    /// The leader routes an established key request to an existing holder.
     operation TransferCustody@23 {
         messages {
             Request@1: TransferRequest
@@ -349,8 +444,8 @@ protocol Cluster@2 {
         }
 
         laws access {
-            assigned@1 {
-                prose "Require existing and receiving assignments covering this epoch. The donor encrypts the transfer directly for the recipient. The primary rechecks the donor before forwarding the result."
+            entitled@1 {
+                prose "The donor and the receiver each hold a live entitlement that covers the scope of this epoch. The donor checks the signature of the request against the signing key of the requesting principal in its own verified control state, that the request names the control head it holds and that the entitlement of the request belongs to that principal. It seals the share to the one-time key of the request and signs the transfer. The leader rechecks the donor before forwarding the result."
             }
         }
     }
@@ -358,7 +453,7 @@ protocol Cluster@2 {
     operation Contribute@24 {
         messages {
             Request@1: ContributionRequest
-            Result@2: EncryptedContribution
+            Result@2: ReleaseContribution
             Refused@3: Failure
         }
 
@@ -369,8 +464,42 @@ protocol Cluster@2 {
         }
 
         laws access {
-            assigned@1 {
-                prose "The connected member holds the current assignment for the requested key. A threshold contribution requires its live pair for that key. Recheck the same source and entitlement before releasing the reply."
+            entitled@1 {
+                prose "The connected member is bound to the principal of the live entitlement that covers the scope of the requested key. A threshold contribution requires its live pair for that key. Recheck the same source and entitlement before releasing the reply."
+            }
+        }
+    }
+
+    /// The leader asks a holder for a recovery copy of an established key
+    /// for the current custody recipient. The holder answers with a write
+    /// that carries the wire.WriteProof of its node over the header and the
+    /// proposed mutation, as every write of a member does, in both trust
+    /// modes. The write is one create of a CustodialKeyRecovery. The node
+    /// of the leader authors the same write itself for a key it holds, with
+    /// no exchange.
+    operation RewrapCustody@27 {
+        messages {
+            Request@1: RewrapRequest
+            Write@2: ProposedWrite
+            Declined@3: Failure
+            Written@4: NodeReceipt
+            Refused@5: wire.OperationError
+        }
+
+        transitions {
+            start on server.Request -> Sealing
+            Sealing on client.Write -> Committing
+            Sealing on client.Declined -> end
+            Committing on server.Written -> end
+            Committing on server.Refused -> end
+        }
+
+        laws access {
+            holder@1 {
+                prose "The author is a member node bound to a principal whose live entitlement covers the scope of the key, or the node of the leader for a key of the leader scope. The write is exactly one create of a CustodialKeyRecovery with zero ID for an Established key."
+            }
+            threshold_copy@2 {
+                prose "Under Tdh2a the copy states the points of a live CustodianPair of the key whose holder is the entitlement of the author, or LeaderAndStandbys for a key of the leader scope. Its wrapped_leader_share is the copy that the leader sealed for this request."
             }
         }
     }

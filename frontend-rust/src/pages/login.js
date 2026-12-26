@@ -6,17 +6,15 @@ import {api} from "../browser/index.js";
 import {setLoginFromResponse} from "../state/login.js";
 import {authMethodsS, loadAuthMethods} from "../state/authMethods.js";
 import {browserSupportsPasskeys, passkeyNotAllowedMessage, passkeyServerErrorMessage} from "../util/webauthn.js";
+import {phraseInput} from "../components/credentialSteps.js";
+import {normalizePhrase} from "../lib/accountCredentials.js";
 import {keyRoundIcon} from "../lib/icons.js";
 
 const {a, button, div, form, p, span} = van.tags;
 
-// The login page on the shared auth card: the username and password form
-// first, the passkey button under it, or the passkey button alone when the
-// cluster requires passkeys; and a footer band with the transport row and
-// the root key link.
 export function loginPage() {
     const loginErr = van.state('');
-    // One attempt at a time across both methods, so a slow failing password
+    // One attempt at a time across both methods, so a slow failing phrase
     // request can never land after a passkey login and clear its session.
     const busy = van.state(false);
     loadAuthMethods();
@@ -53,7 +51,7 @@ export function loginPage() {
         return button;
     };
 
-    const passwordForm = () => {
+    const phraseForm = () => {
         const usernameInput = fieldInput({
             type: "text",
             "data-testid": "login-username-input",
@@ -61,15 +59,9 @@ export function loginPage() {
             placeholder: "Username",
             autocomplete: "username",
         });
-        const passwordInput = fieldInput({
-            type: "password",
-            "data-testid": "login-password-input",
-            required: true,
-            placeholder: "Password",
-            autocomplete: "current-password",
-        });
-        const submit = spinnerButton("Sign in", null, authButtonClass, 'submit', () => busy.val, {base: authButtonBase});
-        submit.dataset.testid = "login-password-button";
+        const signingPhrase = phraseInput("login-phrase-input");
+        const submit = spinnerButton("Sign in with phrase", null, authButtonClass, 'submit', () => busy.val, {base: authButtonBase});
+        submit.dataset.testid = "login-phrase-button";
         return form(
             {
                 class: "flex flex-col gap-4",
@@ -80,12 +72,13 @@ export function loginPage() {
                     submit.isSubmitting.val = true;
                     loginErr.val = '';
                     try {
-                        const response = await api.passwordLogin({username: usernameInput.value, password: passwordInput.value});
-                        passwordInput.value = '';
+                        const signingIn = api.keyLogin({username: usernameInput.value.trim(), phrase: normalizePhrase(signingPhrase.value)});
+                        signingPhrase.value = '';
+                        const response = await signingIn;
                         setLoginFromResponse(response);
                         navigate("/");
                     } catch (err) {
-                        loginErr.val = err.reason === 2 ? 'Invalid username or password' : err.message || 'Sign-in failed.';
+                        loginErr.val = err.reason === 2 ? 'Invalid username or signing phrase' : err.message || 'Sign-in failed.';
                     } finally {
                         submit.isSubmitting.val = false;
                         busy.val = false;
@@ -94,7 +87,8 @@ export function loginPage() {
             },
             fieldGroup(
                 fieldRow("Username", usernameInput),
-                fieldRow("Password", passwordInput, revealToggle(passwordInput))),
+                fieldRow("Signing phrase", signingPhrase, revealToggle(signingPhrase))),
+            p({class: "auth-hint text-center text-xs"}, "Your 12 words sign a fresh challenge locally. The phrase stays in this tab."),
             submit,
         );
     };
@@ -111,16 +105,11 @@ export function loginPage() {
                 notice("warning", "login-methods-error",
                     "Could not load the available sign-in methods: ", span({class: "font-mono text-xs"}, methods.error), " ",
                     button({type: "button", class: "auth-retry cursor-pointer underline underline-offset-2", onclick: () => loadAuthMethods()}, "Retry")),
-                passwordForm(),
+                phraseForm(),
             );
         }
-        if (methods.requirePasskey) {
-            return div({class: "flex flex-col gap-3"},
-                passkeySection(methods.passkeyLoginEnabled),
-                p({class: "auth-hint text-center text-xs", "data-testid": "login-passkey-required"}, "This cluster requires passkey sign-in."));
-        }
-        if (!methods.passkeyLoginEnabled) return passwordForm();
-        return div({class: "flex flex-col gap-5"}, passwordForm(), divider("or"), passkeySection(true, true));
+        if (!methods.passkeyLoginEnabled) return phraseForm();
+        return div({class: "flex flex-col gap-5"}, passkeySection(true, true), divider("or"), phraseForm());
     };
 
     return authCard({
@@ -131,7 +120,7 @@ export function loginPage() {
         ],
         footer: () => footerBand(
             transportRow(),
-            footerText("No cluster admin can sign in? ", a({class: authLinkClass, "data-testid": "login-root-key-link", onclick: () => navigate("/root-key")}, "Use the root key")),
+            footerText("No cluster admin can sign in? ", a({class: authLinkClass, "data-testid": "login-root-key-link", onclick: () => navigate("/root-key")}, "Use the root phrase")),
         ),
     });
 }

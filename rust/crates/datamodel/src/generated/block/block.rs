@@ -8,17 +8,13 @@ use crate::generated::entities::core;
 pub enum AuthorKind {
     User = 1,
     Node = 2,
-    RootKey = 3,
+    Root = 3,
     UserInvite = 4,
     UserRecovery = 5,
     NodeInvite = 6,
     ServiceAccount = 7,
     AgentSessionInvite = 8,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct StreamBlock {
-    pub events: Vec<WriteEvent>,
+    Agent = 9,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -34,6 +30,7 @@ pub struct EventHeader {
     pub author: u64,
     pub session: Option<EventHeaderSession>,
     pub author_time: i64,
+    pub nonce: Option<[u8; 8]>,
     pub operation_id: u32,
 }
 
@@ -75,16 +72,12 @@ pub struct MutationBody {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct StreamHead {
-    pub write_seq: u64,
     pub hash: [u8; 32],
     pub state_root: [u8; 32],
 }
 
 impl StreamHead {
     pub fn encode(&self, out: &mut Vec<u8>) {
-        if self.write_seq != 0 {
-            codec::put_varint_field(out, 1, self.write_seq);
-        }
         if self.hash != [0; 32] {
             codec::put_len_field(out, 2, &self.hash);
         }
@@ -95,9 +88,6 @@ impl StreamHead {
 
     pub fn encoded_len(&self) -> usize {
         let mut len = 0;
-        if self.write_seq != 0 {
-            len += codec::varint_field_len(1, self.write_seq);
-        }
         if self.hash != [0; 32] {
             len += codec::len_field_len(2, 32);
         }
@@ -109,15 +99,10 @@ impl StreamHead {
 
     pub fn decode(encoded: &[u8]) -> Result<Self, Malformed> {
         let mut fields = Reader::new(encoded);
-        let write_seq = codec::nonzero(fields.varint_field(1)?)?;
         let hash = codec::nonzero_array::<32>(fields.len_field(2)?)?;
         let state_root = codec::nonzero_array::<32>(fields.len_field(3)?)?;
         fields.finish()?;
-        Ok(Self {
-            write_seq,
-            hash,
-            state_root,
-        })
+        Ok(Self { hash, state_root })
     }
 }
 
@@ -125,8 +110,7 @@ impl StreamHead {
 pub struct Block {
     pub block_seq: core::PositiveU64,
     pub epoch: u64,
-    pub core: Option<StreamBlock>,
-    pub reported: Option<StreamBlock>,
+    pub writes: Vec<WriteEvent>,
     pub time: i64,
     pub seal: BlockSeal,
 }
@@ -136,6 +120,7 @@ pub struct BlockSeal {
     pub core: StreamHead,
     pub reported: StreamHead,
     pub signature: Vec<u8>,
+    pub write_seq: u64,
 }
 
 impl BlockSeal {
@@ -153,6 +138,9 @@ impl BlockSeal {
         if !self.signature.is_empty() {
             codec::put_len_field(out, 3, &self.signature);
         }
+        if self.write_seq != 0 {
+            codec::put_varint_field(out, 4, self.write_seq);
+        }
     }
 
     pub fn encoded_len(&self) -> usize {
@@ -168,6 +156,9 @@ impl BlockSeal {
         if !self.signature.is_empty() {
             len += codec::len_field_len(3, self.signature.len());
         }
+        if self.write_seq != 0 {
+            len += codec::varint_field_len(4, self.write_seq);
+        }
         len
     }
 
@@ -176,8 +167,10 @@ impl BlockSeal {
         let core = StreamHead::decode(codec::nonempty(fields.len_field(1)?)?)?;
         let reported = StreamHead::decode(codec::nonempty(fields.len_field(2)?)?)?;
         let signature = fields.len_field(3)?.unwrap_or_default().to_vec();
+        let write_seq = codec::nonzero(fields.varint_field(4)?)?;
         fields.finish()?;
         Ok(Self {
+            write_seq,
             core,
             reported,
             signature,

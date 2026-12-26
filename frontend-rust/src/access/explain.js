@@ -15,7 +15,8 @@ function scopes(db, rules, inputs) {
     const points = new Map();
     for (const r of rules) {
         const scope = r.spaces ?? r.deployments ?? r.accounts;
-        if (!scope || scope.mode === "all") {
+        if (scope?.mode === "cluster") points.set("system", {system: true, title: "System ingress"});
+        if (!scope || scope.mode === "all" || scope.mode === "cluster") {
             points.set("default", {general: true, title: r.spaces ? "All spaces" : r.accounts ? "All accounts" : "Cluster-wide"});
         } else if (scope.mode === "input") {
             const input = byId(inputs, scope.id);
@@ -36,7 +37,8 @@ function scopes(db, rules, inputs) {
 
 function includes(r, point) {
     const scope = r.spaces ?? r.deployments ?? r.accounts;
-    if (!scope || scope.mode === "all") return true;
+    if (point.system) return scope?.mode === "cluster";
+    if (!scope || scope.mode === "all" || scope.mode === "cluster") return true;
     if (scope.mode === "input") return scope.id === point.input?.id;
     return covers(scope, r.spaces ? point.space : point.id);
 }

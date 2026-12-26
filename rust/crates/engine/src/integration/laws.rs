@@ -4,14 +4,14 @@ use crate::tests::{deployment, https};
 fn device(id: &str) -> NodeDevice {
     NodeDevice {
         kind: DeviceKind::NvidiaGpu,
-        id: NonEmptyString(id.into()),
-        model: NonEmptyString("accelerator".into()),
+        id: DeviceId(id.into()),
+        model: DeviceModel("accelerator".into()),
         memory_bytes: None,
     }
 }
 
 fn host() -> Node {
-    let mut host = node();
+    let mut host = stored_node();
     host.unredacted.reported.capacity = Some(NodeCapacity {
         cpu_count: PositiveU32(4),
         memory_bytes: PositiveU64(8 << 30),
@@ -24,9 +24,12 @@ fn host() -> Node {
 fn worker() -> Node {
     let mut worker = host();
     worker.unredacted.id = 7;
+    worker.unredacted.signing_key = cluster::node_key(&cluster::pair(7));
+    worker.unredacted.principal_id = None;
     worker.unredacted.capabilities = NodeCapabilities::of(true);
     worker.unredacted.operator.name = Label("worker".into());
-    worker.unredacted.reported.identifier = "worker".into();
+    worker.unredacted.reported.tls_key_fingerprint = [7; 32];
+    worker.unredacted.reported.wg_public_key = [2; 32];
     worker
 }
 
@@ -36,7 +39,10 @@ fn seed(b: &mut WriteContext<'_>) -> Result<()> {
         vec![
             Mutation::Create(space(1, "default").into()),
             Mutation::Create(space(2, "apps").into()),
-            Mutation::Create(host().into()),
+            Mutation::Update {
+                entity: host().into(),
+                version: 2,
+            },
             Mutation::Create(worker().into()),
             Mutation::Create(config().into()),
             Mutation::Create(allow_nodes().into()),
@@ -1068,6 +1074,43 @@ fn a_node_profile_lists_account_names_and_one_line_keys_once() -> Result<()> {
 }
 
 #[test]
+fn an_inline_profile_of_a_node_is_under_the_laws_of_a_node_profile() -> Result<()> {
+    let (_file, mut e) = File::create("laws-inline-profile");
+    let mut b = e.open_block(1, 10)?;
+    seed(&mut b)?;
+    let with = |profile| {
+        let mut n = worker();
+        n.set_profile(Some(profile));
+        Mutation::Update {
+            entity: n.into(),
+            version: 2,
+        }
+    };
+    let long = "a".repeat(33);
+    for name in ["../x", "ALL", "ops\nroot", "1ops", &long] {
+        refused(
+            &mut b,
+            with(inline_profile(name, "ssh-ed25519 AAAA")),
+            &law::SSH_ACCESS_USER_IS_AN_ACCOUNT_NAME,
+        );
+        let mut sudo = inline_profile("ops", "ssh-ed25519 AAAA");
+        let NodeProfileChoice::InlineNodeProfile(p) = &mut sudo else {
+            unreachable!()
+        };
+        p.ssh = None;
+        p.sudo.as_mut().unwrap().passwordless_users = vec![NonEmptyString(name.into())];
+        refused(&mut b, with(sudo), &law::SUDO_USER_IS_AN_ACCOUNT_NAME);
+    }
+    refused(
+        &mut b,
+        with(inline_profile("ops", "ssh-ed25519 AAAA\nssh-ed25519 BBBB")),
+        &law::SSH_ACCESS_KEYS_ONE_LINE,
+    );
+    write(&mut b, with(inline_profile("ops", "ssh-ed25519 AAAA")))?;
+    Ok(())
+}
+
+#[test]
 fn a_built_in_node_access_policy_keeps_its_definition_and_its_marker() -> Result<()> {
     let (_file, mut e) = File::create("laws-node-policy");
     let mut b = e.open_block(1, 10)?;
@@ -1175,14 +1218,34 @@ fn a_node_reports_positive_capacity_and_devices_in_order() -> Result<()> {
             submission::NODE_REPORT,
             vec![Mutation::Update {
                 entity: n.into(),
-                version: 2,
+                version: 3,
             }],
         )
     };
     fn capacity(r: &mut NodeReported) -> &mut NodeCapacity {
         r.capacity.as_mut().unwrap()
     }
-    let cases: [(&Law, fn(&mut NodeReported)); 9] = [
+    fn release(r: &mut NodeReported, version: &str) {
+        r.release = Some(RunningRelease {
+            version: SoftwareVersion(version.into()),
+            sha256: [1; 32],
+            external_time: None,
+        })
+    }
+    fn addresses(count: u16) -> Vec<NodeReportedHostAddresses> {
+        let mut octets: Vec<_> = (0..count)
+            .map(|n| [10, 0, (n >> 8) as u8, n as u8])
+            .collect();
+        octets.sort_by_key(|o| std::net::Ipv4Addr::from(*o).to_string());
+        octets
+            .into_iter()
+            .map(|octets| NodeReportedHostAddresses::IPv4Address(IPv4Address { octets }))
+            .collect()
+    }
+    fn many(count: usize) -> Vec<NodeDevice> {
+        (0..count).map(|n| device(&format!("GPU-{n:02}"))).collect()
+    }
+    let cases: [(&Law, fn(&mut NodeReported)); 21] = [
         (&law::POSITIVE_U32_POSITIVE, |r| {
             capacity(r).cpu_count = PositiveU32(0)
         }),
@@ -1195,11 +1258,41 @@ fn a_node_reports_positive_capacity_and_devices_in_order() -> Result<()> {
         (&law::POSITIVE_U64_POSITIVE, |r| {
             capacity(r).devices[0].memory_bytes = Some(PositiveU64(0))
         }),
-        (&law::NON_EMPTY_STRING_NOT_EMPTY, |r| {
+        (&law::DEVICE_ID_FORM, |r| {
             capacity(r).devices[0].id.0.clear()
         }),
-        (&law::NON_EMPTY_STRING_NOT_EMPTY, |r| {
+        (&law::DEVICE_ID_FORM, |r| {
+            capacity(r).devices[0].id.0 = "GPU a".into()
+        }),
+        (&law::DEVICE_ID_FORM, |r| {
+            capacity(r).devices[0].id.0 = "-GPU".into()
+        }),
+        (&law::DEVICE_ID_FORM, |r| {
+            capacity(r).devices[0].id.0 = "G".repeat(65)
+        }),
+        (&law::DEVICE_MODEL_FORM, |r| {
             capacity(r).devices[0].model.0.clear()
+        }),
+        (&law::DEVICE_MODEL_FORM, |r| {
+            capacity(r).devices[0].model.0 = "model ".into()
+        }),
+        (&law::DEVICE_MODEL_FORM, |r| {
+            capacity(r).devices[0].model.0 = " model".into()
+        }),
+        (&law::DEVICE_MODEL_FORM, |r| {
+            capacity(r).devices[0].model.0 = "mo\ndel".into()
+        }),
+        (&law::DEVICE_MODEL_FORM, |r| {
+            capacity(r).devices[0].model.0 = "mod\u{e9}l".into()
+        }),
+        (&law::DEVICE_MODEL_FORM, |r| {
+            capacity(r).devices[0].model.0 = "m".repeat(65)
+        }),
+        (&law::NODE_CAPACITY_DEVICES_MAX, |r| {
+            capacity(r).devices = many(65)
+        }),
+        (&law::NODE_HOST_ADDRESSES_MAX, |r| {
+            r.host_addresses = addresses(257)
         }),
         (&law::NODE_CAPACITY_DEVICES_SORTED_UNIQUE, |r| {
             capacity(r).devices = vec![device("GPU-b"), device("GPU-a")]
@@ -1207,13 +1300,9 @@ fn a_node_reports_positive_capacity_and_devices_in_order() -> Result<()> {
         (&law::NODE_CAPACITY_DEVICES_SORTED_UNIQUE, |r| {
             capacity(r).devices = vec![device("GPU-a"), device("GPU-a")]
         }),
-        (&law::NON_EMPTY_STRING_NOT_EMPTY, |r| {
-            r.release = Some(RunningRelease {
-                version: NonEmptyString(String::new()),
-                sha256: [1; 32],
-                external_time: None,
-            })
-        }),
+        (&law::SOFTWARE_VERSION_FORM, |r| release(r, "")),
+        (&law::SOFTWARE_VERSION_FORM, |r| release(r, "1.2 3")),
+        (&law::SOFTWARE_VERSION_FORM, |r| release(r, "~1.2.3")),
     ];
     for (law, change) in cases {
         match b.submit(reported(change), |_, _| Ok(())) {
@@ -1223,10 +1312,13 @@ fn a_node_reports_positive_capacity_and_devices_in_order() -> Result<()> {
     }
     b.submit(
         reported(|r| {
-            capacity(r).devices = vec![device("GPU-a"), device("GPU-b")];
+            capacity(r).devices = many(64);
+            capacity(r).devices[0].model.0 = "m".repeat(64);
+            capacity(r).devices[1].model.0 = "NVIDIA RTX A6000".into();
             capacity(r).devices[1].memory_bytes = Some(PositiveU64(1));
+            r.host_addresses = addresses(256);
             r.release = Some(RunningRelease {
-                version: NonEmptyString("1.2.3".into()),
+                version: SoftwareVersion("1.2.3".into()),
                 sha256: [1; 32],
                 external_time: Some(5),
             });
@@ -1237,7 +1329,148 @@ fn a_node_reports_positive_capacity_and_devices_in_order() -> Result<()> {
 }
 
 #[test]
-fn a_node_reports_a_positive_process_id() -> Result<()> {
+fn a_node_states_a_status_in_the_form_of_its_laws() -> Result<()> {
+    use datamodel::entities::reported::LogicalNodeReportedStatus as Status;
+    let (_file, mut e) = File::create("laws-node-status");
+    let mut b = e.open_block(1, 10)?;
+    seed(&mut b)?;
+    let stated = |change: fn(&mut Status)| {
+        let mut status = Status {
+            node_id: 1,
+            node_version: PositiveU32(1),
+            missing_accounts: vec![AccountName("deploy".into()), AccountName("ops".into())],
+            failures: ReconcileFailures {
+                release: Some(ReleaseFailure::Unknown),
+                proxy: Some(ProxyFailure::Crashed),
+                profile_ssh: Some(ProfileSshFailure::Overridden),
+                profile_sudo: Some(ProfileSudoFailure::CheckFailed),
+                dependencies: Some(DependenciesFailure::StartFailed),
+            },
+            proxy: Some(ProxyStatus {
+                version: SoftwareVersion("v0.0.667".into()),
+                preparer: Some(PreparerStatus {
+                    artifact: Some(ImageReference("opendeploy-net:1".into())),
+                    inputs: InputsStatus::Ready,
+                    image: Some(ImageStatus::Ready),
+                }),
+                runner: Some(RunnerStatus {
+                    running_pid: Some(PositiveU32(7)),
+                    running_artifact: Some(ImageReference("opendeploy-net:1".into())),
+                    status: RunningStatus::Running,
+                    number_of_restarts: 0,
+                    last_restart_at: None,
+                    exit_code: None,
+                    crash_reason: None,
+                    devices: vec![],
+                }),
+            }),
+            runtime_versions: RuntimeVersions {
+                containerd: Some(SoftwareVersion("2.3.7".into())),
+                runc: Some(SoftwareVersion("1.5.3".into())),
+            },
+            nvidia_driver_version: Some(SoftwareVersion("1:570.86.15-0ubuntu1".into())),
+            nvidia_container_toolkit_version: Some(SoftwareVersion("1.17.4~rc.1-1".into())),
+        };
+        change(&mut status);
+        scheduler::report(
+            submission::NODE_STATUS,
+            vec![Mutation::Create(NodeReportedStatus::from(status).into())],
+        )
+    };
+    fn proxy(s: &mut Status) -> &mut ProxyStatus {
+        s.proxy.as_mut().unwrap()
+    }
+    fn names(count: usize) -> Vec<AccountName> {
+        (0..count)
+            .map(|n| AccountName(format!("a{n:03}")))
+            .collect()
+    }
+    let cases: [(&Law, fn(&mut Status)); 20] = [
+        (&law::ACCOUNT_NAME_POSIX_NAME, |s| {
+            s.missing_accounts[0].0.clear()
+        }),
+        (&law::ACCOUNT_NAME_POSIX_NAME, |s| {
+            s.missing_accounts[0].0 = "Deploy".into()
+        }),
+        (&law::ACCOUNT_NAME_POSIX_NAME, |s| {
+            s.missing_accounts[0].0 = "a b".into()
+        }),
+        (&law::ACCOUNT_NAME_POSIX_NAME, |s| {
+            s.missing_accounts[0].0 = "a".repeat(33)
+        }),
+        (
+            &law::REPORTED_NODE_REPORTED_STATUS_MISSING_ACCOUNTS_SORTED_UNIQUE,
+            |s| s.missing_accounts.reverse(),
+        ),
+        (
+            &law::REPORTED_NODE_REPORTED_STATUS_MISSING_ACCOUNTS_SORTED_UNIQUE,
+            |s| s.missing_accounts[1] = s.missing_accounts[0].clone(),
+        ),
+        (
+            &law::REPORTED_NODE_REPORTED_STATUS_MISSING_ACCOUNTS_MAX,
+            |s| s.missing_accounts = names(257),
+        ),
+        (&law::SOFTWARE_VERSION_FORM, |s| proxy(s).version.0.clear()),
+        (&law::SOFTWARE_VERSION_FORM, |s| {
+            proxy(s).version.0 = "1".repeat(65)
+        }),
+        (&law::SOFTWARE_VERSION_FORM, |s| {
+            s.runtime_versions.containerd = Some(SoftwareVersion("2.3.7 (go1.24)".into()))
+        }),
+        (&law::SOFTWARE_VERSION_FORM, |s| {
+            s.runtime_versions.runc = Some(SoftwareVersion(String::new()))
+        }),
+        (&law::SOFTWARE_VERSION_FORM, |s| {
+            s.nvidia_driver_version = Some(SoftwareVersion("570/86".into()))
+        }),
+        (&law::SOFTWARE_VERSION_FORM, |s| {
+            s.nvidia_container_toolkit_version = Some(SoftwareVersion("-1".into()))
+        }),
+        (&law::IMAGE_REFERENCE_CHARACTERS, |s| {
+            proxy(s).preparer.as_mut().unwrap().artifact = Some(ImageReference(String::new()))
+        }),
+        (&law::IMAGE_REFERENCE_CHARACTERS, |s| {
+            proxy(s).preparer.as_mut().unwrap().artifact = Some(ImageReference("a b".into()))
+        }),
+        (&law::IMAGE_REFERENCE_MAX_LENGTH, |s| {
+            proxy(s).preparer.as_mut().unwrap().artifact = Some(ImageReference("a".repeat(513)))
+        }),
+        (&law::IMAGE_REFERENCE_CHARACTERS, |s| {
+            proxy(s).runner.as_mut().unwrap().running_artifact = Some(ImageReference(":tag".into()))
+        }),
+        (&law::IMAGE_REFERENCE_MAX_LENGTH, |s| {
+            proxy(s).runner.as_mut().unwrap().running_artifact =
+                Some(ImageReference("a".repeat(513)))
+        }),
+        (&law::DEVICE_ID_FORM, |s| {
+            proxy(s).runner.as_mut().unwrap().devices = vec![DeviceId("GPU a".into())]
+        }),
+        (&law::REPORTED_RUNNER_STATUS_DEVICES_MAX, |s| {
+            proxy(s).runner.as_mut().unwrap().devices =
+                (0..65).map(|n| DeviceId(format!("GPU-{n}"))).collect()
+        }),
+    ];
+    for (law, change) in cases {
+        match b.submit(stated(change), |_, _| Ok(())) {
+            Err(Error::Law(found)) if found == law => {}
+            other => panic!("expected the refusal {law:?}, found {other:?}"),
+        }
+    }
+    b.submit(
+        stated(|s| {
+            s.missing_accounts = names(256);
+            proxy(s).version.0 = "1".repeat(64);
+            proxy(s).preparer.as_mut().unwrap().artifact = Some(ImageReference("a".repeat(512)));
+            proxy(s).runner.as_mut().unwrap().devices =
+                (0..64).map(|n| DeviceId(format!("GPU-{n}"))).collect();
+        }),
+        |_, _| Ok(()),
+    )?;
+    Ok(())
+}
+
+#[test]
+fn a_node_states_an_instance_status_in_the_form_of_its_laws() -> Result<()> {
     let (_file, mut e) = File::create("laws-status");
     let mut b = e.open_block(1, 10)?;
     seed(&mut b)?;
@@ -1258,7 +1491,152 @@ fn a_node_reports_a_positive_process_id() -> Result<()> {
         b.submit(running(0), |_, _| Ok(())),
         Err(Error::Law(&law::POSITIVE_U32_POSITIVE))
     ));
-    b.submit(running(1), |_, _| Ok(()))?;
+    let stated = |change: fn(&mut datamodel::partitions::redacted::InstanceStatus)| {
+        let Mutation::Create(Entity::InstanceStatus(mut status)) =
+            scheduler::status(2, 1, RunningStatus::Running)
+        else {
+            unreachable!()
+        };
+        status.redacted.preparer = Some(PreparerStatus {
+            artifact: Some(ImageReference(
+                "opendeploy.local/nix-docker-build/2/0a1b:v1".into(),
+            )),
+            inputs: InputsStatus::Ready,
+            image: Some(ImageStatus::Ready),
+        });
+        let runner = status.redacted.runner.as_mut().unwrap();
+        runner.running_artifact = Some(ImageReference("docker.io/library/a@sha256:0a".into()));
+        runner.devices = vec![DeviceId("GPU-0a1b".into())];
+        change(&mut status.redacted);
+        scheduler::report(
+            submission::INSTANCE_STATUSES,
+            vec![Mutation::Create(Entity::InstanceStatus(status))],
+        )
+    };
+    let cases: [(
+        &Law,
+        fn(&mut datamodel::partitions::redacted::InstanceStatus),
+    ); 7] = [
+        (&law::IMAGE_REFERENCE_CHARACTERS, |s| {
+            s.preparer.as_mut().unwrap().artifact = Some(ImageReference(String::new()))
+        }),
+        (&law::IMAGE_REFERENCE_CHARACTERS, |s| {
+            s.preparer.as_mut().unwrap().artifact = Some(ImageReference("a\nb".into()))
+        }),
+        (&law::IMAGE_REFERENCE_MAX_LENGTH, |s| {
+            s.preparer.as_mut().unwrap().artifact = Some(ImageReference("a".repeat(513)))
+        }),
+        (&law::IMAGE_REFERENCE_CHARACTERS, |s| {
+            s.runner.as_mut().unwrap().running_artifact = Some(ImageReference("a b".into()))
+        }),
+        (&law::IMAGE_REFERENCE_MAX_LENGTH, |s| {
+            s.runner.as_mut().unwrap().running_artifact = Some(ImageReference("a".repeat(513)))
+        }),
+        (&law::DEVICE_ID_FORM, |s| {
+            s.runner.as_mut().unwrap().devices = vec![DeviceId(String::new())]
+        }),
+        (&law::REPORTED_RUNNER_STATUS_DEVICES_MAX, |s| {
+            s.runner.as_mut().unwrap().devices =
+                (0..65).map(|n| DeviceId(format!("GPU-{n}"))).collect()
+        }),
+    ];
+    for (law, change) in cases {
+        match b.submit(stated(change), |_, _| Ok(())) {
+            Err(Error::Law(found)) if found == law => {}
+            other => panic!("expected the refusal {law:?}, found {other:?}"),
+        }
+    }
+    b.submit(
+        stated(|s| {
+            let runner = s.runner.as_mut().unwrap();
+            runner.running_pid = Some(PositiveU32(1));
+            runner.devices = (0..64).map(|n| DeviceId(format!("GPU-{n}"))).collect()
+        }),
+        |_, _| Ok(()),
+    )?;
+    Ok(())
+}
+
+#[test]
+fn an_instance_status_that_states_what_the_primary_holds_is_refused() -> Result<()> {
+    use datamodel::entities::reported::LogicalInstanceStatus;
+    let (_file, mut e) = File::create("laws-status-repeat");
+    let mut b = e.open_block(1, 10)?;
+    seed(&mut b)?;
+    write(&mut b, Mutation::Create(deployment(0, 1, 1).into()))?;
+    let mut held = LogicalInstanceStatus {
+        instance_id: 2,
+        updated_at: 5,
+        preparer: Some(PreparerStatus {
+            artifact: Some(ImageReference("a".into())),
+            inputs: InputsStatus::Resolving,
+            image: Some(ImageStatus::Pulling),
+        }),
+        runner: Some(RunnerStatus {
+            status: RunningStatus::Starting,
+            running_pid: Some(PositiveU32(7)),
+            running_artifact: Some(ImageReference("a".into())),
+            number_of_restarts: 1,
+            last_restart_at: Some(3),
+            exit_code: Some(1),
+            crash_reason: Some(CrashReason::StartFailed),
+            devices: vec![DeviceId("GPU-0".into())],
+        }),
+    };
+    let stated = |status: &LogicalInstanceStatus, version: u32| {
+        let entity = Entity::from(InstanceStatus::from(status.clone()));
+        if version == 1 {
+            Mutation::Create(entity)
+        } else {
+            Mutation::Update { entity, version }
+        }
+    };
+    let report = |changes| scheduler::report(submission::INSTANCE_STATUSES, changes);
+    let unchanged = |result: Result<Vec<datamodel::block::MutationHeader>>| {
+        assert!(
+            matches!(result, Err(Error::Rule(Rule::Unchanged))),
+            "{result:?}"
+        );
+    };
+    let accepted = b.submit(report(vec![stated(&held, 1)]), |_, _| Ok(()))?;
+    assert_eq!(accepted[0].version, 1);
+    let changes: [fn(&mut LogicalInstanceStatus); 14] = [
+        |s| s.updated_at = 6,
+        |s| s.preparer.as_mut().unwrap().artifact = Some(ImageReference("b".into())),
+        |s| s.preparer.as_mut().unwrap().inputs = InputsStatus::Ready,
+        |s| s.preparer.as_mut().unwrap().image = Some(ImageStatus::Ready),
+        |s| s.preparer.as_mut().unwrap().image = None,
+        |s| s.runner.as_mut().unwrap().status = RunningStatus::Running,
+        |s| s.runner.as_mut().unwrap().running_pid = Some(PositiveU32(8)),
+        |s| s.runner.as_mut().unwrap().running_artifact = Some(ImageReference("b".into())),
+        |s| s.runner.as_mut().unwrap().number_of_restarts = 2,
+        |s| s.runner.as_mut().unwrap().last_restart_at = Some(4),
+        |s| s.runner.as_mut().unwrap().exit_code = None,
+        |s| s.runner.as_mut().unwrap().crash_reason = None,
+        |s| s.runner.as_mut().unwrap().devices = vec![],
+        |s| s.preparer = None,
+    ];
+    let mut version = 1;
+    for change in changes {
+        unchanged(b.submit(report(vec![stated(&held, version + 1)]), |_, _| Ok(())));
+        change(&mut held);
+        version += 1;
+        let accepted = b.submit(report(vec![stated(&held, version)]), |_, _| Ok(()))?;
+        assert_eq!(accepted[0].version, version);
+    }
+    let mut next = held.clone();
+    next.updated_at = 7;
+    unchanged(b.submit(
+        report(vec![stated(&next, version + 1), stated(&next, version + 2)]),
+        |_, _| Ok(()),
+    ));
+    b.submit(
+        report(vec![stated(&next, version + 1), stated(&held, version + 2)]),
+        |_, _| Ok(()),
+    )?;
+    let last = b.latest::<InstanceStatus>(2)?.unwrap();
+    assert_eq!(last.metadata.authorship.version.0, 17);
+    assert_eq!(last.value, Some(InstanceStatus::from(held)));
     Ok(())
 }
 
@@ -1293,19 +1671,18 @@ fn the_handle_of_a_user_and_the_label_of_a_key_are_fixed() -> Result<()> {
             name: Some(NonEmptyString("lee".into())),
             email: None,
             web_authn_id: vec![handle],
-            password_hash: None,
             status: UserStatus::Active,
             invite: None,
         })
     };
-    let key = |label: &str, revoked_at| UserKey {
+    let key = |label: &str, status| UserKey {
         id: 1,
         user_id: 1,
         material: UserKeyMaterial::WebAuthnKey(WebAuthnKey {
             credential_id: NonEmptyBytes(vec![1]),
             public_key: NonEmptyBytes([vec![4], vec![1; 64]].concat()),
         }),
-        revoked_at,
+        status,
         label: label.into(),
     };
     let update = |entity: Entity| vec![Mutation::Update { entity, version: 2 }];
@@ -1313,7 +1690,7 @@ fn the_handle_of_a_user_and_the_label_of_a_key_are_fixed() -> Result<()> {
         &mut b,
         vec![
             Mutation::Create(user(1).into()),
-            Mutation::Create(key("first", None).into()),
+            Mutation::Create(key("first", UserKeyStatus::Active).into()),
         ],
     )?;
     assert!(matches!(
@@ -1321,10 +1698,10 @@ fn the_handle_of_a_user_and_the_label_of_a_key_are_fixed() -> Result<()> {
         Err(Error::Law(&law::USER_FIXED_AFTER_CREATION))
     ));
     assert!(matches!(
-        fixture(&mut b, update(key("other", Some(6)).into())),
+        fixture(&mut b, update(key("other", UserKeyStatus::Revoked).into())),
         Err(Error::Law(&law::USER_KEY_BINDING))
     ));
-    fixture(&mut b, update(key("first", Some(6)).into()))?;
+    fixture(&mut b, update(key("first", UserKeyStatus::Revoked).into()))?;
     Ok(())
 }
 
@@ -1503,5 +1880,346 @@ fn dependency_slots_are_exact_typed_and_in_first_use_order() -> Result<()> {
             version: PositiveU32(1),
         });
     assert!(!wrong_kind.exact_dependencies());
+    Ok(())
+}
+
+fn stating(mut n: Node, principal: Option<u32>, version: u32) -> Mutation {
+    n.unredacted.operator.name = Label(format!("renamed-{}", n.unredacted.id));
+    n.unredacted.principal_id = principal;
+    Mutation::Update {
+        entity: n.into(),
+        version,
+    }
+}
+
+#[test]
+fn a_client_and_a_report_state_the_principal_of_a_node_as_the_state_holds_it() -> Result<()> {
+    let (_file, mut e) = File::create("laws-node-principal");
+    let mut b = e.open_block(1, 10)?;
+    seed(&mut b)?;
+    for proposal in [
+        stating(host(), None, 3),
+        stating(host(), Some(1), 3),
+        stating(worker(), Some(2), 2),
+        stating(worker(), Some(9), 2),
+    ] {
+        assert!(matches!(
+            b.submit(op(vec![proposal]), |_, _| Ok(())),
+            Err(Error::Rule(Rule::NodeFieldsFixed))
+        ));
+    }
+    let reporting = |mut n: Node, principal, version| {
+        n.unredacted.reported.architecture = Some(CpuArchitecture::Arm64);
+        n.unredacted.principal_id = principal;
+        let author = n.unredacted.id;
+        let mut request = scheduler::report(
+            submission::NODE_REPORT,
+            vec![Mutation::Update {
+                entity: n.into(),
+                version,
+            }],
+        );
+        request.header.author = author;
+        request
+    };
+    for report in [
+        reporting(host(), None, 3),
+        reporting(host(), Some(1), 3),
+        reporting(worker(), Some(2), 2),
+    ] {
+        assert!(matches!(
+            b.submit(report, |_, _| Ok(())),
+            Err(Error::Denied)
+        ));
+    }
+    b.submit(reporting(host(), Some(2), 3), |_, _| Ok(()))?;
+    b.submit(reporting(worker(), None, 2), |_, _| Ok(()))?;
+    let mut reported = host();
+    reported.unredacted.reported.architecture = Some(CpuArchitecture::Arm64);
+    write(&mut b, stating(reported, Some(2), 4))?;
+    assert_eq!(
+        b.view().require::<Node>(1)?.unredacted.principal_id,
+        Some(2)
+    );
+    assert_eq!(b.view().require::<Node>(7)?.unredacted.principal_id, None);
+    Ok(())
+}
+
+#[test]
+fn a_stored_node_names_the_live_principal_that_has_its_key_and_no_other() -> Result<()> {
+    let (_file, mut e) = File::create("laws-node-identity");
+    let mut b = e.open_block(1, 10)?;
+    seed(&mut b)?;
+    let cases: [(Mutation, &Law); 4] = [
+        (stating(host(), None, 3), &law::NODE_NODE_IDENTITY),
+        (stating(host(), Some(1), 3), &law::NODE_NODE_IDENTITY),
+        (stating(worker(), Some(9), 2), &law::NODE_NODE_IDENTITY),
+        (
+            stating(worker(), Some(2), 2),
+            &law::NODE_ONE_NODE_PER_PRINCIPAL,
+        ),
+    ];
+    for (change, law) in cases {
+        match fixture(&mut b, vec![change]) {
+            Err(Error::Law(found)) if found == law => {}
+            other => panic!("expected the refusal {law:?}, found {other:?}"),
+        }
+    }
+    let mut drained = host();
+    drained.unredacted.status = NodeLifecycleStatus::MemberDraining;
+    refused(
+        &mut b,
+        Mutation::Update {
+            entity: drained.into(),
+            version: 3,
+        },
+        &law::NODE_CONTROL_MEMBER_ACTIVE,
+    );
+    let mut evicted = host();
+    evicted.unredacted.status = NodeLifecycleStatus::MemberEvicted;
+    refused(
+        &mut b,
+        Mutation::Update {
+            entity: evicted.into(),
+            version: 3,
+        },
+        &law::NODE_EVICTION_NEEDS_NO_APPOINTMENT,
+    );
+    Ok(())
+}
+
+#[test]
+fn accepting_a_node_binds_it_to_the_principal_that_has_its_key_and_evicting_it_unbinds_it()
+-> Result<()> {
+    use datamodel::control::{AllSpaces, CustodyEntitlementSelectors};
+    let mut c = cluster::default_cluster("laws-node-binding");
+    let key = cluster::pair(7);
+    let mut principal = 0;
+    cluster::decide(
+        &mut c,
+        1,
+        |d| {
+            principal = d.create_principal(cluster::signing_key(&key));
+            d.create_entitlement(
+                principal,
+                vec![CustodyEntitlementSelectors::AllSpaces(AllSpaces {})],
+            );
+        },
+        cluster::no_input(),
+    )?;
+    assert_eq!(c.engine.bound_node(principal), None);
+    let id = cluster::add_member(&mut c, 2, cluster::member_node(&key, 7, true))?;
+    let member = c.engine.latest::<Node>(id)?.unwrap().value.unwrap();
+    assert_eq!(member.unredacted.principal_id, Some(principal));
+    assert_eq!(c.engine.bound_node(principal), Some(id));
+
+    let mut evicted = member;
+    evicted.unredacted.status = NodeLifecycleStatus::MemberEvicted;
+    let evict = |now| {
+        op(vec![Mutation::Update {
+            entity: evicted.clone().into(),
+            version: 3,
+        }])
+        .at(now)
+    };
+    assert!(matches!(
+        c.engine.submit_fixture(3, evict(3), |_, _| Ok(())),
+        Err(Error::Law(&law::NODE_EVICTION_NEEDS_NO_APPOINTMENT))
+    ));
+    cluster::decide(
+        &mut c,
+        4,
+        |d| d.delete_entitlement(principal),
+        cluster::no_input(),
+    )?;
+    assert_eq!(c.engine.bound_node(principal), Some(id));
+    c.engine.submit_fixture(5, evict(5), |_, _| Ok(()))?;
+    c.engine.commit(&mut c.log)?;
+    let stored = c.engine.latest::<Node>(id)?.unwrap().value.unwrap();
+    assert_eq!(stored.unredacted.status, NodeLifecycleStatus::MemberEvicted);
+    assert_eq!(stored.unredacted.principal_id, None);
+    assert_eq!(c.engine.bound_node(principal), None);
+
+    let history = c.engine.history::<Node>(id)?;
+    let cluster::Cluster {
+        file, engine, log, ..
+    } = c;
+    drop(engine);
+    let mut recovered = file.reopen();
+    assert_eq!(recovered.bound_node(2), Some(1));
+    recovered.catch_up(&log.blocks)?;
+    assert_eq!(recovered.history::<Node>(id)?, history);
+    assert_eq!(recovered.bound_node(principal), None);
+    assert_eq!(recovered.bound_node(2), Some(1));
+    Ok(())
+}
+
+#[test]
+fn a_reference_into_control_names_what_the_control_state_holds() -> Result<()> {
+    use datamodel::control::EntityVersion;
+    let (_file, mut e) = File::create("laws-control-references");
+    let mut b = e.open_block(1, 10)?;
+    fixture(&mut b, vec![Mutation::Create(config().into())])?;
+    fixture_keys(&mut b, 0)?;
+    let recipient = |recipient_id, version| WrappingKeyRef {
+        recipient_id,
+        version: EntityVersion(version),
+    };
+    let wrap = || SealedCopy {
+        encapsulation: NonEmptyBytes(vec![1; 32]),
+        nonce: NonEmptyBytes(vec![2; 12]),
+        ciphertext: NonEmptyBytes(vec![3; 48]),
+    };
+    // The mints of the fixture hold copies 1 and 2.
+    let custodial = |recipient| {
+        CustodialKeyRecovery::from(LogicalCustodialKeyRecovery {
+            id: 3,
+            key_id: 1,
+            recipient,
+            material: CustodialKeyRecoveryMaterial::Standard(Standard {
+                wrapped_private_key: wrap(),
+            }),
+        })
+        .into()
+    };
+    let guard = |recipient| {
+        GuardKeyRecovery::from(LogicalGuardKeyRecovery {
+            id: 2,
+            guard_key_id: 1,
+            recipient,
+            wrap: wrap(),
+        })
+        .into()
+    };
+    let proof = ShareProof {
+        challenge: [1; 32],
+        response: [2; 32],
+        second_response: Some([3; 32]),
+    };
+    let pair = CustodianPair {
+        id: 1,
+        key_id: 1,
+        holder: CustodianPairHolder::CustodyEntitlementId(9),
+        custodian_point: [4; 32],
+        leader_point: [5; 32],
+        custodian_proof: proof.clone(),
+        leader_proof: proof,
+    };
+    let mut member = cluster::member_node(&cluster::pair(7), 7, true);
+    member.unredacted.id = 2;
+    member.unredacted.principal_id = Some(9);
+    let cases: [(Entity, &Law); 8] = [
+        (member.into(), &law::NODE_NODE_IDENTITY),
+        (pair.into(), &law::CUSTODIAN_PAIR_LIVE_HOLDER),
+        (
+            custodial(recipient(9, 1)),
+            &law::RECOVERY_COVERAGE_CURRENT_RECIPIENT,
+        ),
+        (
+            custodial(recipient(2, 1)),
+            &law::RECOVERY_COVERAGE_CURRENT_RECIPIENT,
+        ),
+        (
+            custodial(recipient(1, 2)),
+            &law::RECOVERY_COVERAGE_CURRENT_RECIPIENT,
+        ),
+        (
+            guard(recipient(9, 1)),
+            &law::RECOVERY_COVERAGE_CURRENT_RECIPIENT,
+        ),
+        (
+            guard(recipient(1, 1)),
+            &law::RECOVERY_COVERAGE_CURRENT_RECIPIENT,
+        ),
+        (
+            guard(recipient(2, 2)),
+            &law::RECOVERY_COVERAGE_CURRENT_RECIPIENT,
+        ),
+    ];
+    for (entity, law) in cases {
+        match fixture(&mut b, vec![Mutation::Create(entity)]) {
+            Err(Error::Law(found)) if found == law => {}
+            other => panic!("expected the refusal {law:?}, found {other:?}"),
+        }
+    }
+    fixture(&mut b, vec![Mutation::Create(custodial(recipient(1, 1)))])?;
+    Ok(())
+}
+
+#[test]
+fn the_settings_are_one_record_that_is_created_once_and_never_deleted() -> Result<()> {
+    let (_file, mut e) = File::create("laws-settings-singleton");
+    let mut second = config();
+    second.unredacted.id = SingletonId(2);
+    assert!(matches!(
+        e.provision_settings(1, second.clone()),
+        Err(Error::Law(&law::SINGLETON_ID_ONE))
+    ));
+    e.provision_settings(1, config())?;
+    for again in [config(), second.clone()] {
+        assert!(matches!(
+            e.provision_settings(1, again),
+            Err(Error::Law(&law::SYSTEM_CONFIG_SINGLETON))
+        ));
+    }
+    let delete = || Mutation::Delete {
+        entity_type: EntityType::SystemConfig,
+        id: 1,
+        version: 2,
+    };
+    for (change, rule) in [
+        (Mutation::Create(config().into()), None),
+        (Mutation::Create(second.clone().into()), None),
+        (delete(), Some(Rule::NotWritable)),
+    ] {
+        match (e.submit_fixture(1, op(vec![change]), |_, _| Ok(())), rule) {
+            (Err(Error::Form(crate::Form::Header)), None) => {}
+            (Err(Error::Rule(found)), Some(rule)) if found == rule => {}
+            (other, _) => panic!("expected a refusal, found {other:?}"),
+        }
+    }
+    assert!(matches!(
+        e.write(1, |w| fixture(w, vec![delete()])),
+        Err(Error::Law(&law::SYSTEM_CONFIG_NEVER_DELETED))
+    ));
+    assert_eq!(e.write(1, |w| Ok(w.live_ids(SYSTEM_CONFIG).count()))?, 1);
+    Ok(())
+}
+
+#[test]
+fn a_client_cannot_write_a_control_decision_and_no_write_deletes_one() -> Result<()> {
+    let (_file, mut e) = File::create("laws-control-write");
+    let founding = e.latest::<ControlWrite>(1)?.unwrap().value.unwrap();
+    let mut restated = founding.clone();
+    restated.changes.mutations.clear();
+    let delete = || Mutation::Delete {
+        entity_type: EntityType::ControlWrite,
+        id: 1,
+        version: 2,
+    };
+    let update = Mutation::Update {
+        entity: restated.into(),
+        version: 2,
+    };
+    for change in [update, delete()] {
+        assert!(matches!(
+            e.submit_fixture(1, op(vec![change]), |_, _| Ok(())),
+            Err(Error::Rule(Rule::NotWritable))
+        ));
+    }
+    assert!(matches!(
+        e.submit_fixture(
+            1,
+            op(vec![Mutation::Create(founding.into())]),
+            |_, _| Ok(())
+        ),
+        Err(Error::Form(crate::Form::Header))
+    ));
+    assert!(matches!(
+        e.write(1, |w| fixture(w, vec![delete()])),
+        Err(Error::Law(&law::CONTROL_WRITE_RETAINED))
+    ));
+    assert!(!e.has_pending_writes());
+    assert_eq!(e.history::<ControlWrite>(1)?.len(), 1);
     Ok(())
 }

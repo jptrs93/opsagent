@@ -135,7 +135,7 @@ impl Tunnel {
 
 fn projection(snapshot: bool, seq: u64) -> ProjectionFrame {
     ProjectionFrame {
-        control: vec![],
+        control: None,
         block_seq: seq,
         snapshot,
         entries: vec![ProjectionEntry {
@@ -263,6 +263,7 @@ async fn member_follows_answers_and_downloads_on_one_connection() {
                 redacted_through: None,
                 full_through: None,
                 entities: false,
+                checkpoint: None,
             })
             .unwrap();
         assert!(
@@ -285,7 +286,7 @@ async fn member_follows_answers_and_downloads_on_one_connection() {
             .network_status(payload::NetworkProgress {
                 persisted_seq: 8,
                 applied_seq: 8,
-                reconciliation_error: None,
+                reconciliation_error: false,
             })
             .await
             .unwrap();

@@ -87,12 +87,18 @@ need a new signature or an operation rule.
 | [NodeAccessPolicy](../../datamodel/entities/core/node_access_policy.dm) | Enabled state, node and space selectors, exclusions, permissions and effects. | Require an eligible worker, an applicable allow and no matching deny. This determines eligibility. Instances identify actual hosts. |
 | [Instance](../../datamodel/entities/core/instance.dm) | Node, ordinal, deployment ID and version, target, pending resource and ending. | Check the legal transition and permitted rollout, including historical pins. Some transitions require reported evidence described below. |
 | [AcmeIssuanceAttempt](../../datamodel/entities/core/acme_issuance_attempt.dm) | Hostname, method, attempt, initiator, answerers, state, challenges, readiness, failure and issued certificate pin. | Verify who may change each field, route claims, current publishers and the matching secret write. Connection evidence is separate. |
-| [RootKey](../../datamodel/entities/core/root_key.dm) | Active and revoked roots, public recovery material and recovery strategy. | Bind public authority for root operations independently. An encryption key alone establishes no signature authority. Check the human-admin rotation and replacement inventory. |
+| [UserKey](../../datamodel/entities/core/user_key.dm) | Owner, public credential, revocation. | Verify admission or endorsement by a live permanent credential. Check recovery and approval against the exact key set. |
+| [UserSigningKey](../../datamodel/entities/core/user_signing_key.dm) | Owner, permanent parent, key, lifetime and status. | Check delegation and the parent on use. The [reported session](../../datamodel/entities/reported/user_session.dm) holds read credentials. |
+| [AgentSigningKey](../../datamodel/entities/core/agent_signing_key.dm) | Owner, parent, key, lifetime and status. | Check owner approval, proof of possession and expiry. The [reported request](../../datamodel/entities/reported/agent_session.dm) and pickup secret stay outside core. |
+| [UserInviteKey](../../datamodel/entities/core/user_invite_key.dm) | Entire record. The private seed stays in the link fragment. | Check issuer, parent and public key at registration, then authenticate each acceptance by ID. |
+| [NodeInviteKey](../../datamodel/entities/core/node_invite_key.dm) | Entire copy record including issuer, parent and public key. | Verify the issuer and enrolment signatures. Only the primary checks the worker possession proofs. |
+| [UserRecovery](../../datamodel/entities/core/user_recovery.dm) | Target user, expiry, revocation and redemption. | Enforce one use, account lock and separate reapproval. |
+| [UserRecoveryKey](../../datamodel/entities/core/user_recovery_key.dm) | Entire record, including target account. | Verify the issuer, parent and account before accepting replacement and revocation. Check open agent invite revocations in the next write. Checking read session termination requires reported history. |
 | [CustodialKey](../../datamodel/entities/core/custodial_key.dm) | Scope, epoch, state and public key. | Check reserve, establish and rotate authority. A pending highest epoch blocks new values. |
-| [CustodyAssignment](../../datamodel/entities/core/custody_assignment.dm) | Holder, scope selection and system flag. | Specify designation authority and removal consequences. The current self-hosted admission default is a policy choice. Verify explicit customer authorisation for independent custody. |
-| [CustodianPair](../../datamodel/entities/core/custodian_pair.dm) | Key and assignment IDs, both points and proofs. | Check holder eligibility, epoch, point bindings, join authorisation and retirement. Retain authenticated join evidence if the exchange is otherwise transient. |
-| [CustodianContribution](../../datamodel/entities/core/custodian_contribution.dm) | Signed offer, terms, contribution, proof and recovery hash. | Verify the holder signature, leader, reservation, root and adjacent establishment at mint time. |
-| [ControlRecord](../../datamodel/entities/core/control_record.dm) | Complete signed statement and signatures. | Pin genesis independently. Verify successors against the preceding policy and exact parent. Control membership conveys no tenant administration rights. |
+| [CustodianPair](../../datamodel/entities/core/custodian_pair.dm) | Key, holder, both points and proofs. The holder is a custody entitlement, or the leader and the standbys. | Check holder eligibility against the control state, epoch, point bindings, join authorisation and retirement. On creation check both proofs under the [control head they cover](../../spec/index.html#custodian-pairs). Retain authenticated join evidence if the exchange is otherwise transient. |
+| [CustodianContribution](../../datamodel/entities/core/custodian_contribution.dm) | Signed offer, terms, contribution, proof and recovery hash. | Verify the signature of the custodian, the offer against the control state, the reservation, the recovery recipient and the adjacent establishment at mint time. |
+| [GuardKey](../../datamodel/entities/core/guard_key.dm) | Version and commitment. | Check the reservation, the single pending version and the establishment by the leader. |
+| [ControlWrite](../../datamodel/entities/core/control_write.dm) | The changes and the signatures of every control decision. The control state holds the root signers, the assignments, the custody entitlements, the control grants and the recovery recipients. | Pin the cluster ID or a control checkpoint independently. Verify each decision against the preceding control state, and a change of leader against the exact parent. Derive the [effects](../../spec/index.html#applying-a-control-write) of the decision and compare them with the write. A control grant conveys no tenant administration rights. |
 
 ### Split bodies
 
@@ -100,16 +106,16 @@ need a new signature or an operation rule.
 | --- | --- | --- |
 | [Deployment](../../datamodel/entities/core/deployment.dm) | Space, name, service account, scheduling, network, resource requests, volume availability, host mount presence and typed dependencies. | Supply the full pinned versions to their executing worker. Check authority for declared inputs before relying on a pin. |
 | [Node](../../datamodel/entities/core/node.dm) | Whole node except any reported key inventory, whose hash is included. | No wholesale addition. Preserve status, worker flag, identity, invite, enrolment, signing and WireGuard keys, endpoints, addresses, capacity, profile ID and both software digests. Check node-owned versus operator-owned edits, upgrade permission and profile assignment. Preserve inventory presence and commitment. Disclose the inventory only to parties checking actual holdings. |
-| [Secret](../../datamodel/entities/core/secret.dm) | ID, key name, scope and directory. Seal parts are committed separately. | Keep the internal system-secret distinction. Add visible seal kind, custodial key ID or master version, and keeper version where applicable. Keep value, ciphertext and wraps private. Check new writes against the current established epoch and metadata-only edits against the old seal. |
-| [User](../../datamodel/entities/core/user.dm) | Status, identity by ID and invite. Credentials, WebAuthn handle, password hash, name and email are removed. | Add approved credential identifiers or stable bindings, public keys, algorithms, status and credential-change evidence. Bind unchanged private fields separately so approval cannot replace credentials. Keep passwords, hashes and private profile data out. |
-| [SystemConfig](../../datamodel/entities/core/system_config.dm) | Custody suite and retention. | Add host kind, authentication policy including referenced values, trusted WebAuthn context, ULA prefix, listener reservations, typed settings pins, repository token reference and storage modes. Bind provider-controlled fields separately. Keep bucket credentials and unrelated settings private. |
-| [UserKey](../../datamodel/entities/core/user_key.dm) | Owner, public credential, revocation. | Verify admission or endorsement by a live permanent credential. Check recovery and approval against the exact key set. |
-| [UserInviteKey](../../datamodel/entities/core/user_invite_key.dm) | Entire record. The private seed stays in the link fragment. | Check issuer, parent and public key at registration, then authenticate each acceptance by ID. |
-| [UserRecoveryKey](../../datamodel/entities/core/user_recovery_key.dm) | Entire record, including target account. | Verify the issuer, parent and account before accepting replacement and revocation. Reported session termination requires a separate reader. |
-| [UserSigningKey](../../datamodel/entities/core/user_signing_key.dm) | Owner, permanent parent, session ID, key, expiry and revocation. | Check delegation and the parent on use. The [reported session](../../datamodel/entities/reported/user_session.dm) holds read credentials. |
-| [AgentSigningKey](../../datamodel/entities/core/agent_signing_key.dm) | Owner, parent, session ID, key, activation and validity. | Check owner approval, proof of possession and expiry. The [reported request](../../datamodel/entities/reported/agent_session.dm) and pickup secret stay outside core. |
-| [InstanceSession](../../datamodel/entities/core/instance_session.dm) | Session, node, instance and service account. Secret hash is cleared. | For signed writes require the optional workload public key and node signature. Verify the exact pinned deployment and account, node, target and 12-hour lifetime from acceptance. Creation requires a running target. Existing sessions can survive Terminate under the current rules. |
-| [CustodialKeyRecovery](../../datamodel/entities/core/custodial_key_recovery.dm) | Key, root, suite variant, threshold points where applicable, wrap commitments. | Enough for recipient and coverage checks with the related records. Verify mint binding and rotation separately. Correct recovery of the same private material needs recipient checks or additional proof. |
+| [Secret](../../datamodel/entities/core/secret.dm) | ID, key name, scope and directory. Seal parts are committed separately. | Keep the internal system-secret distinction. Add the visible custodial key ID and guard key version. Keep value, ciphertext and wraps private. Check new writes against the current established epoch and metadata-only edits against the old seal. |
+| [User](../../datamodel/entities/core/user.dm) | User ID, status and invite. | Check unchanged profile commitments for status transitions. A rename requires the profile to check that only the name changed. |
+| [AgentSessionInviteKey](../../datamodel/entities/core/agent_session_invite_key.dm) | Entire copy record, including issuer and parent. | Verify the owner's registration of a fresh copy. |
+| [AgentSessionInvite](../../datamodel/entities/core/agent_session_invite.dm) | Owner, use count, limit, expiry and revocation. | The label stays private. A request can only create a pending session. The leader verifies the transient link signature, so replay cannot prove possession from the counter alone. |
+| [NodeInvite](../../datamodel/entities/core/node_invite.dm) | Use count, limit, expiry and revocation. | The label stays private. Verify signed admission separately. |
+| [UserInvite](../../datamodel/entities/core/user_invite.dm) | Use count, limit, expiry, revocation and suggested grants. | The label stays private. Verify approval and grants separately. |
+| [SystemConfig](../../datamodel/entities/core/system_config.dm) | Public origin, custody suite, retention and other public settings. | Use the configured origin and its hostname for WebAuthn. Verify revocation of live passkeys when the origin changes. Keep bucket credentials private. |
+| [InstanceSession](../../datamodel/entities/core/instance_session.dm) | Session, node, instance, service account and workload public key. The bearer hash stays private. | Require a fresh workload key and node signature on every new session. Older unkeyed sessions cannot author writes. Verify the exact pinned deployment and account, node, target and 12-hour lifetime from acceptance. Creation requires a running target. Existing sessions can survive Terminate under the current rules. |
+| [CustodialKeyRecovery](../../datamodel/entities/core/custodial_key_recovery.dm) | Key, recipient reference, suite variant, threshold points where applicable, wrap commitments. | Enough for recipient and coverage checks with the related records. Check the recipient reference against the control state at the write. Verify mint binding and a later rewrap separately. Correct recovery of the same private material needs recipient checks or additional proof. |
+| [GuardKeyRecovery](../../datamodel/entities/core/guard_key_recovery.dm) | Guard key, recipient reference and wrap commitment. | Check the recipient reference against the control state at the write. Only the holder of the recovery private key can check that the copy opens. |
 
 ### Currently only a commitment
 
@@ -121,13 +127,7 @@ need a new signature or an operation rule.
 | [VaultDirectory](../../datamodel/entities/core/vault_directory.dm) | Space, parent and namespace key. | Labels can be private if equality and reference checks remain possible. Apply the secret or plain-value permission family consistently. |
 | [AssetDirectory](../../datamodel/entities/core/asset_directory.dm) | Space, parent and namespace key. | Same namespace caveat. Apply asset permissions. |
 | [NixStoreGeneration](../../datamodel/entities/core/nix_store_generation.dm) | Stable repository identity and generation from entity version. | A commitment can identify the repository if workers can match it. Check cluster.configure and tie reset delivery to the committed generation. |
-| [SecretKeyslot](../../datamodel/entities/core/secret_keyslot.dm) | Purpose, key version, recipient kind and ID, wrapping scheme and wrap commitment. | Never broadcast the wrapped key. Check eligible replicas, active roots, role changes and complete coverage. |
-| [UserInvite](../../datamodel/entities/core/user_invite.dm) | Use count, limit, expiry, revocation and suggested grants. | Legacy link key and label. Verify approval and grants separately. |
-| [UserRecovery](../../datamodel/entities/core/user_recovery.dm) | Target user, expiry, revocation and redemption. | Legacy recovery link key. Enforce one use, lock and reapproval. |
-| [NodeInvite](../../datamodel/entities/core/node_invite.dm) | Use count, limit, expiry and revocation. | Legacy link key and label. Verify signed admission separately. |
-| [NodeInviteKey](../../datamodel/entities/core/node_invite_key.dm) | Entire copy record including issuer, parent, public key and CA fingerprint. | Verify the issuer and enrolment signatures. Only the primary checks the worker possession proofs. |
 | [NodeProfile](../../datamodel/entities/core/node_profile.dm) | Profile ID and commitment to machine configuration. | Supply the complete assigned profile to its node so it can verify the exact SSH and sudo settings before applying them. |
-| [AgentSessionInvite](../../datamodel/entities/core/agent_session_invite.dm) | Owner, use count, limit, expiry, revocation and public redemption evidence bound to the requested agent key. | Link key and label. A request can only create a pending session. |
 | [AssetContent](../../datamodel/entities/core/asset_content.dm) | Content digest, size, lifecycle, uploading session kind and ID, expiry and archive settings version. Bind uploader intent to the digest. | Storage key and bytes. Retain a uniqueness commitment if needed. Check upload eligibility, single claim by the same session, destination permission and atomic attachment. |
 
 Namespace equality is needed for full uniqueness checks, not for ordinary
@@ -136,9 +136,11 @@ hash can reveal guesses. Prefer explicit scoped disclosure when that matters.
 
 ### Reported roots and observations
 
-Redacted replay [includes reported-only blocks](../../rust/crates/datamodel/src/replay.rs) with no core events.
-A reported head digest commits to history but supplies none of the facts
-below. Ordinary permission checks need no complete reported stream.
+[Redacted replay](../../rust/crates/runtime/README.md#node-subscriptions)
+can skip reported-only blocks. A mixed write includes its reported
+mutations with the usual redactions. A reported head digest alone
+supplies none of the facts below. Ordinary permission checks need no
+complete reported stream.
 
 | Root | Needed for core verification | If verifying the reported writes themselves |
 | --- | --- | --- |
@@ -153,10 +155,10 @@ Two options are to move the small required observations into signed core
 events or attach verifiable evidence to the dependent action. If a rule
 requires the **latest** observation or **all** acknowledgements, one older
 signed report is insufficient. Define the eligible reporters and exact
-history boundary. The [block model](../../datamodel/block/block.dm) has no
-ordering between streams in a block. A reference to a preceding committed
-head or an explicit same-block dependency must remove that ambiguity.
-A worker verifying every block seal also needs a signed boundary for gaps.
+history boundary. The [block model](../../datamodel/block/block.dm)
+orders all writes, so a same-block dependency can refer to an earlier
+write by sequence. A redacted reader still needs evidence for any
+observation in an omitted write.
 
 ## Deployment fields by decision
 
@@ -218,30 +220,30 @@ result to release a certificate.
 
 ### Who established authority?
 
-- The [founding control statement](../../rust/crates/primary/src/genesis.rs)
-  establishes who controls leadership. Independently anchor the customer
-  authority for [administrator creation and recovery](../../rust/crates/engine/src/permissions/root.rs),
-  including initial grants and credential enrolment. The root author field
-  and a leader seal alone do not prove customer consent.
+- The [founding control decision](../../rust/crates/primary/src/genesis.rs)
+  establishes the root signers and the leader. Verify
+  [administrator creation and recovery](../../rust/crates/engine/src/permissions/root.rs)
+  against the [root write proof](../../spec/index.html#root-write-proofs),
+  including initial grants and credential enrolment.
 - [Account operations](../../rust/crates/engine/src/permissions/account.rs)
-  currently issue bearer sessions. For signing sessions verify a fresh,
-  one-use delegation binding cluster, account, session key, scope and expiry.
-  A verifier needs the public credential and assertion evidence including
-  original client data, authenticator data, signature and trusted origin,
-  RP ID and user-verification policy. See [WebAuthn assertion verification](https://www.w3.org/TR/webauthn-3/#sctn-verifying-assertion).
-  A password checked solely by the primary cannot supply that independent evidence.
-- [Invites](../../rust/crates/engine/src/submission/invites.rs) and
-  [recovery](../../rust/crates/engine/src/operators/users.rs) currently
-  rely on private link material. Choose publicly verifiable redemption
-  or an independent approval explicitly signing the key and original
-  request. The latter leaves possession of the old link unverified.
-  Verify counters, expiries, rejections and revocations. For agents include
-  both direct creation and approval of a pending key. For instance sessions
-  require the authorised node to bind the workload key to the exact assignment.
-- Keep all signing authority and its termination in core even if read
-  sessions later move to audit. Check the complete [session termination](../../rust/crates/engine/src/operators/sessions.rs)
-  consequences of recovery. Reject an authority change that could create
-  or replace a key via a less protected path.
+  issue reported read sessions. Verify the separate `EnableWrites`
+  delegation against the permanent credential, owner, new temporary key
+  and lifetime. For WebAuthn, reconstruct the exact signed client data
+  and check the authenticator data, signature, origin, relying party ID
+  and user verification. See [passkey writes](../../spec/index.html#passkey-writes).
+- For [user invites and recovery](../engineering/signed-core.md#copies-approval-and-recovery),
+  check the issuer's signature on registration and the holder's signature
+  on redemption. Verify the issuer's continuing authority, automatic
+  counters, expiry and revocation. Check the administrator's approval
+  against the full live key set. For agents check the owner’s approval
+  and activation by the agent key. Both trust modes require signatures
+  on subsequent writes and explicit signing-key revocations. For instance
+  sessions require the authorised node to bind the workload key to the
+  exact assignment.
+- Keep signing authority and its termination in core. Checking the full
+  [session cleanup](../../rust/crates/engine/src/operators/sessions.rs)
+  after recovery also requires reported history. Reject any weaker
+  alternative path for creating or replacing keys.
 
 ### Can the redacted partition contradict the unredacted fields?
 
@@ -274,8 +276,8 @@ A matching key ID proves no such equality.
 | [Schedule and promote](../../rust/crates/engine/src/operators/scheduler.rs) | Eligible node, valid deployment version, running intent, valid transition and resource limits. Permit a previous instance to finish its rollout. Reject a fresh start of an obsolete version. | Current promotion checks a running standby or stopped predecessor. Confirmed finalisation and a deployment move consult runner status. Early drains use acknowledgements or restart state. Specify evidence for these conditions or make those timings explicitly discretionary. |
 | [Issue a certificate](../../rust/crates/engine/src/operators/certificates.rs) | Eligible hostname and matching method, publisher, initiator, ready reporters and paired certificate secret. | Connected answerers, disconnects and timeout decisions require a specified observation and time model. A valid publisher choice need not be the first candidate. |
 | [Claim an upload](../../rust/crates/engine/src/assets.rs) | Active uploader with asset write in a live space, same claiming session, unexpired upload, destination access and matching content ID. | Have the client authorise the digest and size as well as the attachment. The primary registers content today. Workers must check the delivered bytes. |
-| [Custody and recovery](../../rust/crates/engine/src/custody.rs) | Membership, assignment, key epoch, recipient, proof and atomic changes to coverage. | Check authenticated handovers and scope changes. Verification of recipient entitlement does not prove remote erasure, possession or plaintext equivalence. |
-| [Reads](../../rust/crates/engine/src/query.rs) and [release](../../datamodel/proposed/secret_release.dm) | Evaluate permissions for an exact request at a verified head. For release bind recipient key, version, purpose, requester, expiry and request ID. | Core replay cannot reveal an unlogged read. Enforce before delivery at the custodian or other independent serving point. Auditing every read requires additional records. |
+| [Custody and recovery](../../rust/crates/engine/src/custody.rs) | Membership, entitlement, key epoch, recipient, proof and atomic changes to coverage. | Check authenticated handovers and scope changes. Verification of recipient entitlement does not prove remote erasure, possession or plaintext equivalence. |
+| [Reads](../../rust/crates/engine/src/query.rs) and [release](../../datamodel/protocols/client/secrets.dm) | Evaluate permissions for an exact request at a verified head. For release bind recipient key, version, purpose, requester, expiry and observed block. | Core replay cannot reveal an unlogged read. Enforce before delivery at the custodian or other independent serving point. Auditing every read requires additional records. |
 
 ### Can the worker trust the history it sees?
 

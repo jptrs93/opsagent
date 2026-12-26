@@ -11,7 +11,7 @@ import "entities/core"
 /// block. Projection and Redacted workers receive the derived leaves.
 /// An Entities worker builds its own leaves from core history and full
 /// records at the same head. It still trusts the authorship of inputs.
-/// Control records travel in core or alongside the projection.
+/// The control sequence travels in core or alongside the projection.
 /// - The paths a node takes are held by the node that distributes. They are
 /// not in the tree.
 /// - The definition states the nesting and where a leaf is. A field marked
@@ -31,7 +31,7 @@ import "entities/core"
 /// [6, 2, 3]            rules, by_dest, space 3
 type PeerNode {
     underlay_address@1: ?oneof { core.IPv4Address@1 | core.IPv6Address@2 }
-    wg_public_key@2: string
+    wg_public_key@2: [32]u8
     wg_listen_port@3: core.Port
 }
 

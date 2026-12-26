@@ -3,7 +3,7 @@
 From the parent directory run `./run.sh browser`. The launcher builds the
 Rust binaries and `frontend-rust`, then starts an isolated self-hosted
 primary. `flows/self-hosted.spec.js` runs shared cases from this fork with
-a new root proof, new browser data and a real Rust worker. Output from the
+a new root phrase, new browser data and a real Rust worker. Output from the
 worker and Chromium is captured by the test runner. Traces can contain
 temporary credentials and stay in ignored test output directories.
 

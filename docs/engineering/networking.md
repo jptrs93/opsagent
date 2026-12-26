@@ -21,6 +21,36 @@ see [primary networking](primary-networking.md).
    [published ports](../../rust/reconciler/lib/network/hostports.go) here.
    Use the [network policy tests](network-policy-e2e-coverage.md) to
    distinguish name resolution and connectivity failures from a policy denial.
+4. A packet that arrives on neither a managed veth nor the WireGuard
+   device passes the `external` chain of the `opendeploy` tables. Its two
+   counted drops show a source inside the container ranges and a
+   destination no published port translated. The veth of a container is
+   managed once its runner has set up or recovered the network. A started
+   agent reads the `src_ok` sets the agent before it left in the kernel at
+   its first rebuild and keeps every veth of them that still exists, with
+   the addresses the sets pair it with, until the runner of the container
+   recovers the network or the veth is gone. A running container stays
+   under the same rules through a restart of the agent. The [packet test](../../rust/reconciler/lib/network/external_linux_test.go)
+   checks this edge with real namespaces. Run it as root with
+   `OPENDEPLOY_NETNS_TESTS=1` in a disposable privileged container.
+5. The underlay address and the WireGuard key of a peer are what that
+   node reports. The key is 32 bytes in the state and in the reconciler.
+   It is base64 text only on the pipe between the worker and the
+   reconciler. No value of either stops the network of another node:
+   - A peer whose underlay address is of another family than the node's
+     own is left out with its routes. The reconciler logs the list of
+     such peers when it changes.
+   - The kernel takes any 32 bytes as the key of a peer. The zero key and
+     a point of low order become peers that complete no handshake. A peer
+     with the key of the device itself is left out without an error.
+   - Two peers of one key become one peer in the kernel, and each
+     reconcile gives it to the other of the two nodes. The state holds no
+     two member nodes of one key ([`member_wg_public_key`](../../datamodel/entities/core/node.dm)),
+     so a correct primary never sends this.
+
+   The [key test](../../rust/reconciler/lib/network/wgkeys_linux_test.go)
+   checks the kernel behaviour under the same variable. It passed on
+   Linux 6.12 on 2026-12-19.
 
 ## Ingress in the Rust core
 

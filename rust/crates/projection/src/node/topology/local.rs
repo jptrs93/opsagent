@@ -1,15 +1,23 @@
 //! A single member's reconstruction. The common feed supplies topology.
 //! Only local assignments, the member and its profile need full records.
+//! The member has the full body of every version of its own node. Only a
+//! user's write of entities may change the profile it applies.
 //! A malformed input ends this replay session. No partially built frame
 //! reaches reconciliation. The caller authenticates core. This layer binds each full body to it.
 use super::*;
 use datamodel::{
     Record,
     block::MutationKind,
-    partitions::unredacted as public,
+    operation_id::client::ENTITY_WRITES,
+    partitions::{redacted, unredacted as public},
     protocols::{EntityFrame, EntityUpdate},
+    views::{
+        core::NodeView,
+        unredacted::{NodeProfileView, SystemConfigView},
+    },
     wire::{CoreStreamFrame, ProjectionFrame},
 };
+use std::collections::VecDeque;
 
 type Checked<T> = std::result::Result<T, &'static str>;
 type Key = (u32, u64, u32);
@@ -30,15 +38,25 @@ pub struct EntityReplay {
     // One derived body commitment per version, for checking full EntityEntry payloads.
     commitments: BTreeMap<Key, [u8; 32]>,
     full: BTreeMap<Key, Vec<u8>>,
-    member: Option<u64>,
+    node: u64,
+    started: bool,
+    unproven: VecDeque<Unproven>,
+    profile: Option<Option<redacted::NodeProfileChoice>>,
     previous: Leaves,
+}
+
+struct Unproven {
+    version: u32,
+    commitment: [u8; 32],
+    user: bool,
 }
 
 impl std::fmt::Debug for EntityReplay {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EntityReplay")
             .field("through", &self.through)
-            .field("member", &self.member)
+            .field("node", &self.node)
+            .field("started", &self.started)
             .finish_non_exhaustive()
     }
 }
@@ -48,22 +66,34 @@ fn read<T: Record>(b: &[u8]) -> Checked<T> {
 }
 
 impl EntityReplay {
+    pub fn new(node: u64) -> Self {
+        Self {
+            node,
+            ..Default::default()
+        }
+    }
+
     pub fn core(&mut self, frame: &CoreStreamFrame) -> Checked<()> {
-        if self.member.is_some() {
+        if self.started {
             return Err("unpaired core after snapshot");
+        }
+        // Before the snapshot, replay may omit reported-only blocks.
+        if (self.through == 0 && frame.block_seq != 1) || frame.block_seq <= self.through {
+            return Err("out-of-order core replay");
         }
         self.advance(frame).map(|_| ())
     }
 
     fn advance(&mut self, frame: &CoreStreamFrame) -> Checked<bool> {
-        if self.through.checked_add(1) != Some(frame.block_seq) {
-            return Err("non-contiguous core replay");
-        }
         let mut changed = false;
         // Recheck only versions whose last reference may have gone.
         // Scanning all instances per historical block makes catch-up quadratic.
         let mut released = BTreeSet::new();
-        for m in frame.events.iter().flat_map(|e| &e.mutations) {
+        let mutations = frame.events.iter().flat_map(|e| {
+            let user = e.header.operation_id == ENTITY_WRITES;
+            e.mutations.iter().map(move |m| (user, m))
+        });
+        for (user, m) in mutations {
             let h = &m.header;
             let (id, v) = (h.entity_id, h.version);
             if !matches!(
@@ -89,6 +119,13 @@ impl EntityReplay {
                     if let Some((old, _)) = self.nodes.remove(&id) {
                         self.commitments.remove(&(NODE, id, old));
                     }
+                    if id == self.node && !delete {
+                        self.unproven.push_back(Unproven {
+                            version: v,
+                            commitment: m.body_commitment(),
+                            user,
+                        });
+                    }
                     if !delete {
                         // The unredacted node omits key inventory and inline
                         // SSH and sudo settings. Use the full local version
@@ -111,7 +148,11 @@ impl EntityReplay {
                         self.commitments.remove(&(NODE_PROFILE, id, old));
                     }
                     if !delete {
-                        if read::<public::NodeProfile>(bytes)?.id != id {
+                        if NodeProfileView::validate(bytes)
+                            .map_err(|_| "invalid replay payload")?
+                            .id()
+                            != id
+                        {
                             return Err("invalid profile");
                         }
                         self.commitments
@@ -186,7 +227,11 @@ impl EntityReplay {
                     self.ula = if delete {
                         None
                     } else {
-                        Some(read::<public::SystemConfig>(bytes)?.network_ula_prefix)
+                        Some(
+                            SystemConfigView::validate(bytes)
+                                .map_err(|_| "invalid replay payload")?
+                                .network_ula_prefix(),
+                        )
                     };
                 }
                 _ => unreachable!(),
@@ -204,18 +249,21 @@ impl EntityReplay {
         Ok(changed)
     }
 
-    pub fn snapshot(&mut self, node: u64, frame: &EntityFrame) -> Checked<ProjectionFrame> {
-        if self.member.is_some() {
+    pub fn snapshot(&mut self, frame: &EntityFrame) -> Checked<ProjectionFrame> {
+        if self.started {
             return Err("duplicate entity snapshot");
         }
         self.apply(frame)?;
-        let leaves = self.render(node)?;
-        self.member = Some(node);
+        let leaves = self.render(self.node)?;
+        self.started = true;
         Ok(self.publish(leaves, true))
     }
 
-    pub fn update(&mut self, node: u64, pair: &EntityUpdate) -> Checked<ProjectionFrame> {
-        if self.member != Some(node) || pair.core.block_seq != pair.entities.block_seq {
+    pub fn update(&mut self, pair: &EntityUpdate) -> Checked<ProjectionFrame> {
+        if !self.started
+            || self.through.checked_add(1) != Some(pair.core.block_seq)
+            || pair.core.block_seq != pair.entities.block_seq
+        {
             return Err("unmatched entity update");
         }
         let changed = self.advance(&pair.core)?;
@@ -227,8 +275,34 @@ impl EntityReplay {
             }
             .into());
         }
-        let leaves = self.render(node)?;
+        let leaves = self.render(self.node)?;
         Ok(self.publish(leaves, false))
+    }
+
+    fn prove(&mut self, version: u32, value: &[u8]) -> Checked<[u8; 32]> {
+        let next = self
+            .unproven
+            .pop_front()
+            .ok_or("unexpected version of member")?;
+        if next.version != version
+            || datamodel::redacted::projection_hash(NODE, value) != Some(next.commitment)
+        {
+            return Err("member version differs from core commitment");
+        }
+        // A historical member version only contributes its profile. The
+        // current version becomes an owned node when rendering the leaves.
+        let node = NodeView::validate(value).map_err(|_| "invalid replay payload")?;
+        let profile = node
+            .redacted()
+            .profile()
+            .map(|p| p.to_owned_record())
+            .transpose()
+            .map_err(|_| "invalid replay payload")?;
+        if !next.user && self.profile.as_ref().is_some_and(|held| *held != profile) {
+            return Err("member profile changed outside a user write");
+        }
+        self.profile = Some(profile);
+        Ok(next.commitment)
     }
 
     fn apply(&mut self, frame: &EntityFrame) -> Checked<()> {
@@ -242,8 +316,16 @@ impl EntityReplay {
                 return Err("duplicate entity entry");
             }
             if let Some(value) = &e.payload {
-                let hash = datamodel::redacted::projection_hash(key.0, value)
-                    .ok_or("invalid full entity")?;
+                let hash = if (key.0, key.1) == (NODE, self.node) {
+                    let hash = self.prove(key.2, value)?;
+                    if !self.commitments.contains_key(&key) {
+                        continue;
+                    }
+                    hash
+                } else {
+                    datamodel::redacted::projection_hash(key.0, value)
+                        .ok_or("invalid full entity")?
+                };
                 if self.commitments.get(&key) != Some(&hash) {
                     return Err("full entity differs from core commitment");
                 }
@@ -253,6 +335,9 @@ impl EntityReplay {
             } else if self.full.remove(&key).is_none() {
                 return Err("unknown version removed");
             }
+        }
+        if !self.unproven.is_empty() {
+            return Err("missing version of member");
         }
         Ok(())
     }

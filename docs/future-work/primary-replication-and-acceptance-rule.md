@@ -1,12 +1,12 @@
 # Primary replication and failover
 
-The [control model](../../datamodel/entities/core/control_record.dm) defines
-one leader and a set of standbys per tenant.
+The [control state](../../datamodel/control/policy.dm) names one leader
+and a set of standbys per tenant.
 
 ## Rust implementation
 
-The [engine](../../rust/crates/engine/src/control.rs) checks the signed
-control chain and the exact handover boundary. The
+The [engine](../../rust/crates/engine/src/control.rs) checks the control
+sequence and the exact handover boundary. The
 [standby](../../rust/crates/engine/src/replica.rs) authenticates each
 block and writes its own log before applying the block to MatDB.
 The [runtime](../../rust/crates/runtime/src/replication.rs) consumes Full
@@ -15,8 +15,10 @@ over the member tunnel and provisions the standby. The
 exercise an external approver, restart, both custody suites and a live
 HTTP/2 handover.
 
-The host supplies the control signer, endpoint routing, standby credentials,
-reconnection and the decision to move. Self-hosted startup runs one leader.
+The host supplies the signer of the promotion, endpoint routing, standby
+credentials, reconnection and the decision to move. Self-hosted startup
+runs one leader and starts no follower. A production path for a promotion
+is **planned**.
 There is no automatic election, conflict resolution or discarded-tail rebuild.
 An on-disk retirement marker stops that local writer from restarting in
 the old epoch. It cannot fence another copy of the log.
@@ -36,85 +38,62 @@ A signed block can belong to a discarded tail. A verifier also needs
 [freshness evidence](signed-writes-and-verification.md#freshness) before
 relying on an apparently current history for a sensitive decision.
 
-## Control history
+## Control
 
-A `ControlRecord` is an immutable core entity. The leader records it in
-the first core event of each epoch. The [block](../../datamodel/block/block.dm)
-continues to seal just core and reported. An index on statement sequence
-can return the entire control history without replaying tenant data.
-Retain all statements and their authorising signatures across compaction.
+The [control sequence](../../spec/index.html#control-sequence) records
+the leader, the standbys and who may change them. A promotion is a
+control decision that exchanges the leader with a standby. The root
+authorises it, or one principal whose
+[control grant](../../spec/index.html#delegated-control-permissions) has
+`Promote`. `ManageStandbys` covers the appointment and removal of a
+standby. See [leadership and handover](../../spec/index.html#leadership-and-handover)
+for the rule and [control, authority and key custody](control-and-custody.md#identity-roles-and-permissions)
+for the reasoning.
 
-The founder signs statement 1 unless a TrustedPrimary cluster starts
-from an independently pinned unsigned founding statement. A fresh nonce distinguishes two clusters
-founded with the same keys. The statement digest is the permanent tenant
-ID. Each successor signs over its sequence, previous statement digest,
-exact resume point, leader, standbys and policy. The sequence is also the
-block epoch. A different sufficient set of signatures on identical terms
-leaves the statement digest unchanged.
+A consumer with a trust pin verifies every control decision from the
+sequence alone. It still needs a trusted way to learn about newer
+decisions. A valid sequence alone cannot establish freshness, absence of
+a rival successor, or possession of the log.
 
-Each member has a node ID and signing public key. Network addresses can
-change independently. A consumer with pinned genesis can verify every
-control change from these records alone. It still needs a trusted way to
-learn about newer decisions. A valid chain alone cannot establish
-freshness, absence of a rival successor, or possession of the log.
-
-## Authority
-
-Apply the **preceding** policy. The first managed configuration delegates
-both powers to one external identity and leaves worker voting disabled.
-
-| Signer | Permitted change |
-| --- | --- |
-| Control root | Appoint or remove authorities, replace policy, manage standbys and promote an existing standby |
-| Authority with `manage_standbys` | Admit or remove standbys, including the associated control-only node changes |
-| Authority with `promote` | Exchange the leader with a named standby |
-| Future worker quorum | The same promotion, preserving every member, key and policy field |
-
-One authority must have all powers needed by its decision. An overseer
-can manage the next standby while workers alone handle routine promotion.
-Voters sign the same statement and each signing key counts once. Voter
-IDs, keys, weights and the required weight travel in the policy. Keep
-authority changes under the control root. Rotating secret recovery
-credentials alone conveys no control rights.
-
-A control signer cannot author ordinary tenant changes, grant access or
-appoint a custodian. The ability to add a replica does confer the ability
-to choose a machine that will receive the log and primary material.
-Treat that delegation as sensitive.
+Appointing a standby chooses a machine that receives the log and the
+control material. Treat `ManageStandbys` as sensitive.
 
 ## Acceptance rule
 
 The prospective leader chooses its latest durable, verified prefix and
 supplies a [proposal](../../datamodel/protocols/cluster/primary.dm) with
 the previous leader's seal signature in VerifiedWrites. Approvers can
-verify this evidence without keeping the tenant log. In TrustedPrimary
+verify this evidence without keeping the tenant log. In TrustedLeader
 they must independently accept the proposed prefix. The exact parent
-remains mandatory. Only the previous control root can change [write trust](../engineering/signed-core.md#trust-by-epoch). A signed head proves what the previous
+remains mandatory. Only the root can change [write trust](../engineering/signed-core.md#trust-modes). A signed head proves what the previous
 leader signed. It cannot prove that a later block does not exist.
 
-Suppose A stops after block 1005. Standby B has 1004, the controller
-has last observed 998 and two voters have seen 1001 and 1003.
+Suppose A stops after block 1005. Standby B has 1004, the holder of
+`Promote` has last observed 998 and two signers of the root have seen
+1001 and 1003.
 
-1. B proposes 1004, binding the previous epoch and the hashes of both
-   complete stream heads. The signers can check A's seal for 1004.
-2. A voter that saw 1005 can present its signed reference. If B recovers
+1. B proposes an update of `LeaderAssignment` whose `resume_from` names
+   1004, its final write and the hashes of both complete stream heads.
+   The signers can check A's seal for 1004.
+2. A signer that saw 1005 can present its signed reference. If B recovers
    that block and changes the proposed boundary, it needs new signatures.
    A minimum acceptable block is an approval condition local to a signer.
-3. If 1004 is authorised, B starts the new epoch at exactly 1005. The
-   first core event carries the control record. A's block 1005 belongs to
-   the discarded tail. B cannot append a late block from A to this epoch.
+3. If 1004 is authorised, B starts the new leadership epoch at exactly
+   1005. The control decision is the only write of that block. A's block 1005
+   belongs to the discarded tail. B cannot append a late block from A to
+   this epoch.
 4. A verifier checks the control signatures before authenticating B's
    block. A full replica checks the exact parent against its durable data.
    The former leader need never approve its replacement.
 
-The parent must include the previous control record. A worker can be
+The parent must include the preceding control decision. A worker can be
 behind without holding up promotion. A worker that has applied a discarded
 tail must rebuild from accepted history. A later projection alone cannot
 undo an external action or retract a secret already delivered.
 
-When the leader stays in place, a membership or policy change extends
-its current head. If another block commits before the change, obtain
-fresh signatures over the new parent.
+When the leader stays in place, a decision binds the preceding control
+head and no block. Blocks that commit before it leave its signatures
+valid. Another control decision accepted first requires fresh signatures.
 
 [Sparse stream heads](event-log-storage.md#sparse-stream-heads) leave the
 choice of parent unchanged. Preserve both leaders' boundary seals even
@@ -135,10 +114,10 @@ Keep track of which replica actually acknowledged each boundary. Another
 standby may lag. Continuing without that acknowledgement can lose
 published writes, including revocations. The policy for doing so is deferred.
 
-Projection-only workers receive the signed control chain with their
-snapshot and changes with the relevant delta. Redacted and full readers
-receive the original records in core. All consumers retain their last
-accepted control statement. Check the history as well as the number
+Projection-only workers receive the control sequence with their
+snapshot and each later decision with the relevant delta. Redacted and
+full readers receive the `ControlWrite` versions in core. All consumers
+retain their last accepted control head. Check the history as well as the number
 when reconnecting. If the cursor is on a discarded branch, verify the
 control evidence in `Rebase`, find a common prefix and rebuild before
 resuming. See [checkpoint transfer](event-log-storage.md#checkpoint-transfer)
@@ -146,40 +125,43 @@ when the required prefix has been compacted.
 
 ## Secrets
 
-Every primary member hosts the keeper. A standby derives its requirements
-from the full log and requests missing items from the leader through
+The leader and every standby hold the
+[control material](../../spec/index.html#control-material): each
+established guard version, the keys of the leader scope and, for TDH2a,
+the leader share of each live pair. A standby derives what it lacks from
+the full log and requests it from the leader through
 [AcquirePrimaryMaterial](../../datamodel/protocols/cluster/primary.dm).
-It obtains every required PrimaryMaster and Keeper version and, for
-TDH2a, the existing primary share of each live pair. Standard needs no
-primary shares. No custodian participates in provisioning a primary.
+No custodian participates in provisioning a standby. See
+[key material transfers](../../spec/index.html#key-material-transfers).
 
-Only recipient-encrypted transfers travel on the authenticated channel.
-The standby installs its own machine slots, persists shares locally by
-their public points and reports [usable inventory](../../datamodel/README.md#key-material-report).
-A leadership swap preserves the slots and pairs. A departed member loses
-access to transfers and removes its material. A disconnected member
-remains assigned. Retained private copies and backups limit erasure.
+Each transfer is sealed to a one-time key of the standby and signed by
+the leader. The standby stores the material under its machine key and
+reports [usable inventory](../../datamodel/README.md#key-material-report).
+A promotion that keeps the membership keeps the material and the pairs.
+When a member leaves the group, the leader reserves a new guard version
+and a new epoch of the leader scope. A disconnected standby keeps its
+assignment. Retained private copies and backups limit erasure.
 
 ## Moving a tenant
 
-1. An authorised controller adds the destination as a standby. A new
-   control-only node has no worker or custody duties.
-2. The destination catches up on the log and obtains its primary material.
+1. The root or a holder of `ManageStandbys` appoints the destination as
+   a standby. A node admitted with the appointment has no worker
+   capability and no custody entitlement.
+2. The destination catches up on the log and obtains its control material.
 3. For a planned move, stop new writes at the source, drain accepted
    writes, and check the destination's durable head and local material
    against that exact final block. A reported inventory alone is insufficient.
 4. Sign the promotion and move traffic to the new leader. Remove the
-   previous primary from the standby list when it is no longer needed.
+   standby assignment of the previous leader when it is no longer needed.
 
 Moving one tenant leaves the authority and history of other tenants on
-the same host unchanged. A worker that also hosts a primary keeps its
-worker membership when removed from control.
+the same host unchanged. A node with a worker capability keeps its
+membership when its principal leaves the leader and standby group.
 
 ## Deferred implementation decisions
 
-- Establish one accepted successor under competing proposals, partitions
-  and voter changes. Define durable voting rounds, fencing of the former
-  leader and recovery after loss of the control signing key. Sufficient
+- Establish one accepted successor under competing proposals and
+  partitions. Define the fencing of the former leader. Sufficient
   signatures on a proposal establish permission alone.
 - Define publication timeouts, rollback limits and escalation if evidence
   of a newer head exists but its data cannot be recovered. Handle reused

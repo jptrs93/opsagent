@@ -14,7 +14,6 @@ pub struct LogicalUser {
     pub name: Option<NonEmptyString>,
     pub web_authn_id: Vec<u8>,
     pub email: Option<NonEmptyString>,
-    pub password_hash: Option<NonEmptyString>,
     pub status: UserStatus,
     pub invite: Option<u64>,
 }

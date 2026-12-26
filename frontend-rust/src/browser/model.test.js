@@ -3,8 +3,29 @@ import {test} from 'node:test';
 import {deploymentDnsLabel} from '../lib/deployment.js';
 import {parseIpAddress} from '../lib/ipaddr.js';
 import {editor, record} from './model.js';
+import {LINK_ACTIVE, LINK_REVOKED} from '../lib/userLinks.js';
 
 const choice = (name, value = {}) => ({value: {[name]: value}});
+
+test('rename and approval preserve the full profile including its user handle', () => {
+    const current = {id: 7, name: 'alice', email: 'alice@example.org', webAuthnId: new Uint8Array([1, 2, 3]), invite: 4, status: 2};
+    for (const edit of [{name: 'alice2'}, {status: 1}]) {
+        const next = structuredClone(editor('user', current));
+        Object.assign(next, edit);
+        assert.deepEqual(record('user', next), {...current, ...edit});
+    }
+});
+
+test('link revocation changes only the status of the parent record', () => {
+    for (const kind of ['userInvite', 'nodeInvite', 'agentSessionInvite', 'userRecovery']) {
+        const fields = kind === 'userRecovery' ? {userId: 7} : {label: 'invite', maxUses: 10, uses: 3};
+        if (kind === 'agentSessionInvite') fields.userId = 7;
+        const current = {id: 5, status: LINK_ACTIVE, expiresAt: new Date(9_000), ...fields};
+        const next = structuredClone(editor(kind, current));
+        next.status = LINK_REVOKED;
+        assert.deepEqual(record(kind, next), {...current, status: LINK_REVOKED});
+    }
+});
 const literal = value => ({value: choice('literal', value)});
 
 test('deployment editing preserves the original name, addresses, volume choice and shared memory', () => {
@@ -41,7 +62,8 @@ test('settings retain independent archive and asset destinations and the retenti
         });
         const forever = {keep: choice('forever')};
         const retention = {configuration: forever, instances: forever, statuses: forever, logs: forever, metrics: {keep: choice('days', {days: 30})}};
-        const config = {settings: {host, assets: choice('s3Target', bucket), archive, auth: {}, repo: {}, retention}};
+        const auth = {publicOrigin: 'https://ui.example.org:8443'};
+        const config = {settings: {host, assets: choice('s3Target', bucket), archive, auth, repo: {}, retention}};
         assert.deepEqual(record('systemConfig', editor('systemConfig', config)), config);
     }
 });

@@ -1,11 +1,9 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 
-use datamodel::block::{
-    AuthorKind, Block, EventHeaderSession, MutationKind, StreamBlock, StreamHead,
-};
+use datamodel::block::{AuthorKind, Block, EventHeaderSession, MutationKind, StreamHead};
 
-use crate::blocklog::{CORE_FIELD, REPORTED_FIELD, stream_hash};
+use crate::blocklog::{CORE_TAG, REPORTED_TAG, history_hash};
 use crate::types::{EntityType, Stream};
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -42,6 +40,7 @@ pub struct Summary {
 #[derive(Debug)]
 pub struct Checker {
     epoch: Option<u64>,
+    write_seq: u64,
     core: StreamHead,
     reported: StreamHead,
     held: HashMap<(u32, u64), (u32, bool)>,
@@ -56,7 +55,6 @@ impl Default for Checker {
 
 fn empty_head() -> StreamHead {
     StreamHead {
-        write_seq: 0,
         hash: [0; 32],
         state_root: [0; 32],
     }
@@ -76,6 +74,7 @@ impl Checker {
     pub fn new() -> Self {
         Self {
             epoch: None,
+            write_seq: 0,
             core: empty_head(),
             reported: empty_head(),
             held: HashMap::new(),
@@ -95,24 +94,27 @@ impl Checker {
         if *self.epoch.get_or_insert(block.epoch) != block.epoch {
             return fail("changes the epoch".into());
         }
-        if block.core.is_none() && block.reported.is_none() {
-            return fail("writes no stream".into());
+        if block.writes.is_empty()
+            || self.write_seq.checked_add(block.writes.len() as u64) != Some(block.seal.write_seq)
+        {
+            return fail("invalid write sequence".into());
         }
-        for (stream, field, written) in [
-            (Stream::Core, CORE_FIELD, &block.core),
-            (Stream::Reported, REPORTED_FIELD, &block.reported),
-        ] {
+        self.write_seq = block.seal.write_seq;
+        self.writes(block)
+            .map_err(|e| format!("block {seq}: {e}"))?;
+        for (stream, field) in [(Stream::Core, CORE_TAG), (Stream::Reported, REPORTED_TAG)] {
             let mut head = match stream {
                 Stream::Core => self.core.clone(),
                 Stream::Reported => self.reported.clone(),
             };
-            if let Some(written) = written {
-                if let Err(reason) = self.stream(stream, block, written) {
-                    return fail(reason);
-                }
-                head.write_seq += written.events.len() as u64;
-                head.hash = stream_hash(&head.hash, field, seq, block.time, &written.events);
-            }
+            head.hash = history_hash(
+                &head.hash,
+                field,
+                seq,
+                block.time,
+                self.write_seq,
+                &block.writes,
+            );
             let sealed = match stream {
                 Stream::Core => &block.seal.core,
                 Stream::Reported => &block.seal.reported,
@@ -134,32 +136,16 @@ impl Checker {
         summary.blocks += 1;
         summary.last_time = block.time;
         summary.encoded_bytes += encoded_bytes;
-        let events = [&block.core, &block.reported]
-            .into_iter()
-            .flatten()
-            .map(|stream| stream.events.len() as u64)
-            .sum();
+        let events = block.writes.len() as u64;
         *summary.events_per_block.entry(bucket(events)).or_default() += 1;
         Ok(())
     }
 
-    fn stream(
-        &mut self,
-        stream: Stream,
-        block: &Block,
-        written: &StreamBlock,
-    ) -> Result<(), String> {
-        if written.events.is_empty() {
-            return Err(format!("writes the {stream:?} stream with no event"));
-        }
+    fn writes(&mut self, block: &Block) -> Result<(), String> {
         let summary = &mut self.summary;
-        let count = match stream {
-            Stream::Core => &mut summary.core,
-            Stream::Reported => &mut summary.reported,
-        };
-        count.blocks += 1;
-        count.events += written.events.len() as u64;
-        for event in &written.events {
+        summary.core.blocks += u64::from(block.writes.iter().any(|w| w.touches_core()));
+        summary.reported.blocks += u64::from(block.writes.iter().any(|w| w.touches_reported()));
+        for event in &block.writes {
             let header = &event.header;
             if event.mutations.is_empty() {
                 return Err("holds a write with no mutation".into());
@@ -167,16 +153,12 @@ impl Checker {
             if header.author_time > block.time {
                 return Err("holds a write authored after the block".into());
             }
+            if header.requires_nonce() && header.nonce.is_none() {
+                return Err("holds a proposal without a nonce".into());
+            }
             let session_fits = matches!(
                 (&header.session, header.author_kind),
                 (None, _)
-                    | (
-                        Some(
-                            EventHeaderSession::UserSessionId(_)
-                                | EventHeaderSession::AgentSessionId(_)
-                        ),
-                        AuthorKind::User,
-                    )
                     | (
                         Some(EventHeaderSession::InstanceSessionId(_)),
                         AuthorKind::ServiceAccount
@@ -188,8 +170,21 @@ impl Checker {
                     header.author_kind
                 ));
             }
-            count.mutations += event.mutations.len() as u64;
-            count.max_mutations = count.max_mutations.max(event.mutations.len() as u64);
+            let reported = event
+                .mutations
+                .iter()
+                .filter(|m| datamodel::operations::EntityType::is_reported(m.header.entity_type))
+                .count();
+            for (count, n) in [
+                (&mut summary.core, event.mutations.len() - reported),
+                (&mut summary.reported, reported),
+            ] {
+                if n > 0 {
+                    count.events += 1;
+                    count.mutations += n as u64;
+                    count.max_mutations = count.max_mutations.max(n as u64);
+                }
+            }
             *summary
                 .authors
                 .entry((header.author_kind as u32, header.operation_id))
@@ -199,12 +194,6 @@ impl Checker {
                 let Some(entity_type) = EntityType::of(header.entity_type) else {
                     return Err(format!("writes the unknown type {}", header.entity_type));
                 };
-                if entity_type.stream() != stream {
-                    return Err(format!(
-                        "writes {} in the {stream:?} stream",
-                        entity_type.name()
-                    ));
-                }
                 let key = (header.entity_type, header.entity_id);
                 let expected = match (header.kind, self.held.get(&key)) {
                     (MutationKind::Create, None) => 1,
@@ -320,8 +309,9 @@ mod tests {
             header: EventHeader {
                 author_kind: AuthorKind::User,
                 author: 2,
-                session: Some(EventHeaderSession::UserSessionId(1)),
+                session: None,
                 author_time: 10,
+                nonce: Some(u64::from(version).to_be_bytes()),
                 operation_id: datamodel::operation_id::client::ENTITY_WRITES,
             },
             mutations: vec![Mutation {
@@ -341,18 +331,16 @@ mod tests {
     }
 
     fn block(seq: u64, before: &StreamHead, events: Vec<WriteEvent>) -> Block {
-        let hash = stream_hash(&before.hash, CORE_FIELD, seq, 20, &events);
+        let write_seq = seq - 1 + events.len() as u64;
+        let hash = history_hash(&before.hash, CORE_TAG, seq, 20, write_seq, &events);
         Block {
             block_seq: PositiveU64(seq),
             epoch: 1,
-            core: Some(StreamBlock {
-                events: events.clone(),
-            }),
-            reported: None,
+            writes: events,
             time: 20,
             seal: BlockSeal {
+                write_seq,
                 core: StreamHead {
-                    write_seq: before.write_seq + events.len() as u64,
                     hash,
                     state_root: [0; 32],
                 },
@@ -401,10 +389,8 @@ mod tests {
 
         let mut checker = Checker::new();
         let mut session = first.clone();
-        session.core.as_mut().expect("core").events[0]
-            .header
-            .author_kind = AuthorKind::Node;
-        session.seal = block(1, &empty_head(), session.core.clone().expect("core").events).seal;
+        session.writes[0].header.session = Some(EventHeaderSession::UserSessionId(1));
+        session.seal = block(1, &empty_head(), session.writes.clone()).seal;
         assert!(
             checker
                 .block(&session, 10)

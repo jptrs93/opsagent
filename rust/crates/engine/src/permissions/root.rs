@@ -1,211 +1,45 @@
-//! The worker has verified possession of the indicated root key. Recheck
-//! revocation on the thread that commits the operation.
+//! What a holder of a root signing key reads: the administrators of the
+//! cluster. The writer rechecks the current grant before applying a signed
+//! administrator recovery.
 use super::*;
-use crate::series;
-use datamodel::{block::EventHeader, operation_id::client};
-
-#[derive(Debug)]
-pub struct Admin {
-    pub user_id: u64,
-    pub name: String,
-    pub status: UserStatus,
-}
-#[derive(Debug)]
-pub enum Target {
-    Create { name: String, handle: Vec<u8> },
-    Recover(u64),
-}
+use datamodel::protocols::RootAdmin;
 
 impl State<'_> {
-    fn active_root(&self, id: u64) -> Result<RootKey> {
-        let root = self.require::<RootKey>(id)?;
-        if root.revoked_at.is_some() {
-            return Err(Error::Denied);
+    pub(crate) fn root_admin(&self, id: u64) -> Result<Option<RootAdmin>> {
+        if !Permissions::load(self, Subject::User(id), false)?.is_cluster_admin() {
+            return Ok(None);
         }
-        Ok(root)
-    }
-    fn rotation(&self, caller: Caller, now: i64) -> Result<u64> {
-        let user = self.human(caller, now)?;
-        super::granted(Permissions::load(self, Subject::User(user), false)?.is_cluster_admin())?;
-        Ok(user)
+        let row = self.latest::<User>(id)?;
+        let user = row.value.ok_or(Error::Denied)?;
+        super::granted(matches!(
+            user.unredacted.status,
+            UserStatus::Active | UserStatus::RecoveringLocked
+        ))?;
+        Ok(Some(RootAdmin {
+            user_id: id,
+            name: user
+                .redacted
+                .name
+                .as_ref()
+                .map(|v| v.0.clone())
+                .unwrap_or_default(),
+            status: user.unredacted.status,
+            user,
+            user_version: row.metadata.authorship.version.0,
+            credentials: self.live_keys(id)?,
+        }))
     }
 }
 
 impl Engine {
-    pub fn root_records(&self) -> Result<Vec<RootKey>> {
-        self.indexes()
-            .laws
-            .access
-            .root_keys
-            .iter()
-            .map(|id| State::Committed(self).active_root(*id))
-            .collect()
-    }
-
-    pub fn verify_root(&self, id: u64) -> Result<bool> {
-        let row = State::Committed(self).latest::<RootKey>(id)?;
-        if row.value.ok_or(Error::Denied)?.revoked_at.is_some() {
-            return Err(Error::Denied);
-        }
-        Ok(row.metadata.authorship.author_kind != AuthorKind::User)
-    }
-
-    pub fn root_admins(&self, key: u64) -> Result<Vec<Admin>> {
+    pub fn root_admins(&self) -> Result<Vec<RootAdmin>> {
         let state = State::Committed(self);
-        state.active_root(key)?;
         let mut result = vec![];
         for &id in &self.indexes().laws.access.approved_users {
-            if Permissions::load(&state, Subject::User(id), false)?.is_cluster_admin() {
-                let user = state.require::<User>(id)?;
-                result.push(Admin {
-                    user_id: id,
-                    name: user.redacted.name.map(|v| v.0).unwrap_or_default(),
-                    status: user.unredacted.status,
-                });
+            if let Some(admin) = state.root_admin(id)? {
+                result.push(admin);
             }
         }
         Ok(result)
-    }
-
-    pub fn authorize_rotation(&self, caller: Caller, now: i64) -> Result<()> {
-        State::Committed(self).rotation(caller, now).map(|_| ())
-    }
-
-    pub fn rotate_root(
-        &mut self,
-        now: i64,
-        caller: Caller,
-        expected: &[u64],
-        replacement: datamodel::protocols::PreparedRoot,
-    ) -> Result<()> {
-        self.write(now, |w| {
-            let user = State::Writer(w).rotation(caller, now)?;
-            let Caller::UserSession(session) = caller else {
-                unreachable!()
-            };
-            let current = w.view().laws().access.root_ids().collect::<Vec<_>>();
-            if current != expected {
-                return Err(Error::Stale);
-            }
-            let mut changes = vec![];
-            for id in current {
-                let mut old = State::Writer(w).active_root(id)?;
-                old.revoked_at = Some(now);
-                changes.push(w.put(old)?);
-            }
-            if replacement.root.id != w.next_id(series::ROOT_KEY)
-                || w.established_keys()?
-                    .into_iter()
-                    .ne(replacement.custody.iter().map(|r| r.unredacted.key_id))
-            {
-                return Err(Error::Law(&crate::law::ROOT_KEY_REPLACEMENT));
-            }
-            changes.push(w.put(replacement.root)?);
-            for id in w.live_ids(series::SECRET_KEYSLOT) {
-                if matches!(
-                    w.view().require::<SecretKeyslot>(id)?.unredacted.recipient,
-                    datamodel::partitions::unredacted::SecretKeyslotRecipient::Recovery(_)
-                ) {
-                    changes.push(w.delete(datamodel::operations::EntityType::SecretKeyslot, id)?);
-                }
-            }
-            for id in w.live_ids(series::CUSTODIAL_KEY_RECOVERY) {
-                changes
-                    .push(w.delete(datamodel::operations::EntityType::CustodialKeyRecovery, id)?);
-            }
-            for (i, mut s) in replacement.slots.into_iter().enumerate() {
-                s.unredacted.id = w.next_id(series::SECRET_KEYSLOT) + i as u64;
-                changes.push(w.put(s)?)
-            }
-            for (i, mut r) in replacement.custody.into_iter().enumerate() {
-                r.unredacted.id = w.next_id(series::CUSTODIAL_KEY_RECOVERY) + i as u64;
-                changes.push(w.put(r)?)
-            }
-            let delta = w.prepare_changes(changes)?;
-            w.apply(
-                EventHeader {
-                    author_kind: AuthorKind::User,
-                    author: user,
-                    session: Some(EventHeaderSession::UserSessionId(session)),
-                    author_time: now,
-                    operation_id: client::ROTATE_ROOT_KEY,
-                },
-                None,
-                delta,
-            )?;
-            Ok(())
-        })
-    }
-
-    pub fn root_login(
-        &mut self,
-        now: i64,
-        key: u64,
-        target: Target,
-        password: Option<String>,
-        handle: String,
-        hash: [u8; 32],
-    ) -> Result<Identity> {
-        self.write(now, |w| {
-            State::Writer(w).active_root(key)?;
-            let mut changes = vec![];
-            let (user, operation_id) = match target {
-                Target::Create { name, handle } => {
-                    crate::hold(!name.is_empty(), &crate::law::NON_EMPTY_STRING_NOT_EMPTY)?;
-                    if name.trim() != name {
-                        return Err(Error::Invalid("name has space around it"));
-                    }
-                    let id = w.next_id(series::USER);
-                    let user = User::from(datamodel::entities::core::LogicalUser {
-                        id,
-                        name: Some(NonEmptyString(name)),
-                        email: None,
-                        web_authn_id: handle,
-                        password_hash: password.map(NonEmptyString),
-                        status: UserStatus::Active,
-                        invite: None,
-                    });
-                    let grant = AuthzGrant {
-                        id: w.next_id(series::GRANT),
-                        name: None,
-                        disabled: false,
-                        builtin: AuthzGrantBuiltin::None,
-                        users: AuthzGrantUsers::AuthzExactUsers(AuthzExactUsers {
-                            users: vec![id],
-                        }),
-                        grant: AuthzGrantGrant::AuthzTemplateGrant(AuthzTemplateGrant {
-                            template_id: 1,
-                            args: vec![],
-                        }),
-                    };
-                    changes.push(w.put(user)?);
-                    changes.push(w.put(grant)?);
-                    (id, client::CREATE_ROOT_ADMIN)
-                }
-                Target::Recover(id) => {
-                    let mut user = w.require_approved_user(id)?;
-                    if !w.administrator(id)? {
-                        return Err(Error::Denied);
-                    }
-                    let previous = user.clone();
-                    user.redacted.password_hash = password.map(NonEmptyString);
-                    user.unredacted.status = UserStatus::Active;
-                    if user != previous {
-                        changes.push(w.put(user)?);
-                    }
-                    changes.extend(w.revoke_keys(id)?);
-                    w.end_sessions(id)?;
-                    (id, client::RECOVER_ROOT_ADMIN)
-                }
-            };
-            let header = EventHeader {
-                author_kind: AuthorKind::RootKey,
-                author: key,
-                session: None,
-                author_time: now,
-                operation_id,
-            };
-            w.start_user_session(user, handle, hash, None, header, changes)
-        })
     }
 }

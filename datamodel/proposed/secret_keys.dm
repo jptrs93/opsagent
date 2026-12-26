@@ -8,10 +8,10 @@ laws global secret_keys@G1 {
         prose "Hash each ciphertext part separately in the mutation commitment. A viewer receives the part hash. A rename or directory change preserves the content and all its commitments."
     }
     author_commitment@2 {
-        prose "For a custodial write the signed operation commits to placement, key ID, value ciphertext hash and hash of the complete inner DataKeyWrap including its proof. The keeper adds its seal outside that signature. The block also commits to the actual seal."
+        prose "For a custodial write the signed operation commits to placement, key ID, value ciphertext hash and hash of the complete inner DataKeyWrap including its proof. The secret guard adds its seal outside that signature. The block also commits to the actual seal."
     }
     local_material@3 {
-        prose "Only SecretKeyslot and CustodialKeyRecovery carry encrypted copies of the operational keys they protect. Private shares, join offsets, unsealed wraps, plaintext values, data keys and release contributions never enter the log."
+        prose "Only GuardKeyRecovery and CustodialKeyRecovery carry encrypted copies of the operational keys they protect. Private shares, join offsets, unsealed wraps, plaintext values, data keys and release contributions never enter the log."
     }
 }
 
@@ -31,10 +31,10 @@ type Secret@R1 {
     key@2: core.FileName
     space_id@3: ?core.Space.id
     directory_id@4: ?core.VaultDirectory.id
-    content@5: oneof { core.Secret.PrimarySealed@1 | core.Secret.CustodialSealed@2 }
+    content@5: core.Secret.CustodialSealed
     laws global {
         protection@1 {
-            prose "Each space secret uses CustodialSealed for its own space. An internal ingress ACME private key uses CustodialSealed for the system scope. System credentials consumed by the primary use PrimarySealed. The caller cannot downgrade protection."
+            prose "Each secret is sealed to a key of its scope: a space secret to its space, an internal ingress ACME private key to the ingress scope and every other system secret to the leader scope."
         }
         key_epoch@2 {
             prose "A new custodial value uses the current authenticated key epoch of its scope. A retained value keeps its original key ID. Each value encryption uses a fresh data key."
@@ -48,7 +48,7 @@ type Secret@R1 {
             prose "For a custodial release the primary and custodian independently check identity, signature, current entitlement, expiry, verified history extending the observed head, exact content and version. A custodian verifies redacted core including every required authority and entitlement dependency. Refuse missing evidence."
         }
         reveal@2 {
-            prose "A session requires secret.reveal on the space secret. No session reveals an internal secret. PrimarySealed uses its separate primary access path."
+            prose "A session requires secret.reveal on the space secret. No session reveals an internal secret."
         }
         runtime_input@3 {
             prose "A node requires a verified current runtime pin or publication entitlement for this version. An ingress TLS key requires the exact certificate reference of the issued attempt and current publication of that hostname."

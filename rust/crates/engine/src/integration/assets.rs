@@ -51,8 +51,7 @@ fn claims_are_session_bound_atomic_and_single_use() -> Result<()> {
         e.submit(3, ALICE, op(vec![Mutation::Create(forged.into())]))
             .is_err()
     );
-    let mut wrong = op(vec![attach("x", first)]);
-    wrong.header.session = Some(EventHeaderSession::UserSessionId(9));
+    let wrong = op(vec![attach("x", first)]);
     assert!(matches!(
         e.submit(3, Caller::UserSession(9), wrong),
         Err(Error::Denied)
@@ -66,11 +65,11 @@ fn claims_are_session_bound_atomic_and_single_use() -> Result<()> {
         e.submit(3, ALICE, op(vec![attach("x", first), attach("x", other)]))
             .is_err()
     );
-    let receipts = e.submit(3, ALICE, op(vec![attach("x", first)]))?;
+    let receipts = e.submit(3, ALICE, op(vec![attach("x", first)]).at(3))?;
     assert_eq!(receipts.len(), 1);
     assert!(e.submit(3, ALICE, op(vec![attach("y", first)])).is_err());
     let block = e.commit(&mut log)?.unwrap();
-    let events = &block.core.as_ref().unwrap().events;
+    let events = &block.writes;
     assert_eq!(events.len(), 2);
     assert_eq!(
         events[1].header.operation_id,
@@ -85,6 +84,7 @@ fn claims_are_session_bound_atomic_and_single_use() -> Result<()> {
             entity: asset(1, name, id).into(),
             version,
         }])
+        .at(4)
     };
     e.submit(4, ALICE, replace("rename", first, 2))?;
     e.submit(4, ALICE, replace("rename", other, 3))?;
@@ -114,7 +114,8 @@ fn claims_are_session_bound_atomic_and_single_use() -> Result<()> {
             entity_type: EntityType::Asset,
             id: 1,
             version: 4,
-        }]),
+        }])
+        .at(6),
     )?;
     e.commit(&mut log)?;
     assert_eq!(e.live(ASSET_CONTENT).count(), 2);
@@ -126,35 +127,40 @@ fn upload_rechecks_session_and_deadline_without_pruning() -> Result<()> {
     let (_file, mut e) = File::create("asset-deadline");
     bootstrap(&mut e)?;
     let mut session = e.latest::<UserSession>(7)?.unwrap().value.unwrap();
-    session.unredacted.expires_at = i64::MAX;
+    session.unredacted.id = 9;
+    session.unredacted.session_id = NonEmptyString("long".into());
+    session.redacted.token_hash = Some(NonEmptyBytes(vec![123]));
+    session.unredacted.lifetime = datamodel::authority::MAX_USER_SESSION_LIFETIME;
+    let caller = Caller::UserSession(9);
     e.write(1, |w| {
         fixture(
             w,
             vec![
                 Mutation::Create(space(1, "one").into()),
-                w.put(session.clone())?,
+                Mutation::Create(session.clone().into()),
             ],
         )
     })?;
     e.commit(&mut Log::default())?;
-    let (upload, _) = e.prepare_upload(ALICE, 2)?;
-    let stored = e.register_asset_content(ALICE, 2, upload, "a".repeat(64), [0; 32], 0)?;
+    let (upload, _) = e.prepare_upload(caller, 2)?;
+    let stored = e.register_asset_content(caller, 2, upload, "a".repeat(64), [0; 32], 0)?;
     e.commit(&mut Log::default())?;
     assert_eq!(stored.expires_at, 2 + 86_400_000);
-    assert!(
-        e.submit(
-            stored.expires_at,
-            ALICE,
-            op(vec![attach("late", stored.content_id)])
-        )
-        .is_err()
-    );
+    let late = op(vec![attach("late", stored.content_id)]).at(stored.expires_at);
+    assert!(e.submit(stored.expires_at, caller, late).is_err());
     assert_eq!(e.live(ASSET_CONTENT).count(), 1);
-    let (upload, _) = e.prepare_upload(ALICE, stored.expires_at)?;
-    session.unredacted.revoked_at = Some(stored.expires_at);
+    let (upload, _) = e.prepare_upload(caller, stored.expires_at)?;
+    session.unredacted.status = UserSessionStatus::Revoked;
     e.write(stored.expires_at, |w| fixture(w, vec![w.put(session)?]))?;
     assert!(matches!(
-        e.register_asset_content(ALICE, stored.expires_at, upload, "b".repeat(64), [0; 32], 0),
+        e.register_asset_content(
+            caller,
+            stored.expires_at,
+            upload,
+            "b".repeat(64),
+            [0; 32],
+            0
+        ),
         Err(Error::Denied)
     ));
     Ok(())
@@ -194,12 +200,7 @@ fn bucket_uses_pinned_settings_and_secrets() -> Result<()> {
         space_id: None,
         key: FileName("key".into()),
         directory_id: None,
-        value: None,
-        sealed: Some(SecretSealed::PrimarySealed(PrimarySealed {
-            master_key_version: PositiveU32(1),
-            ciphertext: NonEmptyBytes(vec![5]),
-            nonce: NonEmptyBytes(vec![6]),
-        })),
+        sealed: Some(crate::tests::content(None)),
     });
     let plain = PlainValue::from(LogicalPlainValue {
         id: 1,
@@ -209,10 +210,11 @@ fn bucket_uses_pinned_settings_and_secrets() -> Result<()> {
         value: "original".into(),
     });
     e.write(1, |w| {
+        fixture(w, vec![Mutation::Create(space(1, "one").into())])?;
+        fixture_keys(w, 1)?;
         fixture(
             w,
             vec![
-                Mutation::Create(space(1, "one").into()),
                 Mutation::Create(secret.into()),
                 Mutation::Create(plain.into()),
                 Mutation::Create(cfg.clone().into()),

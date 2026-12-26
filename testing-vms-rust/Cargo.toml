@@ -5,11 +5,16 @@ edition = "2024"
 publish = false
 
 [dev-dependencies]
+admin-key = { path = "../rust/crates/admin-key" }
+auth = { path = "../rust/crates/auth" }
+bip39 = { version = "2.2.2", default-features = false, features = ["zeroize"] }
+ring = "0.17"
+zeroize = "1"
 custody = { path = "../rust/crates/custody" }
 base64 = "0.22"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
 tokio-tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }
-client = { path = "../rust/crates/client", features = ["websocket", "workload"] }
+client = { path = "../rust/crates/client", features = ["root", "websocket", "workload"] }
 datamodel = { path = "../rust/crates/datamodel" }
 hex = "0.4"
 reqwest = { version = "0.12", default-features = false }

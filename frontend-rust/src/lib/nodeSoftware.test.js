@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {KEEP, SAME, nextRelease, nvidiaLine, proxyLine, releaseLine, releaseProgress, softwareLine, upgradeOrder, wantedOf} from "./nodeSoftware.js";
+import {KEEP, SAME, nextRelease, nvidiaLine, proxyLine, releaseLine, releaseProgress, runtimeLine, softwareLine, upgradeOrder, wantedOf} from "./nodeSoftware.js";
 
 const AMD64 = 1, ARM64 = 2;
 const hash = byte => new Uint8Array(32).fill(byte);
@@ -50,8 +50,11 @@ test("a rollout waits until the node states the release and the proxy it was tol
     assert.equal(releaseProgress(upgraded, wanted).state, "done");
     assert.equal(releaseProgress({...upgraded, settled: false}, wanted).state, "waiting");
     assert.equal(releaseProgress({...upgraded, netVersion: "0.0.9"}, wanted).state, "waiting");
-    assert.deepEqual(releaseProgress({...machine, agentFailure: "hash differs"}, wanted), {state: "failed", detail: "hash differs"});
-    assert.deepEqual(releaseProgress({...upgraded, proxyFailure: "no binary"}, wanted), {state: "failed", detail: "no binary"});
+    assert.deepEqual(releaseProgress({...machine, agentFailure: 4}, wanted), {state: "failed", detail: "A downloaded binary does not have the hash this release states."});
+    assert.deepEqual(releaseProgress({...upgraded, proxyFailure: 2}, wanted),
+        {state: "failed", detail: "Neither the node's release source nor the published release has the binary of the proxy release for the node's architecture."});
+    assert.deepEqual([runtimeLine({containerd: "2.3.7", runc: "1.5.3"}), runtimeLine({runc: "1.5.3"}), runtimeLine({}), runtimeLine(undefined)],
+        ["containerd 2.3.7 · runc 1.5.3", "runc 1.5.3", "", ""]);
 });
 
 test("a node that states no proxy release runs the proxy of the release it runs", () => {
@@ -79,7 +82,7 @@ test("a node that keeps an install made on the machine has nothing left to do fo
 
 test("a rollout takes every member, and the node that hosts the cluster last", () => {
     const order = upgradeOrder([
-        {id: 1, name: "primary", isPrimary: true}, {id: 5, name: "standby", isStandby: true}, {id: 3, name: "b"}, {id: 2, name: "a"}, {id: 4, name: "gone", evicted: true},
+        {id: 1, name: "primary", isLeader: true}, {id: 5, name: "standby", isStandby: true}, {id: 3, name: "b"}, {id: 2, name: "a"}, {id: 4, name: "gone", evicted: true},
     ]);
     assert.deepEqual(order.map(m => m.name), ["a", "b", "standby", "primary"]);
 });

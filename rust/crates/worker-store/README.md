@@ -11,8 +11,10 @@ the file. There is no background MatDB compaction.
 | Owner | Series | Key |
 | --- | --- | --- |
 | Worker | Core frames | Block sequence |
-| Worker | Replay cursor, desired snapshot | One singleton per series |
-| Worker | Control history | Epoch |
+| Worker | Replay cursor | 0 for the block reached, 1 for the control sequence number reached |
+| Worker | Desired snapshot | 0 for the snapshot, 1 for the node's leaves of itself, 2 for the mark that it dropped them |
+| Worker | Control decisions | 0 for the pinned control checkpoint, else the control sequence number |
+| Worker | Member certificate | One singleton |
 | Worker | Custody records | Entity type and ID |
 | Worker | Sealed custody material | Custodial key ID |
 | Worker | Sealed runtime inputs | Kind, ID and version |

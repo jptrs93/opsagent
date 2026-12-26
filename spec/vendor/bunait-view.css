@@ -1,0 +1,122 @@
+/* Bunait DSL · read-only views. MIT. */
+bunait-view, pre[data-bunait] {
+  --bunait-border: #dbe2e9;
+  --bunait-accent: #2255a1;
+  display: block;
+  margin: 1rem 0;
+  border: 1px solid var(--bunait-border);
+  border-radius: 8px;
+  background: #f9fafc;
+  color: #243040;
+}
+bunait-view .controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.85rem;
+  padding: 0.38rem 1rem;
+  background: #f1f4f8;
+  border-radius: 8px 8px 0 0;
+  border-bottom: 1px solid var(--bunait-border);
+  font: 0.8rem/1.5 system-ui, sans-serif;
+  color: #485469;
+}
+bunait-view .controls:not(:has(> :not([hidden]))) { display: none; }
+bunait-view label:not([hidden]) {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.38rem;
+  min-height: 1.65rem;
+  cursor: pointer;
+}
+bunait-view input { margin: 0; accent-color: var(--bunait-accent); cursor: pointer; }
+bunait-view button {
+  font: inherit;
+  color: var(--bunait-accent);
+  text-indent: 0;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  border-radius: 3px;
+}
+bunait-view button:focus-visible { outline: 2px solid var(--bunait-accent); outline-offset: 2px; }
+bunait-view .toggle { margin-left: auto; font-weight: 550; min-height: 1.65rem; }
+bunait-view .toggle:hover { text-decoration: underline; text-underline-offset: 0.2em; }
+bunait-view pre { margin: 0; border: none; background: none; }
+bunait-view pre, pre[data-bunait] { padding: 0.9rem 1.1rem; }
+bunait-view pre code, pre[data-bunait] code {
+  display: block;
+  padding: 0;
+  background: none;
+  color: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: 0.86rem/1.65 ui-monospace, Menlo, Consolas, monospace;
+}
+pre[data-bunait] code.bunait-source { white-space: normal; }
+:is(bunait-view, .bunait-source) .line {
+  display: block;
+  white-space: pre-wrap;
+  min-height: 1lh;
+  padding-inline-start: var(--indent);
+  text-indent: calc(-1 * var(--indent));
+}
+:is(bunait-view, .bunait-source) .choice:not(.stacked) { white-space: pre; }
+:is(bunait-view, .bunait-source) .choice.stacked .separator { display: none; }
+:is(bunait-view, .bunait-source) .choice.stacked .member {
+  display: block;
+  text-indent: 0;
+  padding-inline-start: 4ch;
+}
+bunait-view .declaration { display: block; }
+bunait-view .declaration + .declaration { margin-top: 1em; }
+bunait-view .declaration .declaration {
+  margin: 0.25em 0 0.35em 4ch;
+  border-left: 2px solid #b1c8e7;
+  padding: 0.2em 0 0.2em 1.4ch;
+}
+:is(bunait-view, .bunait-source) .tag { color: #66758a; }
+:is(bunait-view, .bunait-source) .comment { color: #586b79; font-style: italic; }
+:is(bunait-view, .bunait-source) .keyword { color: #783f97; font-weight: 600; }
+:is(bunait-view, .bunait-source) .type { color: #086558; }
+:is(bunait-view, .bunait-source) .level { color: #783f97; }
+:is(bunait-view, .bunait-source) .literal { color: #984024; }
+:is(bunait-view, .bunait-source) .operator { color: #714688; }
+:is(bunait-view, .bunait-source) .annotation { color: #8a4c0a; }
+:is(bunait-view, .bunait-source) .string { color: #515f32; }
+:is(bunait-view, .bunait-source) .name { color: #213653; font-weight: 550; }
+bunait-view [data-ref] {
+  font-weight: 550;
+  text-decoration: underline dotted #95b0d9;
+  text-underline-offset: 0.23em;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+bunait-view [data-ref]::after {
+  content: '';
+  display: inline-block;
+  width: 0.34em;
+  height: 0.34em;
+  margin: 0 0.3em 0.12em 0.38em;
+  border: solid currentColor;
+  border-width: 1.5px 1.5px 0 0;
+  transform: rotate(45deg);
+}
+bunait-view [data-ref][aria-expanded=true]::after { transform: translateY(-0.12em) rotate(135deg); }
+bunait-view [data-ref]:is(:hover, [aria-expanded=true]) {
+  text-decoration: none;
+  background: #e1ebfa;
+  box-shadow: 0 0 0 2px #e1ebfa;
+}
+@media (max-width: 560px) {
+  bunait-view pre, pre[data-bunait] { padding: 0.7rem; }
+  bunait-view pre code, pre[data-bunait] code { font-size: 0.79rem; }
+  bunait-view .controls { gap: 0.1rem 0.65rem; padding: 0.35rem 0.7rem; font-size: 0.75rem; }
+  bunait-view .declaration .declaration { margin-left: 1ch; padding-left: 0.9ch; }
+  :is(bunait-view, .bunait-source) .choice.stacked .member { padding-inline-start: 2ch; }
+  :is(bunait-view, .bunait-source) .line {
+    padding-inline-start: calc(var(--indent) * 0.5);
+  }
+}
+@media print { bunait-view .controls { display: none; } }

@@ -42,7 +42,13 @@ impl Archive {
             name: b.name,
             prefix: b.prefix,
             access_key: b.access_key,
-            secret: Credential(host.unseal(tenant, b.secret.0, &b.secret.1)?),
+            secret: Credential(runtime::leader::open(
+                engine,
+                tenant,
+                host,
+                b.secret.0,
+                &b.secret.1,
+            )?),
         };
         Ok(Some(Arc::new(ArchiveBucket::new(bucket)?)))
     }

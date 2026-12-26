@@ -3,6 +3,7 @@ package reconciler
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,9 +19,10 @@ const (
 )
 
 type fakeSSH struct {
-	files     sshFiles
-	checkErr  error
-	reloadErr error
+	files        sshFiles
+	checkErr     error
+	effectiveErr error
+	reloadErr    error
 	// override is a value of the effective configuration that another file
 	// sets first.
 	override map[string]string
@@ -35,6 +37,9 @@ func (f *fakeSSH) Check(context.Context) error {
 }
 
 func (f *fakeSSH) Effective(context.Context) (string, error) {
+	if f.effectiveErr != nil {
+		return "", f.effectiveErr
+	}
 	values := map[string]string{"passwordauthentication": "yes", "authorizedkeysfile": ".ssh/authorized_keys .ssh/authorized_keys2", "authorizedkeyscommand": "none"}
 	if raw, err := os.ReadFile(f.files.DropIn); err == nil {
 		for _, line := range strings.Split(string(raw), "\n") {
@@ -110,7 +115,7 @@ func testSSH(t *testing.T, mainConfig string) (*profiles, *fakeSSH) {
 
 // outcomeOf is the outcome of the wanted profile, which a test expects the
 // node to have.
-func outcomeOf(t *testing.T, p *profiles) (apigen.Maybe[apigen.AppliedProfile], string) {
+func outcomeOf(t *testing.T, p *profiles) (apigen.Maybe[apigen.AppliedProfile], profileCause) {
 	t.Helper()
 	of, failure, _, ok := p.outcome()
 	if !ok {
@@ -119,7 +124,7 @@ func outcomeOf(t *testing.T, p *profiles) (apigen.Maybe[apigen.AppliedProfile], 
 	return of, failure
 }
 
-func sudoFailureOf(t *testing.T, p *profiles) string {
+func sudoFailureOf(t *testing.T, p *profiles) profileCause {
 	t.Helper()
 	_, _, failure, ok := p.outcome()
 	if !ok {
@@ -188,8 +193,8 @@ func TestAnExactProfileWritesTheKeysOfEachAccountAndTheDropInAndReloads(t *testi
 	p.reconcile(context.Background())
 
 	got, failure := outcomeOf(t, p)
-	if !got.Present || got.Value.ProfileID != 4 || got.Value.Version != 2 || failure != "" || len(got.Value.MissingAccounts) != 0 {
-		t.Fatalf("applied = %+v with the failure %q, want profile 4 version 2 with no failure", got, failure)
+	if !got.Present || got.Value.ProfileID != 4 || got.Value.Version != 2 || failure != 0 || len(got.Value.MissingAccounts) != 0 {
+		t.Fatalf("applied = %+v with the failure %d, want profile 4 version 2 with no failure", got, failure)
 	}
 	want := map[string]string{"ops": testKey + " ops@laptop\n" + otherKey + "\n", "root": otherKey + "\n"}
 	if keys := keysOf(t, p); !sameKeys(keys, want) {
@@ -223,8 +228,8 @@ func TestAnAddedProfileKeepsTheOwnKeysOfEachAccount(t *testing.T) {
 	p, _ := testSSH(t, includeMain)
 	p.want(desired(4, 1, sshOf(added, account("ops", testKey))))
 	p.reconcile(context.Background())
-	if got, failure := outcomeOf(t, p); !got.Present || failure != "" {
-		t.Fatalf("applied = %+v with the failure %q", got, failure)
+	if got, failure := outcomeOf(t, p); !got.Present || failure != 0 {
+		t.Fatalf("applied = %+v with the failure %d", got, failure)
 	}
 	dropIn, _ := os.ReadFile(p.files.DropIn)
 	if !strings.Contains(string(dropIn), "AuthorizedKeysFile "+p.files.KeysDir+"/%u .ssh/authorized_keys .ssh/authorized_keys2\n") || strings.Contains(string(dropIn), "AuthorizedKeysCommand") {
@@ -236,13 +241,33 @@ func TestAnAccountTheMachineDoesNotHaveIsStated(t *testing.T) {
 	p, host := testSSH(t, includeMain)
 	p.want(desired(4, 1, sshOf(exact, account("ops", testKey), account("zed", testKey), account("ann", testKey))))
 	p.reconcile(context.Background())
-	if got, failure := outcomeOf(t, p); !got.Present || failure != "" || !slices.Equal(got.Value.MissingAccounts, []string{"ann", "zed"}) {
-		t.Fatalf("applied = %+v with the failure %q, want the missing accounts ann and zed and no failure", got, failure)
+	if got, failure := outcomeOf(t, p); !got.Present || failure != 0 || !slices.Equal(got.Value.MissingAccounts, []string{"ann", "zed"}) {
+		t.Fatalf("applied = %+v with the failure %d, want the missing accounts ann and zed and no failure", got, failure)
 	}
 	host.accounts = append(host.accounts, "ann", "zed")
 	p.reconcile(context.Background())
 	if got, _ := outcomeOf(t, p); len(got.Value.MissingAccounts) != 0 || host.reloads != 1 {
 		t.Fatalf("after the accounts were made: applied = %+v, reloads = %d, want none missing and no second reload", got, host.reloads)
+	}
+}
+
+func TestTheFirstMissingAccountsAreStatedUpToTheMaximum(t *testing.T) {
+	p, _ := testSSH(t, includeMain)
+	users := []string{"ops", "zed", "zed"}
+	for i := range 300 {
+		users = append(users, fmt.Sprintf("user%03d", 299-i))
+	}
+	p.want(desired(4, 1, sshOf(exact, group(users, testKey))))
+	p.reconcile(context.Background())
+	got, _ := outcomeOf(t, p)
+	missing := got.Value.MissingAccounts
+	if len(missing) != apigen.MaxMissingAccounts || missing[0] != "user000" || missing[255] != "user255" || !slices.IsSorted(missing) {
+		t.Fatalf("%d missing accounts from %q to %q, want the first %d in order", len(missing), missing[0], missing[len(missing)-1], apigen.MaxMissingAccounts)
+	}
+	p.want(desired(4, 2, sshOf(exact, group([]string{"zed", "ops", "amy", "zed"}, testKey))))
+	p.reconcile(context.Background())
+	if got, _ = outcomeOf(t, p); !slices.Equal(got.Value.MissingAccounts, []string{"amy", "zed"}) {
+		t.Fatalf("missing accounts = %q, want amy and zed", got.Value.MissingAccounts)
 	}
 }
 
@@ -258,8 +283,8 @@ func TestARestartReadsTheProfileTheMachineHoldsFromItsFiles(t *testing.T) {
 	}
 	again.want(wanted)
 	again.reconcile(context.Background())
-	if got, failure := outcomeOf(t, again); !got.Present || got.Value.ProfileID != 4 || got.Value.Version != 2 || failure != "" || host.reloads != 1 {
-		t.Fatalf("after a restart the outcome is %+v with the failure %q and %d reloads, want profile 4 version 2 and no second reload", got, failure, host.reloads)
+	if got, failure := outcomeOf(t, again); !got.Present || got.Value.ProfileID != 4 || got.Value.Version != 2 || failure != 0 || host.reloads != 1 {
+		t.Fatalf("after a restart the outcome is %+v with the failure %d and %d reloads, want profile 4 version 2 and no second reload", got, failure, host.reloads)
 	}
 }
 
@@ -268,15 +293,15 @@ func TestAFailureLeavesTheFilesAsTheyWereAndIsStated(t *testing.T) {
 		name  string
 		main  string
 		setup func(*fakeSSH)
-		want  string
+		want  profileCause
 	}{
-		{"no include", "PasswordAuthentication yes\n", func(*fakeSSH) {}, "has no Include"},
-		{"refused", includeMain, func(h *fakeSSH) { h.checkErr = errors.New("bad option") }, "sshd refuses the configuration"},
-		{"overridden", includeMain, func(h *fakeSSH) { h.override = map[string]string{"passwordauthentication": "yes"} }, "sets passwordauthentication"},
+		{"no include", "PasswordAuthentication yes\n", func(*fakeSSH) {}, profileNoInclude},
+		{"refused", includeMain, func(h *fakeSSH) { h.checkErr = errors.New("bad option") }, profileCheckFailed},
+		{"overridden", includeMain, func(h *fakeSSH) { h.override = map[string]string{"passwordauthentication": "yes"} }, profileOverridden},
 		{"command", includeMain, func(h *fakeSSH) {
 			h.override = map[string]string{"authorizedkeyscommand": "/usr/bin/ec2-instance-connect"}
-		}, "sets authorizedkeyscommand"},
-		{"reload", includeMain, func(h *fakeSSH) { h.reloadErr = errors.New("unit failed") }, "reloading sshd"},
+		}, profileOverridden},
+		{"reload", includeMain, func(h *fakeSSH) { h.reloadErr = errors.New("unit failed") }, profileReloadFailed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p, host := testSSH(t, tc.main)
@@ -284,8 +309,8 @@ func TestAFailureLeavesTheFilesAsTheyWereAndIsStated(t *testing.T) {
 			p.want(desired(4, 1, sshOf(exact, account("ops", testKey))))
 			p.reconcile(context.Background())
 			got, failure := outcomeOf(t, p)
-			if !got.Present || got.Value.Version != 1 || !strings.Contains(failure, tc.want) {
-				t.Fatalf("the outcome is of %+v with the failure %q, want version 1 with a failure that says %q", got, failure, tc.want)
+			if !got.Present || got.Value.Version != 1 || failure != tc.want {
+				t.Fatalf("the outcome is of %+v with the failure %d, want version 1 with the failure %d", got, failure, tc.want)
 			}
 			for _, path := range []string{p.files.DropIn, p.files.KeysDir} {
 				if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
@@ -304,8 +329,8 @@ func TestAFailureOfAChangePutsBackTheKeysOfTheVersionBefore(t *testing.T) {
 	host.checkErr = errors.New("bad option")
 	p.want(desired(4, 2, sshOf(exact, account("ops", otherKey))))
 	p.reconcile(context.Background())
-	if got, failure := outcomeOf(t, p); got.Value.Version != 2 || failure == "" {
-		t.Fatalf("the outcome is of %+v with the failure %q, want version 2 failed", got, failure)
+	if got, failure := outcomeOf(t, p); got.Value.Version != 2 || failure == 0 {
+		t.Fatalf("the outcome is of %+v with the failure %d, want version 2 failed", got, failure)
 	}
 	if keys := keysOf(t, p); !sameKeys(keys, before) {
 		t.Fatalf("after a failed change the keys are %q, want those of version 1 %q", keys, before)
@@ -318,8 +343,8 @@ func TestAFailureOfAChangePutsBackTheKeysOfTheVersionBefore(t *testing.T) {
 	host.checkErr = nil
 	p.want(desired(4, 3, sshOf(exact, account("ops", otherKey))))
 	p.reconcile(context.Background())
-	if got, failure := outcomeOf(t, p); got.Value.Version != 3 || failure != "" {
-		t.Fatalf("the outcome of the version after a failed one is of %+v with the failure %q, want version 3 applied", got, failure)
+	if got, failure := outcomeOf(t, p); got.Value.Version != 3 || failure != 0 {
+		t.Fatalf("the outcome of the version after a failed one is of %+v with the failure %d, want version 3 applied", got, failure)
 	}
 }
 
@@ -329,8 +354,8 @@ func TestNoProfileRemovesWhatTheNodeWrote(t *testing.T) {
 	p.reconcile(context.Background())
 	p.want(apigen.Maybe[apigen.DesiredProfile]{})
 	p.reconcile(context.Background())
-	if got, failure := outcomeOf(t, p); got.Present || failure != "" {
-		t.Fatalf("the outcome is of %+v with the failure %q, want no profile and no failure", got, failure)
+	if got, failure := outcomeOf(t, p); got.Present || failure != 0 {
+		t.Fatalf("the outcome is of %+v with the failure %d, want no profile and no failure", got, failure)
 	}
 	for _, path := range []string{p.files.DropIn, p.files.KeysDir} {
 		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
@@ -364,8 +389,8 @@ func TestAnAccountOfSeveralGroupsAcceptsTheKeysOfEachAndAKeyOnce(t *testing.T) {
 		group([]string{"ops", "deploy"}, testKey+"#shared"),
 		group([]string{"ops"}, otherKey, testKey+"#again"))))
 	p.reconcile(context.Background())
-	if got, failure := outcomeOf(t, p); !got.Present || failure != "" {
-		t.Fatalf("applied = %+v with the failure %q", got, failure)
+	if got, failure := outcomeOf(t, p); !got.Present || failure != 0 {
+		t.Fatalf("applied = %+v with the failure %d", got, failure)
 	}
 	want := map[string]string{"ops": testKey + " shared\n" + otherKey + "\n", "deploy": testKey + " shared\n"}
 	if keys := keysOf(t, p); !sameKeys(keys, want) {
@@ -378,8 +403,8 @@ func TestTheSudoSectionWritesItsFileAfterVisudoTookIt(t *testing.T) {
 	p.want(withSudo(desired(4, 1, nil), "ops", "zed"))
 	p.reconcile(context.Background())
 	got, _ := outcomeOf(t, p)
-	if failure := sudoFailureOf(t, p); failure != "" || !slices.Equal(got.Value.MissingAccounts, []string{"zed"}) {
-		t.Fatalf("applied = %+v with the sudo failure %q, want the missing account zed and no failure", got, failure)
+	if failure := sudoFailureOf(t, p); failure != 0 || !slices.Equal(got.Value.MissingAccounts, []string{"zed"}) {
+		t.Fatalf("applied = %+v with the sudo failure %d, want the missing account zed and no failure", got, failure)
 	}
 	want := "# Written by OpenDeploy from the node profile of this node. Changes are overwritten.\nops ALL=(ALL:ALL) NOPASSWD: ALL\nzed ALL=(ALL:ALL) NOPASSWD: ALL\n"
 	raw, _ := os.ReadFile(p.sudoFiles.DropIn)
@@ -408,7 +433,7 @@ func TestTheSudoSectionWritesItsFileAfterVisudoTookIt(t *testing.T) {
 
 	p.want(desired(4, 2, nil))
 	p.reconcile(context.Background())
-	if _, err := os.Stat(p.sudoFiles.DropIn); !errors.Is(err, os.ErrNotExist) || sudoFailureOf(t, p) != "" {
+	if _, err := os.Stat(p.sudoFiles.DropIn); !errors.Is(err, os.ErrNotExist) || sudoFailureOf(t, p) != 0 {
 		t.Fatalf("a profile with no sudo section left the file (%v) or failed", err)
 	}
 }
@@ -418,10 +443,10 @@ func TestAFailureOfTheSudoSectionLeavesNoFileAndIsStatedBesideTheSSHSection(t *t
 		name    string
 		sudoers string
 		refuse  error
-		want    string
+		want    profileCause
 	}{
-		{"no includedir", "root ALL=(ALL:ALL) ALL\n", nil, "has no includedir"},
-		{"refused", includeSudoers, errors.New("syntax error"), "visudo refuses the file"},
+		{"no includedir", "root ALL=(ALL:ALL) ALL\n", nil, profileNoInclude},
+		{"refused", includeSudoers, errors.New("syntax error"), profileCheckFailed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p, _, sudo := testProfiles(t, includeMain, tc.sudoers)
@@ -429,8 +454,8 @@ func TestAFailureOfTheSudoSectionLeavesNoFileAndIsStatedBesideTheSSHSection(t *t
 			p.want(withSudo(desired(4, 1, sshOf(exact, account("ops", testKey))), "ops"))
 			p.reconcile(context.Background())
 			got, sshFailure := outcomeOf(t, p)
-			if failure := sudoFailureOf(t, p); !got.Present || sshFailure != "" || !strings.Contains(failure, tc.want) {
-				t.Fatalf("the outcome is of %+v with the SSH failure %q and the sudo failure %q, want SSH applied and a sudo failure that says %q", got, sshFailure, failure, tc.want)
+			if failure := sudoFailureOf(t, p); !got.Present || sshFailure != 0 || failure != tc.want {
+				t.Fatalf("the outcome is of %+v with the SSH failure %d and the sudo failure %d, want SSH applied and the sudo failure %d", got, sshFailure, failure, tc.want)
 			}
 			if keys := keysOf(t, p); !sameKeys(keys, map[string]string{"ops": testKey + "\n"}) {
 				t.Fatalf("keys = %q, want the SSH section applied", keys)
@@ -445,6 +470,122 @@ func TestAFailureOfTheSudoSectionLeavesNoFileAndIsStatedBesideTheSSHSection(t *t
 				t.Fatalf("a section that failed was applied again within %s", profileRetry)
 			}
 		})
+	}
+}
+
+func TestAUserThatIsNoAccountNameFailsItsSectionAndWritesNoFile(t *testing.T) {
+	for _, name := range []string{"../x", "ALL", "ops\nroot", ""} {
+		t.Run(name, func(t *testing.T) {
+			p, host, sudo := testProfiles(t, includeMain, includeSudoers)
+			p.want(withSudo(desired(4, 1, sshOf(exact, account(name, testKey))), name))
+			p.reconcile(context.Background())
+			got, sshFailure := outcomeOf(t, p)
+			sudoFailure := sudoFailureOf(t, p)
+			if !got.Present || sshFailure != profileUnknown || sudoFailure != profileUnknown {
+				t.Fatalf("the outcome is of %+v with the SSH failure %d and the sudo failure %d, want both sections to refuse the name", got, sshFailure, sudoFailure)
+			}
+			if host.checks != 0 || host.reloads != 0 || len(sudo.checked) != 0 {
+				t.Fatalf("sshd was checked %d times and reloaded %d times and visudo checked %d files, want none", host.checks, host.reloads, len(sudo.checked))
+			}
+			dir := filepath.Dir(p.files.MainConfig)
+			var files []string
+			err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+				if err == nil && !d.IsDir() {
+					files = append(files, strings.TrimPrefix(path, dir+"/"))
+				}
+				return err
+			})
+			if err != nil || !slices.Equal(files, []string{"sshd_config", "sudoers"}) {
+				t.Fatalf("the files are %q (%v), want the two the test wrote", files, err)
+			}
+		})
+	}
+}
+
+func TestAFailureOfASectionStatesItsCause(t *testing.T) {
+	fileAt := func(t *testing.T, path string) {
+		t.Helper()
+		if err := os.RemoveAll(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	directoryAt := func(t *testing.T, path string) {
+		t.Helper()
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name      string
+		user      string
+		setup     func(*testing.T, *profiles, *fakeSSH, *fakeSudo)
+		ssh, sudo profileCause
+	}{
+		{"applied", "ops", func(*testing.T, *profiles, *fakeSSH, *fakeSudo) {}, 0, 0},
+		{"no main configuration", "ops", func(t *testing.T, p *profiles, _ *fakeSSH, _ *fakeSudo) {
+			for _, path := range []string{p.files.MainConfig, p.sudoFiles.Main} {
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}, profileNoMainConfig, profileNoMainConfig},
+		{"a main configuration that is no file", "ops", func(t *testing.T, p *profiles, _ *fakeSSH, _ *fakeSudo) {
+			directoryAt(t, p.files.MainConfig)
+			directoryAt(t, p.sudoFiles.Main)
+		}, profileUnknown, profileUnknown},
+		{"no include", "ops", func(t *testing.T, p *profiles, _ *fakeSSH, _ *fakeSudo) {
+			for _, path := range []string{p.files.MainConfig, p.sudoFiles.Main} {
+				fileAt(t, path)
+			}
+		}, profileNoInclude, profileNoInclude},
+		{"no account name", "ops\nroot", func(*testing.T, *profiles, *fakeSSH, *fakeSudo) {}, profileUnknown, profileUnknown},
+		{"files that cannot be written", "ops", func(t *testing.T, p *profiles, _ *fakeSSH, _ *fakeSudo) {
+			fileAt(t, filepath.Dir(p.files.DropIn))
+			fileAt(t, filepath.Dir(p.sudoFiles.DropIn))
+		}, profileWriteFailed, profileWriteFailed},
+		{"refused", "ops", func(_ *testing.T, _ *profiles, h *fakeSSH, s *fakeSudo) {
+			h.checkErr, s.checkErr = errors.New("bad option"), errors.New("syntax error")
+		}, profileCheckFailed, profileCheckFailed},
+		{"no effective configuration", "ops", func(_ *testing.T, _ *profiles, h *fakeSSH, _ *fakeSudo) {
+			h.effectiveErr = errors.New("no hostkeys available")
+		}, profileCheckFailed, 0},
+		{"overridden", "ops", func(_ *testing.T, _ *profiles, h *fakeSSH, _ *fakeSudo) {
+			h.override = map[string]string{"authorizedkeyscommand": "/usr/bin/ec2-instance-connect"}
+		}, profileOverridden, 0},
+		{"reload", "ops", func(_ *testing.T, _ *profiles, h *fakeSSH, _ *fakeSudo) {
+			h.reloadErr = errors.New("unit failed")
+		}, profileReloadFailed, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, host, sudo := testProfiles(t, includeMain, includeSudoers)
+			tc.setup(t, p, host, sudo)
+			p.want(withSudo(desired(4, 1, sshOf(exact, account(tc.user, testKey))), tc.user))
+			p.reconcile(context.Background())
+			if p.ssh.cause != tc.ssh || p.sudo.cause != tc.sudo {
+				t.Fatalf("the causes are %d and %d, want %d and %d", p.ssh.cause, p.sudo.cause, tc.ssh, tc.sudo)
+			}
+		})
+	}
+}
+
+func TestASectionThatCannotBeRemovedStatesItsCause(t *testing.T) {
+	p, host, _ := testProfiles(t, includeMain, includeSudoers)
+	p.want(withSudo(desired(4, 1, sshOf(exact, account("ops", testKey))), "ops"))
+	p.reconcile(context.Background())
+	if p.ssh.cause != 0 || p.sudo.cause != 0 {
+		t.Fatalf("the sections failed: %+v, %+v", p.ssh, p.sudo)
+	}
+	host.checkErr = errors.New("bad option")
+	p.want(apigen.Maybe[apigen.DesiredProfile]{})
+	p.reconcile(context.Background())
+	if p.ssh.cause != profileCheckFailed || p.sudo.cause != 0 {
+		t.Fatalf("the causes are %d and %d, want the check of sshd alone", p.ssh.cause, p.sudo.cause)
 	}
 }
 

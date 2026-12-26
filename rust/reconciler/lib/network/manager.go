@@ -93,6 +93,10 @@ type Manager struct {
 	nftNatHash       uint64
 	nftDstChains     map[string]uint64
 	nftEgressHash    [2]uint64
+	nftExternalHash  [2]uint64
+
+	nftAdopted  bool
+	adoptedNets map[string]*ContainerNet
 
 	// wgPrivateKey is the node-local transport key loaded at boot; nil until
 	// SetWGPrivateKey. Guarded by mu.
@@ -251,12 +255,11 @@ func (m *Manager) wgPrivateKeyValue() (wgtypes.Key, bool) {
 
 // Peer describes the WireGuard pairing to one remote cluster node: the
 // underlay endpoint plus the remote's registered public key and listen port
-// from the network map. Every member node is keyed, so a peer without a key
-// is a map rendering bug, not a transport downgrade.
+// from the network map.
 type Peer struct {
 	NodeID   int32
 	Endpoint netip.Addr
-	WGKey    string // base64 public key
+	WGKey    wgtypes.Key
 	WGPort   uint16
 }
 
@@ -420,8 +423,11 @@ func (m *Manager) syncFilterNets() error {
 }
 
 func (m *Manager) filterNetList() []*ContainerNet {
-	nets := make([]*ContainerNet, 0, len(m.filterNets))
+	nets := make([]*ContainerNet, 0, len(m.filterNets)+len(m.adoptedNets))
 	for _, cn := range m.filterNets {
+		nets = append(nets, cn)
+	}
+	for _, cn := range m.adoptedNets {
 		nets = append(nets, cn)
 	}
 	return nets

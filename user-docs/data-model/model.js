@@ -74,7 +74,7 @@
     tone: 'user',
     versioned: true,
     x: 80, y: 160, w: 400,
-    desc: 'A machine reports its identity and network addresses. In the planned control model the worker flag determines workload participation. Signed control records name the leader and standbys by node ID and signing key.',
+    desc: 'A machine reports its identity and network addresses. In the planned control model the worker flag determines workload participation. The control sequence names the leader and the standbys as principals, and a node is bound to the principal that has its signing key.',
     schema: [
       f('nodeId', 'int32', { key: true, srv: true }),
       f('eventId', 'int64', { srv: true }),

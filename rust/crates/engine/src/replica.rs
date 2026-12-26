@@ -1,10 +1,14 @@
 //! Full-stream follower. The log appender owns fsync. There is at most one
 //! verified block in flight for this tenant, and no leader operators run.
-use crate::{Engine, Error, Result, control};
+use crate::{
+    Engine, Error, Result,
+    control::{self, ControlInput},
+};
 use blocklog::{Appender, Notices, TenantId};
 use datamodel::{
     block::Block,
-    entities::core::*,
+    control::EntityVersion,
+    entities::core::{ControlWrite, NonEmptyBytes},
     protocols::{ControlProposal, NodeHello, messages::Connect},
 };
 use sha2::{Digest, Sha256};
@@ -54,6 +58,7 @@ impl Standby {
             redacted_through: None,
             full_through: self.engine.block_reference(),
             entities: false,
+            checkpoint: None,
         }
     }
     pub fn begin(&mut self, block: Arc<Block>) -> Result<()> {
@@ -104,54 +109,55 @@ impl Standby {
         let notice = self.notices.recv();
         self.apply(notice)
     }
+    /// The promotion of this standby from the block it has.
     pub fn proposal(&self) -> Result<ControlProposal> {
         if self.pending.is_some() {
             return Err(Error::Busy);
         }
-        let mut statement = self.engine.control()?.ok_or(Error::Unavailable)?.statement;
-        let parent = ControlSuccessor {
-            previous_hash: statement.digest(),
-            resume_from: self.engine.block_reference().unwrap(),
-        };
-        let member = statement
-            .standbys
-            .iter_mut()
-            .find(|m| m.node_id == self.node)
+        let current = self.engine.control().ok_or(Error::Unavailable)?;
+        let own = ::control::standbys(&current.state)
+            .find(|p| self.engine.bound_node(p.id) == Some(self.node))
             .ok_or(Error::Denied)?;
-        std::mem::swap(&mut statement.leader, member);
-        statement.standbys.sort_by_key(|m| m.node_id);
-        statement.parent = ControlStatementParent::ControlSuccessor(parent);
-        statement.sequence.0 += 1;
+        let mut decision = ::control::Decision::new(&current.state);
+        decision.promote(own.id, self.engine.block_reference().unwrap());
         Ok(ControlProposal {
-            statement,
+            control_seq: EntityVersion(current.control_seq + 1),
+            changes: decision.finish(),
             resume_signature: self.engine.head().unwrap().seal.signature.clone(),
         })
     }
-    /// Persist the signed successor as a standalone block before admitting
+    /// Persist the accepted decision as a standalone block before admitting
     /// writes, serving the tenant, or allowing leader operators to run.
     pub fn promote(
         self,
-        record: ControlRecord,
+        write: ControlWrite,
         now: i64,
         sign: impl FnOnce(&[u8; 32]) -> NonEmptyBytes,
     ) -> Result<Engine> {
-        if self.proposal()?.statement != record.statement {
+        let proposal = self.proposal()?;
+        if proposal.changes != write.changes {
             return Err(Error::Chain("promotion does not match local history"));
         }
         let id = self.tenant;
         let mut writer = crate::Committer::new(self.log);
-        let previous = self.engine.control()?.unwrap().statement;
-        writer.attach(id, self.engine, |id, b| {
+        let previous = self.engine.verified().clone();
+        writer.attach(id, self.engine, |_, b| {
             control::verify_seal(
                 &previous,
-                id,
-                &control::reference(b.epoch, b.block_seq, &b.seal),
+                b.epoch,
+                &control::reference(b.block_seq.0, &b.seal),
+                control::replaces_leader(b),
                 &b.seal.signature,
             )
         })?;
+        let input = ControlInput {
+            nodes: vec![],
+            leader: None,
+            seal: None,
+        };
         writer.run(
             id,
-            |e| e.apply_control(now, &id, record, vec![]),
+            |e| e.apply_control(now, proposal.control_seq.0, write, input),
             |p| Ok(sign(&p.seal_digest(&id))),
         )?;
         writer.wait()?.unwrap();
@@ -179,11 +185,11 @@ pub struct Replicate {
 }
 
 pub fn receipt_digest(id: &TenantId, node: u64, block: &Block) -> [u8; 32] {
-    let parent = control::reference(block.epoch, block.block_seq, &block.seal);
+    let parent = control::reference(block.block_seq.0, &block.seal);
     Sha256::new()
         .chain_update(b"OpenDeploy/replica-durable/v1")
         .chain_update(node.to_be_bytes())
-        .chain_update(control::seal_digest(id, &parent))
+        .chain_update(control::seal_digest(id, block.epoch, &parent))
         .finalize()
         .into()
 }

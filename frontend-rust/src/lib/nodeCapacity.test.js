@@ -11,7 +11,7 @@ test("a machine with its architecture and capacity", () => {
 });
 
 test("a node that has stated no capacity", () => {
-    assert.equal(machineSummary({identifier: "old"}), '');
+    assert.equal(machineSummary({tlsKeyFingerprint: new Uint8Array(32)}), '');
     assert.equal(machineSummary(undefined), '');
     assert.deepEqual(machineDevices({}), []);
 });

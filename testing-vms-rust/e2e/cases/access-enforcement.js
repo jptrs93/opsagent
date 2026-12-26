@@ -30,6 +30,7 @@ import {
   selectExplorerRow,
   stopDeployment,
   updateNixDockerDeployment,
+  workerMachineID,
 } from '../helpers/ui.js';
 
 const LONG_UI_TIMEOUT = 15_000;
@@ -41,12 +42,6 @@ const RESTRICTED_SECRET = 'e2e.restricted.secret';
 const RESTRICTED_PLAIN_VALUE = 'e2e.restricted.config';
 const RESTRICTED_ASSET = 'e2e-restricted-asset.txt';
 const RESTRICTED_FOLDER = 'e2e-restricted-values';
-
-function requiredEnv(name) {
-  const value = process.env[name]?.trim();
-  if (!value) throw new Error(`${name} is required`);
-  return value;
-}
 
 function restrictedPage(ctx) {
   if (!ctx.restricted?.page) throw new Error('restricted user session is not open');
@@ -120,7 +115,7 @@ export const accessEnforcementCases = [
   {
     id: 'access-restricted-user-created',
     title: 'create restricted user in a second session',
-    description: 'Creates a second cluster admin with the root key in an isolated browser context: the key the first administrator rotated to creates the user and signs it in, with its own passkey, and nobody is asked to rotate again.',
+    description: 'Creates a second cluster admin with the root phrase in an isolated browser context: the phrase creates the user, who signs in with a signing phrase and a passkey of its own.',
     requires: ['bootstrap', 'worker-enrolled', 'nix-docker-baseline', 'plain-value-created', 'secret-created', 'small-asset-created'],
     async run(ctx) {
       const browser = ctx.page.context().browser();
@@ -133,7 +128,7 @@ export const accessEnforcementCases = [
       page.setDefaultTimeout(5_000);
       page.setDefaultNavigationTimeout(10_000);
       await installVirtualAuthenticator(page);
-      await bootstrapFirstUser(page, {username: RESTRICTED_USER, expectRotation: false});
+      await bootstrapFirstUser(page, {username: RESTRICTED_USER});
       ctx.restricted = {context, page};
       await expect(page.locator('tr').filter({hasText: 'nixdockerbuild1'}).first()).toBeVisible({timeout: LONG_UI_TIMEOUT});
     },
@@ -234,7 +229,7 @@ export const accessEnforcementCases = [
 
       await test.step('nodes become visible through the spaces they may run', async () => {
         await page.getByTestId('nav-cluster').click();
-        const workerRow = page.getByTestId(`machine-row-${requiredEnv('OPD_WORKER_1_MACHINE_ID')}`);
+        const workerRow = page.getByTestId(`machine-row-${await workerMachineID(1)}`);
         await expect(workerRow).toBeVisible({timeout: LONG_UI_TIMEOUT});
         await expect(workerRow).toContainText('connected', {timeout: LONG_UI_TIMEOUT});
       });
@@ -467,7 +462,7 @@ export const accessEnforcementCases = [
       });
 
       await test.step('node rename is denied', async () => {
-        const machineID = requiredEnv('OPD_WORKER_1_MACHINE_ID');
+        const machineID = await workerMachineID(1);
         await page.getByTestId('nav-cluster').click();
         const row = page.getByTestId(`machine-row-${machineID}`);
         await expect(row).toBeVisible({timeout: LONG_UI_TIMEOUT});

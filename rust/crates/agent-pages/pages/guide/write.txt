@@ -27,6 +27,8 @@ Rules of a write
 
 - Change only the fields you mean to. Send every other field as you read
   it, including dependencies of a deployment.
+- Only the user in person can rename their own account. This is an
+  signed EntityWrites update of the full User profile.
 - An update states the version after the one you read. If someone wrote
   in between, the write is refused as Stale: read again and redo the
   change.
@@ -53,22 +55,31 @@ Refused holds an OperationError with one case:
     Malformed        the bytes or the shape of the write
     Busy             the primary is over a limit; the same write can be sent later
 
+An accepted request cannot be submitted twice. If a reply is lost,
+check the state before building another write. A fresh call to Client.write
+creates a new nonce and can apply the same change a second time.
+
 After a write, the state you follow shows it in a later update. A new
 snapshot shows it at once.
 
 On the wire
 
-One EntityWrites request holds an AuthoredWrite. Client.write fills it in
-this way:
+One EntityWrites request holds a ProposedWrite. Client.write fills in
+the header, the ordered mutations and the signature.
 
-    author_kind    User, for an agent session
-    author         principal_id of the session
-    session        {"AgentSessionId": session_id}
-    author_time    now, Unix milliseconds
-    signature      absent without a signing key
-    mutations      one for each entity
+    header.author_kind   Agent (9)
+    header.author        principal_id of the session
+    header.session       absent
+    header.author_time   now, Unix milliseconds
+    header.operation_id  65564 (0x0001001c) for EntityWrites
+    header.nonce         8 fresh random bytes, retained for retries
+    mutations            one for each entity
+    signature            Ed25519 proof in both trust modes
 
-and Client.mutation each mutation:
+Use the full operation ID from schema.json, including the client protocol
+number. The operation ID is part of the proposal that the author signs.
+
+Client.mutation builds each mutation from the following fields.
 
     header.entity_type   the entity type number, at the top of its page
     header.kind          Create, Update, Delete or Clone

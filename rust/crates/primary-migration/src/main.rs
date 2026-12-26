@@ -65,11 +65,7 @@ fn run(arguments: Arguments) -> primary_migration::Result<()> {
     }
     let founding = primary_migration::prepared(&db)?;
     let keys = match &data {
-        Some(data) => Some(primary_migration::Keys::open(
-            &db,
-            data,
-            primary_migration::root(&db)?,
-        )?),
+        Some(data) => Some(primary_migration::Keys::open(&db, data)?),
         None => None,
     };
     let report = primary_migration::convert(&db, &out, &founding, keys.as_ref())?;
@@ -86,8 +82,8 @@ fn run(arguments: Arguments) -> primary_migration::Result<()> {
     println!("tenant {tenant}");
     println!("primary node {}", report.primary_node);
     println!(
-        "{} source blocks became {} blocks of {} mutations",
-        report.source_blocks, report.blocks, report.mutations
+        "{} source blocks became {} blocks of {} writes and {} mutations",
+        report.source_blocks, report.blocks, report.writes, report.mutations
     );
     println!(
         "left out: {} mutations of deleted entities, {} key records of the Go primary, {} deletes of assets that were never created",
@@ -98,12 +94,13 @@ fn run(arguments: Arguments) -> primary_migration::Result<()> {
         report.stripped_references
     );
     println!(
-        "{} asset contents ({} archived), {} ingresses, {} user keys ({} revoked), {} sessions",
+        "{} asset contents ({} archived), {} ingresses, {} user keys ({} revoked), {} password hashes discarded, {} sessions",
         report.contents,
         report.archived,
         report.ingresses,
         report.user_keys,
         report.revoked_keys,
+        report.password_hashes,
         report.read_sessions
     );
     println!(
@@ -114,6 +111,12 @@ fn run(arguments: Arguments) -> primary_migration::Result<()> {
         "{} nodes moved to the version of their profile at the cut",
         report.repinned_nodes
     );
+    if !report.users_without_login_key.is_empty() {
+        println!(
+            "WARNING: users with no usable sign-in key: {:?}",
+            report.users_without_login_key
+        );
+    }
     for shared in &report.shared {
         println!(
             "hostname {} is held by deployment {} and withheld from {:?}",

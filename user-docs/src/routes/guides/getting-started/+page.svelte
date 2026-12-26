@@ -4,7 +4,7 @@
   import { page } from '$app/state';
   import { replaceState } from '$app/navigation';
   import { onMount } from 'svelte';
-  import { buildBundle, installPrimary, installPrivate, firstDeployment, checkIt, changeIt } from '$lib/getting-started-snippets';
+  import { buildBundle, installPrimary, installPrivate, createRoot, createSharedRoot, firstDeployment, checkIt, changeIt } from '$lib/getting-started-snippets';
 
   type Cert = 'public' | 'private';
   const certs: { id: Cert; label: string }[] = [
@@ -100,24 +100,45 @@
   </div>
 </div>
 
+<h3 id="root">The root phrase and the cluster ID</h3>
+<p>The installer prints two values once. Save both before you continue.</p>
+<ul>
+  <li><code class="inl">Root phrase:</code> is followed by 24 words. The phrase is the root of the cluster. It creates and recovers administrators. It also signs the decisions about the cluster’s own authority, such as who may hold its keys, the cluster CA and the leader’s keys. The recovery copies of the cluster’s keys in the write log are sealed to keys that the phrase derives. The installer shows the phrase before it writes the first block and never stores it.</li>
+  <li><code class="inl">Cluster ID:</code> is followed by 64 hexadecimal digits. It identifies the founding decision of the cluster and stays the same for the life of the cluster. Workers and the <code class="inl">root</code> commands verify the cluster from this value, which they take as <code class="inl">--trusted-genesis</code>.</li>
+</ul>
+<p>To keep the phrase off the server, create the root before you run the installer. Run this command from the extracted bundle on a separate Linux machine you trust.</p>
+<CodeBlock code={createRoot} language="text" />
+<p>The command saves the phrase to <code class="inl">root-phrase</code> and the root bundle to <code class="inl">root-bundle</code>. The bundle holds the public keys of the root and no secret. Both files are new and readable only by you. The command never overwrites a file. Without <code class="inl">--phrase-file</code> it prints the phrase once. Copy <code class="inl">root-bundle</code> to the server and add <code class="inl">--root-bundle root-bundle</code> to the installation command. The installer then prints the cluster ID and no phrase.</p>
+<p>A root can also have several signers, of whom a threshold signs each decision. Every signer keeps a phrase of their own. The example makes a root of three signers that needs two of them.</p>
+<CodeBlock code={createSharedRoot} language="text" />
+<p><code class="inl">root create</code> and <code class="inl">root sign-bundle</code> print the bundle digest. Check that every signer sees the same digest. The installer refuses the bundle until every signer has signed it. The recovery copies of this cluster are sealed to keys of the phrase that ran <code class="inl">root create</code>. With a backup, that one phrase opens every secret, whatever the threshold.</p>
+
 <h3 id="install-effects">What does the installation do?</h3>
-<p>The commands above create a cluster with Standard <a href="{base}/design/values-and-assets/#custody">secret custody</a>. To use TDH2a, add <code>--custody tdh2a</code> to the installation command before the first run. This choice is permanent. Both modes currently trust the self-hosted primary with access to secrets.</p>
+<p>The commands above create a cluster with Standard <a href="{base}/design/values-and-assets/#custody">secret custody</a>. To use TDH2a, add <code>--custody tdh2a</code> to the installation command before the first run. This choice is permanent. In both modes the leader of a self-hosted cluster can open its secrets.</p>
 <p>The installer creates the first block and enables <code class="inl">opendeploy-node.service</code>. A local worker runs alongside the primary, with containerd in a separate service. The default data directory is <code class="inl">/var/lib/opendeploy</code>. Keep it private.</p>
 </section>
 
 <section id="sign-in" class="page">
 <h2>Sign in</h2>
-<p>Save the first root key from the terminal immediately. Open the HTTPS origin you supplied.</p>
-<p>Open the Web UI address in your browser. Click <strong>Use the root key</strong>, paste the root key, and click <strong>Continue</strong>. Choose <strong>Create a cluster admin</strong>, enter your username and a password, and click <strong>Create and sign in</strong>. That creates your account and signs you in; it is a cluster administrator, so it can do everything.</p>
+<p>Use the <a href="#root">root phrase</a> to create the first administrator. You’ll then sign in with that administrator’s own key.</p>
+<ol>
+  <li>Open the web UI at the HTTPS address you supplied. Choose <strong>Use the root phrase</strong>, enter the 24 words and click <strong>Continue</strong>. The browser signs with the phrase locally. The phrase stays in the tab.</li>
+  <li>Choose <strong>Create a cluster admin</strong>, enter a username, select <strong>Passkey</strong> or <strong>Signing phrase</strong> and click <strong>Create administrator</strong>.</li>
+  <li>For a passkey, follow the prompt on your device. For a signing phrase, write down all 12 words in order, store them privately and re-enter them to confirm your backup. Anyone with the words can sign as you.</li>
+  <li>Back on the sign-in page, click <strong>Sign in with passkey</strong> or enter your username and 12 words and click <strong>Sign in with phrase</strong>.</li>
+</ol>
 
-<p>The dashboard asks you to rotate the root key because anyone who saw the installer output has the first key. Click <strong>Rotate now</strong> and save the replacement offline. It is shown once. Check <a href="{base}/guides/back-up-and-restore/#recovery">which backups each key can recover</a>.</p>
+<p>Under a root of several signers, creating the administrator ends with a write that has the signature of your phrase. Click <strong>Download</strong> and pass <code class="inl">root-write.txt</code> to the next signer. That signer chooses <strong>Use the root phrase</strong>, then <strong>Sign a decision or a write</strong>, opens the file and clicks <strong>Sign</strong>. The signer who completes the threshold clicks <strong>Submit</strong>. The leader accepts the write for seven days after you made it.</p>
 
-<p>The root key lets you create or recover an administrator and restore the cluster's keys offline. You can replace it under <strong>Settings</strong>.</p>
-<p>To add other users, open <strong>Users &amp; access</strong>, click <strong>Invite users</strong> and send the link. The recipient chooses a username and sets a password or registers a passkey as required by the cluster. A cluster administrator must approve the account before sign-in.</p>
+<p>Keep the root phrase offline and separate from your own signing keys. Whoever holds the phrase of a root with one signer holds every power of the <a href="{base}/design/cluster-state/#root">root</a>. You need it to <a href="{base}/reference/user-and-access-rule/#recovery">recover an administrator</a> when nobody can sign in, to decide <a href="{base}/guides/enrol-a-node/#custodian">who holds the cluster’s keys</a> and to <a href="{base}/guides/manage-secrets-and-config/#rotate-keys">replace the cluster CA or the leader’s keys</a>.</p>
+
+<p>A cluster installed without <code class="inl">--root-bundle</code> has a phrase that its server has seen. To stop relying on that phrase, <a href="{base}/guides/manage-secrets-and-config/#rotate-root">change the root signers and the recovery keys</a>.</p>
+
+<p>To add other users, open <strong>Users &amp; access</strong>, click <strong>Invite or recover user</strong> and choose <strong>Invite new users</strong>. Send the link privately. Each recipient chooses a username and creates a key. Check who made the request before you click <strong>Approve</strong> and sign with your own permanent key.</p>
 
 <div class="callout">
-  <div class="k">Prefer a passkey?</div>
-  <p>A passkey is the login your browser or password manager stores for you, unlocked with Touch ID, Windows Hello, or a security key. Once signed in, open <strong>Users &amp; access</strong>, switch to the <strong>You</strong> tab, and click <strong>Add passkey</strong>. From then on you can sign in by approving a prompt, and Settings can require passkeys for everyone. Browsers offer passkeys on trusted HTTPS and on <code class="inl">localhost</code>.</p>
+  <div class="k">Keep a second way in</div>
+  <p>Under <strong>Users &amp; access</strong>, open <strong>You</strong> and choose <strong>Add passkey</strong> or <strong>Add signing phrase</strong>. Approve the new key with an existing one. If passkeys aren’t offered, check your browser and the cluster’s <a href="{base}/reference/system-settings/#public-origin">public origin</a>.</p>
 </div>
 </section>
 

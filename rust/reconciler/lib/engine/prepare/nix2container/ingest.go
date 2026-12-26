@@ -150,6 +150,9 @@ func writeLayer(ctx context.Context, cs content.Store, store Store, layer Layer,
 		if copyErr != nil {
 			return fmt.Errorf("generating layer %s: %w", claimed, copyErr)
 		}
+		if layer.LayerPath != "" {
+			return layerPathMismatch(layer)
+		}
 		return fmt.Errorf("%w: claimed %s (%d bytes), regenerated %s (%d bytes)", ErrLayerMismatch, claimed, layer.Size, computed, size)
 	}
 	if writer == nil {
@@ -164,4 +167,8 @@ func writeLayer(ctx context.Context, cs content.Store, store Store, layer Layer,
 		return fmt.Errorf("committing layer %s: %w", claimed, err)
 	}
 	return writer.Close()
+}
+
+func layerPathMismatch(layer Layer) error {
+	return fmt.Errorf("%w: the file at layer path %s is not the claimed %s (%d bytes)", ErrLayerMismatch, layer.LayerPath, layer.Digest, layer.Size)
 }

@@ -57,7 +57,7 @@
 /// own (wire, OperationRule 80 to 82). The certificate is an operation
 /// of its own (wire, OperationRule 90 to 92): the secret of the hostname, which
 /// supplies encrypted private-key parts, and the attempt as Issued.
-/// The keeper seals the inner wrap.
+/// The secret guard seals the inner wrap.
 /// - Requested goes straight to Issued when the CA still holds a valid
 /// authorisation for the account and sets no challenge.
 /// - attempt is 1 for a hostname with no failure since its last certificate
@@ -113,17 +113,47 @@ type AcmeIssuanceAttempt@R26 {
         }
     }
     challenge@8: ?type AcmeChallengeAnswer {
-        token@1: NonEmptyString
-        key_authorization@2: NonEmptyString
+        token@1: AcmeToken
+        key_authorization@2: AcmeKeyAuthorization
     }
-    certificate@9: ?type AcmeIssuedCertificate {
+    certificate@9: ?type AcmeIssuedCertificate@C69 {
         secret@1: SecretRef
         not_after@2: i64
         not_before@3: i64
         certificate_chain@4: bytes
+        laws value {
+            certificate_chain_max@1 {
+                assert certificate_chain.len() <= 65536
+            }
+        }
     }
     failure@10: ?type AcmeIssuanceFailure {
-        reason@1: string
+        reason@1: enum AcmeFailureReason {
+            /// Every other failure. The log of the agent of the node that
+            /// ran the order holds its error.
+            Unknown@1
+            /// no current Ingress claims the hostname with this method
+            HostnameUnclaimed@2
+            /// the method of the hostname changed, or the initiator no
+            /// longer publishes it
+            PublisherChanged@3
+            /// the attempt ran past its deadline
+            DeadlineExceeded@4
+            /// the initiator lost its connection to the primary
+            InitiatorDisconnected@5
+            /// the initiator holds no order for the attempt
+            OrderLost@6
+            /// the initiator could not reach the CA
+            CaUnreachable@7
+            /// the CA states that a rate limit is reached
+            RateLimited@8
+            /// the CA refused the order
+            OrderRefused@9
+            /// the CA offers no challenge of the method of the attempt
+            ChallengeNotOffered@10
+            /// the CA could not validate the challenge
+            ValidationFailed@11
+        }
         retry_after@2: i64
     }
     ready_reports@11: []type AcmeChallengeReadyReport@C1 {

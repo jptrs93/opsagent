@@ -171,7 +171,7 @@ type ViewerCore@M {
         agent_sessions@15: leaf CoreEntityCounts
         user_sessions@16: leaf CoreEntityCounts
         nix_store_generations@17: leaf ReconcilingEntityCounts
-        keyslots@18: leaf CoreEntityCounts
+        guard_keys@18: leaf CoreEntityCounts
         space_domain_policies@19: leaf ReconcilingEntityCounts
         node_access_policies@20: leaf ReconcilingEntityCounts
         acme_attempts@21: leaf CoreEntityCounts
@@ -181,14 +181,12 @@ type ViewerCore@M {
         node_profiles@25: leaf CoreEntityCounts
         service_accounts@26: leaf CoreEntityCounts
         instance_sessions@27: leaf CoreEntityCounts
-        root_keys@28: leaf CoreEntityCounts
+        guard_key_recoveries@28: leaf CoreEntityCounts
         agent_session_invites@29: leaf CoreEntityCounts
         custodial_keys@30: leaf CoreEntityCounts
         custodial_key_recoveries@31: leaf CoreEntityCounts
-        custody_assignments@32: leaf CoreEntityCounts
         custodian_pairs@33: leaf CoreEntityCounts
         custodian_contributions@34: leaf CoreEntityCounts
-        control_records@35: leaf CoreEntityCounts
         ingress@36: leaf ReconcilingEntityCounts
         user_keys@37: leaf CoreEntityCounts
         user_signing_keys@38: leaf CoreEntityCounts
@@ -196,6 +194,9 @@ type ViewerCore@M {
         user_invite_keys@40: leaf CoreEntityCounts
         user_recovery_keys@41: leaf CoreEntityCounts
         node_invite_keys@42: leaf CoreEntityCounts
+        agent_session_invite_keys@43: leaf CoreEntityCounts
+        /// The one ControlWrite. Its versions are the control sequence.
+        control_writes@44: leaf CoreEntityCounts
     }
 }
 

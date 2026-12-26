@@ -3,8 +3,9 @@ import {join} from 'node:path';
 import {spawn, spawnSync} from 'node:child_process';
 import {once} from 'node:events';
 import {createInterface} from 'node:readline';
-import {createNodeInvite, acceptWaitingWorker, revokeNodeInvite, createSecret, selectExplorerRow} from '../helpers/ui.js';
+import {openRootKeyPage, createNodeInvite, acceptWaitingWorker, revokeNodeInvite, createSecret, selectExplorerRow} from '../helpers/ui.js';
 import {installVirtualAuthenticator} from '../helpers/webauthn.js';
+import {credentialAttempts} from '../helpers/credentialRate.js';
 
 // A copy can race a root publication. Poll again if no valid snapshot
 // was available while the worker was updating its file.
@@ -20,17 +21,18 @@ test('root admission, passkey sign-in, signed write and explicit logout', async 
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
   page.on('dialog', async dialog => {
+    if (dialog.type() === 'confirm' && dialog.message().startsWith('Revoke ')) return dialog.accept();
     errors.push(dialog.message());
     await dialog.dismiss();
   });
-  await page.goto('/root-key');
-  await page.getByTestId('signed-admin').click();
-  await page.getByPlaceholder('Administrator name').fill('operator');
-  await page.getByPlaceholder('Root key').fill(process.env.OPD_ROOT_KEY);
-  await page.getByTestId('signed-admin-create').click();
+  await openRootKeyPage(page);
+  await page.getByTestId('root-key-choose-create').click();
+  await page.getByTestId('root-key-name-input').fill('operator');
+  await page.getByTestId('credential-passkey').check();
+  await page.getByTestId('root-key-create').click();
   await expect(page.getByTestId('login-passkey-button')).toBeVisible({timeout: 15000});
+  await credentialAttempts();
   await page.getByTestId('login-passkey-button').click();
-  await page.getByTestId('root-key-prompt-later').click();
   await page.getByTestId('nav-spaces').click();
   await page.getByText('Add space', {exact: true}).click();
   await page.getByPlaceholder('New space name').fill('signed-space');
@@ -42,7 +44,7 @@ test('root admission, passkey sign-in, signed write and explicit logout', async 
   await expect(page.getByText('browser-kept-value', {exact: true})).toBeVisible();
   await test.step('register a signed node invitation, approve and replay on a new worker', async () => {
     const label = 'signed workers';
-    const first = await createNodeInvite(page, {label, handoff: false, signed: true});
+    const {link: first, genesis} = await createNodeInvite(page, {label, handoff: false});
     await page.locator('[data-testid^="node-invite-new-link-"]').click();
     const link = await page.getByTestId('node-invite-link').innerText();
     expect(new URL(link).hash !== new URL(first).hash).toBe(true);
@@ -52,15 +54,16 @@ test('root admission, passkey sign-in, signed write and explicit logout', async 
     const bad = new URL(link);
     bad.searchParams.set('ca', 'sha256:' + '0'.repeat(64));
     const invalid = spawn(join(process.env.OPD_BIN_DIR, 'opendeploy-node'), [
-      'worker', '--enroll-only', '--data-dir', data, '--cluster-addr', process.env.OPD_CLUSTER_ADDR,
+      'worker', '--enroll-only', '--trusted-genesis', genesis, '--data-dir', data, '--cluster-addr', process.env.OPD_CLUSTER_ADDR,
     ], {env: {...process.env, OPENDEPLOY_NODE_INVITE: bad.href}});
     let error = '';
     invalid.stderr.on('data', chunk => { error += chunk; });
     const [exit] = await once(invalid, 'close');
+    await credentialAttempts();
     expect(exit).not.toBe(0);
-    expect(error.includes('CA pin mismatch')).toBe(true);
+    expect(error.includes('invalid node invite URL')).toBe(true);
     const worker = spawn(join(process.env.OPD_BIN_DIR, 'opendeploy-node'), [
-      'worker', '--observe-only', '--data-dir', data, '--cluster-addr', process.env.OPD_CLUSTER_ADDR,
+      'worker', '--observe-only', '--trusted-genesis', genesis, '--verify-history', '--data-dir', data, '--cluster-addr', process.env.OPD_CLUSTER_ADDR,
     ], {env: {...process.env, OPENDEPLOY_NODE_INVITE: link, OPENDEPLOY_UNDERLAY_ADDRESS: '127.0.0.1'},
       stdio: ['ignore', 'pipe', 'inherit']});
     const closed = once(worker, 'close');
@@ -68,7 +71,7 @@ test('root admission, passkey sign-in, signed write and explicit logout', async 
     try {
       const {value} = await lines.next();
       expect(value).toMatch(/^Worker identity /);
-      const machineID = value.slice('Worker identity '.length);
+      const [machineID] = value.slice('Worker identity '.length).split(' ');
       expect((await lines.next()).value).toBe('Enrollment requested');
       await acceptWaitingWorker(page, {machineID, workerName: 'signed-worker', expectNoPending: true});
       await revokeNodeInvite(page, {label, expectedUses: 1, members: ['signed-worker']});
@@ -101,8 +104,11 @@ test('root admission, passkey sign-in, signed write and explicit logout', async 
     expect(link.pathname).toBe('/' + kind + '/signed');
     expect(link.hash.length).toBeGreaterThan(50);
     await page.getByTestId('user-link-done').click();
+    // The link is submitted twice below.
+    await credentialAttempts(5);
     await recipient.goto(link.href);
     if (kind === 'invite') await recipient.getByTestId('landing-name-input').fill('signed-guest');
+    else await expect(recipient.getByTestId('landing-recovery-intro')).toContainText('signed-guest');
     // Cancelling the first prompt must leave the link usable for another
     // attempt, including a single-use recovery.
     await recipient.evaluate(() => {
@@ -121,6 +127,7 @@ test('root admission, passkey sign-in, signed write and explicit logout', async 
     await expect(page.getByTestId('approve-overlay')).toBeHidden();
     if (kind === 'invite') {
       [previous] = (await guestKeys('getCredentials')).credentials;
+      await credentialAttempts();
       await recipient.goto('/login');
       await recipient.getByTestId('login-passkey-button').click();
       await expect(recipient.getByTestId('nav-sign-out')).toBeVisible();
@@ -130,9 +137,13 @@ test('root admission, passkey sign-in, signed write and explicit logout', async 
       await guestKeys('clearCredentials');
     }
   }
+  await credentialAttempts(3);
   await recipient.reload();
   await expect(recipient.getByTestId('landing-error')).toBeVisible();
   const [replacement] = (await guestKeys('getCredentials')).credentials;
+  expect(previous.userHandle).toBeTruthy();
+  expect(replacement.userHandle).toBe(previous.userHandle);
+  expect(replacement.credentialId).not.toBe(previous.credentialId);
   await guestKeys('clearCredentials');
   await guestKeys('addCredential', {credential: previous});
   await recipient.goto('/login');
@@ -167,11 +178,16 @@ test('root admission, passkey sign-in, signed write and explicit logout', async 
       return registration;
     };
   });
-  await page.getByTestId('account-passkey-add').click();
-  const credentials = page.locator('[data-testid^="account-passkey-"]:not(button)');
-  await expect(credentials).toHaveCount(2);
-  await credentials.last().getByRole('button', {name: /Remove User key/}).click();
+  const credentials = page.locator('[data-testid^="account-key-"]:not(button)');
   await expect(credentials).toHaveCount(1);
+  const original = await credentials.getAttribute('data-testid');
+  await page.getByTestId('account-passkey-add').click();
+  await expect(credentials).toHaveCount(2);
+  const added = credentials.and(page.locator(`:not([data-testid="${original}"])`));
+  await added.getByRole('button', {name: 'Revoke'}).click();
+  await page.getByTestId(original.replace('account-key-', 'signing-passkey-')).click();
+  await expect(credentials).toHaveCount(1);
+  await expect(added).toHaveCount(0);
   // The pinned worker persists frames only after accepting them. Check
   // the specific credential's registration and revocation, then logout.
   const data = join(process.env.OPD_SELF_HOSTED_DIR, 'primary');

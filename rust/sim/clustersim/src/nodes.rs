@@ -1,4 +1,9 @@
-use datamodel::block::AuthorKind;
+use datamodel::{
+    Record,
+    block::{AuthorKind, MutationKind},
+    entities::core::NodeInviteKey,
+    operation_id::client,
+};
 
 use crate::bodies::{
     self, DeploymentMetricsChunk, LogChunk, MetricsChunk, NodeInvite, NodeMetricsChunk, Put, Secret,
@@ -15,7 +20,6 @@ impl Sim<'_> {
         let invite = NodeInvite {
             id,
             name: format!("node invite {id}"),
-            link_key: names::base64url(&mut self.rngs.bodies, 32),
             created_by: self.world.people[0].user.id,
             created_at: self.now,
             expires_at: self.now + DAY,
@@ -24,6 +28,19 @@ impl Sim<'_> {
         };
         write.create(&invite);
         self.submit(write);
+        let key = NodeInviteKey {
+            id: self.world.id(EntityType::NodeInviteKey),
+            invite_id: id,
+            issuer_signing_key_id: invite.created_by,
+            public_key: self.rngs.bodies.bytes(32).try_into().unwrap(),
+        };
+        let copy = self.as_user(0).operation(client::REGISTER_LINK_KEY).change(
+            EntityType::NodeInviteKey,
+            MutationKind::Create,
+            key.id,
+            key.encoded(),
+        );
+        self.submit(copy);
         self.world.node_invites.insert(id, invite);
         let delay = Self::seconds(&mut self.rngs.nodes, 20.0 * 60.0);
         self.at(delay, Event::Enrol(id));

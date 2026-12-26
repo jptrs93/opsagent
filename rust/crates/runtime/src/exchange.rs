@@ -1,13 +1,13 @@
 //! Application-side state for the exchanges supported by the in-memory peer.
-use crate::access::{Access, Invitation, NewCredentials};
+use crate::access::Access;
 use crate::enrollment::{self, Action as Cluster, Command};
-use crate::root::{Action, Call};
+use crate::root::Call;
 use crate::{
     ConnectionId, Credential, Message, Query, Reply, Request, RequestId, git, passkey, registry,
     services::{Task, Waiting},
 };
 use datamodel::entities::core::{AssetRef, SecretRef};
-use engine::{Error, Operation, Result, account::Change};
+use engine::{Error, Operation, Result};
 use std::collections::{BTreeMap, HashMap};
 
 pub use ::protocol::ExchangeId;
@@ -21,43 +21,24 @@ pub enum Exchange {
     Node(crate::NodeRequest),
     MemberHello(datamodel::protocols::NodeHello),
     NetworkStatus(datamodel::protocols::NetworkProgress),
-    ClusterCaFingerprint,
     EnrollmentRequest(Box<enrollment::Enrollment>),
     EnrollmentStatus(enrollment::CertificateRequest),
     RenewCertificate,
-    RootAdmins(Credential),
-    CreateRootAdmin {
-        proof: Credential,
-        name: String,
-        password: Option<Credential>,
-    },
-    RecoverRootAdmin {
-        proof: Credential,
-        user: u64,
-        password: Option<Credential>,
-    },
-    RotateRootKey,
-    UnlockSecrets(Credential),
-    CheckSignedLink(datamodel::protocols::AuthoredWrite),
+    RootAdmins,
+    RootRecovery,
+    RotateClusterCa(datamodel::protocols::ClusterCaRequest),
+    RestoreCustody(datamodel::protocols::CustodyRestoreRequest),
+    SubmitControl(Box<datamodel::protocols::ControlSubmission>),
+    ControlStatus,
+    RecoveryCopies,
+    RewrapRecovery(datamodel::protocols::ProposedWrite),
+    RetireRecoveryCopies(datamodel::protocols::ProposedWrite),
+    CheckSignedLink(datamodel::protocols::SignedLinkCheck),
     CreateSignedLink(Operation),
-    RegisterLinkKey(datamodel::protocols::AuthoredWrite),
-    SubmitSignedLink(datamodel::protocols::AuthoredWrite),
-    LinkInfo(Credential),
-    CreateInvite(Invitation),
-    CreateRecovery(u64),
-    AcceptInvite {
-        link: Credential,
-        name: String,
-        credentials: NewCredentials,
-    },
-    RedeemRecovery {
-        link: Credential,
-        credentials: NewCredentials,
-    },
-    RequestAgentSession(Credential, Option<[u8; 32]>),
+    RegisterLinkKey(engine::Operation),
+    SubmitSignedLink(engine::Operation),
+    RequestAgentSession(datamodel::protocols::AgentAccessRequest),
     CollectAgentSession(Credential, Option<Operation>),
-    CreateAgentSession,
-    RevokeAgentSession(u64),
     ResumeSession(Credential),
     ValidateRepository(git::Check),
     ValidateImage(registry::Check),
@@ -70,24 +51,12 @@ pub enum Exchange {
     },
     Releases(String),
     AuthMethods,
-    PasswordLogin {
-        username: String,
-        password: Credential,
-    },
+    KeyLogin,
     PasskeyLogin,
-    PasskeyRegister,
     Account,
-    RevokeSession(u64),
-    RenameAccount(String),
-    DeletePasskey(Vec<u8>),
-    ChangePassword {
-        current: Option<Credential>,
-        next: Credential,
-    },
     UploadAsset(u64),
     DownloadAsset(AssetRef),
-    CustodialKey(u64),
-    PrepareReveal(SecretRef),
+    CustodialKey(datamodel::custody::Scope),
     RevealSecret(Box<datamodel::protocols::ReleaseRequest>),
     Protected(Operation, Box<datamodel::protocols::CustodialWriteParts>),
     CheckCertificate {
@@ -106,18 +75,26 @@ pub enum Exchange {
 }
 
 impl Exchange {
-    /// Openings that verify a password, a root key or a link.
+    /// Openings that attempt to authenticate or prove possession of a link.
     pub(super) fn credential_attempt(&self) -> bool {
+        use datamodel::operation_id::client::{ADMIT_ADMIN, RECOVER_ROOT_ADMIN};
+        if let Self::Write(op) = self {
+            return matches!(op.header.operation_id, ADMIT_ADMIN | RECOVER_ROOT_ADMIN);
+        }
         matches!(
             self,
-            Self::PasswordLogin { .. }
-                | Self::ChangePassword { .. }
-                | Self::RootAdmins(_)
-                | Self::CreateRootAdmin { .. }
-                | Self::RecoverRootAdmin { .. }
-                | Self::UnlockSecrets(_)
-                | Self::AcceptInvite { .. }
-                | Self::RedeemRecovery { .. }
+            Self::KeyLogin
+                | Self::PasskeyLogin
+                | Self::RootAdmins
+                | Self::RootRecovery
+                | Self::RotateClusterCa(_)
+                | Self::SubmitControl(_)
+                | Self::RecoveryCopies
+                | Self::RewrapRecovery(_)
+                | Self::RetireRecoveryCopies(_)
+                | Self::RestoreCustody(_)
+                | Self::CheckSignedLink(_)
+                | Self::SubmitSignedLink(_)
                 | Self::RequestAgentSession(..)
                 | Self::EnrollmentRequest(_)
         )
@@ -127,11 +104,14 @@ impl Exchange {
 /// A client message on an existing exchange.
 #[derive(Debug)]
 pub enum Continuation {
-    InstallSlot(Box<datamodel::protocols::AuthoredWrite>),
     Acquire(Box<datamodel::protocols::messages::AcquireCustody>),
     Stop,
     Assertion(Box<passkey::PublicKeyCredential>),
-    Registration(Box<passkey::RegisterPublicKeyCredential>),
+    KeyAssertion(datamodel::protocols::KeyAssertion),
+    RootSignature(datamodel::protocols::RootSignerAnswer),
+    CommitCa(Box<datamodel::protocols::ControlSubmission>),
+    RecoveryProof(datamodel::protocols::RootSignerAnswer),
+    CopiesProof(Box<datamodel::protocols::RecoveryCopiesRequest>),
 }
 
 #[derive(Debug, PartialEq)]
@@ -172,7 +152,7 @@ pub(super) struct Exchanges {
     pub services: HashMap<RequestId, Service>,
     pub members: HashMap<ConnectionId, u64>,
     pub peers: HashMap<ConnectionId, std::sync::Arc<[u8]>>,
-    logins: HashMap<ConnectionId, RequestId>,
+    pub logins: HashMap<ConnectionId, RequestId>,
     subscriptions: HashMap<ConnectionId, Subscription>,
 }
 
@@ -199,11 +179,7 @@ impl Exchanges {
         let id = RequestId(self.next_request + 1);
         if matches!(
             &opening,
-            Exchange::CreateRootAdmin { .. }
-                | Exchange::RecoverRootAdmin { .. }
-                | Exchange::ResumeSession(_)
-                | Exchange::PasswordLogin { .. }
-                | Exchange::PasskeyLogin
+            Exchange::ResumeSession(_) | Exchange::KeyLogin | Exchange::PasskeyLogin
         ) {
             if self.logins.contains_key(&connection) {
                 return Err(Error::Request("login already in progress"));
@@ -231,25 +207,12 @@ impl Exchanges {
                     request
                 }
             }
-            Exchange::ClusterCaFingerprint => step(
-                Task::Cluster(Cluster::Fingerprint),
-                Command::Fingerprint.request(),
-            ),
             Exchange::EnrollmentRequest(data) => {
-                let invite = match (
-                    data.invite.0.is_empty(),
-                    data.write.signature.is_some(),
-                    data.worker_signature.is_some(),
-                ) {
-                    (true, true, true) => enrollment::Invite::Signed(data.write.header.author),
-                    (false, false, false) => enrollment::Invite::Bearer(data.invite),
-                    _ => return Err(Error::Denied),
-                };
+                let invite = data.write.header.author;
                 step(
                     Task::Cluster(Cluster::Submit(
                         Box::new(data.write),
                         data.certificate_request,
-                        data.worker_signature,
                     )),
                     Command::Prepare {
                         version: data.cluster_protocol_version,
@@ -259,7 +222,7 @@ impl Exchanges {
                 )
             }
             Exchange::EnrollmentStatus(data) => step(
-                Task::Cluster(Cluster::Status(data.certificate_request)),
+                Task::Cluster(Cluster::Status(data.certificate_request, data.checkpoint)),
                 Command::Prepare {
                     version: data.cluster_protocol_version,
                     invite: None,
@@ -270,74 +233,27 @@ impl Exchanges {
                 Task::Cluster(Cluster::Peer(self.peers[&connection].clone())),
                 Command::PeerCa.request(),
             ),
-            Exchange::RootAdmins(code) => {
-                step(Task::Root(Action::List(code)), Request::Root(Call::Records))
+            Exchange::RootAdmins => step(Task::RootAdmins, Request::StartLogin),
+            Exchange::RootRecovery => step(Task::RootRecovery, Request::Root(Call::Begin)),
+            Exchange::RotateClusterCa(input) => {
+                step(Task::RotateClusterCa, Request::Root(Call::OfferCa(input)))
             }
-            Exchange::CreateRootAdmin {
-                proof,
-                name,
-                password,
-            } => step(
-                Task::Root(Action::Create {
-                    proof,
-                    name,
-                    password,
-                }),
-                Request::Root(Call::Records),
-            ),
-            Exchange::RecoverRootAdmin {
-                proof,
-                user,
-                password,
-            } => step(
-                Task::Root(Action::Recover {
-                    proof,
-                    user,
-                    password,
-                }),
-                Request::Root(Call::Records),
-            ),
-            Exchange::UnlockSecrets(code) => step(
-                Task::Root(Action::Unlock(code)),
-                Request::Root(Call::Records),
-            ),
-            Exchange::RotateRootKey => step(
-                Task::Root(Action::Rotate),
-                Request::Root(Call::PrepareRotation),
-            ),
+            Exchange::RestoreCustody(input) => Request::Root(Call::RestoreCustody(input)),
+            Exchange::SubmitControl(submission) => Request::Root(Call::Submit(submission)),
+            Exchange::ControlStatus => Request::Root(Call::Status),
+            Exchange::RecoveryCopies => step(Task::RecoveryCopies, Request::Root(Call::Begin)),
+            Exchange::RewrapRecovery(write) => Request::Root(Call::Rewrap(write)),
+            Exchange::RetireRecoveryCopies(write) => Request::Root(Call::Retire(write)),
             Exchange::CheckSignedLink(v) => Request::Access(Access::CheckSignedLink(v)),
             Exchange::CreateSignedLink(v) => Request::Access(Access::CreateSignedLink(v)),
             Exchange::RegisterLinkKey(v) => Request::Access(Access::RegisterLinkKey(v)),
             Exchange::SubmitSignedLink(v) => Request::Access(Access::SubmitSignedLink(v)),
-            Exchange::LinkInfo(link) => Request::Access(Access::Info(link)),
-            Exchange::CreateInvite(i) => Request::Access(Access::CreateInvite(i)),
-            Exchange::CreateRecovery(id) => Request::Access(Access::CreateRecovery(id)),
-            Exchange::AcceptInvite {
-                link,
-                name,
-                credentials,
-            } => step(
-                Task::Enroll(Some(name), credentials),
-                Request::Access(Access::Prepare {
-                    link,
-                    recovery: false,
-                }),
-            ),
-            Exchange::RedeemRecovery { link, credentials } => step(
-                Task::Enroll(None, credentials),
-                Request::Access(Access::Prepare {
-                    link,
-                    recovery: true,
-                }),
-            ),
-            Exchange::RequestAgentSession(link, key) => {
-                Request::Access(Access::RequestAgent(link, key))
+            Exchange::RequestAgentSession(request) => {
+                Request::Access(Access::RequestAgent(request))
             }
             Exchange::CollectAgentSession(secret, proof) => {
                 Request::Access(Access::CollectAgent(secret, proof))
             }
-            Exchange::CreateAgentSession => Request::Access(Access::CreateAgent),
-            Exchange::RevokeAgentSession(id) => Request::Access(Access::RevokeAgent(id)),
             Exchange::ResumeSession(credential) => Request::ResumeSession(credential),
             Exchange::ValidateRepository(check) => step(
                 Task::Git(check),
@@ -356,18 +272,9 @@ impl Exchanges {
             ),
             Exchange::Releases(tag) => step(Task::Releases(tag), Request::AuthorizeReleases),
             Exchange::AuthMethods => step(Task::Methods, Request::AuthMethods),
-            Exchange::PasswordLogin { username, password } => {
-                step(Task::Password(password), Request::PasswordRecord(username))
-            }
-            Exchange::PasskeyLogin => step(Task::Login, Request::StartPasskeyLogin),
-            Exchange::PasskeyRegister => step(Task::Register, Request::OwnRecord),
+            Exchange::KeyLogin => step(Task::KeyLogin, Request::StartLogin),
+            Exchange::PasskeyLogin => step(Task::Login, Request::StartLogin),
             Exchange::Account => Request::Account,
-            Exchange::RevokeSession(session) => Request::Change(Change::Revoke(session)),
-            Exchange::RenameAccount(name) => Request::Change(Change::Rename(name)),
-            Exchange::DeletePasskey(key) => Request::Change(Change::DeleteKey(key)),
-            Exchange::ChangePassword { current, next } => {
-                step(Task::ChangePassword(current, next), Request::OwnRecord)
-            }
             Exchange::UploadAsset(size) => step(Task::Upload(size), Request::AuthorizeUpload),
             Exchange::DownloadAsset(r) => {
                 step(Task::Download(r.clone(), None), Request::Download(r))
@@ -378,7 +285,6 @@ impl Exchanges {
                 Request::CertificateData(secret),
             ),
             Exchange::CustodialKey(space) => Request::CustodialKey(space),
-            Exchange::PrepareReveal(reference) => Request::PrepareReveal(reference),
             Exchange::Protected(op, parts) => Request::Protected(op, parts),
             Exchange::Logout => Request::Logout,
             Exchange::Head => Request::Query(Query::Head),
@@ -416,14 +322,6 @@ impl Exchanges {
         message: Continuation,
     ) -> Option<(RequestId, Request)> {
         match message {
-            Continuation::InstallSlot(w) => {
-                let id = *self.active.get(&(connection, exchange))?;
-                let node = *self.members.get(&connection)?;
-                Some((
-                    id,
-                    crate::node::Call::run(node, crate::NodeRequest::InstallSlot(w)),
-                ))
-            }
             Continuation::Acquire(proof) => {
                 let id = *self.active.get(&(connection, exchange))?;
                 let node = *self.members.get(&connection)?;
@@ -479,8 +377,7 @@ impl Exchanges {
                         | Reply::NodeData(_)
                         | Reply::MintOffer(_)
                         | Reply::JoinOffer(_))
-                ) || matches!(&result,Ok(Reply::PrimaryMaterial(v)) if matches!(**v,datamodel::protocols::messages::AcquirePrimaryMaterial::MasterKey(_)))
-                {
+                ) {
                     self.pending[&id]
                 } else if matches!(result, Ok(Reply::Subscribed(_) | Reply::Following(_))) {
                     self.subscriptions.get_mut(&connection).unwrap().phase = Phase::Following;

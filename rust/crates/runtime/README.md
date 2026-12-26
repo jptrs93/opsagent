@@ -28,8 +28,9 @@ also submit typed exchanges through `Application`.
 Each application and engine thread has one shared inbox for its producers.
 Neither inbox has a capacity. Per-tunnel credit limits inbound messages
 from that tunnel. The [admission limits](../../../docs/engineering/primary-networking.md#admission-limits)
-bound the openings that wait for an engine and the rate of each tenant
-and principal. Blocking work has separate bounded admission. See the
+bound the client tunnels of a tenant, with and without a session, the
+openings that wait for an engine and the rate of each tenant and
+principal. Blocking work has separate bounded admission. See the
 [networking design](../../../docs/engineering/primary-networking.md).
 
 ## Starting and driving the threads
@@ -42,7 +43,9 @@ with two async workers. Use `Runtime::io_handle()` to spawn the listener
 on the same runtime. Shutdown stops the owned runtime in the background.
 
 Open a log and start its appender once. Supply a newly created or reopened
-`Engine` for each tenant. Recovery, primary startup and submission all run on
+`Engine` for each tenant. `TenantConfig::primary` names the node bound to
+the leader principal and the leadership epoch. A founded engine refuses
+any other pair. Recovery, primary startup and submission all run on
 the owning engine thread. The host factory constructs a host for each engine
 thread. Hosts provide the clock, credential checks, log signature verification,
 signing and secret unsealing.
@@ -120,6 +123,31 @@ It also refuses another subscription while one is opening, active or stopping.
 In both cases the first exchange continues. The engine owns the
 authenticated identity and checks whether the session permits each request.
 
+The [tunnel](src/tunnel.rs) reads the header of an incoming frame and
+asks the exchange graph before it reads the message. A message that the
+peer may not send in the state of its exchange closes the tunnel
+unread, as a malformed frame does. The tunnel validates an accepted
+message and reads it through a [view](../protocol/README.md) of its
+frame, on client and member tunnels alike. A handler reads the fields
+it needs into a type of its own and holds a list it copies to 4,096
+items. The entities of a write are validated in the same pass. Each
+keeps the bytes of the frame, so the frame lives until the engine has
+run the write. A malformed message closes the tunnel. A write of more
+than 4,096 mutations or with a malformed entity is answered as
+malformed, and the tunnel stays open. The opening holds its message
+length among the [queued openings](../../../docs/engineering/primary-networking.md#admission-limits).
+
+The answer of a worker to a log, metrics or output query is validated
+and sent on as the bytes it arrived in. The [observability service](src/observability.rs)
+joins the encoded lists of the metrics answers of several nodes.
+
+The registration and redemption of signed links reach the engine as an
+`Operation`, as a write does. The engine checks the operation that each
+names. A control decision and the root writes of recovery copies are
+read into owned messages, each held to the item limit of its operation.
+A list over that limit in a message that continues an open exchange,
+such as the commit of a cluster CA rotation, closes the tunnel.
+
 The [exchange table](src/exchange.rs) maps client-visible results to the
 peer's exchange. The application allocates a fresh `RequestId` per call
 across all its connections. It translates `Output<RequestId>` back to
@@ -139,11 +167,27 @@ The runtime removes a disconnected member from drain waits immediately.
 Late replies are discarded. An engine close can cross a peer disconnect.
 
 The enums in [protocol.rs](src/protocol.rs) carry the typed payloads.
-`Request::operation_id()` returns the same ID that a write carries into
-the event log. The [model](../../../datamodel/wire/operation_ids.dm)
-assigns the upper 16 bits to Client (1), Cluster (2), System (3) and
-Internal (4). The lower 16 bits select the operation. Rust assigns
-private IDs. An external handler can issue private requests, each with
+Each `ProposedWrite` names its operation in `header.operation_id`.
+The [tunnel](src/tunnel/requests.rs) checks that ID before translating
+the proposal, including unsigned writes. The engine checks proposals
+it receives directly. [Signed link exchanges](../../../datamodel/protocols/client/links.dm)
+can carry a different operation. For example, `CreateSignedLink` accepts
+a `CreateInvite` or `CreateRecovery` proposal for the corresponding parent.
+The log records the proposed operation ID.
+
+`RegisterLinkKey` requires a user session belonging to the signer. Each
+copy registers its own public key under the invitation or recovery record
+before the issuer shares the URL. `CheckSignedLink` checks a signature
+over the redemption operation and registered key ID. An agent instead
+signs `AgentAccessIntent`, which names both the parent and the key ID.
+The leader checks the registered key and applies the parent's use limit
+across all copies.
+
+The [model](../../../datamodel/wire/operation_ids.dm)
+assigns the upper 16 bits to Client (1), Cluster (2), System (3),
+Internal (4) and Control (5). The lower 16 bits select the operation.
+A control decision states its Control ID in its changes, never in a
+write header. Rust assigns private IDs. An external handler can issue private requests, each with
 its own operation ID and request number. Message tags are local to one
 external operation.
 
@@ -172,37 +216,75 @@ The application accepts other messages while the lookup runs. Its
 completion arrives on the same inbox with a new request number. The
 [service steps](src/services.rs) consume the private replies. The
 [typed openings](src/exchange.rs) and [continuations](src/exchange.rs)
-also cover account management, passkeys, root access, user links,
-delegated agents, assets and secrets. The peer never chooses a worker
-request number or sends a private operation.
+also cover account management, passkeys, root access, control decisions,
+recovery copies, user links, delegated agents, assets and secrets. The
+peer never chooses a worker request number or sends a private operation.
 
-For password login the application retains the password while the engine
-resolves the user. Tokio runs the password check under the Argon2 limit. The application sends
-the verified account revision and a new token digest to the engine. The
-engine rechecks policy and that revision and commits a session. Only then
-does the application return the credential to the caller.
+For `KeyLogin` the application keeps a random 32-byte challenge for
+one exchange, for up to five minutes. It verifies the Ed25519 or P-256
+signature over the cluster, challenge, username and public key. The
+engine looks up the active permanent key, rechecks the account and key
+at commit, and records a read session. Only after publication does the
+application return a bearer. A separate `EnableWrites` proposal delegates
+signing authority. Passkeys use their own WebAuthn login exchange.
+
+`RootAdmins`, `RootRecovery` and `RecoveryCopies` each use a challenge
+and a signing domain of their own. One root signer answers, and the
+engine checks the answer against the root signers of the control state.
+The root signs administrator admission and recovery on the client. These
+writes return no session. The new credential signs in independently.
+
+[`SubmitControl`](src/root.rs) relays a [control decision](../../../spec/index.html#control-authorisation)
+with no session. Delivery confers no authority: the engine checks the
+signatures against the control state. A decision, the commit of a
+cluster CA rotation, `RewrapRecovery` and `RetireRecoveryCopies` each
+start at a committed boundary and close their block. Each of these
+openings, each of the preceding paragraph and `RestoreCustody` is a
+credential attempt of its [address block](../../../docs/engineering/primary-networking.md#admission-limits).
+`RootRecovery` returns the control sequence, from genesis or from the
+[control checkpoint](../../../spec/index.html#control-checkpoints) that
+the signer pins, with the recovery coverage and the pending work of the
+key reconciler. `ControlStatus` returns the control state with the same
+summary to a session with cluster view. `RestoreCustody` checks one root
+signer, parks the join requests of the principal it names and relays the
+transfers of the root. The leader takes a transfer with no sender only as
+the answer of the root to such a request. The custodian that asked checks
+the material against the established key that its own node holds.
+
+Every [secret release](src/secrets.rs) requires a requester signature
+in both trust modes. The leader checks the key against the authenticated
+caller, the pinned version against permissions or the instance
+assignments of a node, and the request expiry against its clock. It
+repeats those checks after a remote exchange and checks the contribution
+of the custodian under the key of the principal that it names as its
+author. A [remote custodian](../worker/README.md#secret-releases)
+also checks the requester against its own history.
 
 For a [cross-space move](../engine/README.md#cross-space-moves) the engine
 checks the current version and administrator access. Asset moves preserve
 the content ID without storage I/O. To move a secret the [client](../client/src/secrets.rs)
 reveals the source version and encrypts it under the destination scope key.
-The keeper seals the new wrap against the assigned ID.
+The secret guard seals the new wrap against the assigned ID.
 
 ## Enrollment and cluster certificates
 
 The [enrollment module](src/enrollment.rs) uses the host clock in Unix
 milliseconds and the unlocked tenant vault. On first startup, call
-`enrollment::bootstrap` with the configured primary node after
-`Engine::start_primary`. Commit through the normal committer before calling
+`enrollment::bootstrap` in block 1 after the founding decision. Pass the
+control state that the decision founds and the TLS key fingerprint of
+the leader's node: the engine publishes neither before the block
+commits. Commit through the normal committer before calling
 `enrollment::load`. On restart, catch up from the log and load the existing
 identity. If the server certificate needs replacing, the host can call
 `enrollment::renew_primary` offline, commit and load again, including after
 expiry. Loading never generates keys.
 
-1. A session allowed to create nodes obtains `ClusterCaFingerprint` for the
-   invite. The secondary retains that pin and its own private key.
-2. On an anonymous connection, send `EnrollmentRequest` with the node invite,
-   protocol version, signed CSR and invite-authored node create. The owner
+1. An authorised user registers a fresh copy public key. The worker gets
+   its [trust pin](../../../spec/index.html#trust-anchor), the cluster ID
+   or a control checkpoint, independently of the invitation.
+2. On an anonymous connection, prove possession of the copy key with
+   `CheckSignedLink`. Send `EnrollmentRequest` with the protocol version,
+   signed CSR and node create signed by the registered copy key. The owner
    checks that the key, common name and node identifier agree. The engine
    admits the write and accounts for invite use. When the adapter provides
    a peer IP via `connect_from`, the primary records that IP in the same
@@ -211,15 +293,29 @@ expiry. Loading never generates keys.
 3. Poll `EnrollmentStatus` with a CSR signed by the same key. The reply is
    unknown, pending, rejected or accepted. Approval is a node update. After
    a lost reply or certificate expiry, poll again without using the invite.
+   Acceptance returns the certificates with the control sequence, from
+   genesis or from the [control checkpoint](../../../spec/index.html#control-checkpoints)
+   that the request pins. The worker verifies the sequence from its trust
+   pin and checks the issuing CA against the cluster identity of the
+   resulting state before using mutual TLS.
 4. For `RenewCertificate`, the trusted transport calls `Application::connect_node`
    with the peer leaf from a mutual TLS handshake that proved possession of
    the key. Never accept this metadata from request fields. The in-memory
    adapter keeps this renewal entry point separate from member registration.
 
 The application owner verifies the key, checks committed membership,
-signs a fresh client certificate and checks membership again before
-release. Eviction during signing therefore prevents collection. The private
-signer reply stays inside the application. See the [lifecycle tests](tests/runtime/enrollment.rs).
+signs a fresh client certificate and rechecks membership and the cluster
+CA fingerprint of the control state before release. Eviction or CA
+replacement during signing prevents collection. The private signer reply
+stays inside the application. See the [lifecycle tests](tests/runtime/enrollment.rs).
+
+[Cluster CA rotation](src/root/ca.rs) follows the [protocol rule](../../../spec/index.html#cluster-ca-rotation).
+The leader keeps one candidate for each tenant and offers it again to
+each root signer that asks under the same control head, so the signers
+of one decision sign the same fingerprint. The candidate goes when its
+decision commits, when the control head moves, after 24 hours or at a
+restart. Only a decision at the current head that sets the fingerprint
+of the candidate activates its four sealed values.
 
 ## Member exchanges
 
@@ -228,6 +324,9 @@ already authenticated node, including a local worker. The cluster listener
 identifies the node by its verified client certificate. Use `Exchange::Node`
 for member calls.
 A connection cannot switch between browser and member operations.
+Each opening spends from the [rates of its node](../../../docs/engineering/primary-networking.md#admission-limits),
+and so do a later message that the engine writes from and each tunnel
+that the node opens. See the [member limit tests](tests/runtime/member_limits.rs).
 Pass the socket peer IP with `Gateway::connect_from` or
 `Application::connect_from` and `Peer::Member(node)`. The engine records
 the connection and its address. Only the latest connection can mark the
@@ -252,6 +351,29 @@ outstanding node queries. Each output chunk refreshes that timeout. A
 replacement member connection closes its predecessor. Late responses
 cannot complete another browser exchange with the same ID.
 
+The [key reconciler driver](src/secrets/reconcile.rs) runs on the engine
+thread, one item a turn. It reads `Engine::key_work` at start and after
+each block that changes a control decision, a node, a space, a key, a
+pair or a recovery copy. The leader seals the missing [recovery copies](../../../spec/index.html#recovery-copies)
+of the guard versions and of the keys that its own principal holds. For
+a key that another principal holds it opens `Cluster.RewrapCustody` on
+the member connection of the node bound to that principal, writes the
+copy that the holder signs and answers with the receipt once the block
+is published. A request with no copy after 30 seconds is made again.
+
+A full return queue closes the connection of a member. The leader
+therefore has at most eight [requests](src/secrets/requests.rs) open with
+one member, a quarter of its queue, and sends the next when the member
+answers one. The limit counts three kinds together: the copies that the
+key reconciler asks for, the keys that the [custodian of the leader](src/secrets/local.rs)
+lacks, and the keys that another custodian acquires through the leader.
+That custodian asks again after two seconds when every holder has eight.
+
+When a decision takes a scope from the leader's own entitlement, the
+leader removes the keys of that scope from its local store and reports
+its inventory. A principal acquires its own keys in its own loop. Work that needs an
+operator stays in the summary of `ControlStatus` and `RootRecovery`.
+
 `ChunksSync` goes directly to the engine. Upload work and completion use
 the async [archive service](src/archive.rs) on shared Tokio. Configure
 `Services::archives` per tenant. An enabled archive uses an explicit bucket
@@ -274,7 +396,8 @@ can drain multiple batches. Each tenant has at most one outstanding block
 until the engine runs it again, independently of the request budget.
 
 `ResumeSession` binds the host-verified caller before the next request.
-The engine returns the principal ID and expiry together with the session.
+The engine returns the ID of the user or service account and the expiry
+together with the session.
 A reconnect repeats resumption using an existing credential. Logout
 clears identity and subscription. Expiry closes the
 connection even during a pending commit. When a commit affects session
@@ -305,7 +428,7 @@ slot with `Subscribe`. It sends `Message::Sidecars` with node access,
 then `Reply::Following` with the snapshot at that same head, then
 `Message::Update` for visible changes until stop or logout. A block
 that changes only node access sends a sidecar. Invisible blocks are skipped. Sessions of the same
-principal and delegation class share an update by reference. A change
+user or service account and delegation class share an update by reference. A change
 to grants can reveal or remove unchanged paths.
 
 `Reply::Written` keeps its internal mutation headers. After publication
@@ -327,11 +450,14 @@ write receipt. Each request increments the repository's reset version.
 ### Node subscriptions
 
 The [worker](../worker/README.md) opens one [Connect](../../../datamodel/protocols/cluster/connection.dm)
-exchange over the member tunnel. It supplies the protocol version and last
-durably consumed block of each available history. `Welcome` returns the
+exchange over the member tunnel. It supplies the protocol version, the last
+durably consumed block of each available history and the control
+checkpoint it pinned, if any. `Welcome` returns the
 committed status watermarks, API endpoint, mode and published head at
-admission. The primary chooses the mode from committed responsibilities.
-Cursors confer no access. The handoff block H can advance during replay.
+admission. The leader chooses the mode from the control state and the
+committed node record. Cursors confer no access. A cursor that is not on
+the leader's history is answered with `Connect.Rebase` and the control
+sequence. The handoff block H can advance during replay.
 
 | Mode | Replay | At handoff | Live |
 | --- | --- | --- | --- |
@@ -340,10 +466,18 @@ Cursors confer no access. The handoff block H can advance during replay.
 | Entities | Core batches through H | Full records in the worker's scope at H | Scoped upserts and removals with the same block's redacted core |
 | Full | Canonical blocks through H | `CaughtUp(H)` | One `Full` block per publication |
 
-By default remote custodians receive Redacted. Ordinary workers and the
-local worker on the primary receive Projection. A worker can opt into
-Entities in its hello. The primary checks its committed role and selects
-the records for that authenticated node. Named standbys always receive Full.
+The node of a standby receives Full. A worker can opt into Entities in
+its hello, and the leader selects the records for that authenticated
+node. A node whose principal holds a [custody entitlement](../../../spec/index.html#custody-entitlements)
+receives Redacted, except the leader's own node. Every other node
+receives Projection.
+
+A Projection snapshot carries the [control sequence](src/decisions.rs),
+from genesis or from the checkpoint of the hello, and a delta carries
+the decision of its block. A checkpoint whose digest differs from the
+one the leader rebuilds is answered from genesis. The other modes
+find the decisions in their history. A node with no cursor replays it
+from block 1, whatever the hello pins.
 
 An entity entry carries the type, ID, version and full encoded logical
 record. A missing payload withdraws that record from the worker's scope.
@@ -351,20 +485,32 @@ This includes losing relevance when another record changes. A fresh
 snapshot replaces the scope after replay, including on reconnect.
 An empty live delta still accompanies its core frame.
 
-[The follower](src/replication.rs) checks the control history, persists
-blocks and installs the standby's own slots and live primary shares.
+[The follower](src/replication.rs) persists blocks and acquires the
+[control material](../../../spec/index.html#control-material) through
+`Cluster.AcquirePrimaryMaterial`: the guard versions, the leader share
+of each live pair and the keys of the leader scope.
+For each subscription the caller opens a [standby transport](../worker/src/standby.rs)
+and passes its client and the control position that the transport
+verified to `Follower::connect`. The replicated control sequence must
+continue that position before the follower synchronises material. Each
+request names the control head, the principal and its standby
+assignment. The leader answers a request under another head with
+`Stale`, and the follower signs the next one under the head it has
+reached.
 `Runtime::apply_control` submits a signed decision to the tenant owner.
-For a planned promotion withdraw external routing, drain outstanding
-turns, then call `Runtime::retire` with the signed successor. The target
+For a promotion withdraw external routing, drain outstanding
+turns, then call `Runtime::retire` with the signed decision. The target
 checks its exact head and local material in `Inventory::promote`, which
-commits the control block before returning an engine ready for attachment.
+commits the block of the decision before returning an engine ready for
+attachment. No host calls these three or the follower: a production
+path for promotion is **planned**.
 See [deployment responsibilities](../../../docs/future-work/primary-replication-and-acceptance-rule.md#rust-implementation).
 
-Redacted and Entities subscribers receive the same core frame for each
-block. Each [core mutation](../../../datamodel/wire/core_stream.dm)
+Redacted and Entities subscribers receive the same core frames. Each
+write that changes core state keeps its global write sequence and all
+its mutations, including any reported mutations. Each [mutation](../../../datamodel/wire/core_stream.dm)
 carries a header, optional `unredacted` bytes and an ordered `commitments`
-list. Reported-only blocks have no core events and disclose no reported
-events.
+list. A reported-only block has an empty event list.
 
 Both histories use `Connect.Replay(ReplayBatch)`. The inclusive range
 `first..=through` starts immediately after the previous cursor. In the
@@ -374,10 +520,14 @@ The [batch decoders](../datamodel/src/replay.rs)
 check the range and record order before the consumer advances its cursor.
 The reader copies full block payloads straight from the log.
 
-The [planned sparse encoding](../../../docs/future-work/event-log-storage.md#sparse-proofs)
-changes historical replay. Redacted readers verify intervals of up to
-ten blocks, including a proof at handoff. Live delivery keeps per-block
-evidence. Transport batch limits remain independent of proof intervals.
+For Redacted and Entities replay, the range counts blocks scanned.
+The reader sends genesis, each block with core changes, the exact
+predecessor of every change of leadership epoch and the final block of
+the batch.
+It skips the remaining reported-only blocks. Subscribers check the core
+hash chain across gaps. Buffered one-block batches and live updates
+retain every block. [Sparse proofs](../../../docs/future-work/event-log-storage.md#sparse-proofs)
+would further reduce the number of historical seals sent.
 
 The [subscription](src/node_subscription.rs) lives on the engine thread.
 It schedules one read at a time over the whole remaining `(after, target]`
@@ -406,9 +556,9 @@ Credit returns when the last owner of the encoded buffer releases it.
 A slow live subscriber exceeding its window reconnects. The engine ignores
 late reads and credit for the previous connection.
 
-When a committed change requires a different mode the primary closes the
-connection before delivering the affected block. The replacement negotiates
-again. Eviction sends `Connect.Evicted`. `Connect.Resets` carries the full
+When a control decision requires a different mode for a node the leader
+closes its connection before delivering the block of the decision. The
+replacement negotiates again. Eviction sends `Connect.Evicted`. `Connect.Resets` carries the full
 set of repository reset times and versions on opening and on change.
 
 Live Projection, Redacted and Entities subscribers participate in [drain waits](../../../docs/engineering/route-flips-and-instance-draining.md).
@@ -421,7 +571,11 @@ The tunnel maps write errors to the classes exposed by the engine. `Busy`
 has a class of its own, which says that nothing was applied. Access
 and version errors lack per-mutation details. The engine reports a general
 invalid, missing or referenced record without a law identity. The tunnel
-currently returns a truncated violation list in those cases.
+returns a truncated violation list in those cases. An operation that
+answers a refusal with a `Failure` names the broken law in `detail`. A
+decision, a write of the root or a key request signed under a control
+head that has moved is answered `Stale`, and the requester signs again
+under the current head.
 
 The [member listener](../edge/README.md#member-listener) performs the live
 cluster handshake over HTTP/2. See [workload certificates](../../../docs/future-work/workload-certificates.md)

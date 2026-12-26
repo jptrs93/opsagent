@@ -5,9 +5,11 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+ring = "0.17"
 time = "0.3"
 log = "0.4"
 client = { path = "../client" }
+control = { path = "../control" }
 custody = { path = "../custody" }
 matstate = { path = "../matstate" }
 tokio = { version = "1", features = ["sync", "time", "macros", "fs", "io-util"] }
@@ -25,11 +27,15 @@ datamodel = { path = "../datamodel" }
 engine = { path = "../engine" }
 
 [dev-dependencies]
+alloc-count = { path = "../alloc-count" }
+worker = { path = "../worker" }
+engine = { path = "../engine", features = ["runtime-fixtures"] }
+admin-key = { path = "../admin-key" }
 tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }
 http-body = "1"
 http-body-util = "0.1"
-client = { path = "../client", features = ["websocket", "http2"] }
+client = { path = "../client", features = ["websocket", "http2", "root"] }
 edge = { path = "../edge" }
 tokio-tungstenite = "0.28"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }

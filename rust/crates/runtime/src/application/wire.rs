@@ -2,9 +2,9 @@
 use super::*;
 use crate::admission::{Accepted, Listener, Queued, TunnelSlot};
 use crate::tunnel::{Action, Tunnel};
-use ::protocol::{Frame, framing};
+use ::protocol::{Frame, Sent, framing};
 use bytes::Bytes;
-use std::sync::atomic::AtomicUsize;
+use std::{sync::atomic::AtomicUsize, time::Instant};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc as queue, oneshot};
 
 pub const READ_PERMITS: usize = 4;
@@ -59,7 +59,7 @@ impl Gateway {
         let slot = match peer {
             Peer::Client => Some(
                 self.admission
-                    .tunnel(tenant)
+                    .tunnel(tenant, source)
                     .ok_or(io::ErrorKind::ResourceBusy)?,
             ),
             Peer::Renewal(_) | Peer::Member(_) => None,
@@ -67,11 +67,9 @@ impl Gateway {
         let owner = self.next.fetch_add(1, Ordering::Relaxed) % self.owners.len();
         let (tx, rx) = oneshot::channel();
         self.owners[owner]
-            .send(Event::Attach(tenant, engine, peer, source, tx))
+            .send(Event::Attach(tenant, engine, peer, source, slot, tx))
             .map_err(|_| io::ErrorKind::BrokenPipe)?;
-        let mut connection = rx.await.map_err(|_| io::ErrorKind::BrokenPipe)?;
-        connection._slot = slot;
-        Ok(connection)
+        rx.await.map_err(|_| io::ErrorKind::BrokenPipe.into())
     }
 }
 
@@ -98,7 +96,6 @@ pub struct Connection {
     pub output: queue::Receiver<Command>,
     /// Sender drop interrupts even a stalled flush.
     pub terminated: oneshot::Receiver<()>,
-    _slot: Option<TunnelSlot>,
 }
 
 #[derive(Debug)]
@@ -185,11 +182,17 @@ pub(super) struct Wire {
     _terminate: oneshot::Sender<()>,
     limit: usize,
     pub(super) closing: bool,
+    pub(super) slot: Option<TunnelSlot>,
+    heard: Instant,
 }
 
 impl Wire {
-    pub(super) fn session(&self) -> bool {
+    pub(super) fn authenticated_limit(&self) -> bool {
         self.limit == framing::SESSION_LIMIT
+    }
+
+    fn guest(&self) -> bool {
+        self.slot.as_ref().is_some_and(TunnelSlot::guest)
     }
 
     fn send(&self, command: Command) -> io::Result<()> {
@@ -198,12 +201,27 @@ impl Wire {
             .map_err(|_| io::ErrorKind::BrokenPipe.into())
     }
 
-    fn encode(&self, frame: Frame, credit: Option<DeliveryCredit>) -> io::Result<()> {
+    fn read(&mut self, bytes: &Bytes) -> io::Result<Option<(ExchangeId, Action)>> {
+        if bytes.len() > self.limit {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        self.heard = Instant::now();
+        self.tunnel.read(bytes)
+    }
+
+    fn encode(&self, frame: impl Into<Sent>, credit: Option<DeliveryCredit>) -> io::Result<()> {
         // The engine sees shared projection leaves, not their encoded size.
         // Enforce a byte window here too. A single snapshot has its own
         // SERVER_LIMIT allowance, so a large snapshot cannot starve updates.
         use ::protocol::{Message::Connect, msg::Connect as C};
-        let live = matches!(&frame.message, Connect(C::Update(_) | C::Full(_)));
+        let frame = frame.into();
+        let live = matches!(
+            &frame,
+            Sent::Frame(Frame {
+                message: Connect(C::Update(_) | C::Full(_)),
+                ..
+            })
+        );
         if live && self.live_bytes.load(Ordering::Relaxed) >= crate::node_subscription::CREDIT_BYTES
         {
             return Err(io::ErrorKind::WouldBlock.into());
@@ -235,7 +253,12 @@ impl Wire {
         } = &message
         {
             let limit = match reply {
-                Reply::Authenticated(_) | Reply::SignedIn { .. } => framing::SESSION_LIMIT,
+                // The inventory proves the key of a signer of the root on
+                // this tunnel. Allow a decision or a write of the root of
+                // full size without binding a user session.
+                Reply::RecoveryInventory(_) | Reply::Authenticated(_) | Reply::SignedIn { .. } => {
+                    framing::SESSION_LIMIT
+                }
                 Reply::LoggedOut => framing::GUEST_LIMIT,
                 _ => self.limit,
             };
@@ -247,7 +270,7 @@ impl Wire {
         let terminal = matches!(
             &message,
             Message::Reply {
-                result: Ok(Reply::Evicted | Reply::SelfRevoked),
+                result: Ok(Reply::Evicted | Reply::SelfRevoked(_)),
                 ..
             }
         );
@@ -273,6 +296,7 @@ impl ApplicationThread {
         &mut self,
         id: ConnectionId,
         member: bool,
+        slot: Option<TunnelSlot>,
         ready: oneshot::Sender<Connection>,
     ) {
         let (tx, output) = queue::channel(RETURN_CAPACITY);
@@ -285,6 +309,11 @@ impl ApplicationThread {
         if member {
             tx.try_send(Command::SetLimit(limit)).unwrap();
         }
+        let heard = Instant::now();
+        if slot.is_some() {
+            self.guests
+                .insert((heard + self.services.limits.guest_idle, id));
+        }
         self.wires.insert(
             id,
             Wire {
@@ -294,6 +323,8 @@ impl ApplicationThread {
                 _terminate: terminate,
                 limit,
                 closing: false,
+                slot,
+                heard,
             },
         );
         let input = InputHandle {
@@ -307,8 +338,71 @@ impl ApplicationThread {
             input,
             output,
             terminated,
-            _slot: None,
         });
+    }
+
+    /// False refuses a request that binds a session: the sessions are full.
+    pub(super) fn binds(&mut self, connection: ConnectionId, request: &crate::Request) -> bool {
+        use crate::Request;
+        let slot = match request {
+            Request::ResumeSession(_) | Request::Issue { .. } => self
+                .wires
+                .get_mut(&connection)
+                .and_then(|w| w.slot.as_mut()),
+            _ => None,
+        };
+        slot.is_none_or(TunnelSlot::sign_in)
+    }
+
+    pub(super) fn bound(&mut self, connection: ConnectionId, session: bool) {
+        if let Some(slot) = self
+            .wires
+            .get_mut(&connection)
+            .and_then(|w| w.slot.as_mut())
+        {
+            slot.signed_in(session);
+        }
+    }
+
+    pub(super) fn unbound(&mut self, connection: ConnectionId) {
+        if let Some(wire) = self.wires.get_mut(&connection)
+            && let Some(slot) = &mut wire.slot
+        {
+            slot.signed_out();
+            wire.heard = Instant::now();
+            self.guests
+                .insert((wire.heard + self.services.limits.guest_idle, connection));
+        }
+    }
+
+    // A message moves no entry. Each is checked against the last message
+    // when it is due.
+    pub(super) fn expire_guests(&mut self) {
+        let now = Instant::now();
+        let limits = self.services.limits;
+        while let Some(&(at, connection)) = self.guests.first()
+            && at <= now
+        {
+            self.guests.pop_first();
+            let Some(wire) = self.wires.get_mut(&connection) else {
+                continue;
+            };
+            if !wire.guest() || wire.closing {
+                continue;
+            }
+            let range = (connection, ExchangeId(0))..=(connection, ExchangeId(u64::MAX));
+            let allowed = match self.exchanges.active.range(range).next() {
+                Some(_) => limits.guest_exchange,
+                None => limits.guest_idle,
+            };
+            if wire.heard + allowed > now {
+                self.guests.insert((wire.heard + allowed, connection));
+                continue;
+            }
+            // The close can wait on a peer that does not read.
+            wire.slot = None;
+            self.graceful(connection);
+        }
     }
 
     pub(super) fn decode(&mut self, c: ConnectionId, bytes: Bytes) -> io::Result<Option<Event>> {
@@ -318,14 +412,12 @@ impl ApplicationThread {
         if w.closing {
             return Ok(None);
         }
-        if bytes.len() > w.limit {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        let frame = Frame::decode(&bytes).map_err(|_| io::ErrorKind::InvalidData)?;
-        let id = frame.id;
-        Ok(match w.tunnel.translate(frame)? {
+        let Some((id, action)) = w.read(&bytes)? else {
+            return Ok(None);
+        };
+        Ok(match action {
             Action::Open(open) => Some(Event::Open(c, id, open, bytes.len())),
-            Action::Continue(step) => Some(Event::Continue(c, id, step)),
+            Action::Continue(step) => Some(Event::Continue(c, id, step, bytes.len())),
             Action::Respond(reply) => Some(Event::Route(Box::new(reverse::Route::Respond(
                 c, id, reply,
             )))),
@@ -333,7 +425,6 @@ impl ApplicationThread {
                 w.encode(frame, None)?;
                 None
             }
-            Action::Ignore => None,
         })
     }
 
@@ -351,7 +442,9 @@ impl ApplicationThread {
     pub(super) fn server_request(&mut self, request: crate::ServerRequest) -> bool {
         use crate::ServerRequest::*;
         let c = match &request {
-            Open { connection, .. } | Cancel { connection, .. } => *connection,
+            Open { connection, .. } | Cancel { connection, .. } | Answer { connection, .. } => {
+                *connection
+            }
         };
         let Some(w) = self.wires.get_mut(&c) else {
             return self.node_output.send(request).is_ok();
@@ -359,20 +452,16 @@ impl ApplicationThread {
         if w.closing {
             return false;
         }
-        match request {
-            Open { id, query, .. } => {
-                if w.tunnel
-                    .reverse(id, query)
-                    .and_then(|frame| w.encode(frame, None))
-                    .is_err()
-                {
-                    self.failed.push(c);
-                    return false;
-                }
-            }
+        let frame = match request {
+            Open { id, query, .. } => w.tunnel.reverse(id, query),
+            Answer { id, result, .. } => w.tunnel.answer(id, result),
             // The wire protocol has no cancellation message for these queries.
             // A late response is consumed by the tunnel and ignored by the owner.
-            Cancel { .. } => {}
+            Cancel { .. } => return true,
+        };
+        if frame.and_then(|frame| w.encode(frame, None)).is_err() {
+            self.failed.push(c);
+            return false;
         }
         true
     }
@@ -398,6 +487,8 @@ fn delivery_credit_waits_for_the_last_transport_buffer() {
         _terminate: terminate,
         limit: framing::SESSION_LIMIT,
         closing: false,
+        slot: None,
+        heard: Instant::now(),
     };
     let send = |payload| {
         wire.encode(
@@ -405,7 +496,7 @@ fn delivery_credit_waits_for_the_last_transport_buffer() {
                 id: ExchangeId(1),
                 message: Connect::Update(Box::new(NodeUpdate {
                     projection: ProjectionFrame {
-                        control: vec![],
+                        control: None,
                         block_seq: 7,
                         snapshot: false,
                         entries: vec![ProjectionEntry {

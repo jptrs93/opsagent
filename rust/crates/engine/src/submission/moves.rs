@@ -4,7 +4,7 @@
 use super::*;
 use crate::Form;
 use crate::Rule;
-use crate::{EntityType, references};
+use crate::{Entity, EntityType, references};
 use datamodel::entities::reported::{InstanceStatus, RunningStatus};
 
 impl WriteContext<'_> {
@@ -12,7 +12,7 @@ impl WriteContext<'_> {
         &mut self,
         mut op: Operation,
         authorize: impl FnOnce(&Self, &Operation) -> Result<()>,
-        reseal: impl FnOnce(u64, u64, &SecretSealed) -> Result<SecretSealed>,
+        reseal: impl FnOnce(u64, u64, &CustodialSealed) -> Result<CustodialSealed>,
     ) -> Result<Vec<MutationHeader>> {
         let series = match op.header.operation_id {
             DEPLOYMENT_MOVE => DEPLOYMENT,
@@ -23,7 +23,7 @@ impl WriteContext<'_> {
         };
         let pos = clone_position(&op, series)?;
         authorize(self, &op)?;
-        let Mutation::Clone { entity, source_id } = &mut op.changes[pos] else {
+        let Change::Clone { entity, source_id } = &mut op.changes[pos] else {
             unreachable!()
         };
         let source = *source_id;
@@ -48,8 +48,7 @@ impl WriteContext<'_> {
             unreachable!()
         };
         let original = delete.before.as_ref().unwrap();
-        let proposed = clone.value.as_mut().unwrap();
-        let space = self.check_clone(original, proposed)?;
+        let (space, mut cloned) = self.check_clone(original, clone.value.as_ref().unwrap())?;
         let version = delete.header.version - 1;
         let placeholder = (1 << 52) + pos as u64;
         let mut deployments = BTreeSet::new();
@@ -57,25 +56,22 @@ impl WriteContext<'_> {
             deployments.extend([source, assigned]);
         }
         for item in updates {
-            let old = item.before.as_ref().unwrap();
-            let stated = item.value.as_mut().unwrap();
-            let mut expected = old.clone();
+            let mut expected = item.before.as_ref().unwrap().to_entity();
             rewrite(&mut expected, series, source, version, placeholder, space)?;
-            if expected != *stated {
+            if item.value.as_ref().unwrap().as_bytes() != expected.encoded() {
                 return Err(Error::Rule(Rule::MoveMutationsDiffer));
             }
-            rewrite(stated, series, placeholder, 1, assigned, space)?;
-            if let Entity::Deployment(d) = stated {
+            rewrite(&mut expected, series, placeholder, 1, assigned, space)?;
+            if let Entity::Deployment(d) = &expected {
                 deployments.insert(d.unredacted.id);
             }
+            item.value = Some((&expected).into());
         }
-        if let (Entity::Secret(old), Entity::Secret(new)) = (original, proposed) {
-            new.redacted.sealed = Some(reseal(
-                source,
-                assigned,
-                old.redacted.sealed.as_ref().unwrap(),
-            )?);
+        if let (EntityView::Secret(old), Entity::Secret(new)) = (original, &mut cloned) {
+            let sealed = old.redacted().sealed().unwrap().to_owned_record()?;
+            new.redacted.sealed = Some(reseal(source, assigned, &sealed)?);
         }
+        clone.value = Some((&cloned).into());
         let accepted = self.apply(op.header, op.signature, delta)?;
         if !deployments.is_empty() {
             self.reconcile(deployments, BTreeSet::new())?;
@@ -83,39 +79,44 @@ impl WriteContext<'_> {
         Ok(accepted)
     }
 
-    fn check_clone(&self, source: &Entity, proposed: &Entity) -> Result<SpaceNumber> {
-        let mut expected = source.clone();
+    /// The clone that the stored source and the stated destination give.
+    fn check_clone(
+        &self,
+        source: &EntityView,
+        proposed: &EntityView,
+    ) -> Result<(SpaceNumber, Entity)> {
+        let mut expected = source.to_entity();
         expected.assign(proposed.id())?;
         let (old, new) = match (&mut expected, proposed) {
-            (Entity::Deployment(d), Entity::Deployment(next)) => {
+            (Entity::Deployment(d), EntityView::Deployment(next)) => {
                 if d.unredacted.scheduling.running {
                     return Err(Error::Rule(Rule::MoveNotStopped));
                 }
                 for id in self.view().laws().deployments.active_instances(source.id()) {
                     let runner = self
                         .view()
-                        .latest::<InstanceStatus>(id)?
-                        .and_then(|s| s.unredacted.runner);
+                        .latest_view::<InstanceStatus>(id)?
+                        .and_then(|s| s.unredacted().runner().map(|r| r.status()));
                     if !matches!(
-                        runner.map(|r| r.status),
+                        runner,
                         Some(RunningStatus::Stopped | RunningStatus::NoDeployment)
                     ) {
                         return Err(Error::Rule(Rule::MoveNotStopped));
                     }
                 }
                 d.unredacted.volume_id = Some(d.unredacted.volume_id.unwrap_or(source.id()));
-                (&mut d.unredacted.space_id, next.unredacted.space_id)
+                (&mut d.unredacted.space_id, next.unredacted().space_id())
             }
-            (Entity::PlainValue(v), Entity::PlainValue(next)) => {
-                v.unredacted.directory_id = next.unredacted.directory_id;
-                (&mut v.unredacted.space_id, next.unredacted.space_id)
+            (Entity::PlainValue(v), EntityView::PlainValue(next)) => {
+                v.unredacted.directory_id = next.unredacted().directory_id();
+                (&mut v.unredacted.space_id, next.unredacted().space_id())
             }
-            (Entity::Asset(v), Entity::Asset(next)) => {
-                v.unredacted.directory_id = next.unredacted.directory_id;
-                (&mut v.unredacted.space_id, next.unredacted.space_id)
+            (Entity::Asset(v), EntityView::Asset(next)) => {
+                v.unredacted.directory_id = next.unredacted().directory_id();
+                (&mut v.unredacted.space_id, next.unredacted().space_id())
             }
-            (Entity::Secret(v), Entity::Secret(next)) => {
-                v.unredacted.directory_id = next.unredacted.directory_id;
+            (Entity::Secret(v), EntityView::Secret(next)) => {
+                v.unredacted.directory_id = next.unredacted().directory_id();
                 v.redacted.sealed = None;
                 let old = v
                     .unredacted
@@ -123,8 +124,8 @@ impl WriteContext<'_> {
                     .as_mut()
                     .ok_or(Error::Rule(Rule::MoveOfSystemSecret))?;
                 let new = next
-                    .unredacted
-                    .space_id
+                    .unredacted()
+                    .space_id()
                     .ok_or(Error::Rule(Rule::MoveToSystemSecret))?;
                 (old, new)
             }
@@ -134,10 +135,10 @@ impl WriteContext<'_> {
             return Err(Error::Rule(Rule::MoveSameSpace));
         }
         *old = new;
-        if expected != *proposed {
+        if proposed.as_bytes() != expected.encoded() {
             return Err(Error::Rule(Rule::MoveMutationsDiffer));
         }
-        Ok(new)
+        Ok((new, expected))
     }
 }
 
@@ -148,10 +149,10 @@ fn clone_position(op: &Operation, series: u32) -> Result<usize> {
         .take_while(|m| {
             matches!(
                 m,
-                Mutation::Update {
-                    entity: Entity::AuthzGrant(_) | Entity::AuthzGrantTemplate(_),
+                Change::Update {
+                    entity: EntityView::AuthzGrant(_) | EntityView::AuthzGrantTemplate(_),
                     ..
-                } | Mutation::Delete {
+                } | Change::Delete {
                     entity_type: EntityType::AuthzGrant | EntityType::AuthzGrantTemplate,
                     ..
                 }
@@ -159,9 +160,9 @@ fn clone_position(op: &Operation, series: u32) -> Result<usize> {
         })
         .count();
     let [
-        Mutation::Clone { entity, source_id },
+        Change::Clone { entity, source_id },
         updates @ ..,
-        Mutation::Delete {
+        Change::Delete {
             entity_type, id, ..
         },
     ] = &op.changes[pos..]
@@ -176,8 +177,10 @@ fn clone_position(op: &Operation, series: u32) -> Result<usize> {
         || !updates.iter().all(|m| {
             matches!(
                 m,
-                Mutation::Update {
-                    entity: Entity::Deployment(_) | Entity::NetworkPolicy(_) | Entity::Ingress(_),
+                Change::Update {
+                    entity: EntityView::Deployment(_)
+                        | EntityView::NetworkPolicy(_)
+                        | EntityView::Ingress(_),
                     ..
                 }
             )

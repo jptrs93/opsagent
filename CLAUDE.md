@@ -6,7 +6,7 @@ separate browser builds and share the Go machine reconciler.
 ## Project structure
 
 ```
-datamodel/           Intended system specification in E2E.
+datamodel/           Intended system specification in the Bunait DSL.
 spec/                Protocol specification: spec.md, rendered by build.mjs.
 docs/                Project documentation and design notes.
 api-contract/        Go protobuf API schema and code generation.

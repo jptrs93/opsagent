@@ -1374,32 +1374,10 @@ export function secretsPage() {
     };
 
 
-    const unlockCode = van.state("");
-    const unlock = async () => {
-        try {
-            error.val = null;
-            await api.unlockSecrets({rootKey: unlockCode.val});
-            unlockCode.val = "";
-        } catch (e) {
-            error.val = e.message;
-        }
-    };
-
     const lockedBanner = () => secretsStatusS.val && !secretsStatusS.val.unlocked ? div(
         {class: "explorer-alert explorer-locked"},
         p({class: "explorer-locked-title"}, "Secrets store is locked"),
-        p({class: "text-xs text-gray-400"}, "Plain values remain available. Enter the root key to unlock secret listing, editing, and reveal."),
-        div({class: "flex items-center gap-2"},
-            input({
-                class: "input font-mono text-xs w-56",
-                type: "text",
-                placeholder: "root key",
-                "data-testid": "secrets-unlock-input",
-                value: unlockCode,
-                oninput: (e) => { unlockCode.val = e.target.value; },
-            }),
-            spinnerButton("Unlock", unlock, "text-xs px-3 py-1 rounded-md font-medium bg-brand/15 text-gray-300 outline outline-gray-600 -outline-offset-1 hover:bg-brand/30 hover:text-gray-100", "button",
-                () => !unlockCode.val.trim())),
+        p({class: "text-xs text-gray-400"}, "Plain values remain available. The leader does not hold the guard key, so no secret can be read or written."),
     ) : "";
 
     const errorLine = () => error.val ? div(

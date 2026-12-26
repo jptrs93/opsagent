@@ -1,4 +1,4 @@
-import {applies, byId, target as record, exact, grantName, rule, rulesOf, selects} from "./model.js";
+import {applies, byId, covers, target as record, exact, grantName, rule, rulesOf, selects} from "./model.js";
 
 const snake = name => name.replace(/([a-z])([A-Z])/g, "$1_$2").toLowerCase();
 export const permissionId = (kind, permission) => snake(kind) + "." + snake(permission);
@@ -10,6 +10,13 @@ export function subjectRules(db, type, id) {
         rules.push(rule("serviceAccount", ["View", "RunAs"], {accounts: exact(id), source: "Own account"}));
     }
     return {grants, rules};
+}
+
+// System ingress has no space. The wire query uses 0 to select it.
+export function canRotateCustodialKeys(rules, spaceId, agent = false) {
+    const relevant = rules.filter(r => r.kind === "custody" && r.permissions.includes("Rotate")
+        && applies(r, agent) && (spaceId === 0 ? r.spaces.mode === "cluster" : covers(r.spaces, spaceId)));
+    return relevant.length > 0 && !decision(relevant).denied;
 }
 
 export function decision(rules) {
@@ -86,6 +93,10 @@ export function permissionColumns(db, rules, inputs, agent) {
             cluster.rows.push(...entries(db, inputs, name, group));
             continue;
         }
+        const system = group.filter(r => r.spaces?.mode === "cluster");
+        if (system.length) {
+            named.set("system", {title: "System ingress", scope: "system", rows: entries(db, inputs, name, system)});
+        }
         const wide = [];
         const specific = new Map();
         const argumentsById = new Map();
@@ -139,10 +150,10 @@ export function permissionColumns(db, rules, inputs, agent) {
 export function viewerColumns(db, rules, inputs, service) {
     const columns = permissionColumns(db, rules, inputs, false);
     const agents = service ? [] : permissionColumns(db, rules, inputs, true);
-    for (const {title, rows} of agents) {
-        let column = columns.find(c => c.title === title);
+    for (const {title, rows, scope} of agents) {
+        let column = columns.find(c => c.title === title && c.scope === scope);
         if (!column) {
-            column = {title, scope: agents.find(c => c.title === title).scope, rows: []};
+            column = {title, scope, rows: []};
             columns.push(column);
         }
         for (const agent of rows) {
@@ -167,7 +178,7 @@ export function flatBadges(columns) {
     const badges = new Map();
     for (const {title, scope, rows} of columns) {
         for (const row of rows) {
-            const key = [row.name, row.denied, row.only, !!row.agent, !!row.agentOnly].join("|");
+            const key = [row.name, row.denied, row.only, !!row.agent, !!row.agentOnly, scope === "system"].join("|");
             if (!badges.has(key)) {
                 badges.set(key, {name: row.name, denied: row.denied, only: row.only, agent: !!row.agent,
                     agentOnly: !!row.agentOnly, scope: "cluster", spaces: [], except: [], reasons: [], origins: new Set()});
@@ -176,7 +187,7 @@ export function flatBadges(columns) {
             if (scope === "all") {
                 badge.scope = "all";
                 badge.except = row.except ?? [];
-            } else if (scope === "space") {
+            } else if (scope === "space" || scope === "system") {
                 if (badge.scope === "cluster") badge.scope = "spaces";
                 badge.spaces.push(title);
             }

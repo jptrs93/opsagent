@@ -15,6 +15,7 @@ export const resources = {
     cluster: {name: "Cluster", scopes: [], permissions: ["View", "Configure"]},
     user: {name: "Users", scopes: [], permissions: ["View"]},
     access: {name: "Access control", scopes: [], permissions: ["View", "Write"]},
+    custody: {name: "Custodial keys", scopes: ["spaces"], permissions: ["Rotate"]},
 };
 
 export const scopeNames = {spaces: "Spaces", deployments: "Deployments", accounts: "Service accounts"};
@@ -30,6 +31,7 @@ export function target(db, field, id) {
 
 export const exact = (...ids) => ({mode: "exact", ids});
 export const all = () => ({mode: "all"});
+export const clusterScope = () => ({mode: "cluster"});
 export const inputRef = id => ({mode: "input", id});
 export const subjects = (type, ...ids) => ({type, ids});
 
@@ -79,7 +81,7 @@ export function ruleSummary(db, rules) {
             variable = true;
         } else if (r.accounts?.mode === "exact") {
             for (const id of r.accounts.ids) accounts.add(id);
-        } else if (!r.spaces && !r.deployments) {
+        } else if (r.spaces?.mode === "cluster" || !r.spaces && !r.deployments) {
             cluster = true;
         } else if (r.deployments?.mode === "exact") {
             for (const id of r.deployments.ids) spaces.add(target(db, "deployments", id).space);
@@ -109,7 +111,7 @@ export function templateGrant(template, subject) {
 }
 
 export function covers(scope, id) {
-    if (scope.mode === "all") return true;
+    if (scope.mode === "all" || scope.mode === "cluster") return true;
     return scope.mode === "exact" && scope.ids.includes(id);
 }
 
@@ -138,6 +140,8 @@ export function checkRule(db, r, inputs) {
         } else if (s.mode === "exact") {
             if (s.ids.length) continue;
             return "Select at least one item under " + scopeNames[k] + " for " + name + ".";
+        } else if (s.mode === "cluster" && r.kind === "custody") {
+            continue;
         } else if (s.mode !== "all" || k === "deployments") {
             return "Choose a scope for " + name + ".";
         }

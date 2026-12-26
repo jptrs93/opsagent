@@ -1,7 +1,7 @@
 # Write log state hash, snapshots, and protocol version
 
 The [block model](../../datamodel/block/block.dm)
-defines a state root for each stream and a leader signature over
+defines a state root for each partition and a leader signature over
 the block seal. The [Rust engine](../../rust/crates/engine/README.md)
 already checks provisional state roots. The production digest, signature
 protocol and version activation remain open.
@@ -21,7 +21,7 @@ protocol and version activation remain open.
 
 The [state hash design](../engineering/refining-the-engine.md#the-hash-of-the-minimum-materialised-state)
 uses an incremental set hash per entity type. It binds an entity version
-to the original bytes of its write metadata and value. Each stream hashes
+to the original bytes of its write metadata and value. Each partition hashes
 series digests in type order, including any series that retains only
 counter information. A holder can check one series given the digests
 of the others. The group hash is independent of
@@ -79,7 +79,7 @@ history that a recovering primary must retain. A commitment covers the
 
 The [model](../../datamodel/materialised/retention.dm) makes the prune
 explicit and derives the removals. A dedicated block contains one signed
-`System.Prune` event in each stream. Replay uses the preceding state,
+`System.Prune` event that affects both partitions. Replay uses the preceding state,
 the block time and the applicable protocol rules. An earlier block keeps
 its original semantics. Rollback can select only a retained version.
 
@@ -99,8 +99,7 @@ alone need not change the rules.
 
 - Define each version globally. Record its activation in each cluster's
   log so an exported log can be replayed without external configuration.
-  A change at position M would apply from M+1. Specify the boundary
-  across the two streams of a block.
+  A change at global position M would apply from M+1.
 - Include the active version in the committed state. Versions increase
   and can skip intermediate releases. A reader encountering an unknown
   version stops before applying writes under it.

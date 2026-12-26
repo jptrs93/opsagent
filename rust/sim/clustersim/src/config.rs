@@ -193,7 +193,7 @@ impl Config {
                 workday_hours: 9.0,
                 weekend_activity: 0.3,
                 time_zone_spread_hours: 0.0,
-                session_days: 7.0,
+                session_days: 2.0,
                 agent_runs_per_day: 0.2,
                 agent_steps_mean: 10.0,
                 agent_step_minutes_mean: 3.0,

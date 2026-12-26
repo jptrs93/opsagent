@@ -6,7 +6,7 @@ use crate::permissions::{Permissions, Subject, Write, grants};
 use datamodel::block::MutationKind::*;
 
 impl CoreVerifier {
-    pub(super) fn series_values(&self, s: u32) -> impl Iterator<Item = &Value> {
+    pub(super) fn series_values(&self, s: u32) -> impl Iterator<Item = &Value> + std::clone::Clone {
         self.rows
             .range((s, 0)..=(s, u64::MAX))
             .filter_map(|(_, r)| r.value.as_ref())
@@ -18,30 +18,14 @@ impl CoreVerifier {
             let Value::Whole(Entity::AuthzGrant(g)) = value else {
                 unreachable!()
             };
-            let applies = match (subject, &g.users) {
-                (Subject::User(id), AuthzGrantUsers::AuthzAllUsers(a)) => {
-                    !a.excluding.contains(&id)
-                }
-                (Subject::User(id), AuthzGrantUsers::AuthzExactUsers(a)) => a.users.contains(&id),
-                (Subject::ServiceAccount(id), AuthzGrantUsers::AuthzExactServiceAccounts(a)) => {
-                    a.service_accounts.contains(&id)
-                }
-                _ => false,
-            };
-            if !applies || g.disabled {
-                continue;
-            }
-            match &g.grant {
-                AuthzGrantGrant::AuthzRules(r) => rules.extend_from_slice(&r.rules),
-                AuthzGrantGrant::AuthzTemplateGrant(t) => {
-                    let Value::Whole(Entity::AuthzGrantTemplate(template)) =
-                        self.get((GRANT_TEMPLATE, t.template_id))?
-                    else {
-                        unreachable!()
-                    };
-                    rules.extend(grants::expand(template, t)?);
-                }
-            }
+            Permissions::grant_rules(subject, g, &mut rules, |t| {
+                let Value::Whole(Entity::AuthzGrantTemplate(template)) =
+                    self.get((GRANT_TEMPLATE, t.template_id))?
+                else {
+                    unreachable!()
+                };
+                grants::expand(template, t)
+            })?;
         }
         Permissions::resolved(subject, delegated, rules, |id| {
             Ok(self.deployment(id)?.space_id.0)
@@ -173,7 +157,7 @@ impl CoreVerifier {
                     && p.cluster(AuthzClusterPermission::Configure)
             }
             Value::NodeInvite(_) => p.node(AuthzNodePermission::Enrol),
-            Value::UserInvite(_) | Value::UserRecovery(_) => p.is_cluster_admin(),
+            Value::UserInvite(_) | Value::Whole(Entity::UserRecovery(_)) => p.is_cluster_admin(),
             Value::Node(n) => {
                 use AuthzNodePermission as P;
                 use NodeLifecycleStatus::*;
@@ -195,7 +179,8 @@ impl CoreVerifier {
                     })
                     && ((new.release == n.release && new.proxy() == n.proxy())
                         || p.node(P::Upgrade))
-                    && (new.profile == n.profile || p.cluster(AuthzClusterPermission::Configure))
+                    && ((new.profile == n.profile && self.rows[&key].parts == m.commitments)
+                        || p.cluster(AuthzClusterPermission::Configure))
             }
             Value::PlainValue(v) => p.plain_value_write(write, v.space_id.0),
             Value::VaultDirectory(v) => {
@@ -209,7 +194,9 @@ impl CoreVerifier {
                 use AuthzDeploymentPermission as P;
                 let space = d.space_id.0;
                 if let Some(Value::Deployment(new)) = &after {
-                    p.visible_features(existing.then_some(d.as_ref()), new)?;
+                    let held = datamodel::views::of(d.as_ref());
+                    let stated = datamodel::views::of(new.as_ref());
+                    p.visible_features(existing.then_some(&held.as_ref()), &stated.as_ref())?;
                     for r in &new.dependencies.secrets {
                         self.secret_view(p, r.secret_id)?;
                     }
@@ -225,6 +212,12 @@ impl CoreVerifier {
                             unreachable!()
                         };
                         require(p.asset(AuthzAssetPermission::View, v.space_id.0))?;
+                    }
+                    for r in &new.dependencies.volumes {
+                        let Value::Deployment(v) = self.get((DEPLOYMENT, r.deployment_id))? else {
+                            unreachable!()
+                        };
+                        require(p.deployment(P::Write, v.space_id.0, Some(r.deployment_id)))?;
                     }
                 }
                 (!existing || p.deployment(P::View, space, Some(id)))
@@ -244,7 +237,8 @@ impl CoreVerifier {
                         return Err(Error::Malformed);
                     };
                     let id = i.deployment_id().ok_or(Error::Malformed)?;
-                    p.ingress_in(i, self.deployment(id)?.space_id, id)?;
+                    let stated = datamodel::views::of(i.as_ref());
+                    p.ingress_in(&stated.as_ref(), self.deployment(id)?.space_id, id)?;
                 }
                 if let Some(Value::Whole(Entity::Ingress(i))) = &after
                     && let Some(r) = i.certificate_secret()

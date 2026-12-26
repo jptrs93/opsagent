@@ -8,12 +8,28 @@ enumeration!(
     block::AuthorKind,
     User,
     Node,
-    RootKey,
+    Root,
     UserInvite,
     UserRecovery,
     NodeInvite,
     ServiceAccount,
-    AgentSessionInvite
+    AgentSessionInvite,
+    Agent
 );
-record!(block::EventHeader,author_kind:1,author:2,session:3,author_time:4,operation_id:5);
-record!(block::StreamHead,write_seq:1,hash:2,state_root:3);
+record!(block::EventHeader,author_kind:1,author:2,session:3,author_time:4,operation_id:5,nonce:6);
+record!(block::StreamHead,hash:2,state_root:3);
+
+impl crate::protocols::ProposedWrite {
+    /// The node-write/v1 signing input is stable across the change to
+    /// nested proposal headers. The operation precedes these fields.
+    pub(crate) fn node_write_v1(&self) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        self.header.author_kind.put(Field(1), &mut bytes);
+        self.header.author.put(Field(2), &mut bytes);
+        self.header.session.put(Field(3), &mut bytes);
+        self.header.author_time.put(Field(4), &mut bytes);
+        self.mutations.put(Field(5), &mut bytes);
+        self.header.nonce.put(Field(7), &mut bytes);
+        bytes
+    }
+}

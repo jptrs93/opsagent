@@ -1,7 +1,7 @@
 # Rust primary exchanges
 
 Use the [protocol declarations](../../datamodel/protocols/) for the
-operation catalogue and message graphs. Run `e2e operations datamodel`
+operation catalogue and message graphs. Run `bunait operations datamodel`
 for the current IDs. The [Rust protocol crate](../../rust/crates/protocol/README.md)
 describes framing and the [runtime](../../rust/crates/runtime/README.md)
 describes execution.
@@ -50,8 +50,9 @@ translates between external exchanges and the application inbox.
 
 The [operation registry](../../datamodel/wire/operation_ids.dm) defines
 the partitions and durable system operations. Rust [generates the IDs](../../rust/crates/datamodel/generate_operations.py)
-from the registry and the external protocols. Private calls such as
-[engine queries](../../rust/crates/engine/src/query.rs) have local assignments.
+from the registry, the external protocols and the [control module](../../datamodel/control/write.dm).
+Private calls such as [engine queries](../../rust/crates/engine/src/query.rs)
+have local assignments.
 
 Each external invocation executes one operation graph. Its handler can
 call private operations as needed. It cannot invoke another external
@@ -61,15 +62,24 @@ identifies a write. Several independent invocations may share a connection.
 
 An external write keeps its operation ID when the engine accepts it.
 [Client writes](../../datamodel/protocols/client/writes.dm) and
-[node writes](../../datamodel/protocols/cluster/writes.dm) share an
-[AuthoredWrite payload](../../datamodel/protocols/common.dm). The selected
-operation supplies the ID for the signed event header. The payload has
-no second selector. Rust's `Request::Write` is an in-process carrier.
+[node writes](../../datamodel/protocols/cluster/writes.dm) share a
+[`ProposedWrite` payload](../../datamodel/protocols/common.dm). The
+proposal header names the operation explicitly. Check it against the
+action permitted by the exchange before accepting any write, signed or
+unsigned. [Signed link exchanges](../../datamodel/protocols/client/links.dm)
+carry proposals for the operations named in their declarations. Copy
+the verified header into the event. Rust's `Request::Write` is an
+in-process carrier.
+
+The Control partition has one operation, `Control.EntityWrites`. A control
+decision states it inside its signed changes, never in a write header. The
+header of the write that stores the decision names
+[`System.ApplyControl`](../../spec/index.html#applying-a-control-write).
 
 Private call IDs stay inside the runtime. A read produces no event.
 An accepted external write and its system consequences have distinct IDs.
 For example, a successful `Client.AcceptInvite` creates the user. The leader
-records `System.ConsumeUserInvite` in the next core event of that block.
+records `System.ConsumeUserInvite` as the next write in that block.
 
 Reassigning persisted IDs requires rewriting the affected hash chain
 and addressing any signatures.
@@ -87,6 +97,13 @@ local function calls need no tunnel IDs.
 | `ConnectionId` | One live tunnel, identified by its application thread and local connection number. |
 | `ExchangeId` | One invocation on that tunnel, chosen by the initiating peer and shared by both peers through the final message. |
 | `RequestId` | One engine or service call, allocated by the application thread across its connections. |
+| Request nonce | Eight random bytes in `ProposedWrite.header.nonce`. With author kind, author ID and author time they identify one proposal across exchanges, connections and signatures. |
+
+After a lost write receipt, preserve the proposal, including its time
+and nonce. A duplicate submission is refused. A refusal alone cannot
+establish whether the earlier submission committed. This also applies to
+[link registration](../../spec/index.html#link-key-registration). If
+the copy ID is lost, register a fresh pair before sharing a new URL.
 
 The [application thread](../../rust/crates/runtime/src/exchange.rs) owns the
 mapping from engine requests to exchanges. Exchange and request IDs are
@@ -142,11 +159,23 @@ and other mutable account details belong to the viewer or account query.
 
 ## Passkey login
 
-[Client.PasskeyLogin](../../datamodel/protocols/client/authentication.dm)
-is one invocation. The client sends Begin, the server issues a Challenge, the client
-returns Proof and the server answers Authenticated. The server may also
-answer Refused at either turn. [Client.ResumeSession](../../datamodel/protocols/client/tunnel.dm)
+[Client.PasskeyLogin and Client.KeyLogin](../../datamodel/protocols/client/authentication.dm)
+each run as one invocation. The client sends Begin, the server issues a
+Challenge, the client returns Proof and the server answers Authenticated.
+The server may refuse at either turn. [Client.ResumeSession](../../datamodel/protocols/client/tunnel.dm)
 binds a session using an existing credential.
+
+A passkey login uses a fresh 32-byte challenge. A passkey [write endorsement](signed-core.md#what-the-worker-checks)
+uses a separate challenge containing a 16-byte prefix from the leader
+and a 32-byte proposal digest. Both ceremonies use the cluster's
+committed `auth.public_origin` and its hostname as the relying party ID.
+
+For a native key, the server sends the tenant and a fresh 32-byte
+challenge valid for five minutes. The [login digest](../../rust/crates/datamodel/src/authority.rs)
+binds both to the username and public key. Ed25519 signs the digest.
+The P-256 API takes the preimage and computes the same SHA-256 digest
+internally. `RootAdmins` uses a separate signing domain and authorises
+only the listing of administrators. Login proofs stay out of history.
 
 The application owns transient progress. The graph imposes no general
 transaction boundary. A server can record an audit event for each attempt,
@@ -162,9 +191,8 @@ commit rule below is specific to successful login.
   after completion is outside the graph. No invalid step can authorize a
   session. Expiry while awaiting proof invalidates the challenge. A late
   proof can only lead to refusal.
-- Only report success after the credential update, if required, and new
-  session have committed together. No transaction stays open while waiting
-  for the client.
+- Only report success after the new session has committed. No transaction
+  stays open while waiting for the client.
 - Losing the connection or the server discards the unfinished conversation.
   Start a fresh invocation with a fresh challenge. A lost success reply
   does not undo a commit. A new login can create another session. Operations
@@ -173,29 +201,24 @@ commit rule below is specific to successful login.
 
 ### Application and engine responsibilities
 
-1. The application thread owns the invocation state. On Begin it uses the
-   trusted tenant configuration to generate a fresh challenge and remember
-   its purpose, expected relying party, origin policy and expiry. For the
-   whole exchange, including waits for Proof and engine replies, reserve
-   one login slot shared by ResumeSession, PasskeyLogin, PasswordLogin and
-   root operations that create a session. Refuse
-   another login on a different exchange while that slot is occupied.
-2. On Proof the application consumes the challenge once. It can request
-   the verification record and version from the engine, then verify the
-   assertion using a WebAuthn library. See [challenge requirements](https://www.w3.org/TR/webauthn-3/#sctn-cryptographic-challenges)
-   and [assertion verification](https://www.w3.org/TR/webauthn-3/#sctn-verifying-assertion).
-3. A trusted internal completion request supplies the verified credential
-   reference and version. The engine checks the current credential, user
-   status and policy. A credential removal or account lock can commit while
-   the application is verifying the proof. Session issuance and any
-   credential update commit together. The engine has no knowledge of the
-   external graph.
+1. The application thread owns the invocation state. It reserves one
+   login slot on the tunnel for the whole exchange, shared by ResumeSession,
+   PasskeyLogin and KeyLogin. A concurrent login on that tunnel is refused.
+2. On Proof the application consumes the challenge once. For a passkey
+   it looks up the credential ID and checks the WebAuthn assertion against
+   the registered key. For a native key it verifies the signature before
+   looking up the username and public key together.
+3. A trusted internal completion request supplies the key ID, account
+   revision and new bearer digest. The engine rechecks the revision,
+   account status, key ownership and key status before issuing the
+   reported `UserSession`. This covers account changes and revocations
+   committed while the application was verifying the proof.
 4. After publication the runtime binds the still-live tunnel. The
    application can now send Authenticated. A disconnect drops pending
    application context even when a submitted write must finish.
 
 The [dispatcher](../../rust/crates/runtime/src/dispatch.rs) permits
 unauthenticated discovery and credential proofs. The [application](../../rust/crates/runtime/src/services.rs)
-owns the challenge and verifies passkey proofs inline. Fresh sign-in
+owns the challenge and verifies login proofs inline. Fresh sign-in
 returns `SignedIn` with session metadata and a resumption credential.
 Resumption returns only the metadata.

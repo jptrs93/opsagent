@@ -24,8 +24,9 @@ type networkEntry struct {
 
 type snapshot struct {
 	apigen.DesiredState
-	Ingress []netmapstate.Ingress
-	Proxy   opendeployrelease.Release
+	Ingress     []netmapstate.Ingress
+	Proxy       opendeployrelease.Release
+	Unreachable []int32
 }
 
 func desired(raw []byte) (snapshot, apigen.ApiEndpoint, error) {
@@ -85,10 +86,11 @@ func desired(raw []byte) (snapshot, apigen.ApiEndpoint, error) {
 	for _, branch := range []uint64{projection.BranchRoutes, projection.BranchDns, projection.BranchRules} {
 		paths = append(paths, projection.Path{branch})
 	}
-	net, err := projection.ReadNet(t, d.NodeID, paths, d.BlockSeq)
+	net, unreachable, err := projection.ReadNet(t, d.NodeID, paths, d.BlockSeq)
 	if err != nil {
 		return d, in.API, err
 	}
+	d.Unreachable = unreachable
 	if d.Stored && in.State.Ingress == nil {
 		// An older cache has no standalone records to justify its listeners.
 		net.Publish = nil

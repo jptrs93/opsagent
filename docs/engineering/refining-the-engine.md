@@ -141,7 +141,7 @@ separate pool of accepted entity changes to consult on reads.
    Each operation sees committed state plus earlier changes in that
    block. The block borrows the engine exclusively. MatDB readers that
    already hold a snapshot keep their committed views.
-2. The engine computes both stream heads. The [appender](block-log-appender.md#durability-and-publication)
+2. The engine computes both branch heads and the final global write number. The [appender](block-log-appender.md#durability-and-publication)
    confirms log durability before the engine applies the prepared records.
 3. The engine issues one MatDB write covering every affected series.
    The same commit records the applied block and stream heads in the
@@ -302,7 +302,7 @@ both big-endian. Each version is an add. A soft delete records a version
 without a value. Retention separately decides when to prune.
 
 The record value contains the metadata of the write and the entity bytes.
-The stream write sequence stays in the metadata. File facts carry the last
+The global write sequence stays in the metadata. File facts carry the last
 block and a table of data model versions. Replay currently leaves the
 version table empty. Series facts carry the group hash, next entity ID
 where applicable, and pruned entity and version counts.
@@ -325,7 +325,7 @@ replacement time. The provisional Rust hash below predates that requirement.
   block. Check the other logs before choosing a migration.
 - Set the maximum supported element size and decide how to handle values
   beyond the capacity of one sealed root.
-- Caller-assigned record numbers and scans by stream write sequence are
+- Caller-assigned record numbers and scans by global write sequence are
   deferred. The current streams resume by block or begin with a snapshot.
 
 ## The hash of the minimum materialised state
@@ -344,9 +344,9 @@ and combines the [required inputs](../../datamodel/materialised/min_materialised
 3. A series digest binds the group hash, next entity ID, pruned entity
    count and pruned version count. These counts describe actual retention.
    Display counts and other derived classifications are excluded.
-4. A stream hashes the ordered pairs of type number and series digest.
+4. A partition hashes the ordered pairs of type number and series digest.
    A verifier checking one series needs the digests of the others.
-5. The core and reported stream roots together identify the state.
+5. The core and reported state roots together identify the state.
    The [block model](../../datamodel/block/block.dm) carries them
    separately in the seal.
 
@@ -429,8 +429,8 @@ the implementation is young. See the [coding style](coding-style.md).
 The model convention gives inline types their own names, unique within
 a module. Where a project tool generates an artifact, keep it aligned
 with its source. The [specification](../../datamodel/README.md) also
-supports handwritten implementations. Whether E2E will ever provide
-partial or full code generation is undecided.
+supports handwritten implementations. OpenDeploy owns its generators.
+They consume the resolved model from `bunait inspect`.
 
 ### Entity laws and staged state
 
@@ -454,8 +454,8 @@ before taking any new ones, so ownership can move between series.
 | Deployment dependencies | Use the [typed declaration](../../datamodel/entities/core/deployment.dm) for input pins and reverse references to peer addresses and volumes. The [value check](../../rust/crates/datamodel/src/dependencies.rs) requires that the private bindings use exactly the declared slots. |
 | Scheduling and ingress | Placements, serving ordinals, deployment versions pinned by non-final instances and forwarded ports. Look up the current Ingress by hostname and use reverse references to find publications by deployment. Only the current ingress selects the certificate source. |
 | Sibling names and directory ancestry | [Files](../../rust/crates/engine/src/laws/files.rs) shares a namespace among secrets, plain values and vault directories. Assets and asset directories share a separate one. Each tree has its own parent links. |
-| [Access and policy](../../rust/crates/engine/src/laws/access.rs) | User names, emails and credential IDs, approved users, unrevoked root keys, session IDs, grant and template names, enabled grants and policies. The [grant index](../../rust/crates/engine/src/permissions/index.rs) groups enabled grants by subject. The rules themselves remain available by ID. |
-| Other unique fields | Space, node, profile and service account names, node identifiers, repository resets, open issuance hostnames and the three reported chunk keys. |
+| [Access and policy](../../rust/crates/engine/src/laws/access.rs) | User names, emails and credential IDs, approved users, session IDs, grant and template names, enabled grants and policies. The [grant index](../../rust/crates/engine/src/permissions/index.rs) groups enabled grants by subject. The rules themselves remain available by ID. |
+| Other unique fields | Space, node, profile and service account names, node identifiers, the control principal a node is bound to, repository resets, open issuance hostnames and the three reported chunk keys. |
 | Cross-entity checks | [Reverse references](../../rust/crates/engine/src/references.rs) find affected dependants. [Laws](../../rust/crates/engine/src/validation.rs) read the generated records they need by ID or pinned version. |
 
 The [record codecs](../../rust/crates/datamodel/src/records.rs) cover
@@ -480,7 +480,7 @@ uses the same callback. The block carries no index data.
 
 [Authored writes](../../rust/crates/engine/src/submission.rs) cover
 ordinary entity writes, node and instance reporting, secret values and
-placements, ACME attempt updates, invite requests, viewed updates and user
+placements, ACME attempt updates, invite requests, account renames and user
 approval. Once the entire operation is accepted,
 its handler calls the relevant operators, including the
 [scheduler](../../rust/crates/engine/src/operators/scheduler.rs) for affected deployments. The engine

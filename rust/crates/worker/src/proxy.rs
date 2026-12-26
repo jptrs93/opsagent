@@ -1,7 +1,10 @@
 //! Hold the binary of the proxy release the node states. A failure leaves
 //! the proxy that runs and is published alongside the node's status.
 use crate::{Result, VERSION, enrollment::binary_hash, pipe::Frame};
-use datamodel::entities::core::{NonEmptyString, ProxyRelease};
+use datamodel::entities::{
+    core::{NonEmptyString, ProxyRelease},
+    reported::ProxyFailure,
+};
 use installer::Source;
 use openssl::base64::encode_block;
 use serde_json::{Value, json};
@@ -16,7 +19,6 @@ use std::{
 use tokio::time::{Instant, sleep_until};
 
 const RETRY: Duration = Duration::from_secs(300);
-const PROXY: u8 = 2;
 
 pub(crate) struct Proxies {
     source: Option<Source>,
@@ -31,8 +33,20 @@ pub(crate) struct Proxies {
     stated: ProxyRelease,
     deadline: Option<Instant>,
     running: Option<Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send>>>,
-    failure: Option<String>,
+    failure: Option<ProxyFailure>,
     report: Option<Value>,
+}
+
+// What is no failure of the installer is a step on the files of the node.
+fn failure(error: &anyhow::Error) -> ProxyFailure {
+    use installer::Cause::*;
+    match error.downcast_ref::<installer::Error>().map(|e| e.cause) {
+        Some(NotFound) => ProxyFailure::NotFound,
+        Some(Download) => ProxyFailure::DownloadFailed,
+        Some(HashMismatch) => ProxyFailure::HashMismatch,
+        Some(Install) | None => ProxyFailure::InstallFailed,
+        Some(VersionMismatch) => ProxyFailure::Unknown,
+    }
 }
 
 fn stated(proxies: &Path) -> Result<Option<ProxyRelease>> {
@@ -128,14 +142,11 @@ impl Proxies {
 
     pub(crate) fn status(&mut self, data: &mut Value) -> bool {
         self.report = Some(data.clone());
-        if let Some(reason) = &self.failure {
-            if data["failures"].is_null() {
-                data["failures"] = json!([]);
+        if let Some(failure) = self.failure {
+            if !data["failures"].is_object() {
+                data["failures"] = json!({});
             }
-            data["failures"]
-                .as_array_mut()
-                .unwrap()
-                .insert(0, json!({"part":PROXY,"reason":reason}));
+            data["failures"]["proxy"] = json!(failure as u32);
             return true;
         }
         // The child has an outcome, but the binary of the proxy is pending.
@@ -167,7 +178,7 @@ impl Proxies {
                     stage.persist(dir.join(version))?;
                 } else {
                     source
-                        .ok_or_else(|| anyhow::anyhow!("no installed release source"))?
+                        .ok_or_else(crate::release::no_source)?
                         .reconciler(&dir, version, proxy.sha256)
                         .await?;
                 }
@@ -193,9 +204,9 @@ impl Proxies {
                 };
             };
             self.deadline = Some(Instant::now() + RETRY);
-            let reason = format!("Proxy release {} failed: {error}", self.proxy().version.0);
-            log::warn!(target: "opendeploy", "{reason}");
-            self.failure = Some(reason);
+            let version = self.proxy().version.0;
+            log::warn!(target: "opendeploy", "Proxy release {version} failed: {error:#}");
+            self.failure = Some(failure(&error));
             if let Some(data) = &self.report {
                 return Frame {
                     id: 0,
@@ -261,14 +272,14 @@ mod tests {
 
         // A release that cannot be fetched leaves the proxy and is reported.
         u.want(Some(release("v3", [3; 32])));
-        let mut body = json!({"failures":[]});
+        let mut body = json!({"failures":{"proxy":7}});
         assert!(!u.status(&mut body));
         let failed = u.poll().await;
         assert_eq!(failed.kind, "node_status");
         assert_eq!(u.stated.version.0, VERSION);
         let mut body = failed.data;
         assert!(u.status(&mut body));
-        assert_eq!(body["failures"][0]["part"], 2);
+        assert_eq!(body["failures"], json!({"proxy": 2}));
         u.want(Some(release("v3", [3; 32])));
         assert!(u.failure.is_some());
         u.want(Some(release("v2", next)));

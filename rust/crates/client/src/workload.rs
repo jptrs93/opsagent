@@ -1,5 +1,5 @@
 //! A workload keeps its Ed25519 key for exactly one instance session.
-use crate::payload::{AuthoredWrite, Credential, CustodialWriteParts, SessionInfo};
+use crate::payload::{Credential, CustodialWriteParts, ProposedWrite, SessionInfo};
 use datamodel::{
     Record,
     authority::WriteProof,
@@ -13,14 +13,13 @@ use ring::{
     digest,
     signature::{Ed25519KeyPair, KeyPair},
 };
-use std::{io, path::Path, time::Duration};
+use std::{io, path::Path, sync::Arc, time::Duration};
 use zeroize::Zeroizing;
 
 pub struct Session {
     grant: InstanceSessionGranted,
     secret: Zeroizing<String>,
-    key: Ed25519KeyPair,
-    tenant: [u8; 32],
+    key: Arc<Ed25519KeyPair>,
 }
 
 impl std::fmt::Debug for Session {
@@ -50,7 +49,7 @@ impl Session {
                 .as_ref()
                 .try_into()
                 .unwrap(),
-            signing_public_key: Some(key.public_key().as_ref().try_into().unwrap()),
+            signing_public_key: key.public_key().as_ref().try_into().unwrap(),
         };
         let response = reqwest::Client::builder()
             .unix_socket(socket.as_ref().to_owned())
@@ -78,15 +77,13 @@ impl Session {
             .ok_or_else(|| io::Error::other("instance session unavailable"))?;
         reader.finish().map_err(invalid)?;
         let grant = InstanceSessionGranted::decode(bytes).map_err(invalid)?;
-        let tenant = grant
-            .tenant
-            .filter(|_| grant.session_id != 0)
-            .ok_or_else(|| io::Error::other("node did not grant a signing session"))?;
+        if grant.session_id == 0 {
+            return Err(io::Error::other("node did not grant a signing session"));
+        }
         Ok(Self {
             grant,
             secret,
-            key,
-            tenant,
+            key: Arc::new(key),
         })
     }
 
@@ -101,39 +98,49 @@ impl Session {
         }
     }
 
+    pub fn release_signer(&self) -> crate::ReleaseSigner {
+        crate::ReleaseSigner {
+            cluster: self.grant.tenant,
+            id: self.grant.session_id,
+            key: self.key.clone(),
+        }
+    }
+
     pub fn write(
         &self,
         info: &SessionInfo,
         operation: u32,
         at: i64,
         changes: impl IntoIterator<Item = Mutation>,
-    ) -> io::Result<AuthoredWrite> {
-        let mut write = info.write(at, changes);
-        self.sign(operation, &mut write, None)?;
+    ) -> io::Result<ProposedWrite> {
+        if info.cluster != self.grant.tenant {
+            return Err(io::Error::other("session belongs to another cluster"));
+        }
+        let mut write = info.write(operation, at, changes);
+        self.sign(&mut write, None)?;
         Ok(write)
     }
 
     /// For a prepared secret write, include its custody evidence in the challenge.
     pub fn sign(
         &self,
-        operation: u32,
-        write: &mut AuthoredWrite,
+        write: &mut ProposedWrite,
         parts: Option<&CustodialWriteParts>,
     ) -> io::Result<()> {
-        if write.author_kind != AuthorKind::ServiceAccount
-            || write.session != Some(EventHeaderSession::InstanceSessionId(self.grant.session_id))
+        if write.header.author_kind != AuthorKind::ServiceAccount
+            || write.header.session
+                != Some(EventHeaderSession::InstanceSessionId(self.grant.session_id))
         {
             return Err(io::Error::other("write belongs to another session"));
         }
         let mut proof = WriteProof {
             key_id: self.grant.session_id,
-            nonce: random()?,
+            scheme: datamodel::authority::ProofScheme::Ed25519,
             signature: vec![],
-            assertion: None,
         };
         let digest = write
-            .signing_event(operation, parts)
-            .and_then(|event| proof.challenge(&self.tenant, &event, None))
+            .signing_event(parts)
+            .and_then(|event| proof.challenge(&self.grant.tenant, &event, None))
             .map_err(|_| io::Error::other("invalid workload proposal"))?;
         proof.signature = self.key.sign(&digest).as_ref().to_vec();
         write.signature = Some(NonEmptyBytes(proof.encoded()));
@@ -209,6 +216,9 @@ mod tests {
             digest::digest(&digest::SHA256, secret).as_ref()
         );
         let info = SessionInfo {
+            cluster: [9; 32],
+            write_trust: datamodel::control::WriteTrust::TrustedLeader,
+            observed_block: 0,
             kind: SessionKind::Instance,
             session_id: 1,
             principal_id: 4,
@@ -221,15 +231,30 @@ mod tests {
             }
             .into(),
         );
+        let other = SessionInfo {
+            cluster: [8; 32],
+            ..info
+        };
+        assert!(
+            first
+                .write(&other, ENTITY_WRITES, 23, [create.clone()])
+                .is_err()
+        );
         let mut write = first.write(&info, ENTITY_WRITES, 23, [create]).unwrap();
-        assert!(next.sign(ENTITY_WRITES, &mut write, None).is_err());
+        assert!(next.sign(&mut write, None).is_err());
+        assert_eq!(write.header.operation_id, ENTITY_WRITES);
         let proof = WriteProof::decode(&write.signature.as_ref().unwrap().0).unwrap();
-        let event = write.signing_event(ENTITY_WRITES, None).unwrap();
+        let event = write.signing_event(None).unwrap();
         let hash = proof.challenge(&[9; 32], &event, None).unwrap();
-        let public = UnparsedPublicKey::new(&ED25519, requests[0].signing_public_key.unwrap());
+        let public = UnparsedPublicKey::new(&ED25519, requests[0].signing_public_key);
         public.verify(&hash, &proof.signature).unwrap();
-        first.sign(ENTITY_WRITES, &mut write, None).unwrap();
+        let mut changed = write.clone();
+        changed.header.operation_id = datamodel::operation_id::client::DEPLOYMENT_MOVE;
+        let event = changed.signing_event(None).unwrap();
+        let hash = proof.challenge(&[9; 32], &event, None).unwrap();
+        assert!(public.verify(&hash, &proof.signature).is_err());
+        first.sign(&mut write, None).unwrap();
         let second = WriteProof::decode(&write.signature.unwrap().0).unwrap();
-        assert_ne!(proof.nonce, second.nonce);
+        assert_eq!(proof, second);
     }
 }

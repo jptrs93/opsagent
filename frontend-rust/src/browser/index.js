@@ -1,7 +1,8 @@
 import {deploymentForm, instanceForm} from './model.js';
 // Browser entry point. All network operations and the canonical viewer
 // belong to one Rust client for the lifetime of this tunnel.
-import initialize, {connect, signed_out, has_session} from '../wasm/opendeploy_browser.js';
+import initialize, {connect, signed_out, has_session, generate_signing_phrase, node_fingerprint} from '../wasm/opendeploy_browser.js';
+import {backupPhrase, signingPrompt} from '../components/credentialSteps.js';
 import {assertPasskey, enrollPasskey} from '../util/webauthn.js';
 
 import {logQuery, logView, metricQuery, metricView, sourceQuery, sourceView, versionView} from './queries.js';
@@ -52,11 +53,28 @@ export function editLeaf(kind, id) {
     return browser?.edit(kind, Number(id));
 }
 
+export const nodeKeys = {
+    fingerprint: signingKey => node_fingerprint(signingKey),
+    signed: node => browser.enrollment_signed(node),
+};
+
 const idle = () => {};
 export async function request(op, args, interact = idle) {
     const client = await tunnel();
-    return client.request(op, args, interact, assertPasskey);
+    return client.request(op, args, interact, signingPrompt);
 }
+
+// The primary closes a tunnel with no session that sends nothing for a
+// minute. A flow that asks nothing of it while its passkey prompt is open
+// sends a request now and then.
+const attended = interact => async options => {
+    const timer = setInterval(() => request('authMethods').catch(idle), 30_000);
+    try {
+        return await interact(options);
+    } finally {
+        clearInterval(timer);
+    }
+};
 
 function deploymentHistory({entries, instances}) {
     return {instances: instances.map(instanceForm), entries: entries.map(({value}) => {
@@ -69,43 +87,58 @@ function deploymentHistory({entries, instances}) {
 
 const metrics = (q, nodes, latest) => request('metrics', metricQuery(q, nodes, latest)).then(metricView);
 
+// Confirm the backup before opening any registration exchange. Only Rust
+// derives a private key and constructs the public credential.
+async function enroll(op, {kind, ...args}) {
+    if (kind === "phrase") Object.assign(args, await backupPhrase(generate_signing_phrase()));
+    else if (kind !== "passkey") throw new Error("Choose a signing method.");
+    try {
+        return await request(op, args, attended(enrollPasskey));
+    } finally {
+        delete args.phrase;
+    }
+}
+
 export const api = {
     resumeSession: () => request('resumeSession'),
     authMethods: async () => {
         const methods = await request('authMethods');
-        return {...methods, passkeyLoginEnabled: methods.passkeyEnabled, requirePasskey: methods.passkeyRequired};
+        return {...methods, passkeyLoginEnabled: methods.passkeyEnabled};
     },
-    admitAdmin: args => request('admitAdmin', args, enrollPasskey),
-    rootAdmins: async proof => ({items: await request('rootAdmins', proof)}),
-    createRootAdmin: ({rootKey, ...args}) => request('createRootAdmin', {proof: {rootKey}, ...args}),
-    recoverRootAdmin: ({rootKey, ...args}) => request('recoverRootAdmin', {proof: {rootKey}, ...args}),
-    passwordLogin: args => request('passwordLogin', args),
+    admitAdmin: args => enroll('admitAdmin', args),
+    rootAdmins: args => request('rootAdmins', args),
+    recoverRootAdmin: args => enroll('recoverRootAdmin', args),
+    keyLogin: args => request('keyLogin', args),
     passkeyLogin: () => request('passkeyLogin', {}, assertPasskey),
-    passkeyRegister: () => request('passkeyRegister', {}, enrollPasskey),
+    registerKey: args => enroll('registerKey', args),
     account: () => request('account'),
-    renameAccount: ({name}) => request('renameAccount', name),
-    changePassword: args => request('changePassword', args),
-    deletePasskey: ({id}) => request('deletePasskey', id),
-    rotateRootKey: () => request('rotateRootKey'),
+    revokeUserKey: id => request('revokeUserKey', id),
+    controlStatus: () => request('controlStatus'),
+    verifyControl: args => request('verifyControl', args),
+    controlFileStatus: args => request('controlFileStatus', args),
+    signControl: args => request('signControl', args),
+    submitControl: args => request('submitControl', args),
+    rotateClusterCa: args => request('rotateClusterCa', args),
+    checkRecovery: args => request('checkRecovery', args),
+    rotateRecipient: args => request('rotateRecipient', args),
+    rewrapRecovery: args => request('rewrapRecovery', args),
+    rotateCustodialKeys: scope => request('rotateCustodialKeys', scope),
     revokeSession: ({sessionId}) => request('revokeSession', sessionId),
+    signingKeys: () => request('signingKeys'),
+    revokeSigningKey: ({id, agent}) => request('revokeSigningKey', {id, agent}),
+    copyAgentLink: id => request('copyAgentLink', id),
+    approveAgentSession: ({sessionId}) => request('approveAgentSession', sessionId),
     revokeAgentSession: ({sessionId}) => request('revokeAgentSession', sessionId),
     copyNodeLink: args => request('copyNodeLink', args),
     copySignedLink: args => request('copySignedLink', args),
-    linkInfo: link => link.token.startsWith('signed.') ? request('signedLinkInfo', link) : request('linkInfo', link),
-    setCredentials: (recovery, {token, name, password, registerPasskey}) =>
-        token.startsWith('signed.') ? request('redeemSignedLink', {recovery, token, name}, enrollPasskey) :
-        request(recovery ? 'redeemRecovery' : 'acceptInvite', {link: {token}, name, credentials: {password, registerPasskey}}, enrollPasskey),
+    linkInfo: args => request('signedLinkInfo', args),
+    setCredentials: args => enroll('redeemSignedLink', args),
     createInvite: args => request('createInvite', {...args, label: args.label || undefined}),
     createRecovery: ({userId}) => request('createRecovery', userId),
     archiveStatus: () => request('archiveStatus'),
-    clusterCaFingerprint: async () => {
-        const bytes = await request('clusterCaFingerprint');
-        return {ca: bytes, fingerprint: 'sha256:' + Array.from(bytes, x => x.toString(16).padStart(2, '0')).join('')};
-    },
     resetNixStore: ({repo}) => request('resetNixStore', repo),
     revealSecret: pin => request('revealSecret', pin).then(value => ({value})),
     checkCertificate: ({hostname, ...secret}) => request('checkCertificate', {secret, hostname}),
-    unlockSecrets: proof => request('unlockSecrets', proof),
     releases: async () => ({releases: (await request('releases', '')).map(({version, binaries}) => ({version: version.id, label: version.label, time: new Date(version.time), binaries}))}),
     deploymentHistory: ({deploymentId}) => request('deploymentHistory', deploymentId).then(deploymentHistory),
     recentlyDeleted: args => request('recentlyDeleted', args).then(page => ({...page, items: page.items.map(item => ({

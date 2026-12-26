@@ -1,17 +1,21 @@
+use crate::limiter::{Principal, Traffic};
 use crate::{
     ConnectionId, Identity, Incoming, Input, Message, Output, Request, RequestId, dispatch,
     node_subscription::{CheckCursor, Read},
     router::{EngineMessage, EngineSender, OutboundRouter},
     scheduler::Scheduler,
+    secrets::Purpose,
     subscriptions::Subscriptions,
 };
 use blocklog::{Appender, TenantId};
 use datamodel::{
     block::Block,
-    entities::core::{CustodyAssignment, CustodyAssignmentHolder, NonEmptyBytes, SecretSealed},
-    protocols::SubscriptionMode,
+    entities::core::{ControlWrite, NonEmptyBytes},
+    protocols::{ControlSubmission, SubscriptionMode},
 };
-use engine::{Caller, Committed, Committer, Engine, Error, Proposal, Result};
+use engine::{
+    Caller, Committed, Committer, Engine, Error, Proposal, Result, control::ControlInput,
+};
 use std::{
     collections::{BTreeSet, HashMap, VecDeque},
     io,
@@ -67,20 +71,8 @@ pub trait Host {
     fn vault(&self, _tenant: TenantId) -> Option<&crate::vault::Vault> {
         None
     }
-    fn seal(&self, tenant: TenantId, id: u64, value: &[u8]) -> Result<SecretSealed> {
-        self.vault(tenant)
-            .and_then(|v| v.current())
-            .and_then(|m| m.seal(id, value))
-            .ok_or(Error::Unavailable)
-    }
     fn sign(&self, tenant: TenantId, proposal: &Proposal) -> io::Result<NonEmptyBytes>;
     fn verify(&self, tenant: &TenantId, block: &Block) -> Result<()>;
-    fn unseal(&self, tenant: TenantId, id: u64, secret: &SecretSealed) -> Result<Vec<u8>> {
-        self.vault(tenant)
-            .and_then(|v| v.current())
-            .and_then(|m| m.unseal(id, secret))
-            .ok_or(Error::Unavailable)
-    }
 }
 
 #[derive(Debug)]
@@ -108,14 +100,18 @@ pub(super) struct Command {
 
 #[derive(Debug, Default)]
 pub(super) struct Tenant {
-    pub challenges: HashMap<ConnectionId, (Caller, i64, [u8; 32])>,
+    pub challenges: HashMap<ConnectionId, (Caller, i64, [u8; 16])>,
     pub connections: HashMap<ConnectionId, Option<Identity>>,
     pub expiries: BTreeSet<(i64, ConnectionId)>,
     pub subscriptions: Subscriptions,
     pub forest: projection::Forest,
     pub nodes: crate::drains::Nodes,
     pub acquisitions: crate::secrets::Acquisitions,
-    local: crate::secrets::LocalCustodian,
+    pub local: crate::secrets::LocalCustodian,
+    pub keys: crate::secrets::Reconciler,
+    pub ca: Option<crate::root::ca::Candidate>,
+    /// Of the open block. They leave when it is published.
+    pub answers: VecDeque<crate::secrets::Answer>,
     control_reply: Option<tokio::sync::oneshot::Sender<Result<()>>>,
     pub log_size: u64,
     pub backup_status: Option<datamodel::wire::BackupStatus>,
@@ -129,6 +125,12 @@ pub(super) enum Queued {
     Connected(u64, Option<std::net::IpAddr>),
     Disconnected(u64),
     Disconnect(ConnectionId),
+    /// The answer to a standby whose cursor is not a block of the log.
+    Rebase(
+        ConnectionId,
+        RequestId,
+        Option<datamodel::wire::CheckpointPin>,
+    ),
 }
 impl Tenant {
     pub(super) fn disconnect(&mut self, id: ConnectionId) {
@@ -139,6 +141,17 @@ impl Tenant {
             self.expiries.remove(&(identity.expires_at, id));
             self.subscriptions.remove_all(id, |_| {});
         }
+    }
+
+    /// A member came or left, or has a place for a request again.
+    pub(super) fn wake(&mut self) {
+        self.local.wake();
+        self.keys.wake();
+    }
+
+    pub(super) fn answered(&mut self, member: ConnectionId, purpose: Purpose) {
+        self.acquisitions.requests.close(member, purpose);
+        self.wake();
     }
 
     fn reconfigure(&mut self, node: u64, mode: SubscriptionMode, outbox: &mut VecDeque<Output>) {
@@ -173,7 +186,11 @@ pub struct EngineRuntime {
     tenants: HashMap<TenantId, Tenant>,
     scheduler: Scheduler,
     requests_per_turn: NonZeroUsize,
+    // The time of the turn, for what is admitted on receipt.
+    now: i64,
     pub outbox: VecDeque<Output>,
+    asks: VecDeque<crate::secrets::Ask>,
+    answers: VecDeque<crate::secrets::Answer>,
 }
 
 impl EngineRuntime {
@@ -187,7 +204,10 @@ impl EngineRuntime {
             tenants: HashMap::new(),
             scheduler: Scheduler::default(),
             requests_per_turn,
+            now: 0,
             outbox: VecDeque::new(),
+            asks: VecDeque::new(),
+            answers: VecDeque::new(),
         }
     }
 
@@ -211,8 +231,10 @@ impl EngineRuntime {
             id,
             |engine| {
                 tenant.forest = projection::Forest::build(engine)?;
-                tenant.nodes.control = engine.records()?;
-                tenant.nodes.control.sort_by_key(|r| r.statement.sequence);
+                tenant.nodes.decisions =
+                    crate::decisions::Decisions::load(engine, &self.reader, id)?;
+                tenant.nodes.refresh(engine);
+                log_checkpoint(&tenant.nodes.decisions, engine);
                 tenant.nodes.seq = engine.head().map_or(0, |h| h.block_seq.0);
                 if let Some(backup) = &mut self.backup {
                     backup.refresh(id, engine, host);
@@ -220,8 +242,9 @@ impl EngineRuntime {
                 engine.start_primary(primary.node, primary.epoch, now)?;
                 if host.vault(id).and_then(|vault| vault.current()).is_some() {
                     engine.set_secrets_unlocked(now, true)?;
-                    if !host.managed(id) && !engine.indexes().laws.access.root_keys.is_empty() {
-                        tenant.local.resume(engine, primary.node)?;
+                    if let Ok(vault) = crate::secrets::node_keys(host, id) {
+                        tenant.local.resume(engine, &vault)?;
+                        tenant.keys.resume(engine)?;
                     }
                 }
                 Ok(Batch::new())
@@ -237,13 +260,12 @@ impl EngineRuntime {
         Ok(())
     }
 
-    /// Submit a signed membership or policy change between ordinary turns.
-    /// The caller retries with a fresh signed head if another write won.
+    /// Apply a signed decision between ordinary turns. The caller signs it
+    /// again on the new head if another decision won.
     pub fn apply_control(
         &mut self,
         id: TenantId,
-        record: datamodel::entities::core::ControlRecord,
-        admit: Vec<datamodel::entities::core::Node>,
+        submission: ControlSubmission,
         host: &impl Host,
     ) -> Result<()> {
         if !self
@@ -259,7 +281,17 @@ impl EngineRuntime {
         self.writer.run(
             id,
             |engine| {
-                engine.apply_control(host.now(), &id, record, admit)?;
+                let ControlSubmission {
+                    control_seq,
+                    write,
+                    nodes,
+                } = submission;
+                let input = ControlInput {
+                    nodes,
+                    leader: None,
+                    seal: None,
+                };
+                engine.apply_control(host.now(), control_seq.0, write, input)?;
                 Ok(Batch::new())
             },
             |proposal| host.sign(id, proposal),
@@ -273,7 +305,8 @@ impl EngineRuntime {
     pub fn retire(
         &mut self,
         id: TenantId,
-        decision: &datamodel::entities::core::ControlRecord,
+        control_seq: u32,
+        write: &ControlWrite,
     ) -> Result<Engine> {
         if !self
             .tenants
@@ -284,7 +317,7 @@ impl EngineRuntime {
         {
             return Err(Error::Busy);
         }
-        let engine = self.writer.retire(id, decision)?;
+        let engine = self.writer.retire(id, control_seq, write)?;
         self.scheduler.cancel(id);
         self.reads.retain(|read| read.tenant != id);
         self.cursors.retain(|check| check.tenant != id);
@@ -305,67 +338,66 @@ impl EngineRuntime {
             message,
             charge,
         } = input;
+        let now = self.now;
         let Some(tenant) = self.tenants.get_mut(&id) else {
             if matches!(message, Incoming::Register | Incoming::NodeConnected { .. }) {
                 self.outbox.push_back(Output::Close { connection });
             }
             return;
         };
-        let message =
-            match message {
-                Incoming::Request {
-                    id: request,
-                    request: Request::MemberHello(hello),
-                } if hello
-                    .full_through
-                    .as_ref()
-                    .is_some_and(|c| c.block_seq.0 > 0 && c.block_seq.0 <= tenant.nodes.seq)
-                    && tenant.nodes.sessions.get(&connection).is_some_and(|node| {
-                        tenant.nodes.control.last().is_some_and(|r| {
-                            r.statement.standbys.iter().any(|s| s.node_id == *node)
-                        })
-                    }) =>
-                {
-                    self.cursors.push_back(CheckCursor {
-                        tenant: id,
-                        connection,
-                        id: request,
-                        hello,
-                    });
-                    return;
-                }
-                Incoming::CheckedHello {
+        let message = match message {
+            Incoming::Request {
+                id: request,
+                request: Request::MemberHello(hello),
+            } if hello
+                .full_through
+                .as_ref()
+                .is_some_and(|c| c.block_seq > 0 && c.block_seq <= tenant.nodes.seq)
+                && tenant
+                    .nodes
+                    .sessions
+                    .get(&connection)
+                    .is_some_and(|node| tenant.nodes.standbys.contains(node)) =>
+            {
+                self.cursors.push_back(CheckCursor {
+                    tenant: id,
+                    connection,
                     id: request,
                     hello,
-                    matched,
-                } => {
-                    let Some(&node) = tenant.nodes.sessions.get(&connection) else {
+                });
+                return;
+            }
+            Incoming::CheckedHello {
+                id: request,
+                hello,
+                matched,
+            } => {
+                let Some(&node) = tenant.nodes.sessions.get(&connection) else {
+                    return;
+                };
+                match matched {
+                    Ok(true) => Incoming::Request {
+                        id: request,
+                        request: Request::MemberHello(hello),
+                    },
+                    Ok(false) => {
+                        tenant.pending.push_back(Queued::Rebase(
+                            connection,
+                            request,
+                            hello.checkpoint,
+                        ));
+                        self.schedule(id);
                         return;
-                    };
-                    match matched {
-                        Ok(true) => Incoming::Request {
-                            id: request,
-                            request: Request::MemberHello(hello),
-                        },
-                        Ok(false) => {
-                            self.outbox.push_back(Output::Send {
-                                connection,
-                                message: Message::Reply {
-                                    id: request,
-                                    result: Ok(crate::Reply::Rebase(tenant.nodes.control.clone())),
-                                },
-                            });
-                            return;
-                        }
-                        Err(_) => {
-                            tenant.close_member(node, connection, &mut self.outbox);
-                            self.schedule(id);
-                            return;
-                        }
+                    }
+                    Err(_) => {
+                        tenant.close_member(node, connection, &mut self.outbox);
+                        self.schedule(id);
+                        return;
                     }
                 }
-                message => message,
-            };
+            }
+            message => message,
+        };
         match message {
             Incoming::CheckedHello { .. } => unreachable!(),
             Incoming::Register => {
@@ -373,7 +405,11 @@ impl EngineRuntime {
             }
             Incoming::NodeConnected { node, source } => {
                 // A committed eviction may have raced transport authentication.
-                if !tenant.forest.is_member(node) {
+                let principal = Principal::Member(node, Traffic::Connections);
+                if !tenant.forest.is_member(node)
+                    || charge
+                        .is_some_and(|c| !tenant.limiter.admit(c.limits(), principal, None, now))
+                {
                     self.outbox.push_back(Output::Close { connection });
                     return;
                 }
@@ -384,6 +420,35 @@ impl EngineRuntime {
                 tenant.nodes.connect(node, connection);
                 tenant.pending.push_back(Queued::Connected(node, source));
                 self.schedule(id);
+            }
+            Incoming::Transferred {
+                node,
+                key,
+                transfer,
+            } => {
+                if tenant.nodes.members.get(&node) == Some(&connection) {
+                    tenant.local.transferred(node, key, transfer);
+                    tenant.answered(connection, Purpose::Transfer(key));
+                    self.schedule(id);
+                }
+            }
+            Incoming::Rewrapped {
+                node,
+                key,
+                exchange,
+                write,
+            } => {
+                if tenant.nodes.members.get(&node) == Some(&connection) {
+                    tenant.keys.rewrapped(node, key, exchange, write);
+                    tenant.answered(connection, Purpose::Copy(key));
+                    self.schedule(id);
+                }
+            }
+            Incoming::Declined { node, purpose } => {
+                if tenant.nodes.members.get(&node) == Some(&connection) {
+                    tenant.answered(connection, purpose);
+                    self.schedule(id);
+                }
             }
             Incoming::NodeDisconnected { node } => {
                 if tenant.nodes.disconnect(node, connection) {
@@ -457,10 +522,13 @@ impl EngineRuntime {
     }
 
     fn schedule(&mut self, id: TenantId) {
-        let tenant = &self.tenants[&id];
+        let tenant = self.tenants.get_mut(&id).unwrap();
         let engine = self.writer.ready(&id);
         if engine.is_some()
-            && (!tenant.pending.is_empty() || tenant.nodes.ready() || tenant.local.ready())
+            && (!tenant.pending.is_empty()
+                || tenant.nodes.ready()
+                || tenant.local.ready(self.now)
+                || tenant.keys.ready(self.now))
         {
             self.scheduler.ready(id);
         } else {
@@ -468,6 +536,8 @@ impl EngineRuntime {
             let deadline = expiry
                 .into_iter()
                 .chain(tenant.acquisitions.deadline())
+                .chain(tenant.local.deadline())
+                .chain(tenant.keys.deadline())
                 .chain(engine.and_then(Engine::next_wakeup))
                 .min();
             self.scheduler.arm(id, deadline);
@@ -476,7 +546,18 @@ impl EngineRuntime {
 
     fn expire(&mut self, id: TenantId, now: i64) {
         let tenant = self.tenants.get_mut(&id).unwrap();
-        tenant.acquisitions.expire(now);
+        if tenant.acquisitions.requests.expire(now) {
+            tenant.wake();
+        }
+        for (connection, id) in tenant.acquisitions.expire(now) {
+            self.outbox.push_back(Output::Send {
+                connection,
+                message: Message::Reply {
+                    id,
+                    result: Ok(crate::secrets::RETRY_CUSTODY),
+                },
+            });
+        }
         while let Some(&(at, connection)) = tenant.expiries.first()
             && at <= now
         {
@@ -485,6 +566,7 @@ impl EngineRuntime {
     }
 
     pub fn run_ready(&mut self, now: i64, host: &impl Host) -> Result<bool> {
+        self.now = now;
         let Some(id) = self.scheduler.pop(now) else {
             return Ok(false);
         };
@@ -495,15 +577,30 @@ impl EngineRuntime {
                 id,
                 |engine| {
                     engine.wake_with_releases(now, tenant.nodes.take_releases())?;
-                    if tenant.local.ready() {
-                        let context = dispatch::Context {
-                            tenant: id,
-                            now,
-                            host,
-                        };
-                        tenant
-                            .local
-                            .run(engine, &context, &mut tenant.acquisitions)?;
+                    let context = dispatch::Context {
+                        tenant: id,
+                        now,
+                        host,
+                    };
+                    if tenant.local.ready(now) {
+                        tenant.local.run(
+                            engine,
+                            &context,
+                            &mut tenant.acquisitions,
+                            &tenant.nodes.members,
+                            &mut self.asks,
+                        )?;
+                        return Ok(Batch::new());
+                    }
+                    if tenant.keys.ready(now) {
+                        tenant.keys.run(
+                            engine,
+                            &context,
+                            &tenant.nodes.members,
+                            &mut tenant.acquisitions.requests,
+                            &mut self.asks,
+                            &mut tenant.answers,
+                        )?;
                         return Ok(Batch::new());
                     }
                     dispatch::batch(id, tenant, engine, now, self.requests_per_turn.get(), host)
@@ -511,6 +608,8 @@ impl EngineRuntime {
                 |proposal| host.sign(id, proposal),
             )?;
             if let Some(replies) = result {
+                // A turn with no block has nothing to wait for.
+                self.answers.append(&mut tenant.answers);
                 self.deliver(id, replies);
             }
         }
@@ -521,6 +620,7 @@ impl EngineRuntime {
     /// Publish all available completions before admitting more work. Each
     /// tenant can contribute at most one block until we run it again.
     pub fn try_accept(&mut self, now: i64, host: &impl Host) -> Result<bool> {
+        self.now = now;
         let mut published = false;
         while let Some(done) = self.writer.try_accept()? {
             self.publish(done, now, host)?;
@@ -537,10 +637,20 @@ impl EngineRuntime {
         let engine = self.writer.ready(&id).unwrap();
         tenant.log_size += done.record_bytes;
         let delta = tenant.forest.apply(engine, &done.changes)?;
+        let decided = done.changes.contains_key(&engine::series::CONTROL_WRITE);
+        let keys_changed = decided || done.changes.contains_key(&engine::series::GUARD_KEY);
+        self.answers.append(&mut tenant.answers);
         host.published(id, engine, &done.changes)?;
-        tenant.local.published(engine, &done.changes)?;
+        let vault = crate::secrets::node_keys(host, id);
+        if let Ok(node_keys) = &vault {
+            tenant.local.published(engine, node_keys, &done.changes)?;
+        }
+        tenant.keys.published(engine, &done.changes)?;
+        if decided && let Ok(node_keys) = &vault {
+            crate::secrets::withdraw(engine, node_keys)?;
+        }
         if let Some(pairs) = done.changes.get(&engine::series::CUSTODIAN_PAIR)
-            && let Ok(master) = crate::secrets::master(host, id)
+            && let Ok(node_keys) = vault
         {
             for (&pair, change) in pairs {
                 if change.deleted
@@ -549,7 +659,8 @@ impl EngineRuntime {
                         .version::<datamodel::entities::core::CustodianPair>(pair, version)?
                         .and_then(|r| r.value)
                 {
-                    master.retire(old.primary_point)?;
+                    node_keys.retire(old.leader_point)?;
+                    node_keys.retire(old.custodian_point)?;
                 }
             }
         }
@@ -580,35 +691,15 @@ impl EngineRuntime {
                 }
             }
         }
-        if done.changes.contains_key(&engine::series::CONTROL_RECORD) {
-            tenant.nodes.control.push(engine.control()?.unwrap());
+        // A decision changes who is a standby and who holds an entitlement.
+        // Recheck every member before publishing anything from this block.
+        if decided {
+            tenant.nodes.decisions.push(engine);
+            tenant.nodes.refresh(engine);
+            tenant.ca = None;
+            log_checkpoint(&tenant.nodes.decisions, engine);
             for node in tenant.nodes.streams.keys().copied().collect::<Vec<_>>() {
                 tenant.reconfigure(node, tenant.nodes.mode(engine, node)?, &mut self.outbox);
-            }
-        }
-        // Recheck only affected members, before publishing anything from
-        // this block. A designation's holder is immutable.
-        if let Some(assignments) = done.changes.get(&engine::series::CUSTODY_ASSIGNMENT) {
-            for (&id, change) in assignments {
-                let version = if change.deleted {
-                    // Created and removed within one block has no net effect.
-                    let Some(previous) = change.previous else {
-                        continue;
-                    };
-                    previous
-                } else {
-                    change.version
-                };
-                let assignment = engine
-                    .version::<CustodyAssignment>(id, version)?
-                    .unwrap()
-                    .value
-                    .unwrap();
-                if let CustodyAssignmentHolder::NodeId(node) = assignment.holder
-                    && tenant.nodes.streams.contains_key(&node)
-                {
-                    tenant.reconfigure(node, tenant.nodes.mode(engine, node)?, &mut self.outbox);
-                }
             }
         }
         if done
@@ -634,7 +725,7 @@ impl EngineRuntime {
             &done.block,
             done.record_bytes,
             &mut self.outbox,
-        );
+        )?;
         for (node, connection) in slow {
             tenant.close_member(node, connection, &mut self.outbox);
         }
@@ -657,14 +748,36 @@ impl EngineRuntime {
                 continue;
             }
             if let Message::Reply {
-                result:
-                    Ok(crate::Reply::Written {
-                        frame, mutations, ..
-                    }),
-                ..
+                result: Ok(reply), ..
             } = message
+                && let crate::Reply::Written {
+                    frame, mutations, ..
+                } = reply
                 && let Some(Some(session)) = tenant.connections.get(connection)
             {
+                // A self-revoked caller has no projection. Flush the block
+                // metadata alone before closing this tunnel.
+                if let [change] = mutations.as_slice()
+                    && match session.caller {
+                        Caller::UserSession(id) => {
+                            (change.entity_type, change.entity_id)
+                                == (engine::series::USER_SESSION, id)
+                        }
+                        Caller::AgentSession(id) => {
+                            (change.entity_type, change.entity_id)
+                                == (engine::series::AGENT_SESSION, id)
+                        }
+                        _ => false,
+                    }
+                {
+                    *reply = crate::Reply::SelfRevoked(Box::new(datamodel::wire::BlockFrame {
+                        block: engine.head().unwrap().clone(),
+                        core: None,
+                        reported: None,
+                        log_size_bytes: 0,
+                    }));
+                    continue;
+                }
                 match tenant.forest.scope(engine, *session, now) {
                     Ok(scope) => {
                         *frame = Some(
@@ -674,7 +787,7 @@ impl EngineRuntime {
                                 .into(),
                         )
                     }
-                    Err(Error::Denied) => {} // The operation revoked its own session.
+                    Err(Error::Denied) => {} // No further projection after closing a read session.
                     Err(error) => return Err(error),
                 }
             }
@@ -709,11 +822,10 @@ impl EngineRuntime {
             .subscriptions
             .publish(&done.block, &done.changes, &mut self.outbox);
         let engine = self.writer.ready(&id).unwrap();
-        let root_changed = done.changes.contains_key(&engine::series::ROOT_KEY);
-        let secrets = (root_changed || delta.rescope)
+        let secrets = (keys_changed || delta.rescope)
             .then(|| crate::root::status(engine, host, id))
             .transpose()?;
-        tenant.publish_state(engine, now, &delta, secrets, root_changed, &mut self.outbox)?;
+        tenant.publish_state(engine, now, &delta, secrets, keys_changed, &mut self.outbox)?;
         if let Some(reply) = tenant.control_reply.take() {
             let _ = reply.send(Ok(()));
         }
@@ -779,6 +891,15 @@ impl EngineRuntime {
         }
         Ok(self.outbox)
     }
+}
+
+fn log_checkpoint(decisions: &crate::decisions::Decisions, engine: &Engine) {
+    let pin = decisions.pin(engine);
+    log::info!(target: "opendeploy",
+        "control checkpoint {}:{}",
+        pin.control_seq.0,
+        hex::encode(pin.digest)
+    );
 }
 
 pub(super) struct EngineThread<H> {
@@ -858,6 +979,12 @@ impl<H: Host + Send + 'static> EngineThread<H> {
         for output in self.runtime.outbox.drain(..) {
             self.router.send(output)?;
         }
+        for ask in self.runtime.asks.drain(..) {
+            self.router.ask(ask)?;
+        }
+        for answer in self.runtime.answers.drain(..) {
+            self.router.answer(answer)?;
+        }
         Ok(())
     }
 
@@ -883,14 +1010,10 @@ impl<H: Host + Send + 'static> EngineThread<H> {
                             EngineMessage::Input(input) => self.runtime.receive(input),
                             EngineMessage::Control {
                                 tenant,
-                                decision,
-                                admit,
+                                submission,
                                 reply,
                             } => {
-                                match self
-                                    .runtime
-                                    .apply_control(tenant, *decision, admit, &self.host)
-                                {
+                                match self.runtime.apply_control(tenant, *submission, &self.host) {
                                     Ok(()) => {
                                         self.runtime
                                             .tenants
@@ -905,10 +1028,11 @@ impl<H: Host + Send + 'static> EngineThread<H> {
                             }
                             EngineMessage::Retire {
                                 tenant,
-                                decision,
+                                control_seq,
+                                write,
                                 reply,
                             } => {
-                                let result = self.runtime.retire(tenant, &decision);
+                                let result = self.runtime.retire(tenant, control_seq, &write);
                                 if result.is_ok()
                                     && self.progress.as_ref().is_some_and(|p| p.tenant == tenant)
                                 {

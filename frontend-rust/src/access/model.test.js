@@ -3,9 +3,9 @@ import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {initial} from "./testdata/data.js";
 import {writeSource} from "./records.js";
-import {applies, byId, checkRule, covers, grantName, selects, exact, all as allSpaces, scopeFields, inputRef, inputsFor, problem, resources, rule, rulesOf, ruleSummary, subjects, templateGrant} from "./model.js";
+import {clusterScope, applies, byId, checkRule, covers, grantName, selects, exact, all as allSpaces, scopeFields, inputRef, inputsFor, problem, resources, rule, rulesOf, ruleSummary, subjects, templateGrant} from "./model.js";
 import {explainPermission} from "./explain.js";
-import {flatBadges, permissionColumns, permissionId, subjectRules, viewerColumns} from "./columns.js";
+import {canRotateCustodialKeys, flatBadges, permissionColumns, permissionId, subjectRules, viewerColumns} from "./columns.js";
 import {catalogue, search} from "./catalogue.js";
 
 // Evaluate one concrete target per resource, retaining the reasons for each
@@ -52,7 +52,7 @@ test("the editor offers the permission lists in the data model", () => {
 test("the preview only offers grantable spaces and the admin template covers all of them", () => {
     assert.ok(initial.spaces.every(space => space.id !== 0 && space.name !== "_system"));
     for (const r of byId(initial.templates, 1).rules) {
-        if (r.spaces) assert.deepEqual(r.spaces, allSpaces());
+        if (r.spaces) assert.deepEqual(r.spaces, r.kind === "custody" ? clusterScope() : allSpaces());
     }
 });
 
@@ -144,7 +144,7 @@ test("deployment scope is one choice and the removed secret permission is reject
     assert.match(checkRule(initial, rule("deployment", ["View"], {spaces: exact(1), deployments: exact(2)}), []), /one scope/);
     assert.match(checkRule(initial, rule("secret", ["Use"], {spaces: exact(1)}), []), /permissions/);
     assert.deepEqual(ruleSummary(initial, byId(initial.templates, 1).rules),
-        {permissions: 39, denials: 0, scope: "All spaces · Cluster"});
+        {permissions: 40, denials: 0, scope: "All spaces · Cluster"});
 });
 
 test("summary distinguishes service account targets and cluster permissions", () => {
@@ -230,7 +230,8 @@ test("the viewer drops empty scopes and keeps agent-only columns", () => {
 test("highlighting keeps the direct and agent contributions to one permission distinct", () => {
     const {rules, inputs} = byId(initial.templates, 1);
     const [, all, ...named] = viewerColumns(initial, rules, inputs, false);
-    assert.deepEqual(named, []);
+    assert.deepEqual(named.map(c => c.scope), ["system"]);
+    assert.equal(named[0].rows[0].agent, undefined);
     const write = all.rows.find(r => r.name === "deployment.write");
     const deployments = rules.filter(r => r.kind === "deployment");
     assert.deepEqual(write.origins, new Set(deployments));
@@ -281,14 +282,14 @@ test("a grant draft previews unbound scopes and resolves each input as it is ass
 });
 
 test("the search finds a permission by its id, its words and its resource", () => {
-    assert.equal(catalogue.length, 39);
+    assert.equal(catalogue.length, 40);
     assert.ok(catalogue.every(entry => entry.hint));
     const ids = query => search(query).map(entry => entry.id);
     assert.deepEqual(ids("logs"), ["deployment.view_logs", "node.view_logs"]);
     assert.deepEqual(ids("deployment.view"), ["deployment.view", "deployment.view_logs", "secret.view"]);
     assert.deepEqual(ids("read the value"), ["secret.reveal"]);
     assert.deepEqual(ids("Plain values"), ["plain_value.view", "plain_value.write", "plain_value.delete"]);
-    assert.equal(ids("").length, 39);
+    assert.equal(ids("").length, 40);
     assert.deepEqual(ids("no such permission"), []);
 });
 
@@ -339,4 +340,24 @@ test("a visible grant can refer to a deployment outside the viewer's stream", ()
     assert.equal(column.title, "Space unknown");
     assert.deepEqual(column.rows[0].only, ["Deployment #102"]);
     assert.deepEqual(db.deployments, []);
+});
+
+test("custody rotation separates system ingress from spaces and obeys denials and delegation", () => {
+    const rotation = (spaces, fields) => rule("custody", ["Rotate"], {spaces, ...fields});
+    const admin = subjectRules(initial, "users", 1).rules;
+    assert.equal(canRotateCustodialKeys(admin, 0), true);
+    assert.equal(canRotateCustodialKeys(admin, 1, true), false);
+    assert.equal(canRotateCustodialKeys([rotation(allSpaces())], 0), false);
+    assert.equal(canRotateCustodialKeys([rotation(exact(1))], 2), false);
+    assert.equal(canRotateCustodialKeys([rotation(exact(1))], 1), true);
+    assert.match(checkRule(initial, rule("secret", ["Write"], {spaces: clusterScope()}), []), /scope/);
+    const rules = [rotation(clusterScope(), {delegated: true}), rotation(allSpaces(), {effect: "deny"})];
+    assert.equal(canRotateCustodialKeys(rules, 0, true), true);
+    assert.equal(canRotateCustodialKeys(rules, 1, true), false);
+    const columns = viewerColumns(initial, rules, [], false);
+    assert.deepEqual(columns.map(c => [c.title, c.rows[0].denied]), [["All spaces", true], ["System ingress", false]]);
+    assert.deepEqual(flatBadges(columns).map(b => [b.spaces, b.denied]), [[["System ingress"], false], [[], true]]);
+    const lines = explainPermission(initial, rules, [], "custody.rotate");
+    assert.deepEqual(lines.map(l => [l.title, l.direct.denied, l.agent.denied]),
+        [["All spaces", true, true], ["System ingress", false, false]]);
 });

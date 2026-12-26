@@ -334,7 +334,7 @@ export function usersPage({account, isAdmin = () => false, access = liveAccess()
         },
     });
 
-    const copySigned = (kind, id, userId = 0) => loginS.val?.signedWrites ? rowAction({
+    const copySigned = (kind, id, userId = 0) => rowAction({
         label: "Copy",
         name: "Copy a new signed link",
         testid: `${kind}-copy-${id}`,
@@ -346,7 +346,7 @@ export function usersPage({account, isAdmin = () => false, access = liveAccess()
                 window.alert(error.message);
             }
         },
-    }) : "";
+    });
 
     const inviteRow = (invite) => {
         const status = inviteStatus(invite);

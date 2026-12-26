@@ -6,7 +6,7 @@ use engine::{Caller, Identity, Permissions};
 pub struct Scope {
     permissions: Permissions,
     user: Option<u64>,
-    in_person: bool,
+    caller: Caller,
     service: Option<u64>,
     nodes: NodeAccessList,
     hosts: BTreeSet<String>,
@@ -37,13 +37,14 @@ impl Forest {
             .filter(|&s| permissions.views_deployments_in(s))
             .map(SpaceNumber)
             .collect();
-        let control = e.control()?.map(|record| record.statement);
+        let state = e.control().map(|control| &control.state);
         let mut nodes = NodeAccessList { items: Vec::new() };
         for leaf in self.leaves(NODE) {
             let C::NodeWrapper(node) = leaf else {
                 unreachable!()
             };
             let node_id = node.value.unredacted.id;
+            let principal = node.value.unredacted.principal_id;
             let run_deployment_spaces: Vec<_> = spaces
                 .iter()
                 .copied()
@@ -58,12 +59,10 @@ impl Forest {
             if !run_deployment_spaces.is_empty() || permissions.node(AuthzNodePermission::View) {
                 nodes.items.push(NodeAccess {
                     node_id,
-                    leader: control
-                        .as_ref()
-                        .is_some_and(|c| c.leader.node_id == node_id),
-                    standby: control
-                        .as_ref()
-                        .is_some_and(|c| c.standbys.iter().any(|s| s.node_id == node_id)),
+                    leader: state.is_some_and(|s| principal == Some(control::leader(s).id)),
+                    standby: state
+                        .zip(principal)
+                        .is_some_and(|(s, p)| control::standby_assignment(s, p).is_some()),
                     run_deployment_spaces,
                 });
             }
@@ -84,7 +83,7 @@ impl Forest {
         Ok(Scope {
             permissions,
             user,
-            in_person: matches!(identity.caller, Caller::UserSession(_)),
+            caller: identity.caller,
             service,
             nodes,
             hosts,
@@ -168,6 +167,11 @@ impl Scope {
         self.permissions.cluster(AuthzClusterPermission::View)
     }
 
+    fn user_handle(&self, id: u64) -> bool {
+        matches!(self.caller, Caller::UserSession(_))
+            && (self.user == Some(id) || self.permissions.is_cluster_admin())
+    }
+
     fn log_bytes(&self, size: u64) -> u64 {
         if self.cluster_view() { size } else { 0 }
     }
@@ -237,7 +241,11 @@ impl Scope {
                         && (u.value.unredacted.status == UserStatus::Active
                             || p.is_cluster_admin()))
             }
-            [4, user, ..] => self.in_person && self.user == Some(user),
+            [4, user, ..] if matches!(self.caller, Caller::UserSession(_)) => {
+                self.user == Some(user)
+            }
+            [4, user, 2, id] => self.user == Some(user) && self.caller == Caller::AgentSession(id),
+            [4, ..] => false,
             _ => unreachable!(),
         }
     }
@@ -289,15 +297,20 @@ impl Frame {
                 && !previous.is_some_and(|(old, s)| {
                     old.core.get(path) == Some(value)
                         && s.core(path, value)
-                        && (!matches!(value.as_ref(), C::NodeWrapper(_))
-                            || scope.cluster_view() == s.cluster_view())
+                        && match value.as_ref() {
+                            C::UserWrapper(u) => {
+                                let id = u.value.unredacted.id;
+                                scope.user_handle(id) == s.user_handle(id)
+                            }
+                            _ => true,
+                        }
                 })
             {
                 let mut visible = (**value).clone();
-                if let C::NodeWrapper(n) = &mut visible
-                    && !scope.cluster_view()
+                if let C::UserWrapper(u) = &mut visible
+                    && !scope.user_handle(u.value.unredacted.id)
                 {
-                    n.value.redacted.reported.key_material = None;
+                    u.value.redacted.web_authn_id.clear();
                 }
                 self.core.push(CoreStateChange {
                     path: path.clone(),

@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>From proposal to block seal</title>
+<link rel="stylesheet" href="proof-figure.css">
+<style>
+body { max-width: 860px; margin: auto; padding: 1rem; color: #1b1d21; font-family: system-ui, sans-serif }
+</style>
+</head>
+<body>
+<figure id="od-acceptance">
+  <div class="stages">
+    <div class="proposal"><b>Proposed mutations</b><small>Author’s proof</small></div>
+    <div class="arrows">
+      <small>Accept</small>
+      <span aria-hidden="true"></span><span aria-hidden="true"></span>
+      <small>Reconstruct</small>
+    </div>
+    <div class="accepted"><b>Accepted mutations</b><small>History hash</small></div>
+  </div>
+  <figcaption><strong>Figure 3.</strong> The leader applies the permitted changes.
+    The verifier checks them and reconstructs the author’s signature input.</figcaption>
+</figure>
+<figure id="od-write-proof">
+  <div class="flow">
+    <b>Proposed write</b>
+    <div class="paths">
+      <div>
+        <span>Author signs</span>
+        <b>Proposal digest <i>D</i></b>
+        <b>Stored write proof</b>
+        <span>Hash the canonical proof</span>
+        <b>Proof commitment <i>P</i></b>
+      </div>
+      <div>
+        <span>Leader accepts</span>
+        <b>Proposed mutations</b>
+        <b>Accepted mutations</b>
+        <span>Hash each mutation in order</span>
+        <b>Mutation hashes <i>M…</i></b>
+      </div>
+    </div>
+    <b>Event hash <i>E</i></b>
+    <span>Include the write header, <i>M…</i> and <i>P</i></span>
+    <b class="seal">Block seal</b>
+    <span>Leader seals both heads and the last write number</span>
+  </div>
+  <figcaption><strong>Figure 7.</strong> For an Ed25519 write in <code>VerifiedWrites</code>,
+    the author signs the proposal digest before ID assignment. The leader includes the
+    event hash and write number in each affected branch history.</figcaption>
+</figure>
+</body>
+</html>

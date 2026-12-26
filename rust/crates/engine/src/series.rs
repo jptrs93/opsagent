@@ -23,7 +23,7 @@ pub const NODE_OBSERVED_STATUS: u32 = EntityType::NodeObservedStatus as u32;
 pub const AGENT_SESSION: u32 = EntityType::AgentSession as u32;
 pub const USER_SESSION: u32 = EntityType::UserSession as u32;
 pub const NIX_STORE_GENERATION: u32 = EntityType::NixStoreGeneration as u32;
-pub const SECRET_KEYSLOT: u32 = EntityType::SecretKeyslot as u32;
+pub const GUARD_KEY: u32 = EntityType::GuardKey as u32;
 pub const SPACE_DOMAIN_POLICY: u32 = EntityType::SpaceDomainPolicy as u32;
 pub const NODE_ACCESS_POLICY: u32 = EntityType::NodeAccessPolicy as u32;
 pub const LOG_CHUNK: u32 = EntityType::LogChunk as u32;
@@ -38,10 +38,9 @@ pub const NODE_REPORTED_STATUS: u32 = EntityType::NodeReportedStatus as u32;
 pub const SERVICE_ACCOUNT: u32 = EntityType::ServiceAccount as u32;
 pub const INSTANCE_SESSION: u32 = EntityType::InstanceSession as u32;
 pub const CUSTODIAL_KEY: u32 = EntityType::CustodialKey as u32;
-pub const CUSTODY_ASSIGNMENT: u32 = EntityType::CustodyAssignment as u32;
 pub const CUSTODIAN_PAIR: u32 = EntityType::CustodianPair as u32;
 pub const CUSTODIAL_KEY_RECOVERY: u32 = EntityType::CustodialKeyRecovery as u32;
-pub const ROOT_KEY: u32 = EntityType::RootKey as u32;
+pub const GUARD_KEY_RECOVERY: u32 = EntityType::GuardKeyRecovery as u32;
 pub const AGENT_INVITE: u32 = EntityType::AgentSessionInvite as u32;
 
 pub fn series() -> [SeriesSpec; EntityType::ALL.len()] {
@@ -54,11 +53,12 @@ pub fn series() -> [SeriesSpec; EntityType::ALL.len()] {
 pub fn reported(id: u32) -> bool {
     EntityType::is_reported(id)
 }
-pub const CONTROL_RECORD: u32 = EntityType::ControlRecord as u32;
+pub const CONTROL_WRITE: u32 = EntityType::ControlWrite as u32;
 pub const CUSTODIAN_CONTRIBUTION: u32 = EntityType::CustodianContribution as u32;
 pub const USER_KEY: u32 = EntityType::UserKey as u32;
 pub const USER_SIGNING_KEY: u32 = EntityType::UserSigningKey as u32;
 pub const USER_INVITE_KEY: u32 = EntityType::UserInviteKey as u32;
 pub const NODE_INVITE_KEY: u32 = EntityType::NodeInviteKey as u32;
 pub const USER_RECOVERY_KEY: u32 = EntityType::UserRecoveryKey as u32;
+pub const AGENT_INVITE_KEY: u32 = EntityType::AgentSessionInviteKey as u32;
 pub const AGENT_SIGNING_KEY: u32 = EntityType::AgentSigningKey as u32;

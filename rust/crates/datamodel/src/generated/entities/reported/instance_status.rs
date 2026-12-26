@@ -36,7 +36,7 @@ pub enum ImageStatus {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PreparerStatus {
-    pub artifact: String,
+    pub artifact: Option<core::ImageReference>,
     pub inputs: InputsStatus,
     pub image: Option<ImageStatus>,
 }
@@ -67,12 +67,11 @@ pub enum CrashReason {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RunnerStatus {
     pub running_pid: Option<core::PositiveU32>,
-    pub running_artifact: String,
+    pub running_artifact: Option<core::ImageReference>,
     pub status: RunningStatus,
     pub number_of_restarts: u32,
     pub last_restart_at: Option<i64>,
-    pub network_diagnostics: Vec<String>,
     pub exit_code: Option<i32>,
     pub crash_reason: Option<CrashReason>,
-    pub devices: Vec<String>,
+    pub devices: Vec<core::DeviceId>,
 }

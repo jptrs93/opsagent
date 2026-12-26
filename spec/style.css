@@ -182,7 +182,7 @@ h3 {
   opacity: 0;
   transition: opacity 0.15s;
 }
-h2:hover .self, h3:hover .self, .self:focus { opacity: 1; text-decoration: none; }
+h2:hover .self, h3:hover .self, h4:hover .self, .self:focus { opacity: 1; text-decoration: none; }
 
 p, ul, ol { margin: 0 0 0.75rem; }
 ul, ol { padding-left: 1.4rem; }
@@ -210,6 +210,61 @@ pre {
 }
 pre code { padding: 0; background: none; font-size: 0.84rem; overflow-wrap: normal; }
 
+.type-index, .law-index { margin: 1rem 0 2rem; font-size: 0.9rem; }
+.index-filters:not([hidden]) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-bottom: 0.65rem;
+}
+.index-filters input, .index-filters select {
+  font: inherit;
+  padding: 0.45rem;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--rule-strong);
+  border-radius: 5px;
+  max-width: 100%;
+}
+.index-filters input { flex: 1 1 16rem; }
+.index-filters output { color: var(--text-soft); font-variant-numeric: tabular-nums; }
+:is(.type-list, .law-list) { max-height: min(65vh, 42rem); overflow: auto; border-block: 1px solid var(--rule-strong); }
+:is(.type-list, .law-list) details { border-bottom: 1px solid var(--rule); }
+:is(.type-list, .law-list) summary { cursor: pointer; padding: 0.55rem; color: var(--text-soft); }
+:is(.type-list, .law-list) summary:hover { background: var(--hover); }
+:is(.type-list, .law-list) summary code { color: var(--text); background: none; font-size: 0.9rem; }
+:is(.type-list, .law-list) summary span { font-size: 0.8rem; white-space: nowrap; }
+:is(.type-list, .law-list) details[open] summary { color: var(--accent); background: var(--accent-soft); }
+.type-index { container-type: inline-size; }
+.type-list details { scroll-margin-top: 4rem; }
+.type-list summary {
+  display: grid;
+  grid-template-columns: 1rem 3.6rem minmax(0, 1fr) 6rem 10rem;
+  align-items: baseline;
+  column-gap: 0.4rem;
+  font-variant-numeric: tabular-nums;
+}
+.type-list summary::before { content: "▸"; }
+.type-list details[open] summary::before { content: "▾"; }
+.type-list summary code:only-child { grid-column: 2 / -1; }
+.type-list details:target summary { box-shadow: inset 3px 0 var(--accent); }
+.type-body { margin: 0.7rem; overflow-wrap: anywhere; font-size: 0.85rem; }
+.type-body bunait-view { margin: 0.55rem 0; }
+@container (max-width: 36rem) {
+  .type-list summary { grid-template-columns: 1rem 3rem minmax(0, 1fr) auto; }
+  .type-list summary code:not(:only-child) { grid-column: 3 / -1; }
+  .type-list summary span:nth-last-child(2) { grid-column: 3; }
+}
+.law-list details > a { display: block; margin: 0.6rem; overflow-wrap: anywhere; }
+.law-list [data-level] { margin: 0.65rem 0.6rem 1rem; }
+.law-list [data-level] span { color: var(--text-soft); text-transform: capitalize; }
+.law-list pre { margin-top: 0.25rem; }
+@media print {
+  :is(.type-index, .law-index) .index-filters { display: none; }
+  .type-list, .law-list { max-height: none; overflow: visible; }
+}
+
 .table { margin: 0.9rem 0 1rem; overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; font-size: 0.9rem; line-height: 1.5; }
 th {
@@ -221,6 +276,16 @@ th {
 }
 td { padding: 0.45rem 1rem 0.45rem 0; border-bottom: 1px solid var(--rule); vertical-align: top; }
 tr:last-child td { border-bottom: 0; }
+@media screen and (max-width: 620px) {
+  #control-entities + p + .table {
+    table, tbody { display: block; }
+    thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+    tr { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.15rem 0.6rem; border-bottom: 1px solid var(--rule); padding: 0.45rem 0; }
+    td { padding: 0; border: 0; }
+    td:first-child { font-size: 0.8rem; color: var(--text-soft); }
+    td:last-child { flex-basis: 100%; }
+  }
+}
 
 .todo {
   padding: 0.5rem 0.9rem;
@@ -247,6 +312,34 @@ footer {
   border-top: 1px solid var(--rule);
   color: var(--muted);
   font-size: 0.8rem;
+}
+
+.operation-index { margin: 1rem 0 2rem; font-size: 0.9rem; }
+.operation-list { max-height: min(70vh, 46rem); overflow: auto; border-block: 1px solid var(--rule-strong); }
+.operation-list th { position: sticky; top: 0; background: var(--side-bg); }
+.operation-list :is(th, td) { padding: 0.55rem; }
+.operation-list tr:hover { background: var(--hover); }
+.operation-list code { padding: 0; background: none; color: inherit; overflow-wrap: anywhere; }
+.operation-list small { display: block; color: var(--text-soft); font-size: 0.78rem; margin-top: 0.2rem; }
+.operation-list td:first-child { width: 27%; }
+.operation-list td:nth-child(2) { width: 18%; }
+.operation-list td:nth-child(3) { width: 17%; }
+@media screen and (max-width: 740px) {
+  .operation-list table, .operation-list tbody { display: block; }
+  .operation-list thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  .operation-list tr:not([hidden]) { display: grid; grid-template-columns: 1fr 1fr; border-bottom: 1px solid var(--rule); }
+  .operation-list tr td:nth-child(n) { width: auto; border: 0; }
+  .operation-list td:first-child, .operation-list td:last-child { grid-column: 1 / -1; }
+  .operation-list td:first-child small { display: inline; margin-left: 0.5rem; white-space: nowrap; }
+  .operation-list td:nth-child(2)::before, .operation-list td:nth-child(3)::before { display: block; font-weight: 600; }
+  .operation-list td:nth-child(2)::before { content: "Proof"; }
+  .operation-list td:nth-child(3)::before { content: "Changes"; }
+}
+@media print {
+  .operation-index .index-filters { display: none; }
+  .operation-list { max-height: none; overflow: visible; }
+  .operation-list tr { break-inside: avoid; }
+  .operation-list tr[hidden] { display: table-row !important; }
 }
 
 /* Phone and tablet */
@@ -287,9 +380,16 @@ footer {
 
   main { margin-left: 0; }
   .content { margin: 0 auto; padding: 2rem 1rem 3rem; }
-  h2, h3, h4 { scroll-margin-top: 4rem; }
+  h2, h3, h4, figure[id] { scroll-margin-top: 4rem; }
   h1 { font-size: 2rem; }
   .self { display: none; }
+}
+
+@media (max-width: 480px) {
+  th, td { padding-right: 0.55rem; }
+  th:last-child, td:last-child { padding-right: 0; }
+  th { white-space: normal; }
+  .ref { white-space: normal; }
 }
 
 @media print {

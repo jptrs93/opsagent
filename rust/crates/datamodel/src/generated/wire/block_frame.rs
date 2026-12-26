@@ -49,8 +49,8 @@ pub struct IngressDiagnostic {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SecretsStatus {
     pub unlocked: bool,
-    pub root_key_configured: bool,
-    pub root_key_rotation_due: bool,
+    pub guard_version: Option<core::PositiveU32>,
+    pub cluster_ca_fingerprint: Option<[u8; 32]>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

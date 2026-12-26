@@ -7,14 +7,13 @@ publish.workspace = true
 [dependencies]
 admin-key = {path="../admin-key"}
 ring = "0.17"
+control = { path = "../control" }
 custody = { path = "../custody" }
+curve25519-dalek = { version = "5.1", default-features = false, features = ["zeroize"] }
 chacha20poly1305="0.10"
 data-encoding="2"
 datamodel={path="../datamodel"}
-webauthn-rs = { version = "0.5", features = ["conditional-ui"] }
-webauthn-rs-proto = "0.5"
 serde_json = "1"
-argon2 = { version = "0.5", default-features = false, features = ["alloc", "zeroize"] }
 base64ct = { version = "1", features = ["alloc"] }
 getrandom = "0.4"
 sha2 = "0.10"
@@ -25,3 +24,6 @@ hkdf = "0.12"
 
 [lints]
 workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+webauthn-rs = { version = "0.5", features = ["conditional-ui"] }

@@ -267,6 +267,9 @@ type Deployment@R1 {
         delete_needs_stopped@6 on delete {
             forbid before.scheduling.running
         }
+        volume_from_move@24 on create {
+            prose "A created Deployment states no volume_id. The clone of a move has the volume of its source: the volume_id of the source when it is present, the id of the source otherwise."
+        }
     }
     laws entity {
         deployment_identity@7 {
@@ -325,6 +328,9 @@ type Deployment@R1 {
         }
         pins@4 on change {
             prose "Creating or updating a Deployment requires the view permission for every file pinned by the proposed spec, including unchanged pins. Each Secret requires secret.view, each PlainValue requires plain_value.view and each Asset requires asset.view. Pinning requires no secret.reveal. Removing a pin requires no permission on the removed file."
+        }
+        mounts@5 on change {
+            prose "Creating or updating a Deployment requires deployment.write on every deployment named by a cross-deployment mount of the proposed spec, including unchanged mounts. Removing a mount requires no permission on the removed deployment."
         }
     }
 }

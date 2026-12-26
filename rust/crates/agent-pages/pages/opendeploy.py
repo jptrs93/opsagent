@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""OpenDeploy client for an agent. Standard library only, Python 3.9 or later.
+"""OpenDeploy client for an agent. Python 3.9 or later with cryptography >= 40.
 
 Read /agent-instructions.txt on the primary first. This file holds the
 encoding, the tunnel and the session steps. It reads the types from
@@ -21,6 +21,7 @@ The session files are in ~/.opendeploy/<host>/, readable by you alone.
 Never print them.
 """
 import base64
+import hashlib
 import json
 import os
 import pathlib
@@ -581,26 +582,125 @@ class Client:
                 out += self.laws(inner)
         return out
 
-    def request(self, link, signing_key=None):
-        """Step 1. Spends one request of the link. Returns the approval code to show the user."""
-        reply = self.call("RequestAgentSession", {"link": link, "signing_key": signing_key})
+    def request(self, link):
+        """Spend one use of the link and return the approval code."""
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        private = Ed25519PrivateKey.generate()
+        public = private.public_key().public_bytes_raw()
+        encoded = link.removeprefix("ai_")
+        if encoded == link or len(encoded) != 107:
+            raise ValueError("expected a signed agent invitation")
+        material = base64.b64decode(encoded + "=", altchars=b"-_", validate=True)
+        invite = int.from_bytes(material[32:40], "big")
+        key_id = int.from_bytes(material[40:48], "big")
+        if not invite or not key_id or base64.urlsafe_b64encode(material) != (encoded + "=").encode():
+            raise ValueError("invalid agent invitation")
+        cluster = material[:32]
+        issuer = Ed25519PrivateKey.from_private_bytes(material[48:])
+        intent = {"invite": invite, "key_id": key_id, "signing_key": public,
+                  "author_time": int(time.time() * 1000), "nonce": os.urandom(8)}
+        message = b"OpenDeploy/agent-request/v1" + cluster + self.codec.payload("protocols.AgentAccessIntent", intent)
+        reply = self.call("RequestAgentSession", {"intent": intent, "signature": issuer.sign(message)})
+        self.keep("pending-cluster", cluster)
+        (self.dir / "pending-approval").unlink(missing_ok=True)
+        self.keep("pending-key", private.private_bytes_raw())
+        self.keep("pending-token", reply["credential"]["secret"])
         self.keep("pickup", reply["pickup_secret"])
         return reply["approval_code"]
 
+    def _proposal(self, operation, owner, now, mutations, cluster, key_id, private):
+        header = {
+            "author_kind": "Agent", "author": owner, "session": None,
+            "author_time": now, "operation_id": self.schema["operations"][operation]["id"],
+            "nonce": os.urandom(8),
+        }
+        write = {"header": header, "mutations": mutations, "signature": None}
+        if operation == "RevokeAgentSession":
+            return write
+
+        def digest(value):
+            return hashlib.sha256(value).digest()
+
+        # Ordinary proposals in §11. The Python client does not prepare secrets.
+        encoded = self.codec.payload
+        event_header = encoded("protocols.ProposalHeader", header)
+        # The optional EventHeader nonce is present even for eight zero bytes.
+        if header["nonce"] == bytes(8):
+            event_header += self.codec.field(6, "bytes", header["nonce"])
+        message = (b"OpenDeploy/authored-write/v3" + cluster + key_id.to_bytes(8, "big")
+                   + digest(event_header)
+                   + bytes(2) + len(mutations).to_bytes(4, "big"))
+        split = {e["id"] for e in self.schema["entities"].values() if e["split"]}
+        for mutation in mutations:
+            h = mutation["header"]
+            payload = mutation["body"]["payload"]
+            if payload is not None and h["entity_type"] in split:
+                r = Reader(payload)
+                hidden = self.codec.scalar("bytes", r, r.varint() & 7)
+                visible = self.codec.scalar("bytes", r, r.varint() & 7)
+                body = digest(b"OpenDeploy/parts/v2" + digest(b"\x0a" + L(visible)) + digest(hidden))
+            else:
+                body = digest(b"" if payload is None else b"\x0a" + L(payload))
+            message += digest(digest(encoded("block.MutationHeader", h)) + body)
+        signature = private.sign(digest(message))
+        write["signature"] = b"\x08" + V(key_id) + b"\x12" + L(b"\x0a" + L(b"\x0a" + L(signature)))
+        return write
+
+    def _activation(self, offer):
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        private = Ed25519PrivateKey.from_private_bytes(self.kept("pending-key"))
+        key = offer["pending_key"]
+        if (not key or key["status"] != "AwaitingCollection"
+                or not 0 < key["lifetime"] <= 21_600_000
+                or not key["id"] or not key["user_id"]
+                or not key["user_key_id"] or offer["cluster"] != self.kept("pending-cluster")
+                or key["public_key"] != private.public_key().public_bytes_raw()):
+            raise ValueError("approval does not match the requested key")
+        change = self.mutation("Update", "AgentSigningKey", dict(key, status="Active"), key["id"], 2)
+        write = self._proposal("CollectAgentSession", key["user_id"], offer["issued_at"],
+                               [change], offer["cluster"], key["id"], private)
+        self.keep("pending-approval", self.codec.payload("protocols.AgentPickup", offer))
+        return write
+
     def collect(self, wait=600):
-        """Step 2, after the user approved. Keeps the credential and returns the session."""
+        """Activate the key and read credential. Resume only after collection succeeds."""
+        pickup = self.kept("pickup")
+        token = self.kept("pending-token")
         until = time.time() + wait
+        activation = None
         while True:
-            reply = self.call("CollectAgentSession", {"pickup_secret": self.kept("pickup"), "activation": None})
-            if reply["status"] != "Pending":
+            try:
+                reply = self.call("CollectAgentSession", {"pickup_secret": pickup, "activation": activation})
+            except Refused as refusal:
+                # A previous activation may have committed before its reply was lost.
+                if refusal.value["reason"] != "Denied" or not (self.dir / "pending-approval").exists():
+                    raise
+                try:
+                    session = self.call("ResumeSession", {"secret": token})
+                except Refused:
+                    raise refusal from None
                 break
+            if reply["status"] == "Active":
+                session = self.call("ResumeSession", {"secret": token})
+                break
+            if reply["status"] == "Approved" and activation is None:
+                activation = self._activation(reply)
+                continue
+            if reply["status"] != "Pending" or activation is not None:
+                raise Refused("CollectAgentSession", reply["status"])
             if time.time() > until:
                 raise TimeoutError("the request is still pending")
             time.sleep(3)
-        if reply["status"] != "Approved" or not reply["issued"]:
-            raise Refused("CollectAgentSession", reply["status"])
-        self.keep("token", reply["issued"]["credential"]["secret"])
-        return self.resume()
+        offer = self.codec.decode("protocols.AgentPickup", self.kept("pending-approval"))
+        if (session["kind"] != "Agent" or session["cluster"] != offer["cluster"]
+                or session["principal_id"] != offer["pending_key"]["user_id"]):
+            raise ValueError("resumed session does not match the approval")
+        for name in ("approval", "key", "token"):
+            (self.dir / ("pending-" + name)).replace(self.dir / name)
+        (self.dir / "pending-cluster").unlink(missing_ok=True)
+        (self.dir / "pickup").unlink(missing_ok=True)
+        self.session = session
+        return self
 
     def resume(self):
         """Authenticate this tunnel with the kept credential."""
@@ -628,14 +728,56 @@ class Client:
 
     def write(self, mutations):
         """One write of whole entities. `mutations` are from `mutation`."""
-        return self.call("EntityWrites", {
-            "author_kind": "User",
-            "author": self.session["principal_id"],
-            "session": {"AgentSessionId": self.session["session_id"]},
-            "author_time": int(time.time() * 1000),
-            "mutations": mutations,
-            "signature": None,
-        })
+        return self._write("EntityWrites", mutations)
+
+    def _write(self, operation, mutations):
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        private = Ed25519PrivateKey.from_private_bytes(self.kept("key"))
+        offer = self.codec.decode("protocols.AgentPickup", self.kept("approval"))
+        key = offer["pending_key"]
+        if (self.session["kind"] != "Agent" or self.session["cluster"] != offer["cluster"]
+                or self.session["principal_id"] != key["user_id"]
+                or private.public_key().public_bytes_raw() != key["public_key"]):
+            raise ValueError("signing key and connection do not match")
+        write = self._proposal(operation, key["user_id"], int(time.time() * 1000),
+                               mutations, offer["cluster"], key["id"], private)
+        return self.call(operation, write)
+
+    def rotate_custodial_keys(self, scope):
+        """Reserve the next epoch of a scope: a space number, "ingress" or "leader"."""
+        kind = {"ingress": {"IngressScope": {}}, "leader": {"LeaderScope": {}}}.get(scope) or {"SpaceScope": {"id": scope}}
+        scope = {"kind": kind}
+        context = self.call("CustodialKey", {"scope": scope})
+        key = context["key"]
+        if context["cluster"] != self.session["cluster"] or key["scope"] != scope:
+            raise ValueError("custodial key belongs to a different cluster or scope")
+        if "Established" not in key["state"] or not 0 < key["epoch"] < 2**64 - 1:
+            raise ValueError("no successor epoch available")
+        pending = dict(id=0, scope=scope, epoch=key["epoch"] + 1, state={"Pending": {}})
+        return self._write("RotateCustodialKeys", [self.mutation("Create", "CustodialKey", pending)])
+
+    def revoke_signing_key(self):
+        """Revoke the key activated at collection. Keep the read session."""
+        offer = self.codec.decode("protocols.AgentPickup", self.kept("approval"))
+        key = offer["pending_key"]
+        # The only path to Active is approval (v1) followed by collection (v2).
+        change = self.mutation("Update", "AgentSigningKey", dict(key, status="Revoked"), key["id"], 3)
+        return self._write("RevokeAgentSigningKey", [change])
+
+    def revoke_session(self):
+        """Close this agent's read session without requiring a signing key."""
+        s = self.session
+        if s["kind"] != "Agent":
+            raise ValueError("expected an agent session")
+        row = self.state().get("AgentSession", s["session_id"])
+        change = self.mutation("Update", row.kind, dict(row.value, status="Revoked"), row.id, row.version + 1)
+        op = "RevokeAgentSession"
+        write = self._proposal(op, s["principal_id"], int(time.time() * 1000),
+                               [change], s["cluster"], None, None)
+        receipt = self.call(op, write)
+        self.close()
+        self.session = None
+        return receipt
 
     def mutation(self, kind, entity, value=None, id=0, version=1):
         """kind is Create, Update or Delete. An update states the next version."""
@@ -674,7 +816,7 @@ def main(argv):
     command, target = argv[0], argv[1]
     client = Client(target)
     if command == "request":
-        link = urllib.parse.parse_qs(urllib.parse.urlsplit(target).query)["invite"][0]
+        link = urllib.parse.parse_qs(urllib.parse.urlsplit(target).fragment)["invite"][0]
         print("Approval code:", client.request(link))
     elif command == "collect":
         s = client.collect().session

@@ -5,15 +5,17 @@ use crate::{hold, law};
 use datamodel::block::EventHeader;
 use datamodel::entities::reported::AgentSessionStatus;
 
-pub(crate) fn valid_new_invite(max: Option<PositiveU32>, uses: u32, revoked: Option<i64>) -> bool {
-    uses == 0 && revoked.is_none() && matches!(max, Some(PositiveU32(1..=1000)))
+pub(crate) fn valid_new_invite(max: Option<PositiveU32>, uses: u32, active: bool) -> bool {
+    uses == 0 && active && matches!(max, Some(PositiveU32(1..=1000)))
 }
 
-fn link_key(key: &str) -> bool {
-    (32..=128).contains(&key.len())
-        && key
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+pub(crate) fn agent_invite_open(
+    link: datamodel::views::unredacted::AgentSessionInviteView<&[u8]>,
+    at: i64,
+) -> bool {
+    link.status() == AgentSessionInviteStatus::Active
+        && link.expires_at() > at
+        && link.max_uses().is_none_or(|max| link.uses() < max.0)
 }
 
 fn invite_author(header: &EventHeader, kind: AuthorKind, invite: Option<u64>) -> Result<u64> {
@@ -26,152 +28,129 @@ fn invite_author(header: &EventHeader, kind: AuthorKind, invite: Option<u64>) ->
 fn check_open(
     uses: u32,
     max: Option<PositiveU32>,
-    revoked: Option<i64>,
+    active: bool,
     expires: Option<i64>,
     at: i64,
     closed: Error,
 ) -> Result<()> {
-    if revoked.is_some() || expires.is_some_and(|t| at >= t) || max.is_some_and(|n| uses >= n.0) {
+    if !active || expires.is_some_and(|t| at >= t) || max.is_some_and(|n| uses >= n.0) {
         return Err(closed);
     }
     Ok(())
 }
 
 impl WriteContext<'_> {
-    pub(super) fn validate_create(&self, header: &EventHeader, entity: &Entity) -> Result<()> {
-        let keyed = self
-            .view()
-            .referring_to(USER, header.author)
-            .any(|(ty, _)| ty == USER_KEY);
-        let trusted = self
-            .view()
-            .latest::<ControlRecord>(self.epoch)?
-            .is_some_and(|c| c.statement.policy.write_trust == WriteTrust::TrustedPrimary);
-        let form = |key: &str| {
-            if key.is_empty() {
-                keyed
-            } else {
-                (!keyed || trusted) && link_key(key)
-            }
-        };
-        let (key, label, uses, max, revoked) = match entity {
-            Entity::UserInvite(i) => {
+    pub(super) fn validate_create(&self, header: &EventHeader, entity: &EntityView) -> Result<()> {
+        let (label, uses, max, active) = match entity {
+            EntityView::UserInvite(i) => {
                 users::human(header)?;
-                if i.unredacted.expires_at <= self.now {
+                if i.unredacted().expires_at() <= self.now {
                     return Err(Error::Invalid("invalid user invite expiry"));
                 }
                 (
-                    &i.redacted.link_key,
-                    &i.redacted.label,
-                    i.unredacted.uses,
-                    i.unredacted.max_uses,
-                    i.unredacted.revoked_at,
+                    i.redacted().label(),
+                    i.unredacted().uses(),
+                    i.unredacted().max_uses(),
+                    i.unredacted().status() == UserInviteStatus::Active,
                 )
             }
-            Entity::NodeInvite(i) => (
-                &i.redacted.link_key,
-                &i.redacted.label,
-                i.unredacted.uses,
-                i.unredacted.max_uses,
-                i.unredacted.revoked_at,
+            EntityView::NodeInvite(i) => (
+                i.redacted().label(),
+                i.unredacted().uses(),
+                i.unredacted().max_uses(),
+                i.unredacted().status() == NodeInviteStatus::Active,
             ),
-            Entity::AgentSessionInvite(i) => {
-                if users::human(header)? != i.unredacted.user_id {
+            EntityView::AgentSessionInvite(i) => {
+                if users::human(header)? != i.unredacted().user_id() {
                     return Err(Error::Denied);
                 }
-                let lifetime = i.unredacted.expires_at.saturating_sub(self.now);
+                let lifetime = i.unredacted().expires_at().saturating_sub(self.now);
                 if !(1..=366 * 86_400_000).contains(&lifetime) {
                     return Err(Error::Rule(Rule::AgentSessionInviteForm));
                 }
                 (
-                    &i.redacted.link_key,
-                    &i.redacted.label,
-                    i.unredacted.uses,
-                    i.unredacted.max_uses,
-                    i.unredacted.revoked_at,
+                    i.redacted().label(),
+                    i.unredacted().uses(),
+                    i.unredacted().max_uses(),
+                    i.unredacted().status() == AgentSessionInviteStatus::Active,
                 )
             }
-            Entity::UserRecovery(r) => {
+            EntityView::UserRecovery(r) => {
                 users::human(header)?;
-                if !form(&r.redacted.link_key)
-                    || r.unredacted.revoked_at.is_some()
-                    || r.unredacted.redeemed_at.is_some()
-                    || r.unredacted.expires_at <= self.now
-                {
+                if r.status() != UserRecoveryStatus::Active || r.expires_at() <= self.now {
                     return Err(Error::Invalid("invalid recovery link"));
                 }
-                if !self.view().laws().access.approved(r.unredacted.user_id) {
+                if !self.view().laws().access.approved(r.user_id()) {
                     return Err(Error::Invalid("recovery requires an approved user"));
                 }
                 return Ok(());
             }
             _ => return Ok(()),
         };
-        let valid_key = if matches!(entity, Entity::UserInvite(_) | Entity::NodeInvite(_)) {
-            form(key)
-        } else {
-            link_key(key)
-        };
         if let Some(label) = label {
-            hold(!label.0.is_empty(), &law::LABEL_NOT_EMPTY)?;
-            hold(label.0.trim() == label.0, &law::LABEL_TRIMMED)?;
+            hold(!label.is_empty(), &law::LABEL_NOT_EMPTY)?;
+            hold(label.trim() == label, &law::LABEL_TRIMMED)?;
         }
-        if !valid_key || !valid_new_invite(max, uses, revoked) {
+        if !valid_new_invite(max, uses, active) {
             return Err(match entity {
-                Entity::NodeInvite(_) => Error::Rule(Rule::NodeInviteForm),
-                Entity::AgentSessionInvite(_) => Error::Rule(Rule::AgentSessionInviteForm),
+                EntityView::NodeInvite(_) => Error::Rule(Rule::NodeInviteForm),
+                EntityView::AgentSessionInvite(_) => Error::Rule(Rule::AgentSessionInviteForm),
                 _ => Error::Invalid("invalid new invite"),
             });
         }
         Ok(())
     }
 
+    #[cfg(test)]
     pub(super) fn accept_user_invite(
         &mut self,
         mut op: Operation,
         authorize: impl FnOnce(&Self, &Operation) -> Result<()>,
     ) -> Result<Vec<MutationHeader>> {
-        let [Mutation::Create(Entity::User(user)), keys @ ..] = op.changes.as_slice() else {
+        let [Change::Create(EntityView::User(user)), keys @ ..] = op.changes.as_slice() else {
             return Err(Error::Invalid("expected one invited user"));
         };
         if !keys
             .iter()
-            .all(|m| matches!(m, Mutation::Create(Entity::UserKey(k)) if k.id == 0))
+            .all(|m| matches!(m, Change::Create(EntityView::UserKey(k)) if k.id() == 0))
         {
             return Err(Error::Invalid("expected the keys of the invited user"));
         }
-        if user.unredacted.id != 0
-            || user.unredacted.status != UserStatus::UnapprovedLocked
+        if user.unredacted().id() != 0
+            || user.unredacted().status() != UserStatus::UnapprovedLocked
             || user
-                .redacted
-                .name
-                .as_ref()
-                .is_none_or(|n| n.0.is_empty() || n.0.trim() != n.0)
+                .redacted()
+                .name()
+                .is_none_or(|n| n.is_empty() || n.trim() != n)
         {
             return Err(Error::Invalid("invalid invited user"));
         }
-        let id = invite_author(&op.header, AuthorKind::UserInvite, user.unredacted.invite)?;
+        let id = invite_author(
+            &op.header,
+            AuthorKind::UserInvite,
+            user.unredacted().invite(),
+        )?;
         authorize(self, &op)?;
         let link = self.view().require::<UserInvite>(id)?;
         check_open(
             link.unredacted.uses,
             link.unredacted.max_uses,
-            link.unredacted.revoked_at,
+            link.unredacted.status == UserInviteStatus::Active,
             Some(link.unredacted.expires_at),
             self.now,
             Error::Invalid("invite closed"),
         )?;
 
         self.assign_ids(&mut op.changes)?;
-        let Mutation::Create(user) = &op.changes[0] else {
+        let Change::Create(user) = &op.changes[0] else {
             unreachable!()
         };
         let user = user.id();
         for change in &mut op.changes[1..] {
-            let Mutation::Create(Entity::UserKey(key)) = change else {
+            let Change::Create(EntityView::UserKey(key)) = change else {
                 unreachable!()
             };
-            key.user_id = user;
+            *key = key.with(|e| e.user_id(user))?;
         }
         let delta = self.prepare_changes(op.changes)?;
         let accepted = self.apply(op.header, op.signature, delta)?;
@@ -184,32 +163,21 @@ impl WriteContext<'_> {
         mut op: Operation,
         authorize: impl FnOnce(&Self, &Operation) -> Result<()>,
     ) -> Result<Vec<MutationHeader>> {
-        let [Mutation::Create(Entity::Node(node))] = op.changes.as_slice() else {
+        let [Change::Create(EntityView::Node(node))] = op.changes.as_slice() else {
             return Err(Error::Rule(Rule::NodeEnrollmentShape));
         };
-        let id = invite_author(&op.header, AuthorKind::NodeInvite, node.unredacted.invite)?;
-        validation::validate_enrollment(node)?;
+        let id = invite_author(
+            &op.header,
+            AuthorKind::NodeInvite,
+            node.unredacted().invite(),
+        )?;
+        validation::validate_enrollment_view(node)?;
         authorize(self, &op)?;
         let link = self.view().require::<NodeInvite>(id)?;
-        if link.redacted.link_key.is_empty() {
-            let public = node
-                .unredacted
-                .signing_public_key
-                .0
-                .as_slice()
-                .try_into()
-                .map_err(|_| Error::Denied)?;
-            if !crate::verifier::proof::valid_public(public) {
-                return Err(Error::Denied);
-            }
-            self.verify_node_invite(&op)?;
-        } else if op.signature.is_some() {
-            return Err(Error::Denied);
-        }
         check_open(
             link.unredacted.uses,
             link.unredacted.max_uses,
-            link.unredacted.revoked_at,
+            link.unredacted.status == NodeInviteStatus::Active,
             link.unredacted.expires_at,
             self.now,
             Error::Rule(Rule::NodeEnrollmentInviteClosed),
@@ -227,46 +195,46 @@ impl WriteContext<'_> {
         mut op: Operation,
         authorize: impl FnOnce(&Self, &Operation) -> Result<()>,
     ) -> Result<Vec<MutationHeader>> {
-        let [Mutation::Create(Entity::AgentSession(session))] = op.changes.as_slice() else {
+        let [Change::Create(EntityView::AgentSession(session))] = op.changes.as_slice() else {
             return Err(Error::Rule(Rule::AgentSessionRequestShape));
         };
-        if session.unredacted.id != 0
-            || session.unredacted.session_id.0.is_empty()
-            || session.unredacted.status != AgentSessionStatus::Pending
+        if session.unredacted().id() != 0
+            || session.unredacted().session_id().is_empty()
+            || session.unredacted().status() != AgentSessionStatus::Pending
+            || session.unredacted().signing_key_id().is_some()
             || session
-                .redacted
-                .approval_code
+                .redacted()
+                .approval_code()
                 .as_ref()
-                .is_none_or(|v| v.0.is_empty())
-            || session.unredacted.approved_at.is_some()
-            || session.unredacted.token.is_some()
+                .is_none_or(|v| v.is_empty())
+            || session.unredacted().token().is_none()
         {
             return Err(Error::Rule(Rule::AgentSessionRequestForm));
         }
         let id = invite_author(
             &op.header,
             AuthorKind::AgentSessionInvite,
-            session.unredacted.invite,
+            session.unredacted().invite(),
         )?;
         authorize(self, &op)?;
-        let link = self.view().require::<AgentSessionInvite>(id)?;
-        if link.unredacted.user_id != session.unredacted.user_id {
+        let link = self.view().require_view::<AgentSessionInvite>(id)?;
+        if link.unredacted().user_id() != session.unredacted().user_id() {
             return Err(Error::Denied);
         }
-        check_open(
-            link.unredacted.uses,
-            link.unredacted.max_uses,
-            link.unredacted.revoked_at,
-            Some(link.unredacted.expires_at),
-            self.now,
-            Error::Rule(Rule::AgentSessionRequestInviteClosed),
-        )?;
-        self.check_pending_requests(session.unredacted.user_id)?;
+        if !agent_invite_open(link.unredacted(), self.now) {
+            return Err(Error::Rule(Rule::AgentSessionRequestInviteClosed));
+        }
+        self.check_pending_requests(session.unredacted().user_id())?;
+        let public = session
+            .unredacted()
+            .requested_signing_key()
+            .ok_or(Error::Rule(Rule::AgentSessionRequestForm))?;
+        self.check_agent_request(public)?;
 
         self.assign_ids(&mut op.changes)?;
         let delta = self.prepare_changes(op.changes)?;
         let accepted = self.apply(op.header, op.signature, delta)?;
-        self.agent_invite_used(link)?;
+        self.agent_invite_used(link.to_owned_record()?)?;
         Ok(accepted)
     }
 }

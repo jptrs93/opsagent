@@ -1432,12 +1432,6 @@ func (m *NodeReportedStatus) validate(seen map[any]bool) error {
 		}
 		_ = value
 	}
-	for i, item := range m.Failures {
-		_ = i
-		if err := item.validate(seen); err != nil {
-			return wrapValidationError(err, fmt.Sprintf("failures[%d]", i))
-		}
-	}
 	{
 		v, present := m.Proxy.Value, m.Proxy.Present
 		var value *ProxyStatus
@@ -1450,26 +1444,6 @@ func (m *NodeReportedStatus) validate(seen map[any]bool) error {
 			}
 		}
 		_ = value
-	}
-	return nil
-}
-
-func (m *ReconcileFailure) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	switch int32(m.Part) {
-	case 0, 1, 2, 3, 4:
-	default:
-		return newValidationError([]string{"part"}, "must be a defined enum value")
-	}
-	if slices.Contains([]int32{0}, int32(m.Part)) {
-		return newValidationError([]string{"part"}, "must not be one of the disallowed values")
 	}
 	return nil
 }

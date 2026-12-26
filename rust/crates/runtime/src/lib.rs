@@ -4,6 +4,7 @@ pub mod access;
 mod admission;
 mod application;
 pub mod archive;
+mod decisions;
 mod dispatch;
 mod drains;
 mod engine_thread;
@@ -47,5 +48,10 @@ pub use protocol::{
     ConnectionId, Incoming, Input, Message, Output, Reply, Request, RequestId, Versions,
 };
 pub use restore::restore;
+pub use secrets::{leader, report_inventory};
 pub use session::authenticate;
 pub mod tunnel;
+
+#[cfg(test)]
+#[global_allocator]
+static COUNTING: alloc_count::Counting = alloc_count::Counting;

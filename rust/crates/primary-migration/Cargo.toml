@@ -9,10 +9,9 @@ name = "primary-migration"
 path = "src/main.rs"
 
 [dependencies]
-auth = { path = "../auth" }
 blocklog = { path = "../blocklog" }
 chacha20poly1305 = "0.10"
-custody = { path = "../custody" }
+control = { path = "../control" }
 datamodel = { path = "../datamodel" }
 engine = { path = "../engine" }
 matstate = { path = "../matstate" }

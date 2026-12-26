@@ -7,24 +7,36 @@ outside the model and the implementation paths to check.
 
 ## Tunnel sessions
 
-A successful passkey or password sign-in commits a user session, returns
-its bearer and binds the current tunnel. A passkey is a
-[UserKey](../../datamodel/entities/core/user_key.dm) record. The primary
-finds it by the credential ID of the assertion and verifies the signature
-against its public key, and the session names the key. The user record
-holds the WebAuthn user handle and no passkey. Subsequent calls use that binding.
-After a disconnect, [ResumeSession](../../rust/crates/runtime/src/dispatch.rs)
-presents the bearer over TLS. The [runtime](../../rust/crates/runtime/src/session.rs)
-checks its stored digest, then the engine checks the session and principal
-before rebinding. Resume performs no challenge-response. Anyone holding
-a valid bearer can resume. Tunnel logout clears the binding and subscriptions.
-Explicit session revocation invalidates the bearer.
+A successful [sign-in](../../datamodel/protocols/client/authentication.dm)
+creates a reported [UserSession](../../datamodel/entities/reported/user_session.dm),
+returns a bearer and binds the current tunnel. The session names the
+permanent [UserKey](../../datamodel/entities/core/user_key.dm) used at
+sign-in. The two login paths consume a fresh 32-byte challenge. The
+challenge and proof stay out of history.
 
-The [signed write path](signed-core.md) uses a passkey to enable a
-temporary signing key. User and agent sessions are reported records.
-The browser asks to revoke its session and live signing keys before
-clearing local credentials. Resume still requires the bearer. For accounts
-with admitted credentials that bearer alone cannot author core changes.
+- `PasskeyLogin` looks up a WebAuthn credential by ID and verifies an
+  ES256 assertion against its public key. The user record holds the
+  WebAuthn handle. The [public origin](signed-core.md#credentials) in
+  cluster settings determines the expected origin and relying party ID.
+  Changing the origin revokes every live passkey.
+- `KeyLogin` verifies a native Ed25519 or P-256 signature and looks up
+  the live credential by username and public key. A WebAuthn credential
+  cannot use this exchange.
+
+After a disconnect, `ResumeSession` presents the bearer over TLS.
+The [runtime](../../rust/crates/runtime/src/session.rs) checks its
+stored digest. The engine checks session status, expiry and owner
+before rebinding. Anyone holding a valid bearer can resume. Tunnel
+logout clears the binding and subscriptions. Explicit session
+revocation invalidates the bearer.
+
+In both modes the leader requires signatures on core proposals from
+users, agents, nodes and service accounts. Nodes also sign reports. The [signed write path](signed-core.md#authority-paths)
+uses a permanent credential to enable a temporary Ed25519 key or sign
+a privileged proposal directly. A passkey signs a separate 48-byte
+challenge for each write it endorses. See the
+[leader-constructed exceptions](write-paths.md#account-changes) in
+`TrustedLeader`.
 
 ## What authentication guarantees to the access laws
 
@@ -32,20 +44,28 @@ The primary establishes the [author](../ubiquitous-language.md#identity-and-auth
 before applying the [access laws](../../datamodel/entities/core/authz.dm).
 The following checks belong to authentication.
 
-- **A user in a user session.** The request carries the bearer token of a session that is not revoked and has not expired. A session starts only after a proof of a passkey, or of a password while `auth.require_passkey` is off. The proof is checked against one version of the user, and the session starts only if the user is still at that version.
-- **A user through an agent session.** The request carries the token of an agent session that is Approved, and the token has not expired.
-- **A service account.** The request arrives on the session socket of an instance, which the node gives to that instance alone. The instance is on its node and is not Pending or Finalized, the pinned version of its deployment names the service account, and the session was accepted less than 12 hours ago.
-- **A node.** The connection presents the current certificate of the node, issued by the cluster authority, whose key is the key of the node.
-- **A root key.** Rust [checks the supplied code](../../rust/crates/runtime/src/root.rs) against the public root and rechecks revocation. For `AdmitAdmin`, the browser derives the signing key locally and proves the exact admission.
+- **A user in a user session.** Sign-in requires proof of a live permanent key. The engine rechecks the account version, active status and key ownership and status when it issues the session. Later requests use the bound, unexpired session until logout or revocation.
+- **A user through an agent session.** The connection uses a bearer of an active agent session, within its lifetime measured from activation. A core write requires the agent's signature and the delegated permissions.
+- **A service account.** The session socket identifies the instance.
+  Its pinned deployment names the account. The owning node signs
+  session creation and binds the workload key. The session lasts up
+  to twelve hours and ends if the instance reaches Finalized.
+- **A node.** The connection presents a current certificate from the
+  cluster authority. The member signs node reports, instance statuses,
+  ACME submissions and instance-session creation with its signing key.
+- **The root.** `RootAdmins`, `RootRecovery` and `RecoveryCopies` verify the signature of one [root signer](secrets.md#the-root) over a fresh challenge bound to the cluster. At least the threshold of the root signers sign the exact `AdmitAdmin`, `RecoverRootAdmin`, `RewrapRecovery` or `RetireRecoveryCopies` proposal locally, in a [`RootWriteProof`](../../spec/index.html#root-write-proofs) over the current control head. A control decision carries its own signatures and reaches the leader through `SubmitControl` from any caller. No operation of the root opens a user session.
 - **User invitation or recovery.** A [signed copy](signed-core.md#copies-approval-and-recovery)
   carries the administrator's signed key create. The holder signs the
-  redemption locally using the ID returned by key registration. Only the
-  redemption consumes a use. Legacy user and node links and
-  agent-session invites still present a link credential.
-- **Agent pickup.** Present the pickup secret. A pending signing key also requires a signed activation before collection.
+  redemption locally using the ID returned by key registration. Only
+  redemption consumes a use. Both modes require signed user links.
+- **Agent pickup.** Keep the bearer prepared at request time. Present the
+  separate pickup secret for collection. In both trust modes the agent
+  signs activation with its own key. The leader then activates the
+  read session in a separate write.
 - **Node enrolment.** A [signed node invitation](signed-core.md#node-invitations)
   authorises a pending request. The worker proves possession of its TLS
-  and signing keys. A user separately approves membership. A replayed
+  key by the certificate request and of its signing key by the enrolment
+  signature on the node. A user separately approves membership. A replayed
   certificate request may disclose status and the public certificate.
   The worker still needs the TLS private key to connect.
 
@@ -57,15 +77,32 @@ needs a separate delegated allow to exercise it. For the permissions
 needed to read a snapshot or follow a subscription, see the
 [viewer access laws](../../datamodel/protocols/client/state.dm).
 
-For a write, the primary also checks that the header of the event states the author it established: the session and its principal. A write whose header names another author is refused.
+For a write, the leader matches the user ID and author kind to the
+authenticated connection. User and agent proposals omit the session ID. A mismatch is refused. The [replay rule](../../spec/index.html#replay-protection)
+applies to signed and unsigned proposals.
 
-A change of credentials (a new password, a new passkey) asks for a fresh proof of the current credentials, checked against the version of the user.
+The [account operations](../../spec/index.html#accounts-and-recovery)
+let an owner rename their account through `EntityWrites`. The complete
+next user record must preserve the WebAuthn handle, email, status and
+invite. An active permanent key must endorse `RegisterUserKey` or
+`RevokeUserKey`. Explicit revocation must leave the active user with a
+permanent key. A signed recovery replaces the live credentials together.
 
-The [tunnel protocol](../../datamodel/protocols/client/tunnel.dm) covers
-session binding and logout. [Sign-in](../../datamodel/protocols/client/authentication.dm)
-also depends on the authentication settings. When `auth.require_passkey`
-is on, a password proof starts no session. The resulting
-[UserSession](../../datamodel/entities/reported/user_session.dm) has its own laws.
+[Session binding and logout](../../datamodel/protocols/client/tunnel.dm)
+are separate from write delegation. Revoking a permanent key disables
+delegations under that key. A read session has its own lifetime and
+status. Recovery explicitly closes sessions.
+
+## Revocation
+
+The [revocation operations](../../spec/index.html#independent-revocation)
+take a complete proposed update. The owner sees both session types,
+including their token hashes. An agent sees only its own session.
+The credential itself stays out of the log. Reject any change except
+the permitted status transition. In either trust mode the authenticated
+connection suffices to close a read session. Revoking a signing key or
+link is a separate core write. See the [write-path inventory](write-paths.md)
+for exceptions and leader-generated records.
 
 ## Accepted positions
 
@@ -84,20 +121,32 @@ against effective access after publication.
 ## Invites
 
 [Link exchanges](../../datamodel/protocols/client/links.dm) and
-[invitation writes](../../rust/crates/engine/src/submission/invites.rs)
-cover enrolment and recovery. Check link visibility in viewer frames
+[copy key checks](../../rust/crates/engine/src/permissions/links.rs)
+cover registration and redemption. [Node and agent invitations](../../rust/crates/engine/src/submission/invites.rs)
+have their own admission checks. Check link visibility in viewer frames
 as well as direct reads.
 
-## Root key
+## The root
 
-Check the [root proof and recovery paths](secrets.md#the-root-key)
+Check the [proofs and recovery paths of the root](secrets.md#the-root)
 independently of an ordinary user session.
 
 ## Agent sessions
 
-[Agent operations](../../datamodel/protocols/client/agents.dm) distinguish
-request, approval, pickup and direct creation. Check the delegated caller
-against the [effective rules](../../rust/crates/engine/src/permissions/rules.rs).
+Only an [agent invitation](../../datamodel/entities/core/agent_session_invite.dm)
+can start a new agent session. Each new link registers a distinct
+[copy key](../../datamodel/entities/core/agent_session_invite_key.dm).
+The agent can save a link and sign further requests for fresh agent keys
+while the invitation remains open. Each accepted request consumes a use. Activation
+requires the user's approval. See [agent request and pickup](signed-core.md#agent-request-and-pickup)
+for the distinct proofs at each step.
+
+The [agent's signing key](../../datamodel/entities/core/agent_signing_key.dm)
+and read session expire and can be revoked independently. Check the
+delegated caller against the [effective rules](../../rust/crates/engine/src/permissions/rules.rs).
+A migrated active session without a signing key can still read until
+expiry or revocation. The agent needs a new signed invitation for write
+access.
 
 ## Service accounts
 
@@ -109,9 +158,9 @@ and [instance session laws](../../datamodel/entities/core/instance_session.dm)
 when changing lifetime or revocation. A service account's permissions
 follow its own grants.
 
-For signed writes, the [workload client](../../rust/crates/client/README.md#service-account-writes)
+For each new session the [workload client](../../rust/crates/client/README.md#service-account-writes)
 sends a new Ed25519 public key alongside the hash of its bearer secret.
 The node signs the creation of the session with the account and instance
 determined by the listener. The client receives the session ID and tenant
 digest. The session ID identifies the signing key in each write proof.
-In `VerifiedWrites` a bearer without a signing key cannot author core writes.
+Both modes require a signature on each workload write.

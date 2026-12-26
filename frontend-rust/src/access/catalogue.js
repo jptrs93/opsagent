@@ -27,9 +27,10 @@ const help = {
     space: {Manage: "Create, rename and delete spaces"},
     nodeAccessPolicy: {View: "See the node access policies", Manage: "Create, update and delete the policies"},
     spaceDomainPolicy: {View: "See the space domain policies", Manage: "Create, update and delete the policies"},
-    cluster: {View: "Settings, node profiles, state counts and archive status", Configure: "Change settings and node profiles, reset a Nix store"},
+    cluster: {View: "Settings, node profiles, the control state, state counts and archive status", Configure: "Change settings and node profiles, reset a Nix store"},
     user: {View: "See the users of the cluster"},
-    access: {View: "See all grants", Write: "Grants, templates, user approvals and the root key"},
+    custody: {Rotate: "Request new custodial keys for future secret versions"},
+    access: {View: "See all grants", Write: "Grants, templates and user approvals"},
 };
 
 // The picker uses short hints. A full explanation names the action and its scope.
@@ -72,7 +73,7 @@ const actions = {
     node: {
         View: "see all nodes and their status",
         ViewLogs: "read component logs and metrics for member nodes",
-        Enrol: "create and revoke node invites, accept or reject enrolment requests and read the cluster CA fingerprint",
+        Enrol: "create and revoke node invites, accept or reject enrolment requests",
         Update: "rename nodes and change their drain status",
         Evict: "remove nodes from the cluster",
         Upgrade: "change the release and the proxy release of a node",
@@ -87,10 +88,11 @@ const actions = {
         Manage: "create, update and delete policies that determine which domains a space can publish",
     },
     cluster: {
-        View: "see cluster settings, node profiles, Nix store resets, system secret metadata, state counts, backup and archive status",
+        View: "see cluster settings, node profiles, the control state, Nix store resets, system secret metadata, state counts, backup and archive status",
         Configure: "change cluster settings, manage node profiles and system secrets and reset Nix stores",
     },
     user: {View: "see the cluster’s user roster"},
+    custody: {Rotate: "rotate custodial keys for new secrets and new versions of existing secrets"},
     access: {
         View: "see all grants, including those assigned to other users and service accounts",
         Write: "create, change and revoke grants and grant templates",
@@ -131,6 +133,7 @@ const conditions = {
     "deployment.use_host_network": host,
     "deployment.use_privileged_ports": "This applies to port forwarding and TLS passthrough outside host networking. TLS passthrough on port 443 is exempt. " + host,
     "secret.view": "Pinning gives the workload the value. Reading the value yourself requires secret.reveal.",
+    "custody.rotate": "New values for the selected scope wait until the custodians establish the new key. Rotation gives no access to secret values or key material.",
     "secret.reveal": "Pinning a secret to a deployment uses secret.view.",
     "service_account.run_as": "Writing the deployment also requires deployment.write. On update, this permission is checked for both the previous and proposed accounts.",
     "node.enrol": "Accepting or rejecting an enrolment request requires a visible node.",
@@ -140,10 +143,11 @@ const conditions = {
     "cluster.configure": "Assigning a profile to a node also requires permission to update that node. Internal secrets remain protected.",
     "user.view": "Seeing another user who is not active also requires cluster administrator access.",
     "access.view": "Everyone can see grant templates and the grants that select them.",
-    "access.write": "This makes a user a cluster administrator. Admins can move resources between spaces and invite, approve, reject and recover users. Delegating this permission also makes their agents administrators. Rotating the root key requires a human administrator.",
+    "access.write": "This makes a user a cluster administrator. Admins can move resources between spaces and invite, approve, reject and recover users. Delegating this permission also makes their agents administrators. It gives no authority over the root, which only its signers hold.",
 };
 
 const reach = {
+    custody: "Selected spaces, all spaces, or the entire cluster including system ingress. All spaces excludes system ingress.",
     deployment: "All deployments in all spaces, all deployments in selected spaces, or specific deployments.",
     serviceAccount: "All service accounts or specific accounts. Only a rule for all accounts covers creating an account.",
 };

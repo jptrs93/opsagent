@@ -8,6 +8,7 @@ use crate::{
     state::SelfState,
     store::Store,
 };
+use auth::node::Seed;
 use serde_json::{Value, json};
 use std::{future::pending, path::Path};
 use tokio::{process::Command, sync::watch};
@@ -31,12 +32,11 @@ pub(crate) struct Machine {
     pub(crate) fresh: bool,
     host_status: Option<Value>,
     child_status: Option<Value>,
-    identifier: String,
 }
 
 impl Machine {
     /// An observing node starts nothing and installs nothing.
-    pub(crate) fn start(cfg: &Config, identifier: &str) -> Result<Self> {
+    pub(crate) fn start(cfg: &Config, seed: &Seed) -> Result<Self> {
         let (state, told) = watch::channel(None);
         if cfg.observe_only {
             let (_, release) = watch::channel(release::Report {
@@ -53,7 +53,6 @@ impl Machine {
                 fresh: false,
                 host_status: None,
                 child_status: None,
-                identifier: identifier.into(),
             });
         }
         let installer = Release::open(cfg.releases.clone(), &cfg.data, &cfg.reconciler)?;
@@ -66,7 +65,7 @@ impl Machine {
             }
             (
                 Some(tokio::spawn(installer.run(told, report))),
-                Some(Process::start(cfg, "host", &mut command)?),
+                Some(Process::start(cfg, seed, "host", &mut command)?),
             )
         };
         Ok(Self {
@@ -78,7 +77,6 @@ impl Machine {
             fresh: false,
             host_status: None,
             child_status: None,
-            identifier: identifier.into(),
         })
     }
 
@@ -107,7 +105,7 @@ impl Machine {
         if self.child.is_some() || !wanted || !held {
             return Ok(false);
         }
-        let child = Child::start(cfg, &self.identifier)?;
+        let child = Child::start(cfg, &store.seed)?;
         child.send("inputs", store.inputs()?).await?;
         self.child = Some(child);
         self.fresh = true;
@@ -173,32 +171,32 @@ impl Machine {
         if release.version != state.version {
             return None;
         }
-        let mut failures = vec![];
-        match release.outcome {
+        let failed = match release.outcome {
             Outcome::Working => return None,
-            Outcome::Settled => {}
-            Outcome::Failed(reason) => failures.push(json!({"part":1,"reason":reason})),
-        }
+            Outcome::Settled => None,
+            Outcome::Failed(failure) => Some(failure as u32),
+        };
         let host = of(&self.host_status)?;
         let containers = if state.containers() {
             Some(of(&self.child_status)?)
         } else {
             None
         };
-        for status in containers.iter().chain([&host]) {
-            for failure in status["failures"].as_array().into_iter().flatten() {
-                if failures.iter().all(|held| held["part"] != failure["part"]) {
-                    failures.push(failure.clone());
-                }
-            }
-        }
-        failures.sort_by_key(|f| f["part"].as_u64());
+        let proxy = containers.as_ref().map(|c| &c["failures"]["proxy"]);
         Some(json!({
             "node_version": state.version,
             "missing_accounts": host["missing_accounts"],
-            "failures": failures,
-            "proxy": containers.map(|c| c["proxy"].clone()),
+            "failures": {
+                "release": failed,
+                "proxy": proxy,
+                "profile_ssh": host["failures"]["profile_ssh"],
+                "profile_sudo": host["failures"]["profile_sudo"],
+                "dependencies": host["failures"]["dependencies"],
+            },
+            "proxy": containers.as_ref().map(|c| &c["proxy"]),
             "runtime_versions": host["runtime_versions"],
+            "nvidia_driver_version": host["nvidia_driver_version"],
+            "nvidia_container_toolkit_version": host["nvidia_container_toolkit_version"],
         }))
     }
 
@@ -217,7 +215,7 @@ impl Machine {
     /// removes what the node ran.
     pub(crate) async fn evict(&mut self, cfg: &Config, store: &Store, held: bool) -> Result<()> {
         if self.child.is_none() && held && !cfg.observe_only {
-            let child = Child::start(cfg, &self.identifier)?;
+            let child = Child::start(cfg, &store.seed)?;
             child.send("inputs", store.inputs()?).await?;
             self.child = Some(child);
         }

@@ -4,13 +4,17 @@
 mod custodian;
 mod desired;
 mod enrollment;
-pub use enrollment::initialize_identity;
+pub use enrollment::{configure_trust, initialize_identity};
 pub use worker_logs::system;
 mod machine;
+mod normal;
 mod pipe;
 mod proxy;
+mod recovery;
+pub use recovery::parse_recovery_endpoint;
 mod release;
 mod session;
+pub mod standby;
 mod state;
 mod status;
 mod store;
@@ -28,6 +32,11 @@ const VERSION: &str = match option_env!("OPENDEPLOY_VERSION") {
     Some(v) => v,
     None => env!("CARGO_PKG_VERSION"),
 };
+
+fn running_version() -> datamodel::entities::core::SoftwareVersion {
+    let version = normal::software_version(VERSION).expect("a release states its version");
+    datamodel::entities::core::SoftwareVersion(version)
+}
 
 fn now() -> i64 {
     SystemTime::now()
@@ -47,7 +56,28 @@ pub struct Config {
     pub observe_only: bool,
     pub underlay_address: Option<std::net::IpAddr>,
     pub web_ca: Option<PathBuf>,
+    pub recovery_endpoint: Option<String>,
     pub releases: Option<installer::Source>,
+}
+
+/// What the store of a node takes of the messages that follow the welcome of
+/// a session, after it drops what it cannot read. A test of another crate
+/// calls this.
+#[doc(hidden)]
+pub fn receive(
+    cfg: &Config,
+    node: u64,
+    mode: client::payload::SubscriptionMode,
+    head: u64,
+    messages: Vec<client::msg::Connect>,
+) -> Result<()> {
+    let mut store = store::Store::open(cfg, node)?;
+    store.drop_unreadable()?;
+    let mut subscription = subscription::Subscription::open(&store, mode, head)?;
+    for message in messages {
+        subscription.receive(&mut store, message)?;
+    }
+    Ok(())
 }
 
 pub async fn run(mut cfg: Config) -> Result<()> {
@@ -78,12 +108,27 @@ pub async fn run(mut cfg: Config) -> Result<()> {
         );
     }
     let mut store = store::Store::open(&cfg, member.id)?;
-    let mut machine = machine::Machine::start(&cfg, &member.identifier)?;
+    if store.drop_unreadable()? {
+        log::warn!(
+            target: "opendeploy",
+            "Dropped what the node stored of the state of the primary, which this release cannot read. The node loads it again from the primary."
+        );
+    }
+    let mut machine = machine::Machine::start(&cfg, &store.seed)?;
     let logs = worker_logs::Store::new(&cfg.data, member.id, store.db.clone())?;
+    let mut recovery = recovery::Recovery::new(member.expired);
     let sessions = async {
         let boot = tokio::time::Instant::now() + Duration::from_secs(15);
         loop {
-            let result = session::connect(&cfg, &member, &mut store, &mut machine, &logs).await;
+            let result = session::connect(
+                &cfg,
+                &member,
+                &mut store,
+                &mut machine,
+                &logs,
+                &mut recovery,
+            )
+            .await;
             match result {
                 Ok(()) => return Ok(()),
                 Err(error) => log::warn!(target: "opendeploy", "Node disconnected: {error}"),
@@ -105,13 +150,13 @@ pub async fn run(mut cfg: Config) -> Result<()> {
                         let frame = match event? {
                             machine::Event::Restart => return Ok(()),
                             machine::Event::Release => {
-                                status::settle(&store, &machine)?;
+                                status::settle(&mut store, &machine)?;
                                 continue;
                             }
                             // The next session states a proxy fetched meanwhile.
                             machine::Event::Containers(f) if f.kind == "proxy" => continue,
                             machine::Event::Containers(f) if f.id != 0 => {
-                                machine.child.as_ref().unwrap().request(f, None, store.node, None);
+                                machine.child.as_ref().unwrap().request(f, None);
                                 continue;
                             }
                             machine::Event::Host(f) | machine::Event::Containers(f) => f,

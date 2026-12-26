@@ -81,7 +81,7 @@ fn subject(path: &[u64], leaf: &Core) -> Option<(Subject, u32)> {
         AgentSessionWrapper(v) => entity!(v, AgentSession, unredacted),
         UserSessionWrapper(v) => entity!(v, UserSession, unredacted),
         UserInviteWrapper(v) => entity!(v, UserInvite, unredacted),
-        UserRecoveryWrapper(v) => entity!(v, UserRecovery, unredacted),
+        UserRecoveryWrapper(v) => entity!(v, UserRecovery),
         NodeInviteWrapper(v) => entity!(v, NodeInvite, unredacted),
         NodeProfileWrapper(v) => entity!(v, NodeProfile, unredacted),
         ServiceAccountWrapper(v) => entity!(v, ServiceAccount),

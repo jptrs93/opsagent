@@ -56,7 +56,9 @@ pub(super) fn branch(e: &Engine, (s, id): Source) -> Result<Branch> {
         INGRESS => {
             let ingress = current::<Ingress>(e, id)?;
             let target = ingress.value.deployment_id().unwrap();
-            let space = current::<Deployment>(e, target)?.value.unredacted.space_id;
+            let space = current_view::<Deployment>(e, target)?
+                .unredacted()
+                .space_id();
             engine::ingress_pins(&ingress.value, |s, id, v| {
                 b.pins.insert((s, id, v));
             });
@@ -76,25 +78,16 @@ pub(super) fn branch(e: &Engine, (s, id): Source) -> Result<Branch> {
                 C::AssetDirectoryWrapper(v),
             )
         }
-        USER => {
-            let mut v = current::<User>(e, id)?;
-            v.value.redacted.password_hash = None;
-            v.value.redacted.web_authn_id.clear();
-            (vec![3, id], C::UserWrapper(v))
-        }
+        USER => (vec![3, id], C::UserWrapper(current(e, id)?)),
         AGENT_SESSION => {
-            let mut v = current::<AgentSession>(e, id)?;
-            if let Some(token) = &mut v.value.redacted.token {
-                token.hash = None;
-            }
+            let v = current::<AgentSession>(e, id)?;
             (
                 vec![4, v.value.unredacted.user_id, 2, id],
                 C::AgentSessionWrapper(v),
             )
         }
         USER_SESSION => {
-            let mut v = current::<UserSession>(e, id)?;
-            v.value.redacted.token_hash = None;
+            let v = current::<UserSession>(e, id)?;
             (
                 vec![4, v.value.unredacted.user_id, 3, id],
                 C::UserSessionWrapper(v),
@@ -108,19 +101,20 @@ pub(super) fn branch(e: &Engine, (s, id): Source) -> Result<Branch> {
             )
         }
         INSTANCE | INSTANCE_STATUS => {
-            let instance = current::<Instance>(e, id)?;
-            let i = &instance.value;
-            if i.state == InstanceTarget::Finalized {
+            let instance = e.latest_view::<Instance>(id)?.unwrap();
+            let i = instance.value.unwrap();
+            if i.state() == InstanceTarget::Finalized {
                 return Ok(b);
             }
-            let d = i.deployment.deployment_id;
+            let pin = i.deployment();
+            let d = pin.deployment_id();
             let space = e
-                .version::<Deployment>(d, i.deployment.version.0)?
+                .version_view::<Deployment>(d, pin.version().0)?
                 .unwrap()
                 .value
                 .unwrap()
-                .unredacted
-                .space_id
+                .unredacted()
+                .space_id()
                 .0;
             if s == INSTANCE_STATUS {
                 status(
@@ -132,7 +126,13 @@ pub(super) fn branch(e: &Engine, (s, id): Source) -> Result<Branch> {
                 );
                 return Ok(b);
             }
-            (vec![2, space, 2, d, 3, id], C::InstanceWrapper(instance))
+            (
+                vec![2, space, 2, d, 3, id],
+                C::InstanceWrapper(Wrapper {
+                    metadata: instance.metadata,
+                    value: i.to_owned_record()?,
+                }),
+            )
         }
         NODE_OBSERVED_STATUS | NODE_REPORTED_STATUS => {
             let (tag, leaf) = if s == NODE_OBSERVED_STATUS {
@@ -152,17 +152,17 @@ pub(super) fn branch(e: &Engine, (s, id): Source) -> Result<Branch> {
         // No viewer paths for private key material, instance credentials or chunks.
         CUSTODIAL_KEY
         | CUSTODIAL_KEY_RECOVERY
-        | CUSTODY_ASSIGNMENT
         | CUSTODIAN_PAIR
         | CUSTODIAN_CONTRIBUTION
-        | CONTROL_RECORD
-        | SECRET_KEYSLOT
-        | ROOT_KEY
+        | CONTROL_WRITE
+        | GUARD_KEY
+        | GUARD_KEY_RECOVERY
         | USER_KEY
         | USER_SIGNING_KEY
         | AGENT_SIGNING_KEY
         | USER_INVITE_KEY
         | NODE_INVITE_KEY
+        | AGENT_INVITE_KEY
         | USER_RECOVERY_KEY
         | INSTANCE_SESSION
         | LOG_CHUNK
@@ -243,9 +243,16 @@ pub(super) fn values(e: &Engine, (s, id): Source, versions: BTreeSet<u32>) -> Re
     for v in versions {
         let (space, tag, value) = match s {
             SECRET => {
-                let mut secret = version::<Secret>(e, id, v)?;
-                secret.value.redacted.sealed = None;
-                secret.value.redacted.value = None;
+                // A viewer receives the public fields. Never materialise the
+                // ciphertext or the value when constructing this leaf.
+                let row = e.version_view::<Secret>(id, v)?.unwrap();
+                let secret = Wrapper {
+                    metadata: row.metadata,
+                    value: Secret {
+                        unredacted: row.value.unwrap().unredacted().to_owned_record()?,
+                        redacted: datamodel::partitions::redacted::Secret { sealed: None },
+                    },
+                };
                 let Some(space) = secret.value.unredacted.space_id else {
                     b.core(vec![1, 15, id, 1], C::U64(id));
                     b.core(vec![1, 15, id, 2, v.into()], C::SecretWrapper(secret));
@@ -263,7 +270,8 @@ pub(super) fn values(e: &Engine, (s, id): Source, versions: BTreeSet<u32>) -> Re
             }
             ASSET => {
                 let asset = version::<Asset>(e, id, v)?;
-                let info = current::<AssetContent>(e, asset.value.unredacted.content_id)?.value;
+                let info = current_view::<AssetContent>(e, asset.value.unredacted.content_id)?;
+                let public = info.unredacted();
                 (
                     asset.value.unredacted.space_id.0,
                     6,
@@ -271,8 +279,8 @@ pub(super) fn values(e: &Engine, (s, id): Source, versions: BTreeSet<u32>) -> Re
                         metadata: asset.metadata,
                         value: datamodel::projections::AssetView {
                             asset: asset.value,
-                            sha256: info.unredacted.sha256,
-                            size_bytes: info.unredacted.size_bytes,
+                            sha256: public.sha256(),
+                            size_bytes: public.size_bytes(),
                         },
                     }),
                 )

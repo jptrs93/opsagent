@@ -1,5 +1,6 @@
 //! Operational keys live outside the log. A point identifies a private
-//! share and a distinct file. Publish the file before its public record.
+//! share and a distinct file, and a version identifies a guard key and its
+//! file. Publish the file before its public record.
 use super::*;
 use std::{
     collections::BTreeMap,
@@ -12,36 +13,137 @@ use std::{
 pub(super) struct LocalKeys {
     directory: Option<PathBuf>,
     shares: BTreeMap<[u8; 32], Arc<Share>>,
+    guards: BTreeMap<PositiveU32, Arc<Guard>>,
+}
+
+fn guard_file(dir: &Path, version: PositiveU32) -> PathBuf {
+    dir.join(format!("guard-{}", version.0))
+}
+
+fn guard_label(version: PositiveU32) -> Vec<u8> {
+    [
+        b"OpenDeploy/guard-key/local/v1".as_slice(),
+        &version.0.to_be_bytes(),
+    ]
+    .concat()
 }
 
 fn filename(dir: &Path, point: [u8; 32]) -> PathBuf {
     dir.join(data_encoding::HEXLOWER.encode(&point))
 }
 
-impl Master {
+impl NodeKeys {
     pub fn attach_store(&self, dir: &Path) -> io::Result<()> {
         let mut store = self.local.lock().unwrap();
         fs::create_dir_all(dir)?;
         for share in store.shares.values() {
             self.persist(dir, share)?;
         }
+        for (version, guard) in &store.guards {
+            self.write(
+                dir,
+                guard_file(dir, *version),
+                &guard_label(*version),
+                &guard.material.0,
+            )?;
+        }
         store.directory = Some(dir.into());
         Ok(())
     }
-    fn persist(&self, dir: &Path, share: &Share) -> io::Result<()> {
-        let point = share.public();
-        let path = filename(dir, point);
+    fn write(&self, dir: &Path, path: PathBuf, label: &[u8], material: &[u8]) -> io::Result<()> {
         let (ciphertext, nonce) = seal(
-            XChaCha20Poly1305::new_from_slice(&self.machine.0).unwrap(),
-            &point,
-            &share.material(),
+            XChaCha20Poly1305::new((&*self.seed.machine_key()).into()),
+            label,
+            material,
         )
         .ok_or_else(|| io::Error::other("cannot seal local material"))?;
         let mut file = fs::File::create(path.with_extension("new"))?;
-        file.write_all(&SymmetricWrap { ciphertext, nonce }.encoded())?;
+        file.write_all(&[&nonce.0[..], &ciphertext.0].concat())?;
         file.sync_all()?;
         fs::rename(path.with_extension("new"), path)?;
         fs::File::open(dir)?.sync_all()
+    }
+    fn read(&self, path: PathBuf, label: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
+        let content = fs::read(path).ok()?;
+        let (nonce, ciphertext) = content.split_at_checked(24)?;
+        Some(Zeroizing::new(open(
+            XChaCha20Poly1305::new((&*self.seed.machine_key()).into()),
+            label,
+            nonce,
+            ciphertext,
+        )?))
+    }
+    fn persist(&self, dir: &Path, share: &Share) -> io::Result<()> {
+        let point = share.public();
+        self.write(dir, filename(dir, point), &point, &share.material())
+    }
+
+    /// Generate the key of a guard version and keep it. The caller then
+    /// publishes its commitment.
+    pub fn generate_guard(&self, version: PositiveU32) -> io::Result<[u8; 32]> {
+        let material = Credential::generate().map_err(io::Error::other)?;
+        let commitment = custody::guard_commitment(&material.0);
+        self.store_guard(version, material)?;
+        Ok(commitment)
+    }
+
+    /// Keep a guard version received from another holder. False when the
+    /// key is not the one the record commits to.
+    pub fn keep_guard(&self, key: &GuardKey, material: &[u8]) -> io::Result<bool> {
+        if material.len() != 32 || key.commitment != Some(custody::guard_commitment(material)) {
+            return Ok(false);
+        }
+        self.store_guard(key.version, Credential(material.to_vec()))?;
+        Ok(true)
+    }
+
+    fn store_guard(&self, version: PositiveU32, material: Credential) -> io::Result<()> {
+        let mut store = self.local.lock().unwrap();
+        if let Some(dir) = &store.directory {
+            self.write(
+                dir,
+                guard_file(dir, version),
+                &guard_label(version),
+                &material.0,
+            )?;
+        }
+        store.guards.insert(version, Arc::new(Guard { material }));
+        Ok(())
+    }
+
+    pub(super) fn guard(&self, version: PositiveU32) -> Option<Arc<Guard>> {
+        let mut store = self.local.lock().unwrap();
+        if let Some(guard) = store.guards.get(&version) {
+            return Some(guard.clone());
+        }
+        let dir = store.directory.as_ref()?;
+        let material = self.read(guard_file(dir, version), &guard_label(version))?;
+        let guard = Arc::new(Guard {
+            material: Credential(material.to_vec()),
+        });
+        store.guards.insert(version, guard.clone());
+        Some(guard)
+    }
+
+    /// The node holds the key that the record commits to.
+    pub fn holds_guard(&self, key: &GuardKey) -> bool {
+        self.guard(key.version)
+            .is_some_and(|g| key.commitment == Some(custody::guard_commitment(&g.material.0)))
+    }
+
+    /// The copy of a guard version for one version of the guard recipient.
+    pub fn guard_copy(
+        &self,
+        cluster: &[u8; 32],
+        version: PositiveU32,
+        recipient: &datamodel::control::RecipientEntry,
+    ) -> Option<SealedCopy> {
+        custody::seal_guard_copy(
+            recipient,
+            cluster,
+            version,
+            &self.guard(version)?.material.0,
+        )
     }
     pub fn keep(&self, share: Share) -> io::Result<()> {
         let mut store = self.local.lock().unwrap();
@@ -55,25 +157,18 @@ impl Master {
     // public record. Enumerate only the points belonging to live records.
     pub fn inventory(
         &self,
-        node: u64,
         keys: &[CustodialKey],
         pairs: &[CustodianPair],
-        slots: &[SecretKeyslot],
+        guards: &[GuardKey],
     ) -> KeyMaterialStatus {
         let mut status = KeyMaterialStatus {
-            machine_slots: slots
+            guard_keys: guards
                 .iter()
-                .filter_map(|s| match &s.unredacted.recipient {
-                    datamodel::partitions::unredacted::SecretKeyslotRecipient::Machine(m)
-                        if m.node_id == node =>
-                    {
-                        Some(s.unredacted.id)
-                    }
-                    _ => None,
-                })
+                .filter(|g| self.holds_guard(g))
+                .map(|g| g.id)
                 .collect(),
             private_keys: vec![],
-            primary_shares: vec![],
+            leader_shares: vec![],
             custodian_shares: vec![],
         };
         let store = self.local.lock().unwrap();
@@ -86,8 +181,8 @@ impl Master {
             }
         }
         for pair in pairs {
-            if points.contains_key(&pair.primary_point) {
-                status.primary_shares.push(pair.id)
+            if points.contains_key(&pair.leader_point) {
+                status.leader_shares.push(pair.id)
             }
             if points.contains_key(&pair.custodian_point) {
                 status.custodian_shares.push(pair.id)
@@ -101,15 +196,7 @@ impl Master {
         if let Some(share) = store.shares.get(&point) {
             return Some(share.clone());
         }
-        let wrap =
-            SymmetricWrap::decode(&fs::read(filename(store.directory.as_ref()?, point)).ok()?)
-                .ok()?;
-        let data = Zeroizing::new(open(
-            XChaCha20Poly1305::new_from_slice(&self.machine.0).ok()?,
-            &point,
-            &wrap.nonce.0,
-            &wrap.ciphertext.0,
-        )?);
+        let data = self.read(filename(store.directory.as_ref()?, point), &point)?;
         let share = Arc::new(Share::restore(self.suite, &data)?);
         if share.public() != point {
             return None;

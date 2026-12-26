@@ -8,23 +8,26 @@ the [Rust block log](../engineering/block-log-appender.md) and
 
 The [block contract](../../datamodel/block/block.dm) defines the signed
 inputs and hash chains. The [self-hosted build](../../rust/crates/primary/README.md)
-checks Ed25519 seals against the leader named in signed control history.
+checks Ed25519 seals against the leader that the control state names.
 Use a trusted restore source and confirm the tenant ID and expected
 head. [Independent verification of client writes and freshness](signed-writes-and-verification.md)
 remains open.
 
 ### Tenant identity
 
-The tenant ID is the founding [control statement](../../datamodel/entities/core/control_record.dm)
-hash. Its random nonce distinguishes clusters founded by the same key.
+The tenant ID is the control head of the founding
+[control decision](../../datamodel/entities/core/control_write.dm). The
+random nonce of its [`ClusterIdentity`](../../datamodel/control/policy.dm)
+distinguishes clusters founded by the same keys.
 The identity remains stable across moves and is an input to every block
 seal. Verify a detached seal against the tenant and its authorised leader.
 
 ### Numbers
 
-Use the tenant block sequence for replay and the stream sequence for
-the position of an event. Keep both independent of physical grouping.
-A standby can receive different groups from the same tenant history.
+Use the tenant block sequence for replay and the global write sequence
+for the position of a write within that tenant. Keep both independent of
+physical grouping. A standby can receive different groups from the same
+tenant history.
 
 ### Streams and writes
 
@@ -36,8 +39,9 @@ a scheduler decision or a request can produce a different result.
 ### Redacted history
 
 [Member replay](../../rust/crates/runtime/README.md#node-subscriptions)
-already sends the reported head digest and core events with `unredacted`
-and `commitments` for each mutation. Decide how [verifiers](signed-writes-and-verification.md#verifier-nodes)
+sends the reported head digest and each write affecting core state.
+Mixed writes retain all mutations with `unredacted` and `commitments`.
+Decide how [verifiers](signed-writes-and-verification.md#verifier-nodes)
 establish completeness and what a [distributor](node-projection-tree.md#distributors)
 may see. The current protocol trusts the primary.
 
@@ -45,7 +49,7 @@ may see. The current protocol trusts the primary.
 
 Keeping a signature hash can preserve chain verification after removing
 the signature itself. It loses the evidence needed to check authorship.
-Retain the full [control history](primary-replication-and-acceptance-rule.md#control-history)
+Retain the full [control sequence](../../spec/index.html#control-sequence)
 with its signatures and the old leader's seal at each handover. Ordinary
 event signature retention and retrieval remain open.
 
@@ -91,10 +95,11 @@ block (`block_seq % 10 == 0`) and at leadership boundaries. Count
 independently per tenant. MatDB syncs, replay batches and outer log
 groups have their own boundaries.
 
-The [logical seal](../../datamodel/block/block.dm) always binds every
-head, including unchanged streams. Rust currently writes all heads on
-every block. Use a new tenant record version for the sparse encoding.
-Keep the outer frame and signature input unchanged.
+The [logical seal](../../datamodel/block/block.dm) always binds the final
+global write sequence and both heads, including unchanged branches. Rust
+currently writes both heads on every block. Use a new tenant record
+version for the sparse encoding. Keep the outer frame and signature
+input unchanged.
 
 With two populated heads of about 72 bytes each and a 66-byte encoded
 signature, the estimated average falls from 210 to 80 bytes per seal.
@@ -103,9 +108,10 @@ ordinary interval between proofs. These estimates exclude framing and
 extra boundary records.
 
 **Full replay and restart.** From genesis or a trusted state snapshot,
-derive each stream's sequence, chain hash and state root. Verify every
-signature and compare any stored heads with the derived heads before
-publishing state. A stored pair of heads alone cannot start full replay.
+derive the global write sequence and each branch's history hash and state
+root. Verify every signature and compare any stored heads with the
+derived heads before publishing state. A stored pair of heads alone
+cannot start full replay.
 
 [MatDB](../../rust/crates/engine/src/store.rs) is a replay optimisation.
 To reuse it, authenticate its last synced seal and match the log anchor
@@ -120,30 +126,33 @@ delivery and the end of historical replay.
 
 **Leadership changes.** Preserve the outgoing leader's exact signed
 parent and the incoming leader's first complete seal. If the parent
-falls between tenth blocks, carry its full heads with the transition
-record so the old log stays append-only. The [handover rule](primary-replication-and-acceptance-rule.md#acceptance-rule)
+falls between tenth blocks, carry its full heads beside the control
+decision that opens the epoch so the old log stays append-only. The [handover rule](primary-replication-and-acceptance-rule.md#acceptance-rule)
 still uses the exact accepted parent.
 
 ### Sparse proofs
 
-Historical redacted replay follows the core event chain through every
-block. At each stored boundary supply the complete core head, reported
-head digest and leader signature. End a short final interval with the
-same evidence captured at the published handoff block. For example,
-replay through 127 from 100 verifies at 110, 120 and 127. A transport
-batch may split an interval. Advance the verified cursor and act on
-events only after checking the interval's endpoint.
+Current [redacted replay](../../rust/crates/runtime/README.md#node-subscriptions)
+can skip reported-only blocks. It carries a complete proof at genesis,
+each core change, each epoch predecessor and the end of each batch.
+
+In the proposed sparse encoding, follow the core chain through every core
+write. At each stored boundary supply the global write sequence, complete
+core head, reported head digest and leader signature. End a short final
+interval with the same evidence captured at the published handoff block.
+For example, replay through 127 from 100 verifies at 110, 120 and 127.
+A transport batch may split an interval. Advance the verified cursor
+and act on events only after checking the interval's endpoint.
 
 The endpoint authenticates the core history through that block. A
-redacted reader can check the core chain and write count. It cannot
+redacted reader can check the core history and signed global write position. It cannot
 derive the full state root from withheld values or verify intervening
 reported history. Keep proofs on both sides of a leadership change.
 
 Live redacted delivery supplies verification evidence for **every**
-published block from the in-memory seal, after durability. The current
-[replay format](../../rust/crates/runtime/README.md#node-subscriptions)
-expects complete seals or per-block proofs. Version the replay encoding
-before omitting them. Full replicas continue to verify each signature.
+published block from the in-memory seal, after durability. Version the
+replay encoding before omitting proofs at core changes or batch boundaries.
+Full replicas continue to verify each signature.
 
 Retaining fewer leader signatures in finalised archives is separate
 future work. The initial format retains all signatures.
@@ -164,16 +173,16 @@ This proposal concerns permanent per-tenant history. The current
 carry physical groups.
 
 A separate process would compact finalised chunks into permanent files for each
-tenant and stream.
+tenant.
 
 - The compacted format is free to regroup, index, and compress. It must
-  reproduce the stream blocks of each chain exactly, with their boundaries.
+  reproduce each block exactly, including its global write order.
   Preserve [sparse proof boundaries](#sparse-proofs) and retain a complete
   signed seal at each compacted file end for independent verification.
   Preserve both the accepted history and the evidence needed to verify
   [what the author signed](#what-the-author-signs).
 - Compaction is deterministic. The boundary of a file is a function of the
-  stream blocks of its tenant alone, such as a count of `write_seq` or a total
+  blocks of its tenant alone, such as a count of `write_seq` or a total
   of bytes. Time and the write block a tenant block arrived in have no part
   in it. The files
   are identical on every replica. Replicas compare file hashes, and one upload
@@ -220,9 +229,10 @@ blocks through the catalogue.
 
 ### Replica admission
 
-The [control statement](primary-replication-and-acceptance-rule.md#acceptance-rule)
-authorises full replicas. Match a standby's durable reference against
-the accepted epoch, tenant block number and both head digests. A stale
+A [standby assignment](primary-replication-and-acceptance-rule.md#acceptance-rule)
+in the control state authorises a full replica. Match a standby's durable
+reference against the accepted leadership epoch, tenant block number and
+both head digests. A stale
 branch needs a verified common prefix before replay.
 
 ### Open distribution questions

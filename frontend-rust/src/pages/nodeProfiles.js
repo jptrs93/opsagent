@@ -29,7 +29,7 @@ export function nodeProfilesPage({onEdit, onDeleted}) {
     const deleteError = van.state(null);
     const deleteSaving = van.state(false);
 
-    const usedBy = (profile) => (machinesS.val || []).filter((m) => !m.evicted && Number(m.profileId) === Number(profile.id)).map((m) => m.name || m.identifier);
+    const usedBy = (profile) => (machinesS.val || []).filter((m) => !m.evicted && Number(m.profileId) === Number(profile.id)).map((m) => m.name || `Node ${m.id}`);
 
     const toolbar = () => div(
         {class: "page-toolbar cluster-toolbar gap-3 classic:py-2"},

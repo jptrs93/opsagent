@@ -16,6 +16,7 @@ type AuthzRule@C2 {
         AuthzClusterRule@11
         AuthzUserRule@12
         AuthzAccessRule@13
+        AuthzCustodyRule@14
     }
     laws value {
         cannot_deny_access@1 {
@@ -45,6 +46,7 @@ type AuthzTemplateRule@C3 {
         AuthzClusterRule@11
         AuthzUserRule@12
         AuthzAccessRule@13
+        AuthzCustodyTemplateRule@14
     }
     laws value {
         cannot_deny_access@1 {
@@ -87,6 +89,16 @@ type AuthzDeploymentRule@C45 {
 type AuthzSecretRule {
     permissions@1: []AuthzSecretPermission
     spaces@2: oneof { AuthzSpaceValues@1 | AuthzAllSpaces@2 }
+}
+
+/// AuthzAllSpaces includes existing and future spaces. AuthzClusterScope
+/// also includes the ingress scope and the leader scope.
+type AuthzCustodyRule {
+    permissions@1: []AuthzCustodyPermission
+    spaces@2: oneof { AuthzSpaceValues@1 | AuthzAllSpaces@2 | AuthzClusterScope@3 }
+}
+
+type AuthzClusterScope {
 }
 
 type AuthzPlainValueRule {
@@ -153,6 +165,11 @@ type AuthzDeploymentTemplateRule {
 type AuthzSecretTemplateRule {
     permissions@1: []AuthzSecretPermission
     spaces@2: oneof { AuthzArgument@1 | AuthzSpaceValues@2 | AuthzAllSpaces@3 }
+}
+
+type AuthzCustodyTemplateRule {
+    permissions@1: []AuthzCustodyPermission
+    spaces@2: oneof { AuthzArgument@1 | AuthzSpaceValues@2 | AuthzAllSpaces@3 | AuthzClusterScope@4 }
 }
 
 type AuthzPlainValueTemplateRule {
@@ -222,8 +239,8 @@ type AuthzServiceAccountValues@C44 {
 /// once, when the write is admitted.
 ///
 /// An access law does not say how the author is known. That is
-/// authentication: a session token, a passkey or password proof, a link key,
-/// a root key proof, the certificate of a node. No law reads a connection, a
+/// authentication: a session token, a user key proof, a link key,
+/// a proof of the root signers, the certificate of a node. No law reads a connection, a
 /// credential, a proof, a certificate or a token. The primary establishes the
 /// author and writes it into the header of the event; the laws start from
 /// there. An operation that only establishes the author (a sign-in, the
@@ -237,7 +254,7 @@ type AuthzServiceAccountValues@C44 {
 /// expired) is how the author is known, and is authentication.
 ///
 /// - The author. One of the kinds of AuthorKind: a user, a service account,
-/// a node, a root key, a user invite, a user recovery, a node invite or an
+/// a node, the root, a user invite, a user recovery, a node invite or an
 /// agent session invite. A user acts in a user session or through an agent
 /// session, and a service account in an instance session of an instance
 /// that runs as it. A user is an author only while Active. Two authors of
@@ -250,9 +267,10 @@ type AuthzServiceAccountValues@C44 {
 /// needs and no others.
 /// - A rule. An effect, allow or deny, and the permissions of one kind with
 /// the scope that the kind has: spaces or exact deployments for a
-/// deployment, spaces for a secret, a plain value and an asset, all
-/// accounts or exact accounts for a service account, and nothing for the
-/// other kinds, whose permissions are held for the cluster.
+/// deployment, spaces for a secret, a plain value and an asset, the cluster or
+/// spaces for custody, all accounts or exact accounts for a service
+/// account, and nothing for the other kinds, whose permissions are held
+/// for the cluster.
 /// - The author holds a permission on an entity. A rule of the author allows
 /// the permission for the entity and no rule of the author denies it. This
 /// is the form of an access law wherever there is an entity to name. How a
@@ -288,14 +306,7 @@ type AuthzServiceAccountValues@C44 {
 /// - A system secret. A Secret with no space, held for the cluster. No rule
 /// of a secret covers it. It is under the permissions of the cluster, as
 /// the access laws of Secret state. There is no space 0.
-/// - A space is visible to the author when the author holds, after the
-/// denies, any permission on anything in it, present or future, or holds
-/// space.manage. A rule with a scope of spaces gives permissions on what
-/// is in those spaces and on what is made there later. A rule with a scope
-/// of deployments gives them in the space of each deployment it names. A
-/// deny that leaves the author no permission in a space hides the space. A
-/// deny of space.manage takes space.manage away, as for any permission. A
-/// space has no view permission.
+/// - The permissions law of Space defines when a space is visible.
 /// - A member node has status MemberActive or MemberDraining.
 /// - Viewing. What an access law requires for viewing a root decides to whom
 /// the state stream shows it. A stream applies it at each block, with the
@@ -338,6 +349,11 @@ enum AuthzSecretPermission {
     Delete@4
 }
 
+enum AuthzCustodyPermission {
+    /// Reserve the next custodial key epoch for a scope.
+    Rotate@1
+}
+
 enum AuthzPlainValuePermission {
     View@1
     /// create, update and rename one, and write the directories of the vault
@@ -371,8 +387,7 @@ enum AuthzNodePermission {
     View@1
     /// the logs and metrics of the components of a node
     ViewLogs@2
-    /// make and revoke a node invite, accept or reject a request, and read
-    /// the fingerprint of the cluster CA
+    /// make and revoke a node invite and accept or reject a request
     Enrol@3
     /// rename a node, drain it
     Update@4
@@ -405,6 +420,6 @@ enum AuthzAccessPermission {
     /// the grants and the grant templates
     View@1
     /// write a grant or a grant template; invite, approve, reject and
-    /// recover a user; rotate the root key
+    /// recover a user
     Write@2
 }

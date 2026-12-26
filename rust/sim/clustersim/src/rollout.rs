@@ -240,7 +240,10 @@ impl Sim<'_> {
                 .people
                 .iter()
                 .enumerate()
-                .filter(|(_, person)| person.approved && person.spaces.contains(&space))
+                .filter(|(_, person)| {
+                    person.user.status == datamodel::entities::core::UserStatus::Active
+                        && person.spaces.contains(&space)
+                })
                 .map(|(at, _)| at)
                 .collect();
             let person = *self.rngs.people.pick(&members);

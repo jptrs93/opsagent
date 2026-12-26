@@ -1,52 +1,70 @@
 //! Create all initial entities inside a single committer turn.
 use crate::{LocalHost, Options};
-use application::local::wireguard;
 use datamodel::entities::core::*;
-use engine::Engine;
-use runtime::enrollment;
+use engine::{Engine, control::ControlInput};
+use runtime::{enrollment, vault::NodeKeys};
 use std::net::IpAddr;
+
+pub(super) struct Foundation {
+    pub founding: control::Founding,
+    pub ca: runtime::pki::Authority,
+    /// The first guard version and its copy for the guard recipient.
+    pub guard: GuardKey,
+    pub guard_copy: GuardKeyRecovery,
+}
 
 pub(super) fn provision(
     engine: &mut Engine,
     host: &LocalHost,
     options: &Options,
-    root: datamodel::protocols::PreparedRoot,
-    control: ControlRecord,
-    identifier: String,
+    Foundation {
+        founding,
+        ca,
+        guard,
+        guard_copy,
+    }: Foundation,
+    node_keys: &NodeKeys,
+    tls_key_fingerprint: [u8; 32],
     now: i64,
 ) -> engine::Result<()> {
-    let id = control.statement.digest();
-    let mut initial = vec![root.root.into()];
-    for (i, mut slot) in root.slots.into_iter().enumerate() {
-        slot.unredacted.id = i as u64 + 1;
-        initial.push(slot.into());
-    }
-
-    let primary = node(
-        identifier,
-        control.statement.leader.signing_public_key.clone(),
+    let changes = founding.changes();
+    let founded = control::genesis(&changes, &[])?;
+    let id = founded.cluster_id;
+    let leader = node(
+        tls_key_fingerprint,
+        node_keys.signing_key(),
         options.underlay_address,
-        wireguard(&options.data)?,
+        node_keys.seed().wireguard_public_key(),
         now,
         options.local_worker,
     );
-    engine.apply_control(now, &id, control, vec![primary.clone()])?;
-    engine.bootstrap_access(now, initial)?;
+    let write = ControlWrite {
+        changes,
+        signatures: vec![],
+    };
+    let input = ControlInput {
+        nodes: vec![leader],
+        leader: None,
+        seal: None,
+    };
+    engine.apply_control(now, 1, write, input)?;
+    engine.bootstrap_access(now, vec![guard.into(), guard_copy.into()])?;
     engine.provision_settings(now, settings(options, id[..6].try_into().unwrap())?)?;
-    enrollment::bootstrap(engine, id, host, primary)?;
+    enrollment::bootstrap(engine, id, host, &founded, &tls_key_fingerprint, ca)?;
     engine.provision_defaults(now)
 }
 
 fn node(
-    identifier: String,
-    signing_public_key: NonEmptyBytes,
+    tls_key_fingerprint: [u8; 32],
+    signing_key: NodeSigningKey,
     address: IpAddr,
-    wg_public_key: String,
+    wg_public_key: [u8; 32],
     now: i64,
     worker: bool,
 ) -> Node {
     Node::from(LogicalNode {
-        signing_public_key,
+        signing_key,
+        enrollment_signature: None,
         id: 1,
         status: NodeLifecycleStatus::MemberActive,
         operator: NodeOperator {
@@ -55,7 +73,7 @@ fn node(
         },
         reported: NodeReported {
             key_material: None,
-            identifier,
+            tls_key_fingerprint,
             underlay_address: match address {
                 IpAddr::V4(addr) => NodeReportedUnderlayAddress::IPv4Address(IPv4Address {
                     octets: addr.octets(),
@@ -78,6 +96,7 @@ fn node(
         release: None,
         profile: None,
         capabilities: NodeCapabilities::of(worker),
+        principal_id: None,
     })
 }
 
@@ -85,14 +104,37 @@ fn settings(options: &Options, mut prefix: [u8; 6]) -> engine::Result<SystemConf
     if options.http.is_some() && options.https.is_some() {
         return Err(engine::Error::Request("choose one public listener"));
     }
+    let public_origin = options
+        .origin
+        .as_deref()
+        .map(|origin| {
+            let url = runtime::passkey::Url::parse(origin)
+                .map_err(|_| engine::Error::Request("invalid public origin"))?;
+            if !matches!(url.scheme(), "http" | "https")
+                || !url.username().is_empty()
+                || url.password().is_some()
+                || url.path() != "/"
+                || url.query().is_some()
+                || url.fragment().is_some()
+            {
+                return Err(engine::Error::Request("expected an HTTP or HTTPS origin"));
+            }
+            if url.domain().is_none()
+                || (url.scheme() == "http" && url.domain() != Some("localhost"))
+            {
+                return Ok(None);
+            }
+            let canonical = url.origin().ascii_serialization();
+            engine::public_origin(&canonical)?;
+            Ok(Some(canonical))
+        })
+        .transpose()?
+        .flatten();
     prefix[0] = 0xfd;
     let http = options
         .http
         .as_deref()
         .or_else(|| options.https.is_none().then_some("127.0.0.1:8080"));
-    let flag = |value| BoolSetting {
-        value: BoolSettingValue::Bool(value),
-    };
     let text = |value: &str| StringSetting {
         value: StringSettingValue::String(value.into()),
     };
@@ -105,9 +147,7 @@ fn settings(options: &Options, mut prefix: [u8; 6]) -> engine::Result<SystemConf
             repo: RepoSettings { github_token: None },
             assets: ClusterSettingsAssets::HostStore(HostStore {}),
             archive: ClusterSettingsArchive::ArchiveOff(ArchiveOff {}),
-            auth: AuthSettings {
-                require_passkey: flag(false),
-            },
+            auth: AuthSettings { public_origin },
             host: ClusterSettingsHost::SelfHosted(SelfHosted {
                 keep_local_copy: BoolSetting {
                     value: BoolSettingValue::Bool(false),
@@ -133,42 +173,4 @@ fn listen(value: &str) -> engine::Result<ListenAddress> {
     value
         .parse()
         .map_err(|_| engine::Error::Request("invalid listen address"))
-}
-
-pub(super) fn control(
-    master: &runtime::vault::Master,
-    code: &runtime::Credential,
-    nonce: [u8; 32],
-    root: &RootKey,
-    write_trust: datamodel::entities::core::WriteTrust,
-) -> ControlRecord {
-    use ring::signature::KeyPair;
-    let founder = runtime::vault::founder(code);
-    let statement = ControlStatement {
-        sequence: PositiveU64(1),
-        parent: ControlStatementParent::ControlGenesis(ControlGenesis {
-            nonce,
-            root_commitment: root.initial_commitment(),
-        }),
-        leader: ControlMember {
-            node_id: 1,
-            signing_public_key: master.signing_public_key(),
-        },
-        standbys: vec![],
-        policy: ControlPolicy {
-            write_trust,
-            root_signing_public_key: NonEmptyBytes(founder.public_key().as_ref().to_vec()),
-            authorities: vec![],
-            promotion_quorum: None,
-        },
-    };
-    let signature = NonEmptyBytes(founder.sign(&statement.digest()).as_ref().to_vec());
-    ControlRecord {
-        id: 0,
-        statement,
-        signatures: vec![ControlSignature {
-            signer: ControlSignatureSigner::ControlRootSigner(ControlRootSigner {}),
-            signature,
-        }],
-    }
 }

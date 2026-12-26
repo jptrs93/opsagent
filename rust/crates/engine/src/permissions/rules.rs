@@ -1,7 +1,8 @@
-use super::{State, Subject, grants::expand};
+use super::{State, Subject, grants::expand_view};
 use crate::{Result, View};
 use AuthzRuleKind as Kind;
 use datamodel::entities::core::*;
+use datamodel::views::{Items, core::*};
 use std::collections::BTreeMap;
 
 /// The spaces that a rule or a policy states.
@@ -40,6 +41,61 @@ spaces!(
     SpaceDomainSelectorSpaces
 );
 
+impl<'a> From<&'a AuthzCustodyRuleSpaces> for Spaces<'a> {
+    fn from(spaces: &'a AuthzCustodyRuleSpaces) -> Self {
+        use AuthzCustodyRuleSpaces::*;
+        match spaces {
+            AuthzSpaceValues(v) => Self::Listed(&v.values),
+            AuthzAllSpaces(_) | AuthzClusterScope(_) => Self::All,
+        }
+    }
+}
+
+pub(crate) enum SpacesView<'a> {
+    Listed(Items<'a, SpaceNumber>),
+    All,
+}
+
+impl SpacesView<'_> {
+    pub(crate) fn include(&self, space: SpaceNumber) -> bool {
+        match self {
+            Self::Listed(values) => values.contains(&space),
+            Self::All => true,
+        }
+    }
+}
+
+macro_rules! spaces_view {
+    ($($ty:ident),+) => {
+        $(impl<'a> From<$ty<'a>> for SpacesView<'a> {
+            fn from(spaces: $ty<'a>) -> Self {
+                match spaces {
+                    $ty::AuthzSpaceValues(v) => Self::Listed(v.values()),
+                    $ty::AuthzAllSpaces(_) => Self::All,
+                }
+            }
+        })+
+    };
+}
+
+spaces_view!(
+    AuthzSecretRuleSpacesView,
+    AuthzPlainValueRuleSpacesView,
+    AuthzAssetRuleSpacesView,
+    NodeAccessSelectorSpacesView,
+    SpaceDomainSelectorSpacesView
+);
+
+impl<'a> From<AuthzCustodyRuleSpacesView<'a>> for SpacesView<'a> {
+    fn from(spaces: AuthzCustodyRuleSpacesView<'a>) -> Self {
+        use AuthzCustodyRuleSpacesView::*;
+        match spaces {
+            AuthzSpaceValues(v) => Self::Listed(v.values()),
+            AuthzAllSpaces(_) | AuthzClusterScope(_) => Self::All,
+        }
+    }
+}
+
 fn spaces_include<'a, S>(spaces: &'a S, space: u64) -> bool
 where
     Spaces<'a>: From<&'a S>,
@@ -64,8 +120,35 @@ pub(crate) fn rule_spaces(kind: &Kind) -> Option<Spaces<'_>> {
             AuthzDeploymentRuleScope::AuthzDeploymentValues(_) => None,
         },
         Kind::AuthzSecretRule(r) => Some((&r.spaces).into()),
+        Kind::AuthzCustodyRule(r) => Some((&r.spaces).into()),
         Kind::AuthzPlainValueRule(r) => Some((&r.spaces).into()),
         Kind::AuthzAssetRule(r) => Some((&r.spaces).into()),
+        Kind::AuthzNetworkPolicyRule(_)
+        | Kind::AuthzServiceAccountRule(_)
+        | Kind::AuthzNodeRule(_)
+        | Kind::AuthzSpaceRule(_)
+        | Kind::AuthzNodeAccessPolicyRule(_)
+        | Kind::AuthzSpaceDomainPolicyRule(_)
+        | Kind::AuthzClusterRule(_)
+        | Kind::AuthzUserRule(_)
+        | Kind::AuthzAccessRule(_) => None,
+    }
+}
+
+pub(crate) fn rule_spaces_view<'a>(kind: &AuthzRuleKindView<'a>) -> Option<SpacesView<'a>> {
+    use AuthzRuleKindView as Kind;
+    match kind {
+        Kind::AuthzDeploymentRule(r) => match r.scope() {
+            AuthzDeploymentRuleScopeView::AuthzSpaceValues(v) => {
+                Some(SpacesView::Listed(v.values()))
+            }
+            AuthzDeploymentRuleScopeView::AuthzAllSpaces(_) => Some(SpacesView::All),
+            AuthzDeploymentRuleScopeView::AuthzDeploymentValues(_) => None,
+        },
+        Kind::AuthzSecretRule(r) => Some(r.spaces().into()),
+        Kind::AuthzCustodyRule(r) => Some(r.spaces().into()),
+        Kind::AuthzPlainValueRule(r) => Some(r.spaces().into()),
+        Kind::AuthzAssetRule(r) => Some(r.spaces().into()),
         Kind::AuthzNetworkPolicyRule(_)
         | Kind::AuthzServiceAccountRule(_)
         | Kind::AuthzNodeRule(_)
@@ -103,37 +186,41 @@ impl Permissions {
         let index = &engine.indexes().laws.permissions;
         let mut rules = Vec::new();
         let mut templates = BTreeMap::new();
-        let mut add = |grant: AuthzGrant| -> Result<()> {
-            match grant.grant {
-                AuthzGrantGrant::AuthzRules(r) => rules.extend(r.rules),
-                AuthzGrantGrant::AuthzTemplateGrant(t) => {
-                    let template = match templates.entry(t.template_id) {
+        let mut add = |grant: AuthzGrantView| -> Result<()> {
+            match grant.grant() {
+                AuthzGrantGrantView::AuthzRules(r) => rules.extend(r.to_owned_record()?.rules),
+                AuthzGrantGrantView::AuthzTemplateGrant(t) => {
+                    let template = match templates.entry(t.template_id()) {
                         std::collections::btree_map::Entry::Occupied(slot) => slot.into_mut(),
                         std::collections::btree_map::Entry::Vacant(slot) => {
-                            slot.insert(state.require::<AuthzGrantTemplate>(t.template_id)?)
+                            slot.insert(state.require_view::<AuthzGrantTemplate>(t.template_id())?)
                         }
                     };
-                    rules.extend(expand(template, &t)?);
+                    rules.extend(expand_view(template, &t)?);
                 }
             }
             Ok(())
         };
         for id in index.ids(subject, staged) {
-            add(state.require(id)?)?;
+            add(state.require_view::<AuthzGrant>(id)?)?;
         }
         if let Subject::User(user) = subject {
             for id in index.ids(Subject::AllUsers, staged) {
-                let grant = state.require::<AuthzGrant>(id)?;
-                let AuthzGrantUsers::AuthzAllUsers(all) = &grant.users else {
+                let grant = state.require_view::<AuthzGrant>(id)?;
+                let AuthzGrantUsersView::AuthzAllUsers(all) = grant.users() else {
                     unreachable!()
                 };
-                if !all.excluding.contains(&user) {
+                if !all.excluding().any(|u| u == user) {
                     add(grant)?;
                 }
             }
         }
         Self::resolved(subject, delegated, rules, |id| {
-            Ok(state.require::<Deployment>(id)?.unredacted.space_id.0)
+            Ok(state
+                .require_view::<Deployment>(id)?
+                .unredacted()
+                .space_id()
+                .0)
         })
     }
 
@@ -217,6 +304,27 @@ impl Permissions {
         self.holds(false, |kind| {
             matches!(kind, Kind::AuthzSecretRule(r)
                 if r.permissions.contains(&permission) && spaces_include(&r.spaces, space))
+        })
+    }
+
+    /// Only a cluster scope covers the ingress scope and the leader scope.
+    pub fn custody(
+        &self,
+        permission: AuthzCustodyPermission,
+        scope: datamodel::custody::Scope,
+    ) -> bool {
+        use datamodel::custody::Scope;
+        self.holds(false, |kind| {
+            let Kind::AuthzCustodyRule(r) = kind else {
+                return false;
+            };
+            r.permissions.contains(&permission)
+                && match scope {
+                    Scope::Space(space) => spaces_include(&r.spaces, space.0),
+                    Scope::Ingress | Scope::Leader => {
+                        matches!(r.spaces, AuthzCustodyRuleSpaces::AuthzClusterScope(_))
+                    }
+                }
         })
     }
 
@@ -338,6 +446,15 @@ impl Permissions {
                     Kind::AuthzSecretRule(r) => {
                         spaces_include(&r.spaces, space)
                             && r.permissions.iter().any(|&p| self.secret(p, Some(space)))
+                    }
+                    Kind::AuthzCustodyRule(r) => {
+                        spaces_include(&r.spaces, space)
+                            && r.permissions.iter().any(|&p| {
+                                self.custody(
+                                    p,
+                                    datamodel::custody::Scope::Space(SpaceNumber(space)),
+                                )
+                            })
                     }
                     Kind::AuthzPlainValueRule(r) => {
                         spaces_include(&r.spaces, space)

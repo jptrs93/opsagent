@@ -4,8 +4,7 @@
 use super::proof::require;
 use super::*;
 use crate::{BlockLog, Caller, Engine, Mutation, Operation, WriteContext};
-use datamodel::block::{Block, EventHeaderSession, WriteEvent};
-use datamodel::entities::reported::*;
+use datamodel::block::{Block, WriteEvent};
 
 impl CoreVerifier {
     /// Requires the authenticated verifier for this exact engine head.
@@ -15,145 +14,153 @@ impl CoreVerifier {
         &mut self,
         engine: &mut Engine,
         now: i64,
+        caller: Option<Caller>,
         event: WriteEvent,
         log: &mut impl BlockLog,
     ) -> Result<Block> {
         let head = engine.head().ok_or(Error::Denied)?;
         let scheduler = engine.scheduler.as_ref().ok_or(Error::Denied)?;
         let epoch = scheduler.epoch;
+        let control = self.control.as_ref().ok_or(Error::Denied)?;
         require(
             self.policy.is_some()
                 && !engine.has_pending_writes()
                 && now >= self.last_write_time
                 && self.anchor.as_ref()
-                    == Some(&crate::control::reference(
-                        head.epoch,
-                        head.block_seq,
-                        &head.seal,
-                    ))
+                    == Some(&crate::control::reference(head.block_seq.0, &head.seal))
+                && self.epoch == head.epoch
                 && epoch == head.epoch
-                && self.control(epoch)?.leader.node_id == scheduler.primary,
+                && self.bound(::control::leader(&control.state).id) == Some(scheduler.leader),
         )?;
         let mut expected = CoreEvent::from_full(&event);
-        expected
-            .mutations
-            .retain(|m| !reported(m.header.entity_type));
-        operation::shape(&expected)?;
+        shape(&expected)?;
         require(event.signature.is_some())?;
         let mut w = engine.open_block(epoch, now)?;
         w.user_key_policy = self.policy.clone();
+        if let Some(p) = &mut w.user_key_policy {
+            p.set_public_origin(self.public_origin()?)?;
+        }
         if w.engine.recheck.is_some() {
             w.rebuild_operators()?;
         }
-        let index = w.prepared_core().len();
-        prepare(&mut w, event)?;
+        expected.write_seq = self.write_seq + w.prepared_writes().len() as u64 + 1;
+        prepare(&mut w, caller, event)?;
+        let writes = w.prepared_writes();
+        let write_seq = self.write_seq + writes.len() as u64;
         let frame = CoreStreamFrame {
+            write_seq,
             time: now,
             block_seq: w.block_seq(),
             epoch,
             core_head: self.head.clone().ok_or(Error::Denied)?,
-            events: w.prepared_core().iter().map(CoreEvent::from_full).collect(),
+            events: CoreStreamFrame::events_from_writes(write_seq, writes),
             signature: vec![],
             reported_head_hash: [0; 32],
         };
-        require(frame.events.get(index) == Some(&expected))?;
+        require(frame.events.contains(&expected))?;
         self.fresh_proofs(&frame)?;
         let mut undo = vec![];
-        let result = self.apply_events(&frame, &mut undo, true);
+        let result = self.apply_events(&frame, &mut undo, true, None);
         for (key, old) in undo.into_iter().rev() {
             self.replace(key, old);
         }
         result?;
-        let policy = self.policy.as_ref().ok_or(Error::Denied)?;
         let block = w.commit_checked(log, |block| {
-            self.verify_frame(policy, &CoreStreamFrame::from_block(block))
+            self.verify_frame(&CoreStreamFrame::from_block(block))
+                .map(drop)
         })?;
         self.apply(&CoreStreamFrame::from_block(&block))?;
         Ok(block)
     }
 }
 
-fn prepare(w: &mut WriteContext<'_>, event: WriteEvent) -> Result<()> {
-    let h = event.header;
+fn prepare(w: &mut WriteContext<'_>, caller: Option<Caller>, event: WriteEvent) -> Result<()> {
+    require(
+        event
+            .mutations
+            .iter()
+            .all(|m| !reported(m.header.entity_type)),
+    )?;
+    let h = event.header.clone();
     let op = h.operation_id;
     let id = h.author;
     let first = &event.mutations[0].header;
-    let target = first.entity_id;
+    let target = if op == client::RECOVER_ROOT_ADMIN {
+        authority::recovery_user(&CoreEvent::from_full(&event))?
+    } else {
+        first.entity_id
+    };
     let mut changes = event
         .mutations
         .into_iter()
         .map(Mutation::try_from)
         .collect::<std::result::Result<Vec<_>, _>>()?;
-    let agent_invite = matches!(
-        changes.as_slice(),
-        [Mutation::Create(Entity::AgentSessionInvite(_))]
-    );
-    if op == client::ENTITY_WRITES && !agent_invite {
+    if matches!(
+        op,
+        client::APPROVE_AGENT_KEY | client::REVOKE_AGENT_SIGNING_KEY
+    ) {
+        if let [Mutation::Create(entity)] = changes.as_mut_slice() {
+            entity.assign(0)?;
+        }
+        w.agent_key_decision(
+            caller.ok_or(Error::Denied)?,
+            Operation {
+                header: h,
+                changes: changes.into_iter().map(Into::into).collect(),
+                signature: event.signature,
+            },
+        )?;
+        return Ok(());
+    }
+    if matches!(
+        op,
+        client::ENTITY_WRITES | client::ROTATE_CUSTODIAL_KEYS | client::ROTATE_GUARD_KEY
+    ) {
         require(!contains_link(&changes))?;
         // Ordinary operations still run the full engine checks and
         // scheduler. The signed result must match after ID assignment.
-        let caller = match h.session.as_ref() {
-            Some(EventHeaderSession::UserSessionId(s)) => Caller::UserSession(*s),
-            Some(EventHeaderSession::AgentSessionId(s)) => Caller::AgentSession(*s),
-            Some(EventHeaderSession::InstanceSessionId(s)) => Caller::InstanceSession(*s),
-            None => return Err(Error::Denied),
-        };
         for m in &mut changes {
             if let Mutation::Create(entity) = m {
                 entity.assign(0)?;
             }
         }
-        w.submit(
+        w.submit_as(
+            caller.ok_or(Error::Denied)?,
             Operation {
                 header: h,
-                changes,
+                changes: changes.into_iter().map(Into::into).collect(),
                 signature: event.signature,
             },
-            |w, op| w.authorize(caller, op),
         )?;
         return Ok(());
     }
+    if matches!(
+        h.author_kind,
+        datamodel::block::AuthorKind::User | datamodel::block::AuthorKind::Agent
+    ) {
+        w.check_user_caller(caller.ok_or(Error::Denied)?, &h)?;
+    }
     match op {
-        client::ENTITY_WRITES if agent_invite => {}
-        client::CREATE_ROOT_ADMIN
+        client::ADMIT_ADMIN
         | client::RECOVER_ROOT_ADMIN
         | client::REDEEM_RECOVERY
         | client::ACCEPT_INVITE
         | client::USER_APPROVAL
         | client::CREATE_RECOVERY
         | client::CREATE_INVITE
-        | client::PASSKEY_REGISTER
-        | client::DELETE_PASSKEY
-        | client::REVOKE_SESSION
-        | client::LOGOUT
-        | client::REVOKE_AGENT_SESSION => {}
-        client::PASSKEY_LOGIN
-            if matches!(
-                changes.last(),
-                Some(Mutation::Create(Entity::UserSigningKey(_)))
-            ) => {}
-        client::COLLECT_AGENT_SESSION
-            if matches!(h.session, Some(EventHeaderSession::AgentSessionId(_))) => {}
-        client::VIEWED_UPDATES
-            if changes.iter().all(|m| {
-                matches!(
-                    m,
-                    Mutation::Update {
-                        entity: Entity::AgentSession(_)
-                            | Entity::AgentSessionInvite(_)
-                            | Entity::UserInvite(_)
-                            | Entity::UserRecovery(_)
-                            | Entity::NodeInvite(_)
-                            | Entity::UserSession(_),
-                        ..
-                    } | Mutation::Create(Entity::AgentSigningKey(_))
-                )
-            }) => {}
-        client::REQUEST_AGENT_SESSION => {
-            let Mutation::Create(Entity::AgentSession(s)) = &changes[0] else {
-                return Err(Error::Denied);
-            };
-            w.check_pending_requests(s.unredacted.user_id)?;
+        | client::REGISTER_USER_KEY
+        | client::ENABLE_WRITES
+        | client::REVOKE_USER_SIGNING_KEY => {}
+        client::REVOKE_LINK => {
+            w.revoke(
+                Operation {
+                    header: h,
+                    changes: changes.into_iter().map(Into::into).collect(),
+                    signature: event.signature,
+                },
+                |w, op| w.authorize(caller.ok_or(Error::Denied)?, op),
+            )?;
+            return Ok(());
         }
         client::ENROLLMENT_REQUEST => {
             let Mutation::Create(Entity::Node(n)) = &changes[0] else {
@@ -163,41 +170,14 @@ fn prepare(w: &mut WriteContext<'_>, event: WriteEvent) -> Result<()> {
         }
         _ => return Err(Error::Denied),
     }
-    // Keep legacy passwords, server-side link secrets and opaque passkeys
-    // out of new credentials. Full records also carry the read token hash.
-    for change in &changes {
-        let entity = match change {
-            Mutation::Create(e) | Mutation::Update { entity: e, .. } => e,
-            _ => return Err(Error::Denied),
-        };
-        match entity {
-            Entity::User(u) => require(u.redacted.password_hash.is_none())?,
-            Entity::AgentSessionInvite(v) => require(v.redacted.link_key.is_empty())?,
-            Entity::UserInvite(v) => require(v.redacted.link_key.is_empty())?,
-            Entity::UserRecovery(v) => require(v.redacted.link_key.is_empty())?,
-            Entity::UserSession(s) => require(
-                s.redacted
-                    .token_hash
-                    .as_ref()
-                    .is_some_and(|h| h.0.len() == 32),
-            )?,
-            Entity::AgentSession(s) if op == client::COLLECT_AGENT_SESSION => require(
-                s.redacted
-                    .token
-                    .as_ref()
-                    .and_then(|t| t.hash.as_ref())
-                    .is_some_and(|h| h.0.len() == 32),
-            )?,
-            _ => {}
-        }
-    }
-    validate_session_binding(w, &h, &changes)?;
+    require(
+        changes
+            .iter()
+            .all(|m| matches!(m, Mutation::Create(_) | Mutation::Update { .. })),
+    )?;
     let delta = w.prepare_changes(changes)?;
     w.apply(h, event.signature, delta)?;
     match op {
-        client::REQUEST_AGENT_SESSION => {
-            w.agent_invite_used(w.view().require::<AgentSessionInvite>(id)?)
-        }
         client::ACCEPT_INVITE => w.user_invite_used(w.view().require::<UserInvite>(id)?),
         client::ENROLLMENT_REQUEST => w.node_invite_used(w.view().require::<NodeInvite>(id)?),
         client::REDEEM_RECOVERY | client::RECOVER_ROOT_ADMIN => w.end_sessions(target),
@@ -205,55 +185,12 @@ fn prepare(w: &mut WriteContext<'_>, event: WriteEvent) -> Result<()> {
     }
 }
 
-// Avoid the legacy entity handler for links that take a server-held secret.
+// User invitations and recovery use their own handlers.
 fn contains_link(changes: &[Mutation]) -> bool {
     changes.iter().any(|m| {
         matches!(
             m,
-            Mutation::Create(
-                Entity::AgentSessionInvite(_) | Entity::UserInvite(_) | Entity::UserRecovery(_)
-            )
+            Mutation::Create(Entity::UserInvite(_) | Entity::UserRecovery(_))
         )
     })
-}
-
-fn validate_session_binding(
-    w: &WriteContext<'_>,
-    h: &datamodel::block::EventHeader,
-    changes: &[Mutation],
-) -> Result<()> {
-    let reported: Vec<_> = changes
-        .iter()
-        .filter_map(|m| match m {
-            Mutation::Create(e) | Mutation::Update { entity: e, .. } if reported(e.series()) => {
-                Some(e)
-            }
-            _ => None,
-        })
-        .collect();
-    match (h.operation_id, changes, reported.as_slice()) {
-        (
-            client::PASSKEY_LOGIN,
-            [
-                Mutation::Create(Entity::UserSession(s)),
-                Mutation::Create(Entity::UserSigningKey(k)),
-            ],
-            [_],
-        ) => {
-            let s = &s.unredacted;
-            require(
-                s.id == w.next_id(USER_SESSION)
-                    && s.id == k.session_id
-                    && s.user_id == h.author
-                    && s.revoked_at.is_none()
-                    && k.expires_at <= s.expires_at,
-            )
-        }
-        (client::PASSKEY_LOGIN, [Mutation::Create(Entity::UserSigningKey(k))], []) => {
-            let s = w.view().require::<UserSession>(k.session_id)?.unredacted;
-            require(s.user_id == h.author && s.revoked_at.is_none() && k.expires_at <= s.expires_at)
-        }
-        (_, _, []) => Ok(()),
-        _ => Err(Error::Denied),
-    }
 }

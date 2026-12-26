@@ -148,7 +148,7 @@ impl crate::engine_thread::Tenant {
         now: i64,
         delta: &Delta,
         secrets: Option<datamodel::wire::SecretsStatus>,
-        root_changed: bool,
+        keys_changed: bool,
         outbox: &mut VecDeque<Output>,
     ) -> Result<()> {
         let forest = &self.forest;
@@ -167,11 +167,11 @@ impl crate::engine_thread::Tenant {
                 &group.scope,
                 self.log_size,
             );
-            // A root rotation can be the only change in the block. No
-            // root record is ever part of the viewer's state tree.
+            // Key rotations can be the only change in the block. No
+            // root or key slot is part of the viewer's state tree.
             let secrets = secrets.as_ref().filter(|_| {
                 group.scope.cluster_view()
-                    && (old.as_ref().is_some_and(|prior| !prior.cluster_view()) || root_changed)
+                    && (old.as_ref().is_some_and(|prior| !prior.cluster_view()) || keys_changed)
             });
             let mut update = match update {
                 Some(message) => message,

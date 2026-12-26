@@ -7,23 +7,35 @@ type RepositoryCredential {
 
 type InputRequest {
     refs@1: RuntimeInputRefs
-    recipient@2: ReleaseRecipient
+    /// One independently signed request per secret, in refs order.
+    requests@2: []ReleaseRequest
 }
 
 type InputRelease {
     context@1: ReleaseContext
     /// A joined recipient already holds the customer key or share. Only
-    /// the primary contribution crosses the wire for a local threshold
-    /// release. Otherwise an assigned custodian serves the pinned epoch.
-    released@2: oneof {
-        type LocalInput {
-            parts@1: CustodialWriteParts
-            primary@2: ?EncryptedContribution
-            source@3: oneof { core.CustodyAssignment.id@1 | core.CustodianPair.id@2 }
-        }@1
-        ReleasedValue.CustodialRelease@2
-    }
+    /// the leader contribution crosses the wire for a local threshold
+    /// release. Otherwise an entitled custodian serves the pinned epoch.
+    released@2: oneof { LocalInput@1 | ReleasedValue.CustodialRelease@2 }
     certificate_chain@3: ?bytes
+}
+
+/// The parts of a value that the receiving node opens with its own key or
+/// share. Under TDH2a the leader contributes its side of the same pair.
+type LocalInput@C9 {
+    parts@1: CustodialWriteParts
+    leader@2: ?ReleaseContribution
+    source@3: CustodySource
+    laws value {
+        local_share@1 {
+            assert (parts.custody.suite == Tdh2a) == (leader is present)
+        }
+        same_pair@2 where leader is present {
+            assert leader?.role == Leader
+            assert source.holder is core.CustodianPair.id
+            assert leader?.source == source
+        }
+    }
 }
 
 type InputReleases {
@@ -151,8 +163,8 @@ protocol Cluster@2 {
 }
 
 protocol Cluster@2 {
-    /// The latest system epoch must be established. Return Unavailable
-    /// while a custodian is minting it.
+    /// The latest epoch of the ingress scope must be established. Return
+    /// Unavailable while a custodian is minting it.
     operation IngressKey@25 {
         messages {
             Request@1: Empty
@@ -168,7 +180,7 @@ protocol Cluster@2 {
 
         laws access {
             member@1 {
-                prose "Only members request the public system key for ingress private keys."
+                prose "Only members request the public key of the ingress scope."
             }
         }
     }

@@ -206,17 +206,6 @@ const (
 	DeviceKind_DEVICE_KIND_NVIDIA_GPU  DeviceKind = 1
 )
 
-type ReconcilePart int32
-
-const (
-	ReconcilePart_RECONCILE_PART_UNSPECIFIED  ReconcilePart = 0
-	ReconcilePart_RECONCILE_PART_RELEASE      ReconcilePart = 1
-	ReconcilePart_RECONCILE_PART_PROXY        ReconcilePart = 2
-	ReconcilePart_RECONCILE_PART_PROFILE_SSH  ReconcilePart = 3
-	ReconcilePart_RECONCILE_PART_PROFILE_SUDO ReconcilePart = 4
-	ReconcilePart_RECONCILE_PART_DEPENDENCIES ReconcilePart = 5
-)
-
 type EndpointState int32
 
 const (
@@ -730,16 +719,15 @@ type PreparerStatus struct {
 }
 
 type RunnerStatus struct {
-	unknownFields      []byte
-	RunningPid         Maybe[uint32]    `json:"running_pid,omitzero"`
-	RunningArtifact    string           `json:"running_artifact,omitempty"`
-	Status             RunningStatus    `json:"status"`
-	NumberOfRestarts   uint32           `json:"number_of_restarts"`
-	LastRestartAt      Maybe[time.Time] `json:"last_restart_at,omitzero"`
-	NetworkDiagnostics []string         `json:"network_diagnostics,omitempty"`
-	ExitCode           Maybe[int32]     `json:"exit_code,omitzero"`
-	CrashReason        CrashReason      `json:"crash_reason"`
-	Devices            []string         `json:"devices,omitempty"`
+	unknownFields    []byte
+	RunningPid       Maybe[uint32]    `json:"running_pid,omitzero"`
+	RunningArtifact  string           `json:"running_artifact,omitempty"`
+	Status           RunningStatus    `json:"status"`
+	NumberOfRestarts uint32           `json:"number_of_restarts"`
+	LastRestartAt    Maybe[time.Time] `json:"last_restart_at,omitzero"`
+	ExitCode         Maybe[int32]     `json:"exit_code,omitzero"`
+	CrashReason      CrashReason      `json:"crash_reason"`
+	Devices          []string         `json:"devices,omitempty"`
 }
 
 // DeploymentRecord is one version of a deployment with the metadata of the
@@ -941,12 +929,12 @@ type NodeReportedStatus struct {
 	// The profile the node applied to its machine. Absent while it applies
 	// none.
 	Profile Maybe[AppliedProfile] `json:"profile,omitzero"`
-	// The parts that failed at those versions, in ascending order of part.
-	Failures []ReconcileFailure `json:"failures,omitempty"`
+	// The parts that failed at those versions.
+	Failures ReconcileFailures `json:"failures,omitzero"`
 	// The proxy of the node. Absent on a node that is to run none.
 	Proxy Maybe[ProxyStatus] `json:"proxy,omitzero"`
 	// The versions of containerd and runc the node holds.
-	RuntimeVersions string `json:"runtime_versions,omitempty"`
+	RuntimeVersions RuntimeVersions `json:"runtime_versions,omitzero"`
 	// The version of the NVIDIA kernel driver the machine has loaded and of
 	// the NVIDIA Container Toolkit it has installed, for information. Each is
 	// empty on a machine without it. The node reads them at its start and
@@ -955,10 +943,22 @@ type NodeReportedStatus struct {
 	NvidiaContainerToolkitVersion string `json:"nvidia_container_toolkit_version,omitempty"`
 }
 
-type ReconcileFailure struct {
-	unknownFields []byte
-	Part          ReconcilePart `json:"part"`
-	Reason        string        `json:"reason,omitempty"`
+// ReconcileFailures is the cause of each part that failed, as the value of
+// the enum of that part in the specification. Zero is a part that did not
+// fail.
+type ReconcileFailures struct {
+	Release      uint32 `json:"release,omitempty"`
+	Proxy        uint32 `json:"proxy,omitempty"`
+	ProfileSsh   uint32 `json:"profile_ssh,omitempty"`
+	ProfileSudo  uint32 `json:"profile_sudo,omitempty"`
+	Dependencies uint32 `json:"dependencies,omitempty"`
+}
+
+// RuntimeVersions is the version of each container runtime of the machine,
+// empty for one that is not installed.
+type RuntimeVersions struct {
+	Containerd string `json:"containerd,omitempty"`
+	Runc       string `json:"runc,omitempty"`
 }
 
 // ProxyStatus is the proxy of a node as the node runs it: the release of
@@ -1006,7 +1006,7 @@ type ProjectionPeer struct {
 	unknownFields   []byte
 	NodeID          uint64           `json:"node_id"`
 	UnderlayAddress string           `json:"underlay_address,omitempty"`
-	WgPublicKey     string           `json:"wg_public_key,omitempty"`
+	WgPublicKey     WgPublicKey      `json:"wg_public_key"`
 	WgListenPort    uint32           `json:"wg_listen_port"`
 	IngressPublish  []IngressPublish `json:"ingress_publish,omitempty"`
 }
@@ -1303,9 +1303,11 @@ type AcmeIssuedCertificate struct {
 	NotBefore     time.Time `json:"not_before"`
 }
 
+// AcmeIssuanceFailure states its reason as the value of AcmeFailureReason
+// in the specification.
 type AcmeIssuanceFailure struct {
 	unknownFields []byte
-	Reason        string    `json:"reason,omitempty"`
+	Reason        uint32    `json:"reason"`
 	RetryAfter    time.Time `json:"retry_after"`
 }
 
@@ -1442,10 +1444,10 @@ type NodeNet struct {
 
 type NodeNetPeer struct {
 	unknownFields   []byte
-	NodeID          uint64    `json:"node_id"`
-	UnderlayAddress IpAddress `json:"underlay_address"`
-	WgPublicKey     string    `json:"wg_public_key,omitempty"`
-	WgListenPort    uint32    `json:"wg_listen_port"`
+	NodeID          uint64      `json:"node_id"`
+	UnderlayAddress IpAddress   `json:"underlay_address"`
+	WgPublicKey     WgPublicKey `json:"wg_public_key"`
+	WgListenPort    uint32      `json:"wg_listen_port"`
 }
 
 // NodeNetRoute sends a logical prefix, a whole instance or a whole
@@ -1483,7 +1485,7 @@ type NodeFacts struct {
 	// The address peers reach the node on. Absent while the route to the
 	// primary has never resolved.
 	UnderlayAddress      Maybe[IpAddress]       `json:"underlay_address,omitzero"`
-	WgPublicKey          string                 `json:"wg_public_key,omitempty"`
+	WgPublicKey          WgPublicKey            `json:"wg_public_key"`
 	HostAddresses        []IpAddress            `json:"host_addresses,omitempty"`
 	HostAddressesUnknown bool                   `json:"host_addresses_unknown"`
 	Architecture         Maybe[CpuArchitecture] `json:"architecture,omitzero"`

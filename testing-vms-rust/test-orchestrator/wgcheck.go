@@ -2,8 +2,8 @@ package main
 
 // Kernel-level assertions about the WireGuard cross-node transport, run on
 // every cluster VM after the Playwright flows. On a fully keyed cluster the
-// transport plan requires: the managed device configured from the map, key
-// custody on disk matching the live device, no leftover ip6tnl/SIT tunnels,
+// transport plan requires: the managed device configured from the map, the
+// key of the node seed on the live device, no leftover ip6tnl/SIT tunnels,
 // and evidence that the cross-node flows earlier in the run actually moved
 // bytes through WireGuard rather than a fallback path.
 
@@ -31,13 +31,22 @@ MTU="$(cat /sys/class/net/odwg0/mtu)"
 PORT="$(wg show odwg0 listen-port)"
 [ "$PORT" = "$WG_EXPECTED_PORT" ] || fail "listen port $PORT want $WG_EXPECTED_PORT"
 
-KEYFILE=/var/lib/opendeploy/wireguard.key
-[ -f "$KEYFILE" ] || fail "node key file $KEYFILE is missing"
-PERMS="$(stat -c '%a' "$KEYFILE")"
-[ "$PERMS" = "600" ] || fail "key file mode $PERMS want 600"
+# A node keeps one seed and derives its WireGuard key from it: HKDF-SHA256
+# with the salt of the node keys and the label "wireguard". No key file of
+# WireGuard is on disk.
+SEED=/var/lib/opendeploy/node.seed
+[ -f "$SEED" ] || fail "node seed $SEED is missing"
+PERMS="$(stat -c '%a' "$SEED")"
+[ "$PERMS" = "600" ] || fail "seed file mode $PERMS want 600"
+[ ! -e /var/lib/opendeploy/wireguard.key ] || fail "a WireGuard key file is on disk beside the seed"
 DEVKEY="$(wg show odwg0 public-key)"
-FILEKEY="$(wg pubkey < "$KEYFILE")"
-[ "$DEVKEY" = "$FILEKEY" ] || fail "device public key does not match the key file"
+SEEDKEY="$(python3 -c '
+import base64, hashlib, hmac, sys
+seed = open(sys.argv[1], "rb").read()
+prk = hmac.new(b"OpenDeploy/node/v1", seed, hashlib.sha256).digest()
+print(base64.b64encode(hmac.new(prk, b"wireguard\x01", hashlib.sha256).digest()).decode())
+' "$SEED" | wg pubkey)"
+[ "$DEVKEY" = "$SEEDKEY" ] || fail "device public key does not match the key of the node seed"
 
 PEERS="$(wg show odwg0 peers | grep -c . || true)"
 [ "$PEERS" = "$WG_EXPECTED_PEERS" ] || fail "peer count $PEERS want $WG_EXPECTED_PEERS"

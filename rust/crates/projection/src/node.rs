@@ -34,7 +34,7 @@ pub struct StoreReset {
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct NodeFrame {
-    pub control: Vec<datamodel::entities::core::ControlRecord>,
+    pub control: Option<datamodel::wire::ControlSequence>,
     pub block_seq: u64,
     pub snapshot: bool,
     pub entries: BTreeMap<Path, Option<Arc<NodeLeaf>>>,
@@ -115,7 +115,7 @@ fn peer(n: &datamodel::partitions::unredacted::Node) -> PeerNode {
     };
     PeerNode {
         underlay_address: Some(underlay_address),
-        wg_public_key: n.reported.wg_public_key.clone(),
+        wg_public_key: n.reported.wg_public_key,
         wg_listen_port: Port(51833),
     }
 }

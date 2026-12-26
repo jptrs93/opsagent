@@ -3,6 +3,7 @@ annotation_keywords redact unredact
 // Each module is an independent namespace.
 module block@1
 module entities/core@2
+// Root numbers 20, 34, 39 and 42 are retired. Neither entities/core nor entities/reported uses one again.
 module entities/reported@3
 module materialised@4
 module wire@5
@@ -12,3 +13,6 @@ module protocols@8
 module projections@9
 // Target designs under review. Live modules have no dependency on them.
 module proposed@10
+// The control sequence: its entities, mutations and materialised state. It imports nothing.
+// Root numbers start at 1001, so none equals one of entities/core or entities/reported.
+module control@11

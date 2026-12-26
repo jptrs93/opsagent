@@ -1,3 +1,4 @@
+import {credentialAttempts} from './credentialRate.js';
 import {op, sinceNow, nextReply} from './tunnel.js';
 import {expect, test} from '@playwright/test';
 import {Buffer} from 'node:buffer';
@@ -61,88 +62,59 @@ async function step(name, fn) {
   return test.step(name, fn);
 }
 
-// The root key of the cluster: the one the installer printed until a case
-// rotates it, then the one the rotation answered with.
-let rootKey = process.env.OPD_ROOT_KEY || '';
-export const OPERATOR_PASSWORD = 'e2e-operator-password';
+// The phrase of the signer of the root, which the installer printed once.
+// The launcher keeps it in a file, and the suite reads it from there.
+function rootPhrase() {
+  const file = process.env.OPD_ROOT_PHRASE_FILE;
+  if (!file) throw new Error('OPD_ROOT_PHRASE_FILE is required');
+  return fs.readFileSync(file, 'utf8').trim();
+}
+const operatorPhrases = new WeakMap();
 
-// openRootKeyPage opens the root key page and gets past the key step, leaving
+// openRootKeyPage opens the root page and gets past the phrase step, leaving
 // the page on the choice between creating and recovering a cluster admin.
 export async function openRootKeyPage(page) {
+  await credentialAttempts(2);
   await page.goto('/root-key');
-  await page.getByTestId('root-key-input').fill(rootKey);
+  await enterPhrase(page, 'root-key-input', rootPhrase());
   await page.getByTestId('root-key-continue').click();
   await expect(page.getByTestId('root-key-choose-create')).toBeVisible({timeout: LONG_UI_TIMEOUT});
 }
 
-// saveShownRootKey reads the root key from the dialog that shows it once,
-// keeps it for the later cases, and closes the dialog.
-async function saveShownRootKey(page) {
-  const dialog = page.getByTestId('root-key-dialog');
-  await expect(dialog).toBeVisible({timeout: LONG_UI_TIMEOUT});
-  const shown = ((await dialog.getByTestId('root-key-value').textContent()) || '').trim();
-  expect(shown).not.toBe('');
-  expect(shown).not.toBe(rootKey);
-  rootKey = shown;
-  await dialog.getByTestId('root-key-saved').click();
-  await expect(dialog).toBeHidden({timeout: LONG_UI_TIMEOUT});
-  return shown;
+// Keep the generated test phrase only in this Playwright process. Fill
+// it inside the page so failed locator diagnostics omit the value.
+export async function enterPhrase(page, testid, phrase) {
+  const input = page.getByTestId(testid);
+  await expect(input).toBeVisible({timeout: LONG_UI_TIMEOUT});
+  await input.evaluate((field, words) => { field.value = words; }, phrase);
 }
 
-// skipPasskeyOffer leaves the passkey step a page shows after it set
-// credentials, when the browser offers passkeys at all.
-export async function skipPasskeyOffer(page, after) {
-  const skip = page.getByTestId('passkey-skip');
-  await expect(skip.or(after).first()).toBeVisible({timeout: LONG_UI_TIMEOUT});
-  if (await skip.isVisible()) await skip.click();
-  await expect(after).toBeVisible({timeout: LONG_UI_TIMEOUT});
+export async function backupPhrase(page) {
+  const backup = page.getByTestId('signing-phrase-backup');
+  await expect(backup).toBeVisible({timeout: LONG_UI_TIMEOUT});
+  const words = await backup.locator('[data-word]').allTextContents();
+  expect(words.length).toBe(12);
+  await page.getByTestId('signing-phrase-saved').click();
+  const phrase = words.join(' ');
+  await enterPhrase(page, 'signing-phrase-confirm-input', phrase);
+  await page.getByTestId('signing-phrase-confirm').click();
+  return phrase;
 }
 
-// bootstrapFirstUser creates a cluster administrator from the login screen:
-// the root key creates the user and signs it in, and a passkey is then
-// registered from the You tab so later cases can sign in without the
-// password. The first administrator of a cluster is asked to rotate the root
-// key the installer printed, and does: expectRotation says whether this user
-// is that one.
-export async function bootstrapFirstUser(page, {username = 'E2E Operator', userPassword = OPERATOR_PASSWORD, expectRotation = true} = {}) {
+export async function bootstrapFirstUser(page, {username = 'E2E Operator'} = {}) {
   await openRootKeyPage(page);
   await page.getByTestId('root-key-choose-create').click();
   await page.getByTestId('root-key-name-input').fill(username);
-  await page.getByTestId('root-key-password-input').fill(userPassword);
+  await page.getByTestId('credential-phrase').check();
   await page.getByTestId('root-key-create').click();
-  const addDeployment = byTestId(page, 'add-deployment-button', page.getByRole('button', {name: 'Add deployment'}));
-  await skipPasskeyOffer(page, addDeployment);
-  const prompt = page.getByTestId('root-key-prompt');
-  if (expectRotation) {
-    await expect(prompt).toBeVisible({timeout: LONG_UI_TIMEOUT});
-    const installerKey = rootKey;
-    await prompt.getByTestId('root-key-prompt-rotate').click();
-    await saveShownRootKey(page);
-    await expect(prompt).toHaveCount(0);
-    await expectRootKeyRefused(page, installerKey);
-  } else {
-    await expect(prompt).toHaveCount(0);
-  }
+  const phrase = await backupPhrase(page);
+  operatorPhrases.set(page, phrase);
+  await signInWithPhrase(page, {username, phrase});
+  await expect(page.getByTestId('add-deployment-button')).toBeVisible({timeout: LONG_UI_TIMEOUT});
   await registerPasskeyFromAccount(page);
-}
-
-// expectRootKeyRefused checks in a fresh browser context that a root key no
-// longer opens the root key page.
-async function expectRootKeyRefused(page, key) {
-  const context = await page.context().browser().newContext({
-    baseURL: process.env.OPD_BASE_URL || 'http://localhost:8080',
-    ignoreHTTPSErrors: process.env.OPD_IGNORE_HTTPS_ERRORS === 'true',
-  });
-  try {
-    const fresh = await context.newPage();
-    await fresh.goto('/root-key');
-    await fresh.getByTestId('root-key-input').fill(key);
-    await fresh.getByTestId('root-key-continue').click();
-    await expect(fresh.getByTestId('root-key-error')).toBeVisible({timeout: LONG_UI_TIMEOUT});
-    await expect(fresh.getByTestId('root-key-choose-create')).toHaveCount(0);
-  } finally {
-    await context.close();
-  }
+  // Prefer the virtual passkey whenever a privileged write asks which
+  // permanent key to use. This also handles the first write after reload.
+  await page.addLocatorHandler(page.locator('[data-testid^="signing-passkey-"]').first(), choice => choice.click());
 }
 
 // registerPasskeyFromAccount adds a passkey for the signed-in user from
@@ -153,12 +125,15 @@ export async function registerPasskeyFromAccount(page) {
   const panel = page.getByTestId('account-panel');
   await expect(panel).toBeVisible({timeout: LONG_UI_TIMEOUT});
   await panel.getByTestId('account-passkey-add').click();
-  await expect(panel.locator('[data-testid^="account-passkey-"]:not([data-testid="account-passkey-add"])').first()).toBeVisible({timeout: LONG_UI_TIMEOUT});
+  await enterPhrase(page, 'signing-phrase-input', operatorPhrases.get(page));
+  await page.getByTestId('signing-phrase-sign').click();
+  await expect(panel.locator('[data-testid^="account-key-"]:not(button)')).toHaveCount(2, {timeout: LONG_UI_TIMEOUT});
   await byTestId(page, 'nav-status', page.getByText('Deployments')).click();
   await expect(byTestId(page, 'add-deployment-button', page.getByRole('button', {name: 'Add deployment'}))).toBeVisible({timeout: LONG_UI_TIMEOUT});
 }
 
 export async function signOutAndLoginWithPasskey(page) {
+  await credentialAttempts();
   await byTestId(page, 'nav-sign-out', page.getByText('Sign out')).click();
   const loginButton = byTestId(page, 'login-passkey-button', page.getByRole('button', {name: 'Sign in with passkey'}));
   await expect(loginButton).toBeVisible();
@@ -166,22 +141,21 @@ export async function signOutAndLoginWithPasskey(page) {
   await expect(byTestId(page, 'add-deployment-button', page.getByRole('button', {name: 'Add deployment'}))).toBeVisible();
 }
 
-export async function signInWithPassword(page, {username, password}) {
-  await byTestId(page, 'login-username-input', page.getByPlaceholder('Username')).fill(username);
-  await byTestId(page, 'login-password-input', page.getByPlaceholder('Password')).fill(password);
-  await byTestId(page, 'login-password-button', page.getByRole('button', {name: 'Sign in', exact: true})).click();
+export async function signInWithPhrase(page, {username, phrase}) {
+  if (!phrase) throw new Error('Missing test signing phrase');
+  await credentialAttempts();
+  await page.getByTestId('login-username-input').fill(username);
+  await enterPhrase(page, 'login-phrase-input', phrase);
+  await page.getByTestId('login-phrase-button').click();
 }
 
-// passwordLoginRoundTrip signs out, fails a password login on purpose, signs
-// in with the operator's own password, then signs out and returns through
-// the passkey so later cases keep running as the original user.
-export async function passwordLoginRoundTrip(page, {username = 'E2E Operator', password = OPERATOR_PASSWORD} = {}) {
-  await byTestId(page, 'nav-sign-out', page.getByText('Sign out')).click();
-  await signInWithPassword(page, {username, password: 'not the password'});
-  await expect(page.getByText('Invalid username or password')).toBeVisible();
-  await signInWithPassword(page, {username, password});
-  await expect(byTestId(page, 'add-deployment-button', page.getByRole('button', {name: 'Add deployment'}))).toBeVisible();
-
+export async function phraseLoginRoundTrip(page, {username = 'E2E Operator'} = {}) {
+  const phrase = operatorPhrases.get(page);
+  await page.getByTestId('nav-sign-out').click();
+  await signInWithPhrase(page, {username: username + ' missing', phrase});
+  await expect(page.getByText('Invalid username or signing phrase')).toBeVisible();
+  await signInWithPhrase(page, {username, phrase});
+  await expect(page.getByTestId('add-deployment-button')).toBeVisible();
   await signOutAndLoginWithPasskey(page);
 }
 
@@ -299,22 +273,39 @@ function nodeInviteRow(page, label) {
   return page.locator('[data-testid^="node-invite-row-"]').filter({hasText: label});
 }
 
-// createNodeInvite makes a node invite in the UI and hands its link to the
-// orchestrator, which sets it on the workers. The workers were installed
-// before a user existed, with an invite the primary does not hold.
-export async function createNodeInvite(page, {label, handoff = true, signed = false} = {}) {
+// workerMachineID is the identity of worker 1 or 2: the fingerprint of its
+// signing key, as the Machines page shows it. The orchestrator states
+// it once it has installed both workers with the node invite of the flows.
+export async function workerMachineID(number) {
+  const path = process.env.OPD_WORKER_MACHINES_STATE;
+  if (!path) throw new Error('OPD_WORKER_MACHINES_STATE is required');
+  let id;
+  await expect.poll(() => {
+    if (!fs.existsSync(path)) return false;
+    id = fs.readFileSync(path, 'utf8').match(new RegExp(`^OPD_WORKER_${number}_MACHINE_ID=([0-9a-f]{4}(?:-[0-9a-f]{4}){7})$`, 'm'))?.[1];
+    return Boolean(id);
+  }, {message: `the orchestrator installs worker ${number}`, timeout: WORKER_REQUEST_TIMEOUT}).toBe(true);
+  return id;
+}
+
+// createNodeInvite makes a node invite in the UI and hands its link and the
+// genesis to the orchestrator, which installs the workers with them.
+export async function createNodeInvite(page, {label, handoff = true} = {}) {
   await openEnrollments(page);
   await page.getByTestId('node-invite-open').click();
   const dialog = page.getByTestId('node-invite-overlay');
   await expect(dialog).toBeVisible();
   await dialog.getByTestId('node-invite-label-input').fill(label);
   await dialog.getByTestId('node-invite-create').click();
-  const link = (await dialog.getByTestId('node-invite-link').innerText({timeout: LONG_UI_TIMEOUT})).trim();
-  // A user who holds a key signs the invite, whatever the profile.
-  const signedForm = /^https?:\/\/[^/]+\/node-invite\/signed\?ca=sha256:[0-9a-f]{64}&genesis=[0-9a-f]{64}#[A-Za-z0-9_-]+$/;
-  const plainForm = /^https?:\/\/[^/]+\/node-invite\/n_\d+\.[^?]+\?ca=sha256:[0-9a-f]{64}$/;
-  expect(signedForm.test(link) || (!signed && plainForm.test(link)), 'the node invite carries the expected credentials and pins').toBe(true);
+  // An assertion runs the handler that signs with the passkey. A plain read
+  // of the text does not.
+  await expect(dialog.getByTestId('node-invite-link')).toBeVisible({timeout: LONG_UI_TIMEOUT});
+  const link = (await dialog.getByTestId('node-invite-link').innerText()).trim();
+  const genesis = await dialog.getByTestId('node-invite-genesis').innerText();
+  expect(genesis).toMatch(/^[0-9a-f]{64}$/);
+  expect(link).toMatch(/^https?:\/\/[^/]+\/node-invite\/#[A-Za-z0-9_-]+$/);
   const command = await dialog.getByTestId('node-invite-command').innerText();
+  expect(command).toContain(`--trusted-genesis "${genesis}"`);
   expect(command).toContain('install worker');
   expect(command).toContain(`--invite "${link}"`);
   expect(command).toContain('--cluster-addr');
@@ -324,12 +315,12 @@ export async function createNodeInvite(page, {label, handoff = true, signed = fa
   await expect(row).toBeVisible({timeout: LONG_UI_TIMEOUT});
   await expect(row.locator('[data-testid^="node-invite-status-"]')).toHaveText('Open');
   await expect(row.locator('[data-testid^="node-invite-uses-"]')).toHaveText('0 of 1000');
-  // Only the creator keeps the link. The viewer redacts the invite key.
+  // The browser generates a fresh key for each copy.
   await expect(row.locator('[data-testid^="node-invite-copy-link-"]')).toHaveCount(0);
   await expect(row.locator('[data-testid^="node-invite-copy-command-"]')).toHaveCount(0);
-  if (!handoff) return link;
+  if (!handoff) return {link, genesis};
   const statePath = process.env.OPD_NODE_INVITE_STATE || '/e2e/test-results/node-invite.env';
-  fs.writeFileSync(statePath, `# Generated by the node invite E2E case for the orchestrator.\nOPD_NODE_INVITE_LINK=${shellQuote(link)}\n`);
+  fs.writeFileSync(statePath, `# Generated by the node invite E2E case for the orchestrator.\nOPD_NODE_INVITE_LINK=${shellQuote(link)}\nOPD_TRUSTED_GENESIS=${shellQuote(genesis)}\n`);
   console.log('[opendeploy-e2e] node invite link handed to the orchestrator');
 }
 
@@ -361,8 +352,7 @@ export async function acceptWaitingWorker(page, {machineID, workerName, expectNo
   await expect(page.getByRole('heading', {name: 'Pending requests'})).toBeVisible();
 
   const requestRow = page.locator('tr').filter({hasText: machineID}).filter({hasText: 'Accept'});
-  // The request arrives once the orchestrator has set the link on the
-  // worker and restarted it.
+  // The request arrives once the installed worker has started.
   await expect(requestRow).toBeVisible({timeout: WORKER_REQUEST_TIMEOUT});
   await byTestId(requestRow, 'enrollment-node-name-input', requestRow.getByRole('textbox')).fill(workerName);
   await byTestId(requestRow, 'enrollment-accept-button', requestRow.getByRole('button', {name: 'Accept'})).click();
@@ -1367,7 +1357,8 @@ export async function runBackupRestoreSetup(page, opts = {}) {
   await ensureE2EObjectStorage(page, cfg);
 
   await configureBackupSettings(page, cfg);
-  writeBackupRestoreState(cfg, await rotateRootKey(page));
+  const {genesis} = await createNodeInvite(page, {label: `restore genesis ${Date.now()}`, handoff: false});
+  writeBackupRestoreState(cfg, genesis);
   await waitForBackupReplicationInSync(page);
 }
 
@@ -1615,16 +1606,6 @@ async function configureBackupSettings(page, cfg) {
   }
 }
 
-// rotateRootKey rotates the root key from Settings and returns the new one.
-async function rotateRootKey(page) {
-  await byTestId(page, 'nav-settings', page.getByText('Settings')).click();
-  const button = page.getByTestId('root-key-rotate');
-  await expect(button).toBeVisible({timeout: LONG_UI_TIMEOUT});
-  await expect(page.getByTestId('root-key-rotation-due')).toHaveCount(0);
-  await button.click();
-  return saveShownRootKey(page);
-}
-
 async function setSettingText(page, label, value) {
   const row = settingRow(page, label);
   await row.getByRole('textbox').fill(value);
@@ -1689,7 +1670,7 @@ async function waitForHTTPReady(url, label) {
   }, {message: `expected ${label} to become ready`, timeout: BACKUP_RESTORE_TIMEOUT}).toBe(true);
 }
 
-function writeBackupRestoreState(cfg, restoreRootKey) {
+function writeBackupRestoreState(cfg, genesis) {
   fs.mkdirSync(path.dirname(cfg.statePath), {recursive: true});
   const values = {
     OPD_RESTORE_S3_ACCESS_KEY_ID: cfg.minioRootUser,
@@ -1698,11 +1679,12 @@ function writeBackupRestoreState(cfg, restoreRootKey) {
     OPD_RESTORE_S3_PATH: cfg.path,
     OPD_RESTORE_S3_REGION: cfg.region,
     OPD_RESTORE_S3_ENDPOINT: cfg.endpoint,
-    OPD_RESTORE_ROOT_KEY: restoreRootKey,
+    OPD_RESTORE_GENESIS: genesis,
   };
   const lines = [
     '# Generated by the optional OPD_BACKUP_RESTORE E2E extension: where the',
-    '# harness copies the block files from, and the root key of the cluster.',
+    '# harness copies the block files from and the cluster ID. The orchestrator',
+    '# holds the root phrase in a file of its own.',
     ...Object.entries(values).map(([key, value]) => `${key}=${shellQuote(value)}`),
     '',
   ];

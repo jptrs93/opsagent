@@ -4,10 +4,10 @@
 primary proves how it turned that proposal into the accepted mutations.
 The block seal commits to the result and the evidence. The primary checks
 each write [before accepting it into the pending block](signed-writes-and-verification.md#admission-at-the-primary).
-An independent reader checks the same relationship in stream order.
+An independent reader checks the same relationship in global write order.
 
-The [Rust implementation](../engineering/signed-core.md) uses the digest
-below in the browser, primary and replay reader. The [common protocol](../../datamodel/protocols/common.dm)
+The [specification](../../spec/index.html#write-proofs) defines the digest
+used by the [Rust implementation](../engineering/signed-core.md). The [common protocol](../../datamodel/protocols/common.dm)
 defines the positional references. The remaining operation catalogue
 includes target rules for incomplete workflows. Never retry a failed
 proof against a different interpretation.
@@ -23,25 +23,25 @@ material and out-of-range integers. Hash bytes directly, never their hex
 or JSON representation.
 
 ```text
-D = H("OpenDeploy/authored-write/v1" || tenant || BE32(stream)
-      || BE64(key_id) || nonce || H(E) || flags || admission
+D = H("OpenDeploy/authored-write/v3" || tenant
+      || BE64(key_id) || H(E) || flags || admission
       || BE32(count) || M[0] || ... || M[count-1])
 ```
 
-- `tenant` is the 32-byte pinned founding control statement hash.
-  `stream` is the core field tag (3) for `WriteProof`. A write spanning
-  both streams repeats the header and proof in two atomic events.
-  Each event hashes its own accepted mutations. Only the proposed core
-  mutations enter the challenge.
+- `tenant` is the 32-byte cluster ID, the control head of the founding
+  decision.
+  A mixed write has one event and one proposal digest. Both branches
+  commit to the complete event hash and position.
 - `E` is the [encoded event header](../../rust/crates/datamodel/src/block_codec.rs)
   with author kind (tag 1), author ID (2), optional session (3), signed
-  author time in milliseconds (4, zigzag) and full operation ID (5).
-  Require a known, nonzero operation ID. The header is identical on
-  proposal and acceptance. Encode the session as a typed numeric
-  handle (user 1, agent 2, instance 3). User and agent IDs are the public
-  numeric IDs of their reported records. Core binds them through the
-  signing keys. Never include a bearer or a pickup secret.
-- The operation, author kind and session alternative select exactly one
+  author time in milliseconds (4, zigzag), full operation ID (5) and
+  fresh 8-byte request nonce (6).
+  Require the proposal's operation ID to match the permitted write.
+  Convert the six proposal fields to EventHeader before hashing, with
+  the nonce present. Only workloads include their instance session
+  in a new proposal. User and agent authors use their distinct kinds
+  and the same user ID. Never include a bearer or a pickup secret.
+- The operation and author kind select exactly one
   key namespace. `key_id` names that record in this tenant. A user key
   enrolment, credential revocation or write activation selects `UserKey`.
   Ordinary user and agent writes select `UserSigningKey` and
@@ -51,21 +51,19 @@ D = H("OpenDeploy/authored-write/v1" || tenant || BE32(stream)
   the parent `UserInvite`, `NodeInvite` or `UserRecovery`. For a member node
   or root it equals the author ID. Reject ambiguous combinations. The
   signer is resolved from the state immediately **before** this write.
-- `nonce` is a fresh, nonzero 32-byte random value. `flags` is two bytes,
+- `flags` is two bytes,
   a reserved zero followed by the presence of `admission` (0 or 1). An absent field
   contributes zero bytes. A present field contributes exactly 32 bytes
   as defined [below](#identity-and-delegation). The operation determines
-  the flags. `count` counts the authored core mutations in order.
-- Sign the 32 bytes of `D` as the message with
-  [Ed25519](https://www.rfc-editor.org/rfc/rfc8032#section-5.1.6).
-  For a WebAuthn credential, use `D` as the challenge. The primary issues
-  the single-use nonce for the intended ceremony. Keep the original
-  client data, authenticator data and signature. Follow the
-  [WebAuthn assertion checks](https://www.w3.org/TR/webauthn-3/#sctn-verifying-assertion)
-  with the registered ES256 key, pinned RP ID and origin, presence and
-  verification required. Replay checks the assertion and challenge.
-  Server-side challenge issuance remains a login-service check.
-  HPKE recipient keys have no signing role.
+  the flags. `count` counts all proposed mutations in order.
+- Ed25519 signs the 32 bytes of `D` directly. Native P-256 uses `D` as
+  its ECDSA digest. WebAuthn ES256 uses the challenge `R || D` with a
+  fresh 16-byte prefix `R` from the leader. The [passkey profile](../../spec/index.html#passkey-writes)
+  defines exact reconstruction and verification using the public origin
+  immediately before the write. The live leader also checks and consumes
+  the issued prefix. Login uses an independent 32-byte challenge and
+  its assertion stays out of the log. HPKE recipient keys have no
+  signing role.
 
 ### Mutation and event commitments
 
@@ -84,7 +82,7 @@ B     = H(empty)                                          delete
 split(unredacted, commitments) =
         H("OpenDeploy/parts/v2" || H(body(unredacted)) || commitments)
 event = H(H(E) || accepted_M[0] || ... || accepted_M[n-1]
-          || H(encoded_event_signature))
+          || H(encoded_canonical_proof))
 ```
 
 In [CoreMutation](../../datamodel/wire/core_stream.dm), `unredacted`
@@ -97,50 +95,47 @@ below. Unsplit records and deletes have an empty list.
 
 Apply the specified substitutions to compute authored
 `M` for `D`. Use the actual resolved log record for `accepted_M`. The
-signature field contains the complete encoded proof for a proof-bearing
-event. Hash its exact bytes once in the event commitment, or the empty
-string where absence is allowed. The author's own signature, leader
+signature field contains the stored proof for an ordinary signed event.
+Hash its [canonical form](../../spec/index.html#canonical-write-proof),
+or the empty string where absence is allowed. The author's own signature, leader
 clock, sequence and block seal are outside `D`.
 
 ### Encoding example
 
 For a core `EntityWrites` delete of Space 7 producing version 4, take
-user 5, user session 1, time 1700000000000, operation `0x0001001c`,
-key 9, tenant bytes `00..1f` and nonce bytes `20..3f` in ascending order.
+user 5, no session, time 1700000000000, operation `0x0001001c`,
+key 9, tenant bytes `00..1f` and nonce bytes `20..27` in ascending order.
 Both flags are zero. This tests encoding independently of permissions.
 
 ```text
-E  080110051a0208012080a0abfef962289c8004
+E  080110052080a0abfef962289c800432082021222324252627
 T  0808100318072004
 M  537cbd4d82a4bf1d372fb640fcd1f637229713c83580c764321b87ec09d05f00
-D  ce5e859426b589e8c94eb1463157f8b59b55345dd2f6dcf4d748d01c04df9a56
+D  1f2e8bd5e8394213b4878c6fdbcfac32ad2060da17954af444be26cf27f61465
 ```
 
 ### Time and replay
 
 The [encoding test](../../rust/crates/engine/src/integration/authority.rs)
-checks the example. The implementation counts only the core mutations of
-a combined operation. Approval, activation or revocation of a read session
-may add a reported change. A redacted core reader cannot attest to it.
+checks the example. The author signs the entire proposal. The leader
+commits to all accepted mutations.
+A redacted core reader can authenticate the included reported mutations
+but lacks the reported history needed to check their predecessors.
 
 Use one nondecreasing block time `t`. For ordinary proofs require
 `0 ≤ t − author_time ≤ 300000 ms` and a live key at `t`, with expiry
 exclusive. A backdated author time cannot revive a key. Never accept a
 future-dated revocation as continued authority. Revocation takes effect
-at its position in the stream.
+at its global write position.
 
-A normalized create can be replayed under a new ID. Rust stores a
-signer-scoped nonce marker and author time. It rejects duplicates and
-uses a conservative cutoff on checkpoint restore. The following additional
-receipt cache could support idempotent retries. For every accepted
-`D` keep the signing namespace, key ID, nonce and digest within its
-tenant and stream through `author_time + 300000` inclusive. Use the copy key’s
-namespace and assigned ID for redemption. Reject a second log
-entry for the same nonce. An exact network retry can return the original
-receipt. Stage this index with the operation and retain unexpired entries
-through checkpoint, restart and promotion. Apply additional once-only
-checks to pending offers, admissions and pickups. This bounds replay
-within one history. [Independent freshness and forks](signed-writes-and-verification.md#freshness)
+The [replay rule](../../spec/index.html#replay-protection) covers both
+signed and unsigned proposals. The cluster rejects a duplicate
+`(author_kind, author, author_time, nonce)`, including an unchanged
+proposal with a fresh proof. Rejection does not return a receipt.
+Check the outcome before building a new proposal. Rust uses a conservative
+cutoff at a materialised checkpoint. `RegisterLinkKey` uses permanent
+public key uniqueness instead of the ordinary time window.
+[Independent freshness and forks](signed-writes-and-verification.md#freshness)
 remain separate problems.
 
 ## Assignment and preservation
@@ -194,9 +189,9 @@ content. Check current authority over every target and referenced scope.
 | Operation | Authored input and acceptance |
 | --- | --- |
 | `EntityWrites` | Sign each eligible mutation in full. No references to same-write creates. A pin can name the resulting version of a pre-existing entity updated here. Operator updates to Node omit and preserve `reported.key_material`. Only a node report replaces that inventory. Node admission binds the exact requested machine identity and signing key. |
-| `ViewedUpdates` | For invite and recovery revocations change only revocation state. Preserve any stored link secret. Read-session edits preserve bearer material and move to reported. The owner can rename their profile by signing the complete resulting record. Agent approval follows the delegation rule below. Disallow other edits through this shortcut. |
-| `RenameAccount` and self-rename via `ViewedUpdates` | Once credentials are separate, sign the full resulting user profile, including the unchanged email. Only the name may change. A full reader checks that restriction. Refuse this form while a writer lacks part of the profile. Never reveal a hidden credential to enable a rename. |
-| `ResetNixStore` | Sign the exact generation create or next-version update under the operation's access rule. |
+| `RevokeLink` | Update a complete invite or recovery record at its next version. Only the change from Active to Revoked is allowed. The signature binds the entire record, including both partitions where present. |
+| Self-rename through `EntityWrites` | Submit the complete user, including the unchanged handle and email. Only the name may change. |
+| `ResetNixStore` | In `TrustedLeader` the leader builds the generation create or update after checking access. `VerifiedWrites` requires a signed proposal. |
 | `DeploymentMove` | Sign any leading grant/template changes removing source references, clone a stopped deployment across spaces, keep the old volume identity (old ID if unset), update address space/ID, volume and network-policy references, then delete the source. Retarget or delete incoming ingresses first. |
 | `PlainValueMove`, `AssetMove` | Clone across spaces, allow the specified destination directory, preserve content, rewrite relevant dependency pins and delete the source last. |
 | `SecretMove` | Clone a workload secret across spaces with destination placement and fresh encryption. Rewrite deployment and ingress pins. Delete the source last. System secrets cannot move. |
@@ -223,10 +218,10 @@ reported runner status that a core-only worker cannot check.
   using the minimal unsigned varint and raw encrypted bytes.
 - For this mutation only, the authored `B` is `split(unredacted, C)`.
   The accepted `B` is `split(resolved_unredacted, H(redacted) || C)`. The
-  keeper seals the inner wrap against the resolved identity and content.
+  secret guard seals the inner wrap against the resolved identity and content.
   The last digest in `C` is the stored `wrap_hash`. Check it on opening.
   The public proof binds the encrypted input. It cannot prove that the
-  keeper stored a usable wrap or that a move kept the same plaintext.
+  guard stored a usable wrap or that a move kept the same plaintext.
   Never log plaintext, a plaintext digest or the unsealed inner wrap.
 - A `SecretValue` create stands alone. An update can also repin existing
   deployments and ingresses. Include every such repin, move deletion or
@@ -240,37 +235,36 @@ reported runner status that a core-only worker cannot check.
   This draft uses its mutation rules inside `D`. There is one outer
   author proof. For `CustodialKeyRecovery`, append the digest of each
   encoded wrap to `commitments` in order. Standard has the private
-  key wrap. TDH2a has custodian share then primary share.
-- A primary-owned `PrimarySealed` system secret binds the final ciphertext
-  under primary authorship. A client cannot authenticate a transformation
-  from plaintext to opaque ciphertext by signing blank metadata. Exclude
-  that client write from the authenticated profile until its approval
-  statement and sealing boundary are specified.
+  key wrap. TDH2a has custodian share then leader share.
 
 ## Identity and delegation
 
 ### Rust operation mapping
 
-The [client protocols](../../datamodel/protocols/client/authentication.dm)
-use `AdmitAdmin` for local root admission, `EnableWrites` for a passkey
-delegation, `RegisterUserKey` and `RevokeUserKey` for permanent credentials
-and `RevokeSigningSession` for a signed session close. Passkey login and
-resume by themselves only establish reported read sessions. The account
-rename path signs the complete resulting profile via `ViewedUpdates`.
-The primary restores the private handle before checking the signature.
+Both trust modes check signatures on live core proposals from users,
+agents, nodes and workloads.
+`TrustedLeader` can replay unsigned historical writes. The
+[client protocols](../../datamodel/protocols/client/authentication.dm)
+use `AdmitAdmin` for local root admission and `PasskeyLogin` or `KeyLogin`
+to create a reported read session. `ResumeSession` rebinds an existing
+session. [Separate writes](../../datamodel/protocols/client/writes.dm)
+authorise temporary keys (`EnableWrites`), manage permanent credentials
+(`RegisterUserKey` and `RevokeUserKey`) and revoke temporary keys
+(`RevokeUserSigningKey`). A rename submits the complete user via `EntityWrites`.
+The owner receives the handle in the user projection.
 
 [Signed link exchanges](../../datamodel/protocols/client/links.dm)
 carry ordinary signed writes. `CreateSignedLink` submits the user
 invite or recovery parent. Nodes use `EntityWrites` for the parent,
 the same check and registration operations, then `EnrollmentRequest`.
-`CheckSignedLink` checks the signed create without reserving an ID.
+`CheckSignedLink` checks the signed create and copy holder proof without reserving an ID.
 After local passkey creation, `RegisterLinkKey` submits the issuer’s
-`EntityWrites` create and returns the committed copy ID. The browser
+signed create with that same operation ID and returns the committed copy ID. The browser
 signs `AcceptInvite` or `RedeemRecovery` with that ID and submits it
 through `SubmitSignedLink`. For each write use its own
 logical operation ID for the digest. An approval or recovery status
-change preserves the digest of the predecessor's redacted profile
-partition. Revoke old credentials explicitly, in ascending ID order,
+change includes the complete user and commits to its actual
+profile partition. Revoke old credentials explicitly, in ascending ID order,
 on recovery.
 
 Check an admission signature against the authority at admission. A later
@@ -280,17 +274,15 @@ The only continuing children of a `UserKey` are the owner's
 Checking the parent on use enforces the [revocation boundary](user-invite-links.md#what-revoking-a-user-key-affects)
 without rewriting child records or traversing past approvals.
 
-A copy key create and its redemption both sign the ordinary `D`.
-The issuer signs one create with ID zero and version one. Bind the
-parent ID, issuing signing key ID and public key. Recovery also binds the
-target user. A node invitation binds the cluster CA fingerprint. Verify the standalone create against the issuer and open
-parent at registration. Return the original ID on retry. Reject mixed
-or future-dated creates and any second registration of the same public
-key. This permanent uniqueness constraint allows the pre-signed
-create to predate the normal window and checkpoint cutoff. Verify the
-holder’s fresh signature using the assigned key ID. On every use check
-the original issuer’s live authority, parent, target, expiry, revocation
-and remaining uses.
+Each [copy registration](../../spec/index.html#link-key-registration)
+uses an ordinary signed create with ID zero. It binds the parent ID,
+issuer's temporary signing key ID and fresh public key. Recovery also
+binds the target user. `ClusterIdentity` in the control state binds the
+internal cluster CA.
+Apply the normal freshness window and permanent public key uniqueness.
+For every subsequent use require an active user, active permanent
+credential, current authority and open parent. Temporary key expiry
+or revocation leaves previously issued copies usable.
 
 The [approval digest](../../rust/crates/datamodel/src/authority.rs)
 supplements the ordinary challenge.
@@ -304,70 +296,54 @@ supplements the ordinary challenge.
 
 | Operation | Required authority and effect |
 | --- | --- |
-| `AdmitAdmin`, `CreateRootAdmin`, `RecoverRootAdmin` | The administrative root bound to pinned genesis signs the complete grant, user and credential changes, without a session. On create, reference the newly created user by position in the grant and keys. On recovery retain the existing administrator's ID and grants, revoke all old credentials and delegations, replace the keys, end reads and restore active status atomically. |
-| `RotateRootKey` | Fail closed pending a continuity and lost-key decision. The existing administrator reset path cannot prove continuity. Control succession is a separate protocol. |
-| `PasskeyRegister`, `DeletePasskey` | A live permanent credential of the same active user signs the new permanent key or explicit revocation. Verify new registration at enrolment. Reject a temporary key as sole proof. Require immutable public material and owner. |
-| `PasskeyLogin` and deferred write activation | A live permanent credential signs the exact temporary key create, including owner, parent, public identifier, public key and expiry. Set the header's user session to that identifier. The primary binds it to a matching read session, new or existing. Read-only login creates no core key. |
-| `PasswordLogin`, `ChangePassword`, `ResumeSession` | Legacy password changes and bearer authentication confer no write authority. A resumption proves read access to the primary. A later write still requires a live signing key. |
-| Ordinary user or agent write | Resolve the typed key and active owner, match the session and parent, check activation, expiry and revocation. Verify current rights, including denies and the delegated subset for an agent. A valid signature alone grants no permission. |
-| `RevokeSession`, `RevokeAgentSession` | Verify the owner's signed revocation of the target session's keys. An agent may revoke only its own session. See [session revocation](#session-revocation). |
+| `AdmitAdmin`, `RecoverRootAdmin` | At least the threshold of the root signers sign the complete grant, user and credential changes in a [root write proof](../../spec/index.html#root-write-proofs) over the current control head, without a session. On create, reference the newly created user by position in the grant and keys. On recovery retain the existing administrator's ID and grants, revoke all old credentials and delegations, replace the keys, end reads and restore active status atomically. |
+| `RewrapRecovery`, `RetireRecoveryCopies` | The root signers sign the exact creates or deletes of recovery copies in a root write proof. |
+| `SubmitControl` | A control decision changes the root signers, a recovery recipient or another part of the control state in both modes. It carries its own signatures. See [control authorisation](../../spec/index.html#control-authorisation). |
+| `RegisterUserKey`, `RevokeUserKey` | A live permanent credential of the same active user signs the new permanent key or explicit revocation. Keep at least one active credential. Reject a temporary key as sole proof. Require immutable public material and owner. |
+| `PasskeyLogin`, `KeyLogin` | Verify a fresh proof of the permanent key, recheck ownership and status, then issue a reported read session. |
+| `ResumeSession` | Bind the connection to an existing read session. A bearer alone grants no human signing authority. |
+| `EnableWrites` | A permanent key signs the temporary key, lifetime and ownership. |
+| Ordinary user or agent write | Resolve the typed key and active owner, check the parent credential, check activation, expiry and revocation. Verify current rights, including denies and the delegated subset for an agent. A valid signature alone grants no permission. |
+| `RevokeSession`, `RevokeAgentSession` | End read access without changing signing authority. An agent may revoke only its own session. See [session revocation](#session-revocation). |
 | `Logout` | Clears the tunnel binding. The browser requests explicit revocation when the user clicks **Log out**. No core authority follows from the tunnel message. |
 | `CreateInvite`, `CreateRecovery` | An authorised user signs the policy, limits and target where applicable. Always verify the administrator's creation of a recovery. Check the matching node and agent invite policies on ordinary entity writes too. |
+| `RegisterLinkKey` | Register one copy key before sharing. Return its ID without consuming a use. |
 | `AcceptInvite` | The invitation copy signs the locked user and initial key. Bind new user references by position and consume one shared use in the next event. |
 | `EnrollmentRequest` | The registered `NodeInviteKey` signs the pending node. The primary also checks [worker and TLS possession](../engineering/signed-core.md#node-invitations). Approval is a separate signed update. |
-| `RedeemRecovery` | Always verify both proofs. Consume the single-use parent for that target, revoke every old credential, install the signed replacements, lock the user and end delegations and reads together. Preserve grants. Require a separate approval to unlock. |
-| `UserApproval` | The administrator signs the decision, admission digest and all grant creates. Permit grants only on initial approval. Rejection grants nothing. Recovery approval restores access without changing grants. |
-| `RequestAgentSession`, `CreateAgentSession` | A copy or the owner initiates a request. The agent generates its pair locally. A pending request conveys no authority. For write access the owner signs an exact delegation, either directly or at approval via `ViewedUpdates`. Bind owner, permanent parent, session identifier, key, expiry and pickup deadline. Never give the agent the owner's private key. |
-| `CollectAgentSession` | The approved agent key signs its own one-time activation before the deadline. Require the signed binding and live parent. Issue the read bearer separately. After activation the delegation has its own lifetime independent of the owner's temporary key. |
+| `RedeemRecovery` | Always verify both proofs. Consume the single-use parent for that target, revoke all live permanent keys, install the signed replacement and lock the user. The leader ends sessions and revokes open agent invitations via `System.EndSessions` in the same block where needed. Preserve grants. Require a separate approval to unlock. |
+| `UserApproval` | The administrator’s permanent key signs activation, the admission digest and all grant creates. Permit grants only on initial approval. Rejection grants nothing. Recovery approval restores access without changing grants. |
+| `RequestAgentSession` | Verify the invitation key’s signature on the [request intent](../engineering/signed-core.md#agent-request-and-pickup). Create a pending session with an inactive bearer and count one use. |
+| `ApproveAgentKey` | The owner’s temporary key signs the requested agent key, naming its permanent parent. The leader records the matching session approval separately. |
+| `CollectAgentSession` | In both modes the approved agent key signs its own activation within fifteen minutes. The leader then activates the bearer. |
+| `RevokeUserSigningKey`, `RevokeAgentSigningKey` | Sign the revocation of exactly one owned key. An agent can sign revocation of its own key. |
 
-For simultaneous sign-in and key creation, allocate a fresh public session
-identifier before the challenge. The permanent key signs the **core**
-create. The primary separately records the read session in reported.
-Likewise the agent signs the core activation and the primary records read
-access. A reported row ID, token hash or later change to either cannot
-alter the signed core operation.
-
-The [read-session split](user-invite-links.md#session-association-and-verification)
-is essential here. The primary checks the connection, public association,
-read lifetime and request matching. Key expiry cannot exceed the linked
-read lifetime. Core contains the evidence for independent write authority,
-including agent activation and revocation. A core reader cannot check
-whether a reported read expired early, a reported request was identical
-or the primary honoured a logout it never published. The reported head in
-a seal commits to the stream without disclosing individual events.
+See the [read-session split](user-invite-links.md#session-association-and-verification).
+The primary checks the connection. A core subscriber can verify the
+key's authorisation and activation without the reported session.
 
 ### Session revocation
 
-For [browser logout](user-invite-links.md#browser-logout), the current
-signing key signs its own revocation. A user can also sign from another
-live session to revoke one of their sessions. The header identifies the
-**signing** session. Each signed key update binds the **target** session
-by its immutable public identifier, owner and key ID.
-
-Check the signer immediately before the write, so self-revocation works.
-Require exactly the live signing keys of the target session. Commit
-their core revocations with the reported read-session closure. Subsequent
-writes in the same block see the revocations. If there are no live signing
-keys, the primary can close the authenticated read session in reported
-without a core event.
-
-Loss of a private key or a connection causes no revocation. A bearer
-cannot substitute for a required signature. The primary has no authority
-to revoke a live signing key on the user's behalf. A core verifier can
-check the revocations independently of reported session state.
+The owner or agent proposes a single complete next-version update,
+preserving the projected token hash. The leader checks the authenticated
+caller and the exact status transition. Neither mode requires a signing
+key for closing a read session. This requires no core write. To revoke both kinds of
+access the client submits a key revocation and closes the session
+separately. A lost reply on either operation does not establish the
+outcome of the other.
 
 ## Machine and primary operations
 
-For `AcquirePrimaryMaterial` the standby signs the new machine slot with
-ID zero. The accompanying retirements must be exactly the old slots for
-that standby, purpose and version. Preserve the leader's copy. Recheck
-the signed transfer request separately at the primary. `AcquireCustody`
+`AcquirePrimaryMaterial` writes nothing. The leader checks the signed
+[key request](../../spec/index.html#key-material-transfers) of the
+standby. `AcquireCustody`
 minting retains its dedicated `OpenDeploy/node-write/v1` proof over the
 original contribution, including its signed recovery digest. The worker
 can verify that proof and the public recovery identity. Comparing the
 recovery wrap itself requires full material.
 
-Use `D` for ordinary signed core machine writes. Primary consequences are separate
+Both modes require signed node reports, instance statuses, ACME
+submissions, instance session creation and service-account writes. Use
+`D` for ordinary machine proposals. Primary consequences are separate
 events with their own operation IDs. Unless an explicit signature is
 required below, the verified leader seal authenticates primary authorship.
 Validate the leader, operation shape, preconditions, ordering and
@@ -377,37 +353,35 @@ author's mutation list to include a primary decision.
 | Operation | Authority, signed input or permitted consequence |
 | --- | --- |
 | `NodeReport`, `NodeStatus`, `InstanceStatuses` | A current member signs its own exact reported facts or statuses for assigned instances. Check permitted fields. A core Node update and reported status belong to separate events. |
-| `InstanceSession` and service-account writes | The assigned node signs the instance, pinned service account, session and public key. Resolve that instance key for subsequent writes. Check membership, instance lifetime, session age and account permissions. Today's combined instance record stays in core until equivalent authority evidence is split out. |
-| `AcmeAttemptReport`, `AcmeAttemptFailure`, `AcmeAttemptCertificate` | The assigned issuer signs the exact attempt transition. Success also signs the custodial secret first, for the system scope, and binds its exact pin. Check the assignment and attempt before accepting. |
-| `Cluster.AcquireCustody` and `System.AcquireCustody` | The assigned holder signs one contribution create with its reserved offer and recovery wrap hash. Verify the leader's offer over `H("OpenDeploy/custody-mint/v1" \|\| enc(MintTerms))`. The next core event must be the leader's establishment of that epoch, recovery and first pair if applicable. It has no separate event signature. Match both against the reservation and verify the contribution proofs. |
-| `AcquirePrimaryMaterial` | Sign the replacement slot create. Validate the implied retirement set against the pre-write state. Only delete previous slots for the same standby, purpose and version. Require the leader to retain a matching copy. |
-| `ApplyControl` | Check the signed `H("OpenDeploy/control/v1" \|\| enc(ControlStatement))` under the previous control policy or pinned founder before trusting the new seal. Require the first core event, correct predecessor and only the corresponding membership and slot changes. |
-| `BootstrapAccess`, `ProvisionSettings`, `BootstrapCluster` | Genesis only. Match the root commitment, initial configuration, slots, built-in access and initial resources to the authorised bootstrap. No implicit administrative credential. Use root-signed admission for a human administrator. |
-| `ConsumeNodeInvite`, `ConsumeUserInvite`, `ConsumeAgentInvite` | Count one use of the matching parent per successful request. Require adjacency within core. If the agent read request moves to reported, keep its signed request evidence in core for independent counting or exclude that counter from the verifier's claim. |
+| `InstanceSession` and service-account writes | The workload supplies a fresh Ed25519 public key. The assigned node signs the instance, pinned service account, session and public key. Resolve that instance key for subsequent writes. Check membership, instance lifetime, session age and account permissions. Today's combined instance record stays in core until equivalent authority evidence is split out. |
+| `AcmeAttemptReport`, `AcmeAttemptFailure`, `AcmeAttemptCertificate` | The assigned issuer signs the exact attempt transition. Success also signs the custodial secret first, for the ingress scope, and binds its exact pin. Check the assignment and attempt before accepting. |
+| `Cluster.AcquireCustody` and `System.AcquireCustody` | The holder, a node whose principal has an entitlement for the scope, signs one contribution create with its reserved offer and recovery wrap hash. Verify the leader's offer over `H("OpenDeploy/custody-mint/v2" \|\| enc(MintTerms))` and its terms against the control state. The next core event must be the leader's establishment of that epoch, recovery and first pair if applicable. It has no separate event signature. Match both against the reservation and verify the contribution proofs. |
+| `Cluster.RewrapCustody` | The holder signs the create of one recovery copy for the current custody recipient. Check the recipient reference against the control state. |
+| `ApplyControl` | Check the signatures over the [control head](../../spec/index.html#control-digest) against the preceding control state, or the founding decision against the pinned cluster ID, before trusting the new seal. Require the first write of its block, the correct predecessor and exactly the [effects](../../spec/index.html#applying-a-control-write) of the decision. |
+| `BootstrapAccess`, `ProvisionSettings`, `BootstrapCluster` | Genesis only. Match the initial configuration, built-in access and initial resources to the authorised bootstrap. No implicit administrative credential. Use root-signed admission for a human administrator. |
+| `ConsumeNodeInvite`, `ConsumeUserInvite`, `ConsumeAgentInvite` | Count one use of the matching parent per successful request. Check adjacency for node and user requests. The agent request is in reported and its invitation signature is transient. A core verifier can check the counter transition alone. |
 | `EndSessions` | Close only the read sessions required by an authorised operation such as account recovery. Check the affected set against pre-state. This event confers no independent authority to revoke signing keys. |
 | `ScheduleInstances`, `ObserveNode` | Permit only legal assignments, lifecycle transitions and observations. A worker checks eligibility and the pinned workload. It need not repeat the scheduling algorithm. |
 | `ReconcileCertificates`, `RenewPrimaryCertificate` | Match desired certificate state, scope and permitted attempt lifecycle or the primary's own certificate replacement. |
 | `RegisterAssetContent`, `AttachAssetContent`, `ReconcileChunks`, `ArchiveChunks` | Restrict to the content or archive lifecycle. Bind upload ownership, size, digest and expiry. A signed asset reference alone cannot authenticate bytes fetched later without checking their digest. |
-| `PrepareCustody` | Restrict assignments, pending keys, pairs, slots and node changes to the permitted provisioning transition. A later join cannot create a new epoch under an old offer. |
-| `System.Prune`, `SetManagedRetention` | Reserved [block rules](../../datamodel/block/block.dm). Require explicit leader proofs over `D`. A prune block has one zero-mutation event per stream with matching headers and block time. Managed retention allows exactly one eligible settings update. Reject until supported. |
+| `PrepareCustody` | Restrict pending keys, pairs and node changes to the permitted provisioning transition. A later join cannot create a new epoch under an old offer. |
+| `System.Prune`, `SetManagedRetention` | Reserved [block rules](../../datamodel/block/block.dm). Require explicit leader proofs over `D`. A prune block has one zero-mutation event affecting both branches at block time. Managed retention allows exactly one eligible settings update. Reject until supported. |
 
 The [node-specific signature](../../rust/crates/datamodel/src/signing.rs)
 for minting covers
-`H("OpenDeploy/node-write/v1" || tenant || BE32(operation) || enc(unsigned AuthoredWrite))`.
+`H("OpenDeploy/node-write/v1" || tenant || BE32(operation) || node_write_v1)`.
+The [fixed signing fields](../../spec/index.html#signing-inputs) preserve
+existing proofs across changes to the proposal envelope.
 The complete contribution is public, so a worker can restore ID zero.
-Standby slot installation uses the partition commitment in `D`. Keep
-the control, offer and transfer signatures separate.
+Keep the control, offer and transfer signatures separate.
 
 Read operations, polling and transport exchanges do not sign log writes.
-For `PrepareReveal` and `RevealSecret` use the separate
-[release request](../../datamodel/protocols/client/secrets.dm) and
-[request digest](../../rust/crates/custody/src/lib.rs) over the canonical
-context and recipient. Bind tenant, requester and proof of authority,
-purpose, observed head, time limits, exact secret version and content
-hash, recipient key and unique request ID. Check current rights, key
-assignment and, for workloads, the assigned deployment version's declared
-pin. Verifying this request cannot be replaced with a signature on a
-previous write or a bearer alone.
+Use the separate [transient request](../../spec/index.html#secret-releases)
+for reveals and node inputs. Its digest binds the cluster, requester,
+operation, observed block, expiry, exact secret version and recipient
+key. The leader checks rights and assigned pins. A remote custodian
+in `VerifiedWrites` checks the signature, signing authority, custody source
+and the material against the exact version's commitments.
 
 ## Verification boundary and checks before integration
 

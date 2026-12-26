@@ -2,6 +2,9 @@ package reconciler
 
 import (
 	"bytes"
+	"context"
+	"fmt"
+	"log/slog"
 
 	"github.com/jptrs93/opsagent/rust/reconciler/apigen"
 )
@@ -18,13 +21,13 @@ func (r *Reconciler) reportNodeStatus() {
 	if r.nodeVersion == 0 {
 		return
 	}
-	proxy, failures, settled := r.software.outcome()
+	proxy, failure, settled := r.software.outcome()
 	if !settled {
 		return
 	}
 	status := apigen.NodeReportedStatus{
 		NodeVersion: r.nodeVersion,
-		Failures:    failures,
+		Failures:    apigen.ReconcileFailures{Proxy: uint32(failure)},
 		Proxy:       proxy,
 	}
 	encoded := status.Encode()
@@ -32,5 +35,22 @@ func (r *Reconciler) reportNodeStatus() {
 		return
 	}
 	r.nodeStatus = encoded
+	if failure != 0 {
+		logProxyFailure(r.ctx, failure, proxy.Value)
+	}
 	r.cfg.Report(apigen.ReconcilerStatus{Value: apigen.ReconcilerStatusValueOneof{NodeStatus: &status}})
+}
+
+func logProxyFailure(ctx context.Context, failure proxyCause, proxy apigen.ProxyStatus) {
+	if failure == proxyCrashed {
+		runner := proxy.Runner.Value
+		exit := "none"
+		if runner.ExitCode.Present {
+			exit = fmt.Sprint(runner.ExitCode.Value)
+		}
+		slog.ErrorContext(ctx, fmt.Sprintf("the proxy of release %s crashed exitCode=%s crashReason=%d restarts=%d", proxy.Version, exit, runner.CrashReason, runner.NumberOfRestarts))
+		return
+	}
+	preparer := proxy.Preparer.Value
+	slog.ErrorContext(ctx, fmt.Sprintf("the image of the proxy of release %s could not be prepared inputs=%v image=%v", proxy.Version, preparer.Inputs, preparer.Image.Value))
 }

@@ -18,7 +18,7 @@ func ProvisionRuntime() error {
 	}
 	tmp, err := os.MkdirTemp("", "opendeploy-runtime-")
 	if err != nil {
-		return err
+		return runtimebin.Failed(runtimebin.InstallFailed, err)
 	}
 	defer os.RemoveAll(tmp)
 	var deps []runtimebin.Staged
@@ -56,7 +56,7 @@ func ReconcileRuntime(ctx context.Context) error {
 	}
 	runtimebin.ReconcileAtStartup(ctx)
 	if !unitActive(containerdService) {
-		return systemctl("start", containerdService)
+		return startFailed(systemctl("start", containerdService))
 	}
 	return nil
 }

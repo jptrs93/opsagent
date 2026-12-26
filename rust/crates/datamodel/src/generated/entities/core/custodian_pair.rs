@@ -4,12 +4,21 @@
 pub struct CustodianPair {
     pub id: u64,
     pub key_id: u64,
-    pub assignment_id: u64,
+    pub holder: CustodianPairHolder,
     pub custodian_point: [u8; 32],
-    pub primary_point: [u8; 32],
+    pub leader_point: [u8; 32],
     pub custodian_proof: ShareProof,
-    pub primary_proof: ShareProof,
+    pub leader_proof: ShareProof,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum CustodianPairHolder {
+    CustodyEntitlementId(u32),
+    LeaderAndStandbys(LeaderAndStandbys),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct LeaderAndStandbys {}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ShareProof {

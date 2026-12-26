@@ -9,7 +9,6 @@ engine checks access and commits mutations.
 | Work | Where it runs | Default admission per primary |
 | --- | --- | --- |
 | Public Git catalog, passkeys, certificates, transfer tickets | Inline on the application owner | One step at a time per owner |
-| Password and root-key derivation | Tokio `spawn_blocking` | 2 jobs via `Services::expensive_limit` |
 | Remote GitHub and registry queries | Tokio async tasks | Opt in with a discovery limit |
 | Archive metadata and custom synchronous Git providers | Tokio async tasks for archives, `spawn_blocking` for synchronous providers | 16 jobs combined via `Services::provider_limit` |
 | Asset uploads and downloads | Async HTTP and Tokio file I/O | 32 active transfers via `Services::transfer_limit` |
@@ -99,24 +98,26 @@ disabled. Network calls consume no blocking worker slot.
 The default [bearer resolver](../runtime/src/session.rs) handles user, agent
 and instance sessions. A fresh sign-in returns a new bearer separately from
 session metadata. Resumption returns only metadata. The engine rechecks
-the account revision, active status and applicable login policy after
-verification. Binding follows publication. Argon2id runs under the
-expensive-work limit. The owner handles WebAuthn inline, except when
-enrollment also needs password hashing in the same step. A missing user still incurs password
-verification work.
+the account revision, active status and permanent key before issuing a
+session. Binding follows publication. The owner checks the signature
+on a login challenge inline. It keeps the [challenge](../../../spec/index.html#signing-inputs)
+of a root signer, and the engine checks the answer against the root
+signers of the control state.
 
-Configure `Services::passkeys` with one trusted WebAuthn relying party per
-tenant. The application holds each ceremony for a single proof and checks
-a five-minute expiry on use. The current adapter uses 16-byte user handles
-and JSON-encoded webauthn-rs passkey records. The host must supply the actual trusted origin.
+The host builds `Services::passkeys` from the committed public origin
+of each cluster. Its hostname is the WebAuthn relying party ID. The
+application holds each login challenge for a single proof and checks
+a five-minute expiry on use. The credential ID and ES256 public key
+live in a [UserKey](../../../datamodel/entities/core/user_key.dm).
+A [write assertion](../../../docs/engineering/signed-core.md#what-the-worker-checks)
+uses a separate challenge bound to the proposal.
 
 `Host::vault` can supply a [Vault](../auth/src/vault.rs) per tenant.
-The default host methods seal and unseal using its resident master key.
-Root-key opening and replacement wrapping share the Argon2id budget. Rotation
-rechecks the prior key set and permission before committing. Keep the
-unlocked host available if a response carrying a replacement key is lost.
-Machine-key persistence and unattended startup remain host work. Root
-creation expects the built-in cluster admin grant template at ID 1.
+The vault holds the keys of the node: its seed and the local store with
+the guard key versions and the custody material. The cluster holds no
+private key of the root, so no request derives one. Persisting the node
+seed and unattended startup remain host work. The admission of an administrator by the root
+expects the built-in cluster admin grant template at ID 1.
 
 ## Assets and certificates
 
@@ -159,8 +160,10 @@ has a client certificate. The issuer chooses the extensions and uses only
 the verified public key from the signed certificate request (CSR).
 Certificates and requests use PEM. Private keys use PKCS#8 PEM.
 
-`Secondary::generate` simulates a new machine. Save its key locally before
-sending the request. `Secondary::from_key` reconstructs the identifier and
-CSR after restart. `Secondary::accepts` checks the pinned CA fingerprint,
-validity, client purpose and machine identity. Keep the pin obtained from
-the invite creator independently of the certificate response.
+`Secondary::generate` simulates a new machine with a fresh node seed.
+`Secondary::of` derives the same TLS key, identifier and CSR from a
+saved seed after restart. `Secondary::accepts` checks the CA against a
+given fingerprint, then validity, client purpose and machine identity.
+The [worker](../worker/README.md) takes that fingerprint from the
+cluster identity of the control sequence it verified from its trust pin,
+independently of the certificate response.

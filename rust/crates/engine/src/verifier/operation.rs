@@ -1,13 +1,109 @@
 //! Accepted mutation shapes. Operations that write only to the reported
 //! stream never appear here. Actor permissions are a separate question.
+use super::proof::{require, valid_public};
 use super::*;
 use crate::Form;
 use MutationKind::*;
+use datamodel::{
+    block::AuthorKind,
+    views::core::{AgentSigningKeyView, UserSigningKeyView},
+};
 
 pub(super) fn copy_create(event: &CoreEvent) -> bool {
-    event.header.operation_id == client::ENTITY_WRITES
+    event.header.operation_id == client::REGISTER_LINK_KEY
         && matches!(event.mutations.as_slice(), [m] if m.header.kind == Create &&
-            matches!(m.header.entity_type, USER_INVITE_KEY | NODE_INVITE_KEY | USER_RECOVERY_KEY))
+            matches!(m.header.entity_type, USER_INVITE_KEY | NODE_INVITE_KEY | USER_RECOVERY_KEY | AGENT_INVITE_KEY))
+}
+
+/// Check the whole write before projecting to core. A single-record
+/// operation cannot hide additional mutations in the reported stream.
+pub(super) fn proposal_shape(event: &CoreEvent) -> Result<()> {
+    let h = &event.header;
+    let op = h.operation_id;
+    if op == client::REGISTER_LINK_KEY {
+        return require(copy_create(event));
+    }
+    if event.signature.is_some()
+        && matches!(
+            op,
+            client::ADMIT_ADMIN
+                | client::RECOVER_ROOT_ADMIN
+                | client::REWRAP_RECOVERY
+                | client::RETIRE_RECOVERY_COPIES
+                | client::REDEEM_RECOVERY
+                | client::ACCEPT_INVITE
+                | client::REGISTER_USER_KEY
+                | cluster::NODE_REPORT
+                | cluster::INSTANCE_SESSION
+                | cluster::REWRAP_CUSTODY
+                | cluster::ACME_ATTEMPT_FAILURE
+                | cluster::ACME_ATTEMPT_REPORT
+                | cluster::ACME_ATTEMPT_CERTIFICATE
+        )
+    {
+        require(
+            event
+                .mutations
+                .iter()
+                .all(|m| !reported(m.header.entity_type)),
+        )?;
+    }
+    if matches!(op, client::ROTATE_CUSTODIAL_KEYS | client::ROTATE_GUARD_KEY) {
+        return require(event.mutations.len() == 1 && event.signature.is_some());
+    }
+    if matches!(op, client::REVOKE_LINK | client::REVOKE_USER_KEY) {
+        return require(
+            event.mutations.len() == 1 && h.author_kind == AuthorKind::User && h.session.is_none(),
+        );
+    }
+    if !matches!(
+        op,
+        client::ENABLE_WRITES
+            | client::APPROVE_AGENT_KEY
+            | client::COLLECT_AGENT_SESSION
+            | client::REVOKE_AGENT_SIGNING_KEY
+            | client::REVOKE_USER_SIGNING_KEY
+    ) {
+        return Ok(());
+    }
+    let [m] = event.mutations.as_slice() else {
+        return Err(Error::Denied);
+    };
+    require(h.session.is_none())?;
+    let bytes = m.unredacted.as_deref().ok_or(Error::Malformed)?;
+    if op == client::ENABLE_WRITES {
+        return require(
+            h.author_kind == AuthorKind::User
+                && m.header.entity_type == USER_SIGNING_KEY
+                && m.header.kind == Create,
+        );
+    }
+    if op == client::REVOKE_USER_SIGNING_KEY {
+        require(
+            m.header.entity_type == USER_SIGNING_KEY
+                && m.header.kind == Update
+                && h.author_kind == AuthorKind::User,
+        )?;
+        let k = UserSigningKeyView::validate(bytes)?;
+        return require(k.user_id() == h.author && k.status() == UserSigningKeyStatus::Revoked);
+    }
+    require(m.header.entity_type == AGENT_SIGNING_KEY)?;
+    let k = AgentSigningKeyView::validate(bytes)?;
+    require(k.user_id() == h.author && m.header.entity_id == k.id())?;
+    require(match (op, m.header.kind, k.status()) {
+        (client::APPROVE_AGENT_KEY, Create, AgentSigningKeyStatus::AwaitingCollection) => {
+            h.author_kind == AuthorKind::User
+                && valid_public(&k.public_key())
+                && (event.signature.is_none() || k.user_key_id().is_some())
+        }
+        (client::COLLECT_AGENT_SESSION, Update, AgentSigningKeyStatus::Active) => {
+            h.author_kind == AuthorKind::Agent
+        }
+        (client::REVOKE_AGENT_SIGNING_KEY, Update, AgentSigningKeyStatus::Revoked) => {
+            matches!(h.author_kind, AuthorKind::Agent | AuthorKind::User)
+        }
+        _ => false,
+    })
 }
 
 pub(super) fn shape(event: &CoreEvent) -> Result<()> {
@@ -18,14 +114,30 @@ pub(super) fn shape(event: &CoreEvent) -> Result<()> {
     };
     let kind = |m: &CoreMutation| (m.header.entity_type, m.header.kind);
     let one = |s, k| rest.is_empty() && kind(first) == (s, k);
-    let user_keys = |m: &CoreMutation| matches!(kind(m), (USER_KEY, Create | Update));
+    let credentials = |records: &[CoreMutation], recovery: bool| {
+        records
+            .iter()
+            .all(|m| kind(m) == (USER_KEY, Create) || recovery && kind(m) == (USER_KEY, Update))
+    };
     let valid = match op {
-        client::ENTITY_WRITES => {
-            copy_create(event)
-                || changes
-                    .iter()
-                    .all(|m| crate::submission::writable(m.header.entity_type, m.header.kind))
-        }
+        client::REGISTER_LINK_KEY => copy_create(event),
+        client::ROTATE_CUSTODIAL_KEYS => one(CUSTODIAL_KEY, Create),
+        client::ROTATE_GUARD_KEY => one(GUARD_KEY, Create),
+        client::REWRAP_RECOVERY => changes.iter().all(|m| {
+            matches!(
+                kind(m),
+                (GUARD_KEY_RECOVERY | CUSTODIAL_KEY_RECOVERY, Create)
+            )
+        }),
+        client::RETIRE_RECOVERY_COPIES => changes.iter().all(|m| {
+            matches!(
+                kind(m),
+                (GUARD_KEY_RECOVERY | CUSTODIAL_KEY_RECOVERY, Delete)
+            )
+        }),
+        client::ENTITY_WRITES => changes
+            .iter()
+            .all(|m| crate::submission::writable(m.header.entity_type, m.header.kind)),
         client::DEPLOYMENT_MOVE
         | client::ASSET_MOVE
         | client::PLAIN_VALUE_MOVE
@@ -38,11 +150,17 @@ pub(super) fn shape(event: &CoreEvent) -> Result<()> {
                         .iter()
                         .all(|m| matches!(kind(m), (DEPLOYMENT | INGRESS, Update)))
         }
-        client::VIEWED_UPDATES
-            if one(AGENT_SIGNING_KEY, Create) || one(AGENT_SIGNING_KEY, Update) =>
-        {
-            true
+        client::REVOKE_LINK => {
+            rest.is_empty()
+                && matches!(
+                    kind(first),
+                    (
+                        USER_INVITE | USER_RECOVERY | AGENT_INVITE | NODE_INVITE,
+                        Update
+                    )
+                )
         }
+        // Older trusted histories used ViewedUpdates for link revocations.
         client::VIEWED_UPDATES => changes.iter().all(|m| {
             matches!(
                 kind(m),
@@ -61,56 +179,48 @@ pub(super) fn shape(event: &CoreEvent) -> Result<()> {
         client::ENROLLMENT_REQUEST => one(NODE, Create),
         client::CREATE_INVITE => one(USER_INVITE, Create),
         client::CREATE_RECOVERY => one(USER_RECOVERY, Create),
-        client::ACCEPT_INVITE => {
-            kind(first) == (USER, Create) && rest.iter().all(|m| kind(m) == (USER_KEY, Create))
-        }
-        client::CREATE_AGENT_SESSION => one(AGENT_SIGNING_KEY, Create),
-        client::COLLECT_AGENT_SESSION | client::REVOKE_AGENT_SESSION => {
+        client::ACCEPT_INVITE => kind(first) == (USER, Create) && credentials(rest, false),
+        client::APPROVE_AGENT_KEY => one(AGENT_SIGNING_KEY, Create),
+        client::COLLECT_AGENT_SESSION | client::REVOKE_AGENT_SIGNING_KEY => {
             one(AGENT_SIGNING_KEY, Update)
         }
         client::ENABLE_WRITES => one(USER_SIGNING_KEY, Create),
         client::REGISTER_USER_KEY => one(USER_KEY, Create),
         client::REVOKE_USER_KEY => one(USER_KEY, Update),
-        client::PASSKEY_LOGIN if one(USER_SIGNING_KEY, Create) => true,
+        client::REVOKE_USER_SIGNING_KEY => one(USER_SIGNING_KEY, Update),
+        // Earlier trusted histories recorded these operations in core.
         client::PASSKEY_LOGIN | client::PASSWORD_LOGIN => one(USER, Update),
-        client::REVOKE_SESSION | client::REVOKE_SIGNING_SESSION => changes
-            .iter()
-            .all(|m| kind(m) == (USER_SIGNING_KEY, Update)),
         client::PASSKEY_REGISTER if one(USER_KEY, Create) => true,
         client::DELETE_PASSKEY if one(USER_KEY, Update) => true,
-        client::RENAME_ACCOUNT
-        | client::CHANGE_PASSWORD
-        | client::PASSKEY_REGISTER
-        | client::DELETE_PASSKEY => one(USER, Update),
-        client::REDEEM_RECOVERY => {
-            kind(first) == (USER, Update)
-                && !rest.is_empty()
-                && kind(&rest[0]) == (USER_RECOVERY, Update)
-                && rest[1..].iter().all(user_keys)
+        client::RENAME_ACCOUNT | client::PASSKEY_REGISTER | client::DELETE_PASSKEY => {
+            one(USER, Update)
         }
+        client::REDEEM_RECOVERY => match kind(first) {
+            (USER, Update) => {
+                !rest.is_empty()
+                    && kind(&rest[0]) == (USER_RECOVERY, Update)
+                    && credentials(&rest[1..], true)
+            }
+            (USER_RECOVERY, Update) if event.signature.is_none() => credentials(rest, true),
+            _ => false,
+        },
         client::ADMIT_ADMIN | client::CREATE_ROOT_ADMIN => {
             kind(first) == (USER, Create)
                 && !rest.is_empty()
                 && kind(&rest[0]) == (GRANT, Create)
-                && rest[1..].iter().all(|m| kind(m) == (USER_KEY, Create))
+                && credentials(&rest[1..], false)
         }
         client::RECOVER_ROOT_ADMIN => {
-            (kind(first) == (USER, Update) || kind(first) == (USER_KEY, Update))
-                && rest.iter().all(user_keys)
-        }
-        client::ROTATE_ROOT_KEY => {
-            changes
-                .iter()
-                .filter(|m| kind(m) == (ROOT_KEY, Create))
-                .count()
-                == 1
-                && changes.iter().all(|m| {
-                    matches!(
-                        kind(m),
-                        (ROOT_KEY, Create | Update)
-                            | (SECRET_KEYSLOT | CUSTODIAL_KEY_RECOVERY, Create | Delete)
-                    )
-                })
+            if event.signature.is_some() {
+                let keys = if kind(first) == (USER, Update) {
+                    rest
+                } else {
+                    changes.as_slice()
+                };
+                matches!(keys.split_last(), Some((new, old)) if kind(new)==(USER_KEY, Create) && old.iter().all(|m|kind(m)==(USER_KEY, Update)))
+            } else {
+                matches!(kind(first), (USER | USER_KEY, Update)) && credentials(rest, true)
+            }
         }
         cluster::NODE_REPORT => one(NODE, Update) && first.header.entity_id == event.header.author,
         cluster::INSTANCE_SESSION => one(INSTANCE_SESSION, Create),
@@ -121,30 +231,13 @@ pub(super) fn shape(event: &CoreEvent) -> Result<()> {
                 && kind(&rest[0]) == (ACME_ISSUANCE, Update)
         }
         cluster::ACQUIRE_CUSTODY => one(CUSTODIAN_CONTRIBUTION, Create),
-        cluster::ACQUIRE_PRIMARY_MATERIAL => {
-            changes
-                .last()
-                .is_some_and(|m| kind(m) == (SECRET_KEYSLOT, Create))
-                && changes[..changes.len() - 1]
-                    .iter()
-                    .all(|m| kind(m) == (SECRET_KEYSLOT, Delete))
-        }
-        crate::control::APPLY_CONTROL => {
-            kind(first) == (CONTROL_RECORD, Create)
-                && rest.iter().all(|m| {
-                    matches!(
-                        kind(m),
-                        (NODE, Create | Update)
-                            | (SECRET_KEYSLOT | INSTANCE_SESSION, Delete)
-                            | (USER_SIGNING_KEY | AGENT_SIGNING_KEY, Update)
-                    )
-                })
-        }
+        cluster::REWRAP_CUSTODY => one(CUSTODIAL_KEY_RECOVERY, Create),
+        crate::control::APPLY_CONTROL => matches!(kind(first), (CONTROL_WRITE, Create | Update)),
         system::BOOTSTRAP_ACCESS => changes.iter().all(|m| {
             matches!(
                 kind(m),
                 (
-                    USER | GRANT | GRANT_TEMPLATE | ROOT_KEY | SECRET_KEYSLOT,
+                    USER | GRANT | GRANT_TEMPLATE | GUARD_KEY | GUARD_KEY_RECOVERY,
                     Create
                 )
             )
@@ -164,6 +257,7 @@ pub(super) fn shape(event: &CoreEvent) -> Result<()> {
             )
         }),
         system::PROVISION_SETTINGS => one(SYSTEM_CONFIG, Create),
+        system::REVOKE_PASSKEYS => changes.iter().all(|m| kind(m) == (USER_KEY, Update)),
         system::SCHEDULE_INSTANCES => changes
             .iter()
             .all(|m| matches!(kind(m), (INSTANCE, Create | Update))),
@@ -179,26 +273,24 @@ pub(super) fn shape(event: &CoreEvent) -> Result<()> {
             .iter()
             .all(|m| matches!(kind(m), (AGENT_INVITE, Update))),
         system::RENEW_PRIMARY_CERTIFICATE => one(SECRET, Update),
-        system::ADOPT_NODE_KEY => one(NODE, Update),
+        system::ESTABLISH_GUARD_KEY => {
+            kind(first) == (GUARD_KEY, Update)
+                && matches!(rest, [copy] if kind(copy) == (GUARD_KEY_RECOVERY, Create))
+        }
+        system::REWRAP_GUARD_KEY => one(GUARD_KEY_RECOVERY, Create),
         system::REGISTER_ASSET_CONTENT => one(ASSET_CONTENT, Create),
         system::ATTACH_ASSET_CONTENT => changes.iter().all(|m| kind(m) == (ASSET_CONTENT, Update)),
-        system::PREPARE_CUSTODY => changes.iter().all(|m| {
-            matches!(
-                kind(m),
-                (NODE, Update)
-                    | (
-                        CUSTODY_ASSIGNMENT | CUSTODIAN_PAIR | SECRET_KEYSLOT | CUSTODIAL_KEY,
-                        Create | Delete
-                    )
-            )
+        system::PREPARE_CUSTODY => changes.iter().all(|m| match kind(m) {
+            (NODE, Update) => m.header.entity_id == event.header.author,
+            (CUSTODIAL_KEY, Create | Delete) | (CUSTODIAN_PAIR, Delete) => true,
+            _ => false,
         }),
-        system::ACQUIRE_CUSTODY => changes.iter().all(|m| {
-            matches!(
-                kind(m),
-                (NODE | CUSTODIAL_KEY, Update)
-                    | (CUSTODIAL_KEY_RECOVERY, Create)
-                    | (CUSTODIAN_PAIR, Create | Delete)
-            )
+        system::ACQUIRE_CUSTODY => changes.iter().all(|m| match kind(m) {
+            (NODE, Update) => m.header.entity_id == event.header.author,
+            (CUSTODIAL_KEY, Update)
+            | (CUSTODIAL_KEY_RECOVERY, Create)
+            | (CUSTODIAN_PAIR, Create | Delete) => true,
+            _ => false,
         }),
         _ => return Err(Error::Form(Form::OperationUnknown)),
     };

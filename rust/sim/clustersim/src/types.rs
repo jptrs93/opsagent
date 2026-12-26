@@ -26,9 +26,14 @@ pub enum EntityType {
     NodeReportedStatus = 32,
     ServiceAccount = 33,
     InstanceSession = 34,
-    RootKey = 35,
     AgentSessionInvite = 36,
     AssetContent = 37,
+    UserKey = 44,
+    AgentSigningKey = 46,
+    UserInviteKey = 47,
+    NodeInviteKey = 49,
+    AgentSessionInviteKey = 50,
+    GuardKey = 51,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -38,7 +43,7 @@ pub enum Stream {
 }
 
 impl EntityType {
-    pub const ALL: [EntityType; 26] = [
+    pub const ALL: [EntityType; 31] = [
         EntityType::Deployment,
         EntityType::Instance,
         EntityType::Node,
@@ -62,9 +67,14 @@ impl EntityType {
         EntityType::NodeReportedStatus,
         EntityType::ServiceAccount,
         EntityType::InstanceSession,
-        EntityType::RootKey,
         EntityType::AgentSessionInvite,
         EntityType::AssetContent,
+        EntityType::UserKey,
+        EntityType::AgentSigningKey,
+        EntityType::UserInviteKey,
+        EntityType::NodeInviteKey,
+        EntityType::AgentSessionInviteKey,
+        EntityType::GuardKey,
     ];
 
     pub fn of(number: u32) -> Option<EntityType> {
@@ -77,6 +87,8 @@ impl EntityType {
         match self {
             EntityType::InstanceStatus
             | EntityType::NodeObservedStatus
+            | EntityType::AgentSession
+            | EntityType::UserSession
             | EntityType::LogChunk
             | EntityType::DeploymentMetricsChunk
             | EntityType::NodeMetricsChunk
@@ -110,9 +122,14 @@ impl EntityType {
             EntityType::NodeReportedStatus => "NodeReportedStatus",
             EntityType::ServiceAccount => "ServiceAccount",
             EntityType::InstanceSession => "InstanceSession",
-            EntityType::RootKey => "RootKey",
             EntityType::AgentSessionInvite => "AgentSessionInvite",
             EntityType::AssetContent => "AssetContent",
+            EntityType::AgentSigningKey => "AgentSigningKey",
+            EntityType::UserInviteKey => "UserInviteKey",
+            EntityType::NodeInviteKey => "NodeInviteKey",
+            EntityType::AgentSessionInviteKey => "AgentSessionInviteKey",
+            EntityType::GuardKey => "GuardKey",
+            EntityType::UserKey => "UserKey",
         }
     }
 }
@@ -129,6 +146,8 @@ pub struct Change {
 pub struct Write {
     pub author_kind: AuthorKind,
     pub author: u64,
+    /// The live caller used for upload claims. Only an instance session
+    /// enters the accepted write header.
     pub session: Option<EventHeaderSession>,
     pub operation_id: u32,
     pub changes: Vec<Change>,
@@ -201,6 +220,6 @@ mod tests {
             .filter(|entity_type| entity_type.stream() == Stream::Reported)
             .map(|entity_type| entity_type as u32)
             .collect::<Vec<u32>>();
-        assert_eq!(reported, [16, 17, 24, 25, 26, 32]);
+        assert_eq!(reported, [16, 17, 18, 19, 24, 25, 26, 32]);
     }
 }

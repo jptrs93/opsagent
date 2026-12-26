@@ -2,6 +2,7 @@
 //! Reclassifying a final instance also reclassifies its status history.
 use super::*;
 use datamodel::projections::*;
+use datamodel::views::core::AuthzGrantGrantView;
 
 #[derive(Default, Debug, PartialEq, Eq)]
 pub(super) struct Counts {
@@ -109,10 +110,10 @@ fn contribution(e: &Engine, (s, id): Source, pins: &BTreeMap<Pin, usize>) -> Res
             if gone {
                 c.pruned = c.total;
             } else {
-                let i = current::<Instance>(e, id)?.value;
-                if i.state == InstanceTarget::Finalized {
+                let i = current_view::<Instance>(e, id)?;
+                if i.state() == InstanceTarget::Finalized {
                     c.active = 0;
-                    if index.live(DEPLOYMENT, i.deployment.deployment_id) {
+                    if index.live(DEPLOYMENT, i.deployment().deployment_id()) {
                         c.finalised = c.total;
                     } else {
                         c.deleted = c.total;
@@ -128,7 +129,7 @@ fn contribution(e: &Engine, (s, id): Source, pins: &BTreeMap<Pin, usize>) -> Res
         }
         NODE if !gone => {
             c.removed = u64::from(
-                current::<Node>(e, id)?.value.unredacted.status
+                current_view::<Node>(e, id)?.unredacted().status()
                     == NodeLifecycleStatus::MemberEvicted,
             );
             c.active -= c.removed;
@@ -233,10 +234,10 @@ impl Contribution {
                         GRANT_TEMPLATE => {
                             let mut ids = BTreeSet::new();
                             for &id in grants {
-                                if let AuthzGrantGrant::AuthzTemplateGrant(t) =
-                                    current::<AuthzGrant>(e, id)?.value.grant
+                                if let AuthzGrantGrantView::AuthzTemplateGrant(t) =
+                                    current_view::<AuthzGrant>(e, id)?.grant()
                                 {
-                                    ids.insert(t.template_id);
+                                    ids.insert(t.template_id());
                                 }
                             }
                             ids.len() as u64
@@ -269,7 +270,7 @@ impl Contribution {
                 AGENT_SESSION => 15,
                 USER_SESSION => 16,
                 NIX_STORE_GENERATION => 17,
-                SECRET_KEYSLOT => 18,
+                GUARD_KEY => 18,
                 SPACE_DOMAIN_POLICY => 19,
                 NODE_ACCESS_POLICY => 20,
                 ACME_ISSUANCE => 21,
@@ -279,21 +280,21 @@ impl Contribution {
                 NODE_PROFILE => 25,
                 SERVICE_ACCOUNT => 26,
                 INSTANCE_SESSION => 27,
-                ROOT_KEY => 28,
+                GUARD_KEY_RECOVERY => 28,
                 AGENT_INVITE => 29,
                 CUSTODIAL_KEY => 30,
                 CUSTODIAL_KEY_RECOVERY => 31,
-                CUSTODY_ASSIGNMENT => 32,
                 CUSTODIAN_PAIR => 33,
                 CUSTODIAN_CONTRIBUTION => 34,
-                CONTROL_RECORD => 35,
                 INGRESS => 36,
                 USER_KEY => 37,
                 USER_SIGNING_KEY => 38,
                 AGENT_SIGNING_KEY => 39,
                 USER_INVITE_KEY => 40,
                 NODE_INVITE_KEY => 42,
+                AGENT_INVITE_KEY => 43,
                 USER_RECOVERY_KEY => 41,
+                CONTROL_WRITE => 44,
                 _ => unreachable!(),
             };
             b.core(vec![5, tag], leaf);

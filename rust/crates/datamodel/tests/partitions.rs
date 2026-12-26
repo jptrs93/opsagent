@@ -1,9 +1,11 @@
+mod common;
 use datamodel::{
     Record,
-    codec::Malformed,
+    codec::{Malformed, Reader},
     entities::{core::*, reported::*},
     operations::{EntityRecord, EntityType},
     partitions::{is_split, merge, redacted, split, unredacted},
+    patch,
 };
 
 fn round_trip<T: EntityRecord>(entity: &T) -> (Vec<u8>, Vec<u8>) {
@@ -35,60 +37,7 @@ fn original_tags_are_preserved_and_cross_partition_fields_are_rejected() {
 
 #[test]
 fn a_deployment_keeps_resources_visible_inside_its_hidden_container() {
-    let mut deployment = Deployment::from(LogicalDeployment {
-        id: 17,
-        name: DeploymentName("web".into()),
-        space_id: SpaceNumber(3),
-        volume_id: None,
-        scheduling: Scheduling {
-            running: true,
-            placement: SchedulingPlacement::DedicatedNodesScheduling(DedicatedNodesScheduling {
-                nodes: vec![7],
-            }),
-            restart_generation: 2,
-        },
-        spec: DeploymentSpec::ContainerSpec(ContainerSpec {
-            uses_host_mounts: false,
-            service_account: Some(10),
-            networking: NetworkingConfig {
-                mode: NetworkingMode::Virtual,
-                port_forwarding: vec![],
-            },
-            upgrade_strategy: ContainerSpecUpgradeStrategy::Recreate(Recreate {}),
-            container: Container {
-                source: ContainerSource::RemoteImage(RemoteImage {
-                    image: NonEmptyString("nginx".into()),
-                    version: Some(NonEmptyString("1".into())),
-                }),
-                runtime: ContainerRuntime {
-                    user: None,
-                    env_vars: [(
-                        EnvKey("PASSWORD".into()),
-                        ContainerRuntimeEnvVars::SecretEnv(SecretEnv { secret_index: 0 }),
-                    )]
-                    .into(),
-                    override_command: vec!["private-command".into()],
-                    override_working_dir: None,
-                    default_volume: ContainerRuntimeDefaultVolume::AtPath(AtPath {
-                        container_path: ContainerPath("/private/path".into()),
-                    }),
-                    cross_deployment_mounts: vec![],
-                    host_mounts: vec![],
-                    asset_mounts: vec![],
-                    dev_shm_size_bytes: None,
-                    file_descriptor_limit: None,
-                    resources: None,
-                },
-            },
-        }),
-        dependencies: DeploymentDependencies {
-            secrets: vec![SecretRef {
-                secret_id: 42,
-                version: PositiveU32(6),
-            }],
-            ..Default::default()
-        },
-    });
+    let mut deployment = common::deployment();
     let (hidden, visible) = round_trip(&deployment);
     let logical = LogicalDeployment::try_from(deployment.clone()).unwrap();
     assert_eq!(Deployment::from(logical), deployment);
@@ -144,6 +93,40 @@ fn a_deployment_keeps_resources_visible_inside_its_hidden_container() {
     assert_eq!(public.container.runtime.resources, Some(resources));
     assert_eq!(public.service_account, Some(10));
 
+    // Changing one environment variable replaces the complete map under
+    // Deployment.spec.ContainerSpec.container.runtime, including PASSWORD.
+    let ty = EntityType::Deployment as u32;
+    let before = deployment.encoded();
+    let runtime = &mut deployment
+        .redacted
+        .spec
+        .as_container_mut()
+        .container
+        .runtime;
+    runtime.env_vars.insert(
+        EnvKey("MODE".into()),
+        ContainerRuntimeEnvVars::LiteralEnv(LiteralEnv {
+            value: "test".into(),
+        }),
+    );
+    let map = runtime.env_vars.encoded();
+    let after = deployment.encoded();
+    let delta = patch::diff(ty, &before, &after).unwrap();
+    assert_eq!(patch::apply(ty, &before, &delta).unwrap(), after);
+    let mut outer = Reader::new(&delta);
+    let mut nested = outer.len_field(2).unwrap().unwrap();
+    assert_eq!(outer.len_field(3).unwrap(), Some(&[][..]));
+    for key in [0x26, 0x0e, 0x0e, 0x16] {
+        let mut r = Reader::new(nested);
+        assert_eq!(r.varint().unwrap(), key);
+        nested = r.len_prefixed().unwrap();
+        r.finish().unwrap();
+    }
+    assert_eq!(
+        Reader::new(nested).len_field(2).unwrap(),
+        Some(map.as_slice())
+    );
+
     deployment
         .redacted
         .spec
@@ -162,11 +145,11 @@ fn a_deployment_keeps_resources_visible_inside_its_hidden_container() {
 fn an_optional_branch_must_agree_even_when_one_half_is_empty() {
     let mut agent = AgentSession::from(LogicalAgentSession {
         requested_signing_key: None,
+        signing_key_id: None,
         id: 7,
         session_id: NonEmptyString("session".into()),
         user_id: 4,
         status: AgentSessionStatus::Approved,
-        approved_at: Some(2),
         requesting_address: String::new(),
         approval_code: None,
         token: None,
@@ -177,8 +160,9 @@ fn an_optional_branch_must_agree_even_when_one_half_is_empty() {
     let (r, u) = datamodel::partitions::split_agent_token(AgentToken {
         hash: None,
         prefix: NonEmptyString("prefix".into()),
-        expires_at: 10,
+        lifetime: 10,
     });
+    agent.unredacted.status = AgentSessionStatus::Active;
     agent.redacted.token = Some(r);
     agent.unredacted.token = Some(u);
     let (present, with_token) = round_trip(&agent);
@@ -195,7 +179,7 @@ fn an_optional_branch_must_agree_even_when_one_half_is_empty() {
 
 #[test]
 fn a_shared_union_cannot_select_different_arms() {
-    let wrapped = AsymmetricWrap {
+    let wrapped = SealedCopy {
         encapsulation: NonEmptyBytes(vec![1; 32]),
         nonce: NonEmptyBytes(vec![2; 24]),
         ciphertext: NonEmptyBytes(vec![3; 64]),
@@ -203,23 +187,37 @@ fn a_shared_union_cannot_select_different_arms() {
     let mut recovery = CustodialKeyRecovery::from(LogicalCustodialKeyRecovery {
         id: 1,
         key_id: 4,
-        root_key_id: 5,
+        recipient: WrappingKeyRef {
+            recipient_id: 1,
+            version: datamodel::control::EntityVersion(5),
+        },
         material: CustodialKeyRecoveryMaterial::Standard(Standard {
             wrapped_private_key: wrapped.clone(),
         }),
     });
     let (standard, empty_arm) = round_trip(&recovery);
+    let before = recovery.encoded();
     (recovery.redacted.material, recovery.unredacted.material) =
         datamodel::partitions::split_custodial_key_recovery_material(
             CustodialKeyRecoveryMaterial::Threshold(Threshold {
                 custodian_point: [5; 32],
-                primary_point: [6; 32],
+                leader_point: [6; 32],
                 wrapped_custodian_share: wrapped.clone(),
-                wrapped_primary_share: wrapped,
+                wrapped_leader_share: wrapped,
             }),
         );
     let (threshold, points) = round_trip(&recovery);
     let ty = EntityType::CustodialKeyRecovery as u32;
+    let delta = patch::diff(ty, &before, &recovery.encoded()).unwrap();
+    assert_eq!(
+        patch::apply(ty, &before, &delta).unwrap(),
+        recovery.encoded()
+    );
+    let mut mismatched = Vec::new();
+    let changed = Reader::new(&delta).len_field(2).unwrap().unwrap();
+    datamodel::codec::put_len_field(&mut mismatched, 2, changed);
+    datamodel::codec::put_len_field(&mut mismatched, 3, &[]);
+    assert_eq!(patch::apply(ty, &before, &mismatched), Err(Malformed));
     assert_eq!(merge(ty, &standard, &points), Err(Malformed));
     assert_eq!(merge(ty, &threshold, &empty_arm), Err(Malformed));
 }

@@ -116,6 +116,43 @@ where
     .await
 }
 
+fn matches_origin(public: Option<&str>, scheme: &str, host: &str, received: &[u8]) -> bool {
+    match public {
+        Some(origin) => received == origin.as_bytes(),
+        None => received == format!("{scheme}://{host}").as_bytes(),
+    }
+}
+
+#[test]
+fn tls_termination_uses_the_configured_public_origin() {
+    let public = Some("https://ui.example.org:8443");
+    let internal = "10.1.0.1:8080";
+    assert!(matches_origin(
+        public,
+        "http",
+        internal,
+        b"https://ui.example.org:8443"
+    ));
+    assert!(!matches_origin(
+        public,
+        "http",
+        internal,
+        b"http://10.1.0.1:8080"
+    ));
+    assert!(!matches_origin(
+        public,
+        "http",
+        "other.example.org",
+        b"https://other.example.org"
+    ));
+    assert!(matches_origin(
+        None,
+        "http",
+        internal,
+        b"http://10.1.0.1:8080"
+    ));
+}
+
 async fn connection<S, F>(
     stream: S,
     gateway: Gateway,
@@ -137,7 +174,12 @@ where
             .or_else(|| req.uri().authority().map(|a| a.as_str()));
         let target = host.and_then(|h| {
             if let Some(origin) = req.headers().get(header::ORIGIN)
-                && origin.as_bytes() != format!("{scheme}://{h}").as_bytes()
+                && !matches_origin(
+                    site.as_deref().and_then(|s| s.public_origin.as_deref()),
+                    scheme,
+                    h,
+                    origin.as_bytes(),
+                )
             {
                 return None;
             }

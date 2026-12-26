@@ -14,7 +14,8 @@ type InstanceSession@R33 {
     instance_id@3: Instance.id
     node_id@4: Node.id
     secret_hash@5: [32]u8 [redact]
-    /// Optional Ed25519 write key supplied by the instance and endorsed by its node.
+    /// Ed25519 write key supplied by the instance and endorsed by its node.
+    /// Required for new sessions. Older records may lack a key.
     signing_public_key@6: ?[32]u8
     laws instance {
         never_updated@1 on update {

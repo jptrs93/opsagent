@@ -15,13 +15,19 @@ pub struct LogicalUserInvite {
     pub max_uses: Option<PositiveU32>,
     pub uses: u32,
     pub expires_at: i64,
-    pub revoked_at: Option<i64>,
+    pub status: UserInviteStatus,
     pub grants: Vec<UserInviteGrants>,
-    pub link_key: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum UserInviteGrants {
     AuthzRules(AuthzRules),
     AuthzTemplateGrant(AuthzTemplateGrant),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u32)]
+pub enum UserInviteStatus {
+    Active = 1,
+    Revoked = 2,
 }

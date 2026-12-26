@@ -11,7 +11,6 @@ type User@R9 {
     name@2: ?NonEmptyString [redact]
     web_authn_id@3: bytes [redact]
     email@4: ?NonEmptyString [redact]
-    password_hash@5: ?NonEmptyString [redact]
     status@6: enum UserStatus {
         Active@1
         UnapprovedLocked@2
@@ -52,10 +51,10 @@ type User@R9 {
     }
     laws access {
         rename@1 on update {
-            prose "Only the user (themselves and not their agent) renames a User, and not while the user is Rejected. Every other change of a User is made by the UserApproval operation or an account operation, which state their own access."
+            prose "EntityWrites may change only name, on the active author's own User in person. Submit the complete next version. Approval and recovery have their own transition rules."
         }
         view@2 {
-            prose "A User views itself. Viewing another User requires user.view. Viewing another User that is not Active requires a cluster admin as well."
+            prose "A User views itself. Viewing another User requires user.view. Viewing another User that is not Active requires a cluster admin as well. Only the owner in person and cluster administrators in person see the WebAuthn handle in the viewer. A validated recovery link separately grants access to the full target User."
         }
     }
 }

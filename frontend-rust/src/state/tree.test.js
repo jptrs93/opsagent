@@ -243,19 +243,19 @@ test('a count leaf is kept by entity type, with the head of the log and the last
     assert.deepEqual([...changed].filter(name => name === 'counts'), ['counts']);
     assert.deepEqual(tree.counts.get(DEPLOYMENT), {tree: CORE, total: 3, reconciling: 2, deleted: 1, pruned: 0, versionsTotal: 12, versionsReconciling: 3, versionsDeleted: 4, versionsPruned: 0});
     assert.deepEqual(tree.counts.get(NODE_OBSERVED_STATUS), {tree: REPORTED, total: 42, latest: 2, pruned: 0});
-    assert.deepEqual(tree.head, {blockSeq: 9, time: 9000, core: 9, reported: 9, logBytes: 0});
+    assert.deepEqual(tree.head, {blockSeq: 9, time: 9000, writeSeq: 9, logBytes: 0});
     assert.deepEqual([tree.wrote.get(DEPLOYMENT), tree.wrote.get(NODE_OBSERVED_STATUS) || 0], [6, 0], 'the first frame states what is held: the block of a leaf is the block of its metadata');
 
-    assert.deepEqual([...applyMessage(tree, {blockSeq: 10, block: {block: blockMeta(10, {time: 10_500, core: 9}), logSizeBytes: 52_000, core: {changes: []}, reported: {changes: [
+    assert.deepEqual([...applyMessage(tree, {blockSeq: 10, block: {block: blockMeta(10, {time: 10_500, writeSeq: 12}), logSizeBytes: 52_000, core: {changes: []}, reported: {changes: [
         ...status(NODE_OBSERVED_STATUS, 1, {isConnected: false}, {version: 22}).slice(1).map(({tree: _, ...change}) => change),
         (({tree: _, ...change}) => change)(counts(REPORTED, NODE_OBSERVED_STATUS, {total: 43, latest: 2})),
     ]}}})].sort(), ['counts', 'descriptors', 'nodeObservedStatuses']);
-    assert.deepEqual(tree.head, {blockSeq: 10, time: 10_500, core: 9, reported: 10, logBytes: 52_000}, 'a cluster admin is sent the size of the log in each block frame');
+    assert.deepEqual(tree.head, {blockSeq: 10, time: 10_500, writeSeq: 12, logBytes: 52_000}, 'a cluster admin is sent the size of the log in each block frame');
     assert.deepEqual([tree.wrote.get(DEPLOYMENT), tree.wrote.get(NODE_OBSERVED_STATUS)], [6, 10]);
     assert.equal(tree.counts.get(NODE_OBSERVED_STATUS).total, 43);
 
-    assert.deepEqual([...applyMessage(tree, {blockSeq: 11, block: {block: blockMeta(11, {core: 10, reported: 10}), logSizeBytes: 52_400, core: {changes: []}}})], [], 'a block frame with no change moves the head alone');
-    assert.deepEqual(tree.head, {blockSeq: 11, time: 11_000, core: 10, reported: 10, logBytes: 52_400}, 'the seal of the block states the write_seq of a stream whose frame is not sent');
+    assert.deepEqual([...applyMessage(tree, {blockSeq: 11, block: {block: blockMeta(11, {writeSeq: 14}), logSizeBytes: 52_400, core: {changes: []}}})], [], 'a block frame with no change moves the head alone');
+    assert.deepEqual(tree.head, {blockSeq: 11, time: 11_000, writeSeq: 14, logBytes: 52_400}, 'the seal gives the final write sequence even when the viewer sees no changes');
 
     applyMessage(tree, frame(12, [gonePath(CORE, [5]), gonePath(REPORTED, [4])]));
     assert.equal(tree.counts.size, 0, 'a viewer who is no longer a cluster admin loses the counts');
@@ -268,6 +268,7 @@ test('sessions and system config are latest-only documents', () => {
     applyMessage(tree, frame(10, [put(AGENT_SESSION, 1, {id: 1, sessionId: 'mine', status: 1}, {blockSeq: 10}, {user: 4}), put(USER_SESSION, 2, {id: 2, sessionId: 'u1'}, {blockSeq: 10}, {user: 4}), put(SYSTEM_CONFIG, 1, {id: 1}, {blockSeq: 10})]));
     applyMessage(tree, frame(11, [put(AGENT_SESSION, 1, {id: 1, sessionId: 'mine', status: 2}, {blockSeq: 11}, {user: 4}), put(USER_SESSION, 3, {id: 3, sessionId: 'u2'}, {blockSeq: 11}, {user: 5}), put(SYSTEM_CONFIG, 1, {id: 1}, {blockSeq: 11})]));
     assert.equal(tree.agentSessions.get(1).status, 2);
+    assert.deepEqual(tree.agentSessions.get(1).updatedAt, new Date(11000));
     assert.deepEqual([...tree.userSessions.keys()], [2, 3]);
     assert.deepEqual([tree.systemConfig.blockSeq, tree.systemConfig.id], [11, 1]);
     applyMessage(tree, frame(12, [gonePath(CORE, [4, 4])]));
@@ -332,11 +333,12 @@ test('written reads the newest version of the entity a receipt states', () => {
 test('the author of a write is its user, through an agent session or not, and no user for a node', () => {
     const meta = write => readLeaf(put(SPACE, 3, {id: 3}, write)).meta;
     assert.deepEqual(meta({blockSeq: 8, author: 9, createdTime: 100}), {createdTime: 100, updatedTime: 8000, blockSeq: 8, author: {user: 9, agent: false}});
-    assert.deepEqual(meta({blockSeq: 8, author: 3, agentSession: 5}).author, {user: 3, agent: true});
+    assert.deepEqual(meta({blockSeq: 8, author: 3, agent: true}).author, {user: 3, agent: true});
+    assert.deepEqual(authorOf({authorKind: 1, author: 3, session: {value: {agentSession: 5}}}), {user: 3, agent: true});
     assert.deepEqual(meta({blockSeq: 8}), {createdTime: 0, updatedTime: 8000, blockSeq: 8, author: {user: 0, agent: false}});
     assert.deepEqual(authorOf({authorKind: 7, author: 4, session: {value: {instanceSession: 12}}}), {user: 0, agent: false, serviceAccount: 4});
     const tree = createTree();
-    applyMessage(tree, frame(8, [put(NETWORK_POLICY, 3, {action: 1}, {blockSeq: 8, author: 3, agentSession: 5})]));
+    applyMessage(tree, frame(8, [put(NETWORK_POLICY, 3, {action: 1}, {blockSeq: 8, author: 3, agent: true})]));
     assert.deepEqual(tree.networkPolicies.get(3).author, {user: 3, agent: true});
 });
 

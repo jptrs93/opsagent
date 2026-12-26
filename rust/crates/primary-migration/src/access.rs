@@ -471,7 +471,16 @@ impl Converter<'_> {
         t: old::AuthzGrantTemplate,
     ) -> Result<AuthzGrantTemplate> {
         let spec = t.spec.unwrap_or_default();
-        let admin = t.builtin && (t.name == "cluster_admin" || t.name == "space_admin");
+        let cluster_admin = t.builtin && t.name == "cluster_admin";
+        let admin = cluster_admin || (t.builtin && t.name == "space_admin");
+        let mut rules = spec
+            .rules
+            .into_iter()
+            .map(|r| template_rule(r, admin))
+            .collect::<Result<Vec<_>>>()?;
+        if cluster_admin {
+            rules.push(engine::builtin::custody_rotation());
+        }
         Ok(AuthzGrantTemplate {
             id,
             name: Identifier(t.name),
@@ -497,11 +506,7 @@ impl Converter<'_> {
                         })
                     })
                     .collect::<Result<_>>()?,
-                rules: spec
-                    .rules
-                    .into_iter()
-                    .map(|r| template_rule(r, admin))
-                    .collect::<Result<_>>()?,
+                rules,
             },
         })
     }

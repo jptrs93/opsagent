@@ -15,7 +15,13 @@ pub struct LogicalAgentSessionInvite {
     pub max_uses: Option<PositiveU32>,
     pub uses: u32,
     pub expires_at: i64,
-    pub revoked_at: Option<i64>,
+    pub status: AgentSessionInviteStatus,
     pub user_id: u64,
-    pub link_key: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u32)]
+pub enum AgentSessionInviteStatus {
+    Active = 1,
+    Revoked = 2,
 }

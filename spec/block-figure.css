@@ -1,4 +1,4 @@
-#od-block-detail {
+:is(#od-block-detail, #od-principal, #od-control-write, #od-handover) {
   --background: var(--bg, #fff);
   --ink: var(--text, #1b1d21);
   --viz-series-1: var(--accent, #2856c4);
@@ -15,22 +15,22 @@
   --gap: clamp(30px,5cqi,48px);
   color:var(--ink); container-type:inline-size; font-size:13px; line-height:1.4;
 }
-#od-block-detail figcaption { font-size:14px; line-height:1.5; color:var(--quiet, #51555b); margin-top:10px }
-#od-block-detail * { box-sizing:border-box }
+:is(#od-block-detail, #od-principal, #od-control-write, #od-handover) figcaption { font-size:14px; line-height:1.5; color:var(--quiet, #51555b); margin-top:10px }
+:is(#od-block-detail, #od-principal, #od-control-write, #od-handover) * { box-sizing:border-box }
 #od-block-detail .od-layers { display:grid; grid-template-columns:1fr 1.02fr 1fr; gap:var(--gap); align-items:start; padding:4px 2px; position:relative }
 #od-block-detail .od-connectors { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; color:var(--blue-line) }
 #od-block-detail .od-connected .od-open::after,#od-block-detail .od-connected .od-open::before { display:none }
-#od-block-detail .od-record { border:1px solid var(--rule); border-radius:8px; background:var(--background); min-width:0 }
-#od-block-detail .od-record h4 { font-size:15px; font-weight:600; background:var(--wash); color:var(--blue-ink); padding:10px 12px; border-radius:7px 7px 0 0; margin:0 }
-#od-block-detail .od-group { border-top:1px solid var(--thin); padding:9px 12px; overflow-wrap:anywhere }
-#od-block-detail .od-label { font-weight:550; margin-bottom:5px; color:var(--ink) }
-#od-block-detail .od-field { display:flex; justify-content:space-between; flex-wrap:wrap; column-gap:8px; color:var(--quiet); padding:2px 0 }
-#od-block-detail .od-field b { font-weight:500; color:var(--ink); margin-left:auto; font-variant-numeric:tabular-nums }
+:is(#od-block-detail, #od-principal, #od-control-write, #od-handover) .od-record { border:1px solid var(--rule); border-radius:8px; background:var(--background); min-width:0 }
+:is(#od-block-detail, #od-principal, #od-control-write, #od-handover) .od-record h4 { font-size:15px; font-weight:600; background:var(--wash); color:var(--blue-ink); padding:10px 12px; border-radius:7px 7px 0 0; margin:0 }
+:is(#od-block-detail, #od-principal, #od-control-write, #od-handover) .od-group { border-top:1px solid var(--thin); padding:9px 12px; overflow-wrap:anywhere }
+:is(#od-block-detail, #od-principal, #od-control-write, #od-handover) .od-label { font-weight:550; margin-bottom:5px; color:var(--ink) }
+:is(#od-block-detail, #od-principal, #od-control-write, #od-handover) .od-field { display:flex; justify-content:space-between; flex-wrap:wrap; column-gap:8px; color:var(--quiet); padding:2px 0 }
+:is(#od-block-detail, #od-principal, #od-control-write, #od-handover) .od-field b { font-weight:500; color:var(--ink); margin-left:auto; font-variant-numeric:tabular-nums }
 #od-block-detail .od-partition { margin:6px -4px 0; padding:5px 8px; border-radius:5px; background:color-mix(in srgb,var(--tint) 8%,var(--background)) }
 #od-block-detail .od-unredacted { --tint:var(--viz-series-2) }
 #od-block-detail .od-redacted { --tint:#b36a14 }
 #od-block-detail .od-partition small { display:block; margin-top:3px; font-size:11px; font-weight:550; color:color-mix(in srgb,var(--tint) 65%,var(--ink)) }
-#od-block-detail .od-note { font-size:12px; line-height:1.45; color:var(--quiet); margin:5px 0 0 }
+:is(#od-block-detail, #od-principal, #od-control-write, #od-handover) .od-note { font-size:12px; line-height:1.45; color:var(--quiet); margin:5px 0 0 }
 #od-block-detail .od-head { display:flex; justify-content:space-between; flex-wrap:wrap; font-weight:550; margin:7px 0 1px }
 #od-block-detail .od-head span { font-weight:400; font-variant-numeric:tabular-nums }
 #od-block-detail details { border-top:1px solid var(--thin); margin-top:14px; padding:10px 0 }
@@ -60,4 +60,164 @@
   #od-block-detail .od-open::after { width:13px; border:solid var(--blue-line); border-width:1px 1px 0 0; height:12px; border-radius:0 6px 0 0 }
   #od-block-detail .od-open::before { left:calc(100% + 11px); top:calc(50% + 5px); transform:rotate(135deg); width:6px; height:6px }
   #od-block-detail .od-group { padding-block:7px }
+}
+
+#od-principal .od-links {
+  display:grid;
+  grid-template-columns:minmax(185px, 1fr) 2fr;
+  align-items:center;
+  gap:var(--gap);
+}
+#od-principal .od-roles > div {
+  position:relative;
+  display:flex;
+  justify-content:space-between;
+  flex-wrap:wrap;
+  column-gap:8px;
+  padding:9px 12px;
+  border:1px solid var(--rule);
+  border-radius:7px;
+}
+#od-principal .od-roles > div + div { margin-top:8px }
+#od-principal .od-roles b { color:var(--green-ink); font-weight:600 }
+#od-principal .od-roles > div:first-child b { color:var(--quiet) }
+#od-principal .od-roles { position:relative }
+#od-principal .od-roles::after, #od-principal .od-roles > div::before {
+  content:"";
+  position:absolute;
+  top:50%;
+  width:calc(var(--gap) / 2 + 1px);
+  border-top:1px solid var(--rule);
+}
+#od-principal .od-roles::after { left:calc(-1 * var(--gap)) }
+#od-principal .od-roles > div::before { right:100% }
+#od-principal .od-roles::before {
+  content:"";
+  position:absolute;
+  inset:19px auto 19px calc(var(--gap) / -2);
+  border-left:1px solid var(--rule);
+}
+@container (max-width:680px) {
+  #od-principal .od-links { grid-template-columns:1fr; gap:12px }
+  #od-principal .od-roles::after { display:none }
+  #od-principal .od-roles { margin-left:var(--gap) }
+  #od-principal .od-roles::before { top:-12px }
+  #od-principal .od-roles > div::before { top:19px }
+}
+:is(#od-control-write, #od-handover) {
+  --green-line: color-mix(in srgb, var(--viz-series-2) 42%, var(--background));
+  --green-wash: color-mix(in srgb, var(--viz-series-2) 9%, var(--background));
+}
+#od-control-write .od-decision {
+  display:grid;
+  grid-template-columns:minmax(0, 1.3fr) 64px minmax(0, 1fr);
+  align-items:center;
+}
+:is(#od-control-write, #od-handover) h4 { display:flex; justify-content:space-between; gap:6px }
+:is(#od-control-write, #od-handover) h4 span { font-weight:500 }
+#od-control-write .od-block { --block-inset:10px; background:color-mix(in srgb,var(--ink) 3%,var(--background)) }
+#od-control-write .od-block > h4 { background:transparent; color:var(--ink) }
+#od-control-write .od-block > h4 span { color:var(--quiet) }
+#od-control-write .od-event { margin:0 var(--block-inset); border-color:color-mix(in srgb,var(--blue-line) 40%,var(--background)) }
+#od-control-write .od-sibling {
+  display:flex;
+  justify-content:space-between;
+  flex-wrap:wrap;
+  gap:4px;
+  margin:7px var(--block-inset) 0;
+  padding:8px 12px;
+  border:1px solid var(--thin);
+  border-radius:6px;
+  background:var(--background);
+  color:var(--quiet);
+}
+#od-control-write .od-sibling b { font-weight:550 }
+#od-control-write .od-seal { padding:10px 12px; color:var(--quiet); font-weight:550 }
+#od-control-write .od-inner { margin:7px -4px 0; border-color:var(--green-line) }
+#od-control-write .od-result { border-color:var(--green-line) }
+#od-control-write :is(.od-inner, .od-result) h4 {
+  background:var(--green-wash);
+  color:var(--green-ink);
+}
+#od-control-write .od-change {
+  display:grid;
+  grid-template-columns:3.6em 1fr auto;
+  align-items:baseline;
+  gap:6px;
+  padding:5px 0;
+  font-variant-numeric:tabular-nums;
+}
+#od-control-write .od-change b { color:var(--green-ink); font-size:12px; font-weight:600 }
+#od-control-write .od-change span { color:var(--quiet); white-space:nowrap }
+#od-control-write .od-replay {
+  position:relative;
+  margin-right:6px;
+  margin-left:calc(-1 * (var(--block-inset) + 10px));
+  padding:0 0 4px calc(var(--block-inset) + 16px);
+  border-bottom:1.5px solid;
+  text-align:center;
+  color:var(--green-ink);
+  font-size:12px;
+  font-weight:550;
+}
+#od-control-write .od-replay::after {
+  content:"";
+  position:absolute;
+  right:0;
+  bottom:-4px;
+  width:6px;
+  height:6px;
+  border:solid currentColor;
+  border-width:1.5px 1.5px 0 0;
+  transform:rotate(45deg);
+}
+#od-control-write table {
+  width:100%;
+  border-collapse:collapse;
+  font:inherit;
+  font-variant-numeric:tabular-nums;
+}
+#od-control-write :is(th, td) {
+  border:0;
+  padding:4px 10px;
+  text-align:center;
+  vertical-align:middle;
+}
+#od-control-write th { font-weight:600; white-space:normal }
+#od-control-write th:first-child { text-align:left; padding-left:12px }
+#od-control-write thead th { padding-block:9px }
+#od-control-write tbody { border-top:1px solid var(--thin) }
+#od-control-write tbody tr:first-child > * { padding-top:9px }
+#od-control-write tbody tr:last-child > * { padding-bottom:9px }
+#od-control-write th[scope=row] { font-weight:400; color:var(--quiet) }
+#od-control-write :is(thead th, td):last-child { background:var(--green-wash); color:var(--green-ink); font-weight:600 }
+@container (max-width:650px) {
+  #od-control-write .od-decision { grid-template-columns:1fr }
+  #od-control-write .od-replay { justify-self:center; padding:6px 12px; margin:5px 0; border:0; border-left:1.5px solid }
+  #od-control-write .od-replay::after { left:-4px; bottom:0; transform:rotate(135deg) }
+}
+@container (max-width:365px) {
+  #od-control-write .od-block { --block-inset:6px }
+  #od-control-write .od-group { padding:7px 9px }
+  #od-control-write .od-change { grid-template-columns:1fr auto; gap:2px }
+  #od-control-write .od-change b { grid-column:1 / -1 }
+}
+
+#od-handover .od-epochs { display:grid; grid-template-columns:1fr 1fr; column-gap:var(--gap) }
+#od-handover .od-record { display:grid; grid-row:span 4; grid-template-rows:subgrid }
+#od-handover .od-boundary { background:var(--green-wash) }
+#od-handover .od-boundary .od-label { color:var(--green-ink) }
+#od-handover .od-resume { position:relative }
+#od-handover .od-resume::before, #od-handover .od-resume::after {
+  content:"";
+  position:absolute;
+  top:50%;
+  right:calc(100% + var(--gap) - 11px);
+  border:solid var(--green-ink);
+}
+#od-handover .od-resume::before { right:calc(100% + 6px); width:calc(var(--gap) - 10px); border-width:1.5px 0 0 }
+#od-handover .od-resume::after { width:7px; height:7px; border-width:1.5px 0 0 1.5px; transform:translateY(-42%) rotate(-45deg) }
+@container (max-width:620px) {
+  #od-handover .od-epochs { grid-template-columns:1fr; row-gap:12px }
+  #od-handover .od-resume::before, #od-handover .od-resume::after { display:none }
 }

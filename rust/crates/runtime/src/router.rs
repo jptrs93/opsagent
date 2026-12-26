@@ -16,13 +16,13 @@ pub(super) enum EngineMessage {
     Input(Input),
     Control {
         tenant: blocklog::TenantId,
-        decision: Box<datamodel::entities::core::ControlRecord>,
-        admit: Vec<datamodel::entities::core::Node>,
+        submission: Box<datamodel::protocols::ControlSubmission>,
         reply: tokio::sync::oneshot::Sender<engine::Result<()>>,
     },
     Retire {
         tenant: blocklog::TenantId,
-        decision: Box<datamodel::entities::core::ControlRecord>,
+        control_seq: u32,
+        write: Box<datamodel::entities::core::ControlWrite>,
         reply: tokio::sync::oneshot::Sender<engine::Result<engine::Engine>>,
     },
 }
@@ -55,6 +55,28 @@ pub(super) struct OutboundRouter {
 }
 
 impl OutboundRouter {
+    pub(super) fn ask(&self, ask: crate::secrets::Ask) -> io::Result<()> {
+        if self.inboxes[ask.member.application]
+            .send(Event::Ask(Box::new(ask)))
+            .is_err()
+            && !self.stopping.load(Ordering::Acquire)
+        {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn answer(&self, answer: crate::secrets::Answer) -> io::Result<()> {
+        if self.inboxes[answer.member.application]
+            .send(Event::Answer(Box::new(answer)))
+            .is_err()
+            && !self.stopping.load(Ordering::Acquire)
+        {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        Ok(())
+    }
+
     pub(super) fn send(&self, output: Output) -> io::Result<()> {
         let connection = match &output {
             Output::Send { connection, .. } | Output::Close { connection } => connection,

@@ -167,45 +167,44 @@ mod tests {
         Block {
             block_seq: PositiveU64(7),
             epoch: 1,
-            core: Some(StreamBlock {
-                events: vec![
-                    WriteEvent {
-                        header: EventHeader {
-                            author_kind: AuthorKind::User,
-                            author: 4,
-                            session: Some(EventHeaderSession::AgentSessionId(9)),
-                            author_time: 1_799_020_800_000,
-                            operation_id: datamodel::operation_id::client::ENTITY_WRITES,
-                        },
-                        mutations: vec![
-                            mutation(MutationKind::Update, 5, Some(vec![8, 5])),
-                            mutation(MutationKind::Delete, 6, None),
-                        ],
-                        signature: Some(NonEmptyBytes(vec![1; 64])),
+            writes: vec![
+                WriteEvent {
+                    header: EventHeader {
+                        author_kind: AuthorKind::Agent,
+                        author: 4,
+                        session: None,
+                        author_time: 1_799_020_800_000,
+                        nonce: Some(11u64.to_be_bytes()),
+                        operation_id: datamodel::operation_id::client::ENTITY_WRITES,
                     },
-                    WriteEvent {
-                        header: EventHeader {
-                            author_kind: AuthorKind::Node,
-                            author: 1,
-                            session: None,
-                            author_time: -3,
-                            operation_id: 0,
-                        },
-                        mutations: vec![mutation(MutationKind::Create, 8, Some(Vec::new()))],
-                        signature: None,
+                    mutations: vec![
+                        mutation(MutationKind::Update, 5, Some(vec![8, 5])),
+                        mutation(MutationKind::Delete, 6, None),
+                    ],
+                    signature: Some(NonEmptyBytes(vec![1; 64])),
+                },
+                WriteEvent {
+                    header: EventHeader {
+                        author_kind: AuthorKind::Node,
+                        author: 1,
+                        session: None,
+                        author_time: -3,
+                        nonce: None,
+                        operation_id: 0,
                     },
-                ],
-            }),
-            reported: None,
+                    mutations: vec![mutation(MutationKind::Create, 8, Some(Vec::new()))],
+                    signature: None,
+                },
+            ],
+
             time: 1_799_020_800_005,
             seal: BlockSeal {
+                write_seq: 12,
                 core: StreamHead {
-                    write_seq: 12,
                     hash: [3; 32],
                     state_root: [0; 32],
                 },
                 reported: StreamHead {
-                    write_seq: 0,
                     hash: [0; 32],
                     state_root: [0; 32],
                 },
@@ -229,25 +228,25 @@ mod tests {
     #[test]
     fn the_hash_of_a_stream_follows_from_its_events_and_changes_with_any_of_them() {
         let block = block();
-        let events = &block.core.as_ref().expect("core").events;
-        let hash = stream_hash(&[0; 32], CORE_FIELD, 7, block.time, events);
+        let events = &block.writes;
+        let hash = history_hash(&[0; 32], CORE_TAG, 7, block.time, 12, events);
         assert_eq!(
             hash,
-            stream_hash(&[0; 32], CORE_FIELD, 7, block.time, events)
+            history_hash(&[0; 32], CORE_TAG, 7, block.time, 12, events)
         );
         assert_ne!(
             hash,
-            stream_hash(&[1; 32], CORE_FIELD, 7, block.time, events)
+            history_hash(&[1; 32], CORE_TAG, 7, block.time, 12, events)
         );
         assert_ne!(
             hash,
-            stream_hash(&[0; 32], REPORTED_FIELD, 7, block.time, events)
+            history_hash(&[0; 32], REPORTED_TAG, 7, block.time, 12, events)
         );
         let mut changed = events.clone();
         changed[1].mutations[0].body.payload = Some(vec![1]);
         assert_ne!(
             hash,
-            stream_hash(&[0; 32], CORE_FIELD, 7, block.time, &changed)
+            history_hash(&[0; 32], CORE_TAG, 7, block.time, 12, &changed)
         );
         let mut unsigned = events.clone();
         unsigned[0].signature = None;

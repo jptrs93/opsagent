@@ -14,6 +14,8 @@ async-trait = "0.1"
 application = { path = "../application" }
 blocklog = { path = "../blocklog" }
 clap = { version = "4", features = ["derive"] }
+client = { path = "../client", features = ["root"] }
+control = { path = "../control" }
 datamodel = { path = "../datamodel" }
 edge = { path = "../edge" }
 engine = { path = "../engine" }
@@ -24,6 +26,10 @@ openssl = "0.10"
 runtime = { path = "../runtime" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+
+[dev-dependencies]
+custody = { path = "../custody" }
+tempfile = "3"
 
 [lints]
 workspace = true

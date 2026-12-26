@@ -48,8 +48,9 @@ protocol Client@1 {
     /// Require deployment view access, including for deleted deployments.
     /// Return retained configurations and statuses newest block first.
     /// Independent Ingress versions are outside deployment history.
-    /// Within a block, list configurations then statuses, newest write first
-    /// in each stream. Break status ties by instance ID then newest version.
+    /// Within a block, list the newest write first across both partitions.
+    /// For the same write, list configurations first, then statuses by
+    /// instance ID and newest version.
     /// Include final instances. The node observation time does not order writes.
     operation DeploymentHistory@6 {
         messages {
@@ -132,7 +133,7 @@ protocol Client@1 {
 
         laws access {
             cluster_configure@1 {
-                prose "Resetting the Nix stores requires cluster.configure."
+                prose "Only a user acting in person with cluster.configure may reset the Nix stores in TrustedLeader."
             }
         }
     }

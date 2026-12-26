@@ -1,6 +1,12 @@
 //! A terminating instance holds its reservation until it is finalised.
-use crate::{Result, WriteContext, deployments::runtime};
-use datamodel::entities::core::*;
+use crate::{Result, WriteContext};
+use datamodel::{
+    entities::core::*,
+    views::{
+        core::NodeCapacityView,
+        unredacted::{ContainerSpecView, DeploymentSpecView, NodeView},
+    },
+};
 
 #[derive(Default)]
 struct Amount {
@@ -10,26 +16,31 @@ struct Amount {
 }
 
 impl Amount {
-    fn reserve(&mut self, r: &ContainerResources) {
-        self.memory += r.memory_bytes.map_or(0, |n| u128::from(n.0));
-        self.cpu += r.cpu_millis.map_or(0, |n| u64::from(n.0));
-        for device in &r.devices {
-            match device.kind {
-                DeviceKind::NvidiaGpu => self.gpus += u64::from(device.count.0),
+    fn reserve(&mut self, spec: &ContainerSpecView<&[u8]>) -> bool {
+        let container = spec.container();
+        let runtime = container.runtime();
+        let Some(r) = runtime.resources() else {
+            return false;
+        };
+        self.memory += r.memory_bytes().map_or(0, |n| u128::from(n.0));
+        self.cpu += r.cpu_millis().map_or(0, |n| u64::from(n.0));
+        for device in r.devices() {
+            match device.kind() {
+                DeviceKind::NvidiaGpu => self.gpus += u64::from(device.count().0),
             }
         }
+        true
     }
 
-    fn capacity(c: &NodeCapacity) -> Self {
-        let memory = c.memory_bytes.0;
+    fn capacity(c: NodeCapacityView<&[u8]>) -> Self {
+        let memory = c.memory_bytes().0;
         let reserve = (memory / 20).clamp(500 << 20, 8 << 30);
         Self {
             memory: memory.saturating_sub(reserve).into(),
-            cpu: u64::from(c.cpu_count.0) * 1000,
+            cpu: u64::from(c.cpu_count().0) * 1000,
             gpus: c
-                .devices
-                .iter()
-                .filter(|d| d.kind == DeviceKind::NvidiaGpu)
+                .devices()
+                .filter(|d| d.kind() == DeviceKind::NvidiaGpu)
                 .count() as u64,
         }
     }
@@ -37,28 +48,25 @@ impl Amount {
 
 pub(super) fn shortage(
     block: &WriteContext<'_>,
-    host: &Node,
-    deployment: &Deployment,
+    host: &NodeView<&[u8]>,
+    spec: &ContainerSpecView<&[u8]>,
 ) -> Result<Option<PendingResource>> {
-    let Some(request) = &runtime(deployment).resources else {
-        return Ok(None);
-    };
     let mut need = Amount::default();
-    need.reserve(request);
+    if !need.reserve(spec) {
+        return Ok(None);
+    }
     let room = host
-        .unredacted
-        .reported
-        .capacity
-        .as_ref()
+        .reported()
+        .capacity()
         .map(Amount::capacity)
         .unwrap_or_default();
     let view = block.view();
     let mut used = Amount::default();
-    for (id, version) in view.laws().deployments.reservations(host.unredacted.id) {
-        let pinned = view.pinned::<Deployment>(id, version.0)?;
-        if let Some(r) = &runtime(&pinned).resources {
-            used.reserve(r);
-        }
+    for (id, version) in view.laws().deployments.reservations(host.id()) {
+        let pinned = view.pinned_view::<Deployment>(id, version.0)?;
+        let public = pinned.unredacted();
+        let DeploymentSpecView::ContainerSpec(other) = public.spec();
+        used.reserve(&other);
     }
     Ok(
         if need.memory > 0 && used.memory + need.memory > room.memory {

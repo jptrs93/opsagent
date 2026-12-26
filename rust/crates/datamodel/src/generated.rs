@@ -3,6 +3,7 @@
 #![allow(clippy::module_inception)]
 
 pub mod block;
+pub mod control;
 pub mod entities;
 pub mod laws;
 pub mod materialised;

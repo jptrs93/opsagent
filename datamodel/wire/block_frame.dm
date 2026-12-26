@@ -15,15 +15,17 @@ import "projections"
 ///
 /// - The part is cut by the scope of the viewer: the paths its grants and
 /// the node access policies let it take. The primary computes the scope
-/// and sends nothing outside it. No viewer takes a keyslot, a root key,
+/// and sends nothing outside it. No viewer takes a guard key record,
 /// a custody record or a chunk record.
 /// - The part holds the view state of a list and not the list. Where a tree
 /// holds more of a list than its view state, a descriptor states how many
 /// elements the list holds.
-/// - Viewer leaves omit secret contents, user credentials and token hashes.
+/// - Viewer leaves omit secret contents.
+/// Owners in person receive the complete User and their session token
+/// hashes. An agent receives the hash of its own session only.
 /// An authorized viewer receives the link key with each invite or recovery.
 /// Asset views omit storage keys, archive settings and upload session bindings.
-/// - The block metadata includes the stream seals. The paths have no
+/// - The block metadata includes the block seal. The paths have no
 /// separate hashes or inclusion proofs.
 /// - The receipt of a write is a BlockFrame with a core frame alone: the
 /// leaves the core tree holds for what the write touched, cut by the scope
@@ -84,14 +86,15 @@ type ViewerMessage@M {
             message@2: string
         }
     }
-    /// Only viewers with cluster.view receive these flags.
+    /// Only viewers with cluster.view receive this status.
     secrets_status@6: ?type SecretsStatus {
-        /// the master key is loaded
+        /// the leader holds the current guard version
         unlocked@1: bool
-        /// a root key that is not revoked exists
-        root_key_configured@2: bool
-        /// no user authored the root key that is not revoked
-        root_key_rotation_due@3: bool
+        /// The current guard version, absent while the vault is locked.
+        guard_version@5: ?core.PositiveU32
+        /// SHA-256 of the internal CA public key: the fingerprint of
+        /// ClusterIdentity in the current control state.
+        cluster_ca_fingerprint@6: ?[32]u8
     }
     /// derived for the viewer from the node access policies: the spaces each
     /// node the viewer takes may run, within the spaces the viewer takes
@@ -99,7 +102,9 @@ type ViewerMessage@M {
         items@1: []type NodeAccess@C2 {
             node_id@1: core.Node.id
             run_deployment_spaces@2: []core.Space.id
-            /// Derived from the accepted ControlRecord for visible nodes.
+            /// Derived for visible nodes from the control state: the node is
+            /// bound to the principal of the LeaderAssignment, or of a
+            /// StandbyAssignment.
             leader@3: bool
             standby@4: bool
         }
@@ -122,7 +127,7 @@ type ViewerMessage@M {
 /// - No change of one tree depends on a change of the other.
 type BlockFrame@M {
     /// the block the frame is at: its number, its epoch, its time and its
-    /// seal, which states the number of the last event of each stream
+    /// seal, which states the global position of its last write
     block@1: materialised.BlockMeta
     core@2: ?CoreFrame
     reported@3: ?ReportedFrame
@@ -189,7 +194,7 @@ type ReportedStateChange@C5 {
 
 /// The core tree path determines the leaf kind. The frame also states it
 /// explicitly. Each tree numbers its own alternatives. A wrapped entity
-/// includes the metadata of its last write. Keyslots, root keys, custody
+/// includes the metadata of its last write. Guard key records, custody
 /// records and instance credentials have no viewer leaves.
 type CoreStateLeaf {
     value@1: oneof {

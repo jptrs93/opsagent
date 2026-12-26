@@ -12,6 +12,7 @@ installer = { path = "../installer" }
 anyhow = "1"
 application = { path = "../application" }
 client = { path = "../client", features = ["websocket", "http2"] }
+control = { path = "../control" }
 datamodel = { path = "../datamodel" }
 engine = { path = "../engine" }
 projection = { path = "../projection" }
@@ -32,9 +33,8 @@ tempfile = "3"
 time = { version = "0.3", features = ["parsing","formatting"] }
 
 [dev-dependencies]
-h2 = "0.4"
-http = "1"
-bytes = "1"
+futures-util = { version = "0.3", features = ["sink"] }
+matstate = { path = "../matstate" }
 
 [lints]
 workspace = true

@@ -7,6 +7,7 @@ The definitions describe the intended system. Implementation-specific uses
 are labelled.
 
 - [Cluster and roles](#cluster-and-roles)
+- [Control](#control), including [control entities](#control-entities)
 - [Identity and authority](#identity-and-authority)
 - [Secret custody](#secret-custody)
 - [Entities and state](#entities-and-state), including [entity representations](#entity-representations) and [minimum materialised state](#minimum-materialised-state)
@@ -22,41 +23,97 @@ are labelled.
 | Term | Meaning |
 | --- | --- |
 | Tenant | An organisation whose cluster is hosted by the managed service. |
-| Cluster | The nodes, resources and policies governed by one leader and one logical write log. |
-| Space | A boundary within a cluster for grouping resources and granting access. One organisation can use different spaces for different environments. |
-| Node | A machine identified by its key and represented by a [Node](../datamodel/entities/core/node.dm) record. Enrolment establishes membership. Losing connectivity leaves membership unchanged. |
-| Control record | An [independently signed decision](../datamodel/entities/core/control_record.dm) in core. Its sequence is the leadership epoch. |
-| Leader | The node designated by the current control statement to accept writes, schedule work, build and seal blocks, and distribute state. |
-| Standby | A node designated by the current control statement to replicate the full log and retain the control material needed to take over at an exact block. |
-| Control material | The master keys, keeper keys and, where applicable, TDH2a shares that the leader and standbys retain for continuity across leadership changes. |
+| Cluster | The nodes governed by one leader and their shared state recorded in one logical write log. |
+| Space | A boundary within a cluster for grouping entities and granting access. One organisation can use different spaces for different environments. |
+| Node | A machine identified by its key and represented by a [Node](../datamodel/entities/core/node.dm) record. A worker becomes a member by enrolment. A control-only node becomes one through the control decision that makes its principal the leader or a standby. Enrolment grants no control role and no custody. Losing connectivity leaves membership unchanged. |
+| Leader | The role that accepts writes, schedules work, builds and seals blocks, and distributes state. The [leader assignment](#control-entities) names the principal that holds it, and the node bound to that principal performs it. |
+| Standby | The role that replicates the full log and retains the control material needed to take over at an exact block. A [standby assignment](#control-entities) names a principal that holds it, and the node bound to that principal performs it. |
+| Control material | The guard key versions, the keys of the leader scope and, under TDH2a, the leader share of each live pair. The leader and each standby retain them for continuity across a change of leader. |
+| Node seed | The 32 bytes in `node.seed` from which a node derives its signing key, TLS key, WireGuard key and the machine key of its local store. It never leaves the machine and has no recovery copy. |
 | Worker | A node that reconciles workloads and reports outcomes. The leader or a standby can also be a worker. |
 | Verifier | A participant that replays the log and checks that the history conforms to the protocol. |
-| Distributor | A participant that serves node projections on behalf of the leader. |
+| Distributor | A participant that serves node projections on behalf of the leader. Serving through an appointed distributor is **planned**. |
+
+## Control
+
+**Control** is what a cluster decides about its own authority: who leads,
+who may hold secret material and who may change either. The
+[control module](../datamodel/control/) declares its entities and laws.
+The [specification](../spec/index.html#control-sequence) gives the rules.
+
+| Term | Meaning |
+| --- | --- |
+| Control sequence | The decisions of a cluster about its own authority, in order. Core stores it as the versions of the singleton [`ControlWrite`](../datamodel/entities/core/control_write.dm). A reader verifies it without reading any other write. |
+| Control decision | One version of `ControlWrite`: its [operation](../datamodel/control/write.dm), the ordered control mutations and the signatures that authorise it. In a leader replacement it also commits to its effects. The proposed and the stored bytes are the same. |
+| Control operation | The operation that a decision states as part of its signed changes. Every decision states `Control.EntityWrites` (`0x00050001`), which permits any valid combination of control mutations. The write that stores the decision has [its own operation](../spec/index.html#applying-a-control-write). |
+| Founding decision | Version 1 of `ControlWrite`. Its position alone identifies it. It applies to empty state, creates the first control entities and carries no signature. |
+| Control state | The live control entities with their versions and the last allocated ID of each type ([`ControlState`](../datamodel/control/state.dm)). Each reader derives it by applying the decisions in order. The log does not store it. |
+| Control sequence number | The version of `ControlWrite`, written `control_seq`. The founding decision has 1. Each accepted decision adds one. |
+| Control head | The [digest](../spec/index.html#control-digest) of a decision. It commits to the preceding control head, `control_seq`, the changes and the resulting control state. Every signature of a decision covers its control head. |
+| Cluster ID | The control head at sequence 1. The nonce of the [cluster identity](#control-entities) makes it unique. It is fixed for the life of the cluster. A verifier that starts at genesis trusts it as its [anchor](../spec/index.html#trust-anchor). |
+| Leadership epoch | The version of the leader assignment. A decision opens an epoch exactly when it updates that assignment, which happens only when the leader or the signing key of the leader changes. Each [block](../datamodel/block/block.dm) states its leadership epoch. |
+| Promotion | A decision that makes the principal of a standby the leader. The root or a grantee with `Promote` authorises it. It opens the next leadership epoch at an exact block. |
+| Leader replacement | A decision that replaces the signing key of the leader's principal and updates the leader assignment. Only the root authorises it. Its signed changes commit to its effects. |
+| Control checkpoint | A [later starting point](../spec/index.html#control-checkpoints) for replay of the control sequence ([`ControlCheckpoint`](../datamodel/control/state.dm)). It holds the cluster ID, a `control_seq` with its control head, an accepted block, the control state and the constraints that history places on later decisions. |
+| Trust pin | What a participant obtains independently of the history it checks: the cluster ID, or the `control_seq` and digest of a control checkpoint ([`CheckpointPin`](../datamodel/wire/control_sequence.dm)). It is distinct from the pin of an [entity version](#entities-and-state). |
+| Effects of a decision | The changes to operational entities that a decision requires, such as binding a node to a principal or reserving the next epoch of a key. The leader derives them and writes them in the same write as the decision. A full verifier derives them again and compares. The [`control_effects` laws](../datamodel/entities/core/control_write.dm) list them. |
+
+### Control entities
+
+The control state holds eleven [entity types](../spec/index.html#control-entities).
+A decision names an entity by its type and ID. A singleton has no ID and
+exactly one instance from the founding decision on.
+
+| Term | Meaning |
+| --- | --- |
+| Control principal | A stable identity in control: an ID with a replaceable signing key ([`ControlPrincipal`](../datamodel/control/principal.dm)). Root signing, grants, assignments and entitlements name it by ID, so replacing its key keeps them. An active or draining member node is bound to the principal that has its signing key (`Node.principal_id`). Use *principal* only for this identity. |
+| Root | The highest authority of a cluster: the principals of the singleton [`RootSigning`](../datamodel/control/policy.dm) acting by its threshold. The root can authorise every decision that the laws allow. A decision that changes root signing also needs the threshold of the incoming signers. The root authorises a few operational writes with a [root write proof](../spec/index.html#root-write-proofs). |
+| Root signer | One principal of `RootSigning`. A decision of the root needs signatures of at least the threshold of distinct signers. |
+| Phrase | The 24 words that derive one signing key and two recovery keys. The cluster never stores it. A phrase keeps deriving the same keys after a rotation. |
+| Root bundle | The [installation file](../datamodel/entities/core/root_bundle.dm) a founder prepares before genesis: the signers, the threshold and the two wrapping recipients, signed by every signer. The founding decision creates the control entities from it. The bundle is no entity and no part of the log. |
+| Control grant | The [control permissions](../spec/index.html#delegated-control-permissions) that one principal exercises alone, with one signature (`ControlGrant`). Permissions are not pooled and a grantee cannot delegate. It is distinct from the [grant](#identity-and-authority) of access rules. |
+| Control permission | `Promote`, `ManageStandbys`, `ManageDistributors` or `ManageCustodyEntitlements`. |
+| Assignment | The appointment of a principal to a role. An assignment gives no control permission and no custody entitlement. Qualify other uses, such as *instance assignment*. |
+| Leader assignment | The singleton that names the principal that leads (`LeaderAssignment`). Its version is the leadership epoch. Every version after the first states `resume_from`, the last block of the preceding epoch with its final write and both branch heads. |
+| Standby assignment | The appointment of one principal as a standby (`StandbyAssignment`). A standby names it when it requests control material. |
+| Distributor assignment | The appointment of one principal as a distributor (`DistributorAssignment`). |
+| Custody entitlement | The scopes whose keys a principal may hold, in every retained epoch ([`CustodyEntitlement`](../datamodel/control/policy.dm)). It gives no permission to read a value. Enrolment creates none. No entitlement covers the leader scope. |
+| Selector | One element of a custody entitlement. `AllSpaces` covers every space scope, including later ones, and excludes ingress. `ExactScope` covers one space or ingress. |
+| Wrapping recipient | A [destination of recovery copies](../spec/index.html#recovery-recipients): an ID with a public wrapping key ([`WrappingRecipient`](../datamodel/control/recovery.dm)). Its version is the version of its key. It has no signing key and no control permission. |
+| Recovery policy | The singleton that selects the wrapping recipient for custodial keys and the one for guard keys (`RecoveryPolicy`). A change takes effect with its decision. |
+| Verification policy | The singleton that states the write trust and the verification minimums (`VerificationPolicy`). |
+| Write trust | The [trust mode](../spec/index.html#trust-modes) of a cluster. `TrustedLeader` relies on the leader for admission and permits history without author proofs. Under `VerifiedWrites` a full verifier checks each required author proof against the preceding state. Both require the authorisation of every control decision. |
+| Verification minimum | The lowest verification level the policy allows for a worker and for a custodian: `Projection`, `Redacted`, `Entities` or `AuthenticatedReplay`. A worker stops when its own level is below the minimum that applies to it. |
+| Cluster identity | The singleton that holds the fingerprint of the internal cluster CA and the founding nonce (`ClusterIdentity`). The nonce is 32 random bytes and never changes. |
 
 ## Identity and authority
 
 **Authentication** establishes who is making a request. **Authorisation**
-decides whether that author may perform the requested action. The
+decides whether the author may perform the requested action. The
 [authentication guarantees](engineering/auth.md#what-authentication-guarantees-to-the-access-laws)
 describe the evidence the leader checks. The [access laws](../datamodel/entities/core/authz.dm)
-start from the established author.
+use the established author and any delegation.
 
 | Term | Meaning |
 | --- | --- |
-| Identity | Who or what the cluster recognises as acting or being represented in a request. |
+| Identity | A user, node or service account recognised by the cluster. |
 | User | An identity representing a person. |
 | Agent | Software authorised to act on behalf of a user within the permissions delegated to it. |
 | Service account | An [identity](../datamodel/entities/core/service_account.dm) a workload uses to act in the cluster. Each instance that signs writes uses its own session key. |
-| Author | The identity to which the log attributes a write. The event header names the user for an agent write and the service account for a workload write. |
+| Author | Who or what the protocol identifies as responsible for a request or write. An author may be a user, service account, node, the [root](#control-entities), invitation or recovery link. The [write header](../spec/index.html#authors) names the user for an agent write and the service account for a workload write. |
+| Signing key | The cryptographic key used to sign on behalf of an author. |
 | Authority | The right to perform an action under the protocol's rules. |
-| Session | A context for acting as a user or service account. [User and agent read sessions](../datamodel/README.md#sessions-and-signing-authority) live in reported. An instance session lives in core and binds a workload instance to a service account. |
+| Session | A context for acting as a user or service account. [User and agent read sessions](../datamodel/README.md#sessions-and-signing-authority) live in Reported. An instance session lives in Core and binds a workload instance to a service account. |
 | User key | A permanent verification credential belonging to one user. A live key can authorise an additional credential or a temporary signing key. |
-| User signing key | A temporary write key associated with a read session and authorised by a particular user key. The bearer resumes the tunnel. The signing key proves authorship. |
-| Agent signing key | A key generated by an agent and approved by the owner for one agent session. Its authority is limited to the user's delegated permissions. |
-| Invitation or recovery key | A `UserInviteKey`, `NodeInviteKey` or `UserRecoveryKey` for one link copy. The issuer signs its create at copy time. Registration gives it a permanent ID that the holder references when signing a separate redemption. See [signed core replay](engineering/signed-core.md#copies-approval-and-recovery). |
-| Permission | A right to perform a particular action, such as `deployment.view`. |
-| Rule | In access control, an allow or deny for permissions with a given scope. |
-| Grant | An [assignment](../datamodel/entities/core/authz_grant.dm) of rules to selected users or service accounts, directly or through a template. |
+| User signing key | A temporary write key authorised by a permanent user key, with an independent lifetime. The bearer resumes the tunnel. The signing key proves authorship. |
+| Agent signing key | A key generated by an agent and approved by the owner. Its lifetime is independent of read access. Its authority is limited to the user's delegated permissions. |
+| Invitation or recovery key | A `UserInviteKey`, `NodeInviteKey`, `AgentSessionInviteKey` or `UserRecoveryKey` for one link copy. The issuer registers the public key before sharing the URL. The recipient uses the private seed to sign a redemption or agent request. See [signed core replay](engineering/signed-core.md#copies-approval-and-recovery). |
+| Access law | A [condition](../spec/index.html#access-laws) the author must satisfy to perform an action. It can require permissions on several entities. |
+| Permission | An independent [enum value](../spec/index.html#permissions-and-scope), such as `deployment.view`, whose meaning comes from the access laws that require it. |
+| Permission target | The entity or context on which a permission is required, such as a deployment or the space in which it would be created. |
+| Rule scope | The [set of targets](../spec/index.html#permissions-and-scope) an access rule covers. |
+| Rule | In access control, an allow or deny for permissions within a given scope. |
+| Grant | The [rules](../datamodel/entities/core/authz_grant.dm) given to selected users or service accounts, directly or through a template. A [control grant](#control-entities) is a different record. |
 | Delegation | An agent exercising a user's permissions through an agent session. The access rules determine which permissions the user may delegate. |
 
 A [connection](../datamodel/protocols/client/tunnel.dm) can remain open
@@ -68,19 +125,33 @@ In [route draining](engineering/route-flips-and-instance-draining.md#terms),
 
 | Term | Meaning |
 | --- | --- |
-| Custodian | A holder of a private key or share that helps open a secret. A [custody assignment](../datamodel/entities/core/custody_assignment.dm) identifies which scopes it covers. Permission to request a reveal is separate. |
-| Scope key | The [public encryption key](../datamodel/entities/core/custodial_key.dm) for one space or for system ingress certificates. A rotation starts a new epoch. Existing values retain their key IDs. |
+| Custodian | A principal that holds a private key or share that helps open a secret, on the node bound to it. Its [custody entitlement](#control-entities) states the scopes it may hold. Permission to request a reveal is separate. A custodian with no node is **planned**. |
+| Scope | What a custodial key covers ([`CustodyScopeId`](../datamodel/control/scope.dm)): one space, ingress or the leader scope. The ingress scope holds issued ingress certificates. The leader scope holds every other system secret. The leader and the standbys hold its keys by role. |
+| Scope key | The [public encryption key](../datamodel/entities/core/custodial_key.dm) for one scope. A rotation starts a new epoch. Existing values retain their key IDs. |
 | Data encryption key (DEK) | A fresh key that encrypts one new secret value. The writer encrypts the DEK under the scope key to produce a [wrap](../datamodel/protocols/client/secrets.dm). |
-| Keeper | The function that seals the wrap for storage and opens that seal for release. The leader and each standby host the keeper. The leader encrypts [system credentials](../datamodel/entities/core/secret.dm) with a separate master key. |
+| Secret guard | The [mechanism](../spec/index.html#secret-guard) that seals the wrapped DEK before storage and opens the outer seal for release. The leader and each standby run it. |
+| Guard key | The symmetric key the secret guard uses. It has versions, and a [`GuardKey`](../datamodel/entities/core/guard_key.dm) states a commitment to each. It is distinct from the scope keys needed to recover the DEK. |
+| Guard seal | The [encrypted wrap](../spec/index.html#guard-seal), nonce and guard key version stored in `sealed_dek_wrap`. Opening it yields the still-encrypted DEK and its supporting evidence. |
+| Pair | Under TDH2a, the two shares that together open values of one key for one holder ([`CustodianPair`](../datamodel/entities/core/custodian_pair.dm)): the custodian share and the leader share. The holder is one custody entitlement, or the leader and the standbys for a key of the leader scope. A pair is never updated. Its two [proofs of possession](../spec/index.html#custodian-pairs) cover the holder and a control head, so an earlier proof cannot serve for a new pair after a decision. |
+| Recovery key | The private half of the wrapping key of a [wrapping recipient](#control-entities). Its holder keeps it outside the cluster. |
+| Recovery copy | A scope private key, the two shares of a pair or a guard key version, sealed to one version of one wrapping recipient and stored in core ([`CustodialKeyRecovery`](../datamodel/entities/core/custodial_key_recovery.dm), [`GuardKeyRecovery`](../datamodel/entities/core/guard_key_recovery.dm)). Only the holder of that recovery key can open it. |
+| Recipient reference | The ID of a wrapping recipient with one of its versions (`WrappingKeyRef`). Each recovery copy names the reference it is sealed to. |
+| Key reconciler | The function the leader runs over the control state, the key inventory in core and the holdings that nodes report. It returns the work that is missing and the recovery coverage. The desired holdings are derived at each run and stored nowhere. |
+| Rewrap | Sealing a recovery copy of existing material to the current recipient reference. The material keeps its ID and its epoch or version. |
+| Assisted recovery | An operator opens a recovery copy with a recovery key outside the cluster, because no holder can supply the material. The result is a copy for the current recipient reference or a transfer to an entitled holder. One root signer authenticates the read of the copies and a transfer. The root authorises the write of a copy. See [assisted recovery](../spec/index.html#assisted-recovery). |
 
 See [secret custody](../user-docs/src/routes/design/values-and-assets/+page.svelte)
-for who can read a value in each suite.
+for who can read a value in each suite and [recovery copies](../spec/index.html#recovery-copies)
+for who seals each copy.
 
 ## Entities and state
 
 **Entity** means one independently identified object in the cluster.
 Its **identity** is its root type and key within the cluster. A field inside
 a deployment belongs to the deployment even when the field has its own type.
+
+A **singleton** is a root type with no key and at most one instance,
+such as [SystemConfig](../datamodel/entities/core/system_config.dm).
 
 An **entity version** is the result of one mutation of that entity.
 A deletion creates a version with write metadata and no value. A **pin**
@@ -90,7 +161,7 @@ version even when the image tag or source commit stays the same.
 
 | Term | Meaning |
 | --- | --- |
-| Core state | The state of the [core entities](../datamodel/entities/core/), including configuration, authority, assignments and node facts used in decisions. |
+| Core state | The state of the [core entities](../datamodel/entities/core/), including configuration, the control sequence, access rules, instance assignments and node facts used in decisions. |
 | Reported state | The state of the [reported entities](../datamodel/entities/reported/), including user and agent read sessions, instance status, observations of nodes and chunk records. |
 | Retention | The configured minimum ages and protocol rules that determine which versions may be pruned. |
 | Retained state | The versions selected by retention together with the independent facts that survive removal of versions. |
@@ -99,7 +170,7 @@ version even when the image tag or source commit stays the same.
 The [Rust retention baseline](future-work/areas-of-work.md#pruning-and-retention)
 keeps every version until the retention sprint.
 
-The stream follows the entity type. For example, a node can supply both
+The partition follows the entity type. For example, a node can supply both
 a machine fact on [Node](../datamodel/entities/core/node.dm) in core and
 a reconciliation outcome in [NodeReportedStatus](../datamodel/entities/reported/node_reported_status.dm).
 
@@ -132,7 +203,7 @@ restore redacted fields.
 ### Minimum materialised state
 
 Minimum materialised state is the information a holder needs at a block
-to recompute each [stream's state root](#state-commitments-and-recovery)
+to recompute each [partition's state root](#state-commitments-and-recovery)
 from scratch under the applicable hash scheme. It imposes no particular
 storage layout.
 
@@ -151,17 +222,19 @@ give one physical representation.
 | Term | Meaning |
 | --- | --- |
 | Mutation | A change to one entity that produces one version. |
-| Authored mutation | The change the author specifies, including the target, applicable version, supplied content or commitments, and any instruction to preserve existing content. A reference can identify a create by its position in the same write. |
-| Write | An atomic operation by one author in one stream. It carries one or more mutations except for System.Prune. |
-| Acceptance | The leader admits the write at a particular point in history and resolves its authored mutations under the rules of the operation. |
-| Acceptance metadata | The block sequence number, stream write sequence number and leader time recorded in [write metadata](../datamodel/materialised/write_metadata.dm). |
-| Event | The record of an accepted write in the log. It identifies the operation and author and contains the mutations. |
-| Stream | An ordered sequence of events within the log. Core and reported have independent positions. |
-| Block | The unit of publication in a cluster's log. It groups events by stream and carries a seal. Events within a stream are ordered. The two streams have no relative order within a block. |
+| Write | One atomic operation by one author. It can affect either partition or both. Only `System.Prune` has no mutations. |
+| Proposed write | The [proposal](../datamodel/protocols/common.dm) the author submits, with its mutations in request order. |
+| Proposed mutation | A change as the author specifies it, before the leader assigns IDs or resolves references. |
+| Acceptance | The leader admits the write at a particular point in history and resolves its proposed mutations under the operation's rules. |
+| Stored mutation | The accepted change, with the final entity ID in its header and, for a non-delete, the same key in its payload. |
+| Acceptance metadata | The block sequence number, global write sequence number and leader time recorded in [write metadata](../datamodel/materialised/write_metadata.dm). |
+| Write event | The [record](../datamodel/block/block.dm) of an accepted write. It contains the write header, all stored mutations in order and any signature. |
+| Entity partition | Each entity type belongs to Core or Reported. A [mixed write](../spec/index.html#core-and-reported-state) changes both at one global position. Both histories include the complete event. |
+| Block | The unit of publication in a cluster's log. It carries one ordered list of writes and a seal. |
 | Write log | The sequence of [blocks](../datamodel/block/block.dm) for one cluster. |
 | Committed state | State through a complete committed block. Pending changes can affect admission of later writes before readers see them. |
 
-In a [signed core write](engineering/signed-core.md), the author signs
+With an [ordinary write proof](../spec/index.html#write-proofs), the author signs
 the ordered proposal. A create whose ID the leader assigns uses zero.
 Only operations that permit references to earlier creates or clones
 accept [positional references](../datamodel/protocols/common.dm).
@@ -171,12 +244,17 @@ and reverses the permitted transformations to check the signature.
 When the leader writes a consequence, such as incrementing an invite's
 use count, it authors an ordinary event of its own. The protocol can
 require both events to commit together. Each has its own author and
-stream position.
+global position.
 
 Three counters answer different questions. If one write updates two
 deployments, each deployment advances its own **version**. The event
-occupies one **write sequence number** in core. The **block sequence
-number** is shared by every event in that block, including reported events.
+occupies one global **write sequence number**. The **block sequence
+number** is shared by every event in that block, including reported-only writes.
+
+Two further counters belong to [control](#control). The **control sequence
+number** counts accepted control decisions. The **leadership epoch**
+advances only with a decision that changes the leader or the leader's
+signing key. Neither advances with an ordinary write.
 
 ## State commitments and recovery
 
@@ -186,10 +264,10 @@ durable as part of a block.
 
 | Term | Meaning |
 | --- | --- |
-| Stream hash | A commitment to the ordered history of a stream through a block. |
-| State root | A commitment to the retained state of one stream after a block. |
-| Stream head | The stream's write sequence number, stream hash and state root at a block. |
-| Seal | The part of a [block](../datamodel/block/block.dm) that binds the stream heads, including the head of any unchanged stream. |
+| History hash | A commitment to the global positions and complete hashes of all writes affecting one partition through a block. |
+| State root | A commitment to the retained state of one partition after a block. |
+| Branch head | The history hash and state root of a partition at a block (`StreamHead`). |
+| Seal | The part of a [block](../datamodel/block/block.dm) that binds the final global write number and both branch heads. |
 | Replay | Applying logged writes in order from genesis or a known state to reconstruct state at a later block. |
 | Recovery checkpoint | A starting point for replay that identifies a block and provides the information to reconstruct its state and check the roots against a trusted seal. |
 
@@ -210,11 +288,11 @@ of those trees.
 | Viewer scope | The part a particular viewer may see under the applicable access rules. |
 | Viewer projection | The scoped view delivered to a browser or agent. [Viewer frames](../datamodel/wire/block_frame.dm) describe what travels together. |
 | Reconciliation state | Information needed to bring machines to their targets. Its membership is independent of what a viewer needs. |
-| Node projection | The subset of the [node projection tree](../datamodel/projections/node_projection_tree.dm) selected for one node, including assignments and relevant network information. |
+| Node projection | The subset of the [node projection tree](../datamodel/projections/node_projection_tree.dm) selected for one node, including its instance assignments and relevant network information. |
 | Snapshot | A complete replacement for a specified scope at a point in time. Qualify the scope, for example *viewer snapshot* or *node snapshot*. |
 | Delta | The changes applied to an existing projection to bring it to a later point. Losing access can remove a leaf without deleting the entity. |
 | Subscription | An open exchange that delivers subsequent changes. [Client subscriptions](engineering/api.md#subscriptions) follow commits or a scoped view. A member follows the mode assigned by the leader. |
-| History cursor | The last tenant block durably consumed in one history. A member keeps separate positions for redacted and full history. |
+| History cursor | The last block of the cluster durably consumed in one history. A member keeps separate positions for redacted and full history. |
 | Handoff | The point where replay reaches the published head and live delivery begins. A Redacted subscriber takes a projection snapshot there. An Entities worker takes a snapshot of its full records there. |
 | Descriptor | A summary in place of omitted data, such as a count of versions available through a history request. |
 
@@ -231,8 +309,9 @@ relevant to its security guarantees. It needs authenticated evidence for
 every dependency of those checks, including applicable denials and
 revocations. Missing evidence prevents the affected decision.
 
-**Redacted replay** sends the same [core mutations](../datamodel/wire/core_stream.dm)
-to every subscriber. Split records follow the [partition rules](#entity-representations).
+**Redacted replay** sends [every write affecting Core](../datamodel/wire/core_stream.dm)
+with its original position and all mutations, including changes to
+Reported entities in mixed writes. Reported-only writes are omitted. Split records follow the [partition rules](#entity-representations).
 For unsplit records, `unredacted` carries the complete value. Deletes
 omit `unredacted`. Both cases have an empty `commitments` list.
 In [Entities mode](../datamodel/protocols/cluster/connection.dm),
@@ -241,15 +320,15 @@ a worker also receives a separate, scoped set of complete versions.
 Workers in Redacted and Entities modes check the state transitions they
 can see. Redacted trusts the supplied projection. In Entities mode the
 [worker builds its projection](../rust/crates/projection/README.md#local-worker-projection)
-and checks both partitions of each supplied version against core history.
+and checks both field partitions of each supplied version against core history.
 
 [Authenticated replay](engineering/signed-core.md) is an opt-in check in
-Entities mode. Starting from an independently trusted genesis digest,
-the worker checks control succession, block seals, supported author
-signatures and visible permissions. It cannot establish that the history
+Entities mode. Starting from its [trust pin](#control), the worker
+checks the control sequence, block seals, supported author signatures
+and visible permissions. It cannot establish that the history
 is current or that the leader emitted every required consequence.
-Independent checks on [secret releases](future-work/secret-keys-shares-and-keeper.md)
-remain future work.
+Independent checks on [secret releases](future-work/secret-keys-shares-and-guard.md)
+are **planned**.
 
 ## Workloads and reconciliation
 
@@ -280,6 +359,10 @@ The [operation ID](../datamodel/wire/operation_ids.dm) identifies the
 action. An exchange ID identifies one invocation on a connection.
 A message tag has meaning within that operation. One exchange may make
 several private calls, each with its own [request ID](engineering/primary-protocol.md#exchange-and-request-lifetimes).
+
+A write header carries the ID of a client, cluster or system operation.
+The ID of a [control operation](#control) appears only inside a control
+decision.
 
 ## Laws
 

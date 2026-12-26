@@ -1,30 +1,27 @@
 //! backend/lib/custody/custody_test.go holds the same constants. The Go
-//! migration seals every record here, and this primary opens each of them.
-use auth::{
-    credentials::Credential,
-    vault::{Master, valid_offer, valid_signature},
-};
+//! migration seals every record here, and this leader opens each of them.
+use auth::vault::{NodeKeys, Seed};
 use custody::{Recipient, Share};
 use datamodel::{
     Record,
     block::{AuthorKind, EventHeader, EventHeaderSession},
     block_codec::{encoded_header, mutation_hash},
+    custody::Scope,
     entities::core::*,
-    operation_id::{client, cluster},
+    operation_id::client,
     operations::Mutation,
     protocols::{
-        AuthoredWrite, CustodialRelease, CustodyKeyContext, CustodySource, LocalInput,
-        PreparedRoot, ReleaseContext, ReleasePurpose, Requester, ShareRole,
+        CustodialRelease, CustodyKeyContext, CustodySource, CustodySourceHolder, LocalInput,
+        ReleaseContext, ReleaseContribution, ReleasePurpose, Requester, ShareRole,
     },
     signing::{custody_origin, part_hashes},
 };
-use sha2::{Digest, Sha256};
 
-const CODE: &[u8] = b"AAAAA-BBBBB-CCCCC-DDDDD-EEEEE-FFFFF-GGGGG-HHHHH-IIIII-JJJJJ-KK";
 const TENANT: &str = "2c6d09acab7d3b2b6045c510600f331bcd4e7aeafec2cf78705a52038d4c740a";
 const LEADER_KEY: &str = "4d657f4b58b5e220cfa4449355953be6de375987a4d8b6595c7cc232e9caadab";
 const LEADER: u64 = 2;
-const ASSIGNMENT: u64 = 1;
+const PRINCIPAL: u32 = 2;
+const ENTITLEMENT: u32 = 1;
 const TIME: i64 = 1_765_324_800_000;
 const SHARE: &str = "0041e02a4299adc71c833f2d3575fe29f3b4f35ee53f6ff6679a39ee3ba22401";
 const PUBLIC_KEY: &str = "aa52509282ed84a2ad6ff67bc6a66d94e90abb0b17214653f196affecd458e59";
@@ -37,95 +34,58 @@ fn a(s: &str) -> [u8; 32] {
     h(s).try_into().unwrap()
 }
 
-fn root() -> RootKey {
-    RootKey {
-        id: 1,
-        kdf_salt: NonEmptyBytes((1..=16).collect()),
-        recovery_public_key: WrapKey {
-            scheme: RecoveryScheme::HpkeX25519,
-            public_key: NonEmptyBytes(h(
-                "a735fb21b601090034867263fbe027d50df176655930b067e6e73cffd3591038",
-            )),
-        },
-        smk_recovery: SmkRecovery::Symmetric,
-        revoked_at: None,
-        signing_public_key: a("7e8ec3c54ce04ac0fb8421729caa3eb45f086881311d30c6d35e93b6d89cf4ea"),
-    }
-}
+const GUARD: [u8; 32] = [0x22; 32];
 
-fn slot(purpose: KeyPurpose, recipient: SecretKeyslotRecipient) -> SecretKeyslot {
-    SecretKeyslot::from(LogicalSecretKeyslot {
-        id: 0,
-        purpose,
-        key_version: PositiveU32(1),
-        recipient,
-    })
-}
-
-fn wrap(nonce: u8, ciphertext: &str) -> SymmetricWrap {
-    SymmetricWrap {
-        nonce: NonEmptyBytes(vec![nonce; 24]),
-        ciphertext: NonEmptyBytes(h(ciphertext)),
-    }
-}
-
-fn machine_slots() -> Vec<SecretKeyslot> {
-    let machine = |nonce, ciphertext| {
-        SecretKeyslotRecipient::Machine(Machine {
-            node_id: LEADER,
-            wrap: wrap(nonce, ciphertext),
-        })
-    };
-    vec![
-        slot(
-            KeyPurpose::PrimaryMaster,
-            machine(
-                0x6a,
-                "6a60db857de6c879fe751c1dfa2a33a3d160983124bb0d2ddbb9d0101f21b8a86e0d97cdad39497894a368bc73cb2336ab9bb783f20ffceb154ebe9909febadc3976c3cd003615f0556328a58c03e39c",
-            ),
-        ),
-        slot(
-            KeyPurpose::Keeper,
-            machine(
-                0x6b,
-                "f74a08744da948b239db0afc1af9a25638e4721b51796ae39509b6c3cf4ca23fd6284db31569f8045f77a9539c57a89b",
-            ),
-        ),
-    ]
-}
-
-fn master() -> Master {
-    Master::from_machine(
-        a(TENANT),
+fn node_keys() -> NodeKeys {
+    let node_keys = NodeKeys::new(
+        Seed::from_file(&[0x33; 32]).unwrap(),
         CustodySuite::Standard,
-        LEADER,
-        &Credential(vec![0x33; 32]),
-        &machine_slots(),
-    )
-    .unwrap()
+    );
+    let guard = GuardKey {
+        id: 1,
+        version: PositiveU32(1),
+        commitment: Some(custody::guard_commitment(&GUARD)),
+    };
+    assert!(node_keys.keep_guard(&guard, &GUARD).unwrap());
+    node_keys
 }
 
 fn key(share: &Share, id: u64, space: Option<SpaceNumber>) -> CustodyKeyContext {
-    share.context(None, a(TENANT), id, space, 1).unwrap()
+    let scope = space.map_or(Scope::Ingress, Scope::Space);
+    share.context(None, a(TENANT), id, scope, 1).unwrap()
 }
 
-fn sealed(key_id: u64, value: &str, wrap_hash: &str, keeper: &str, nonce: u8) -> CustodialSealed {
+#[test]
+fn guard_seals_keep_their_wire_tags() {
+    let bytes = [0x08, 1, 0x12, 2, 0xaa, 0xbb, 0x1a, 1, 0xcc];
+    let seal = GuardSeal::decode(&bytes).unwrap();
+    assert_eq!(seal.guard_key_version, PositiveU32(1));
+    assert_eq!(seal.ciphertext.0, [0xaa, 0xbb]);
+    assert_eq!(seal.nonce.0, [0xcc]);
+    assert_eq!(seal.encoded(), bytes);
+}
+
+fn sealed(
+    key_id: u64,
+    value: &str,
+    wrap_hash: &str,
+    guard_ciphertext: &str,
+    nonce: u8,
+) -> CustodialSealed {
     CustodialSealed {
         key_id,
         encrypted_value: NonEmptyBytes(h(value)),
         wrap_hash: a(wrap_hash),
-        sealed_dek_wrap: KeeperSeal {
-            keeper_key_version: PositiveU32(1),
-            ciphertext: NonEmptyBytes(h(keeper)),
+        sealed_dek_wrap: GuardSeal {
+            guard_key_version: PositiveU32(1),
+            ciphertext: NonEmptyBytes(h(guard_ciphertext)),
             nonce: NonEmptyBytes(vec![nonce; 24]),
         },
     }
 }
 
-fn release(secret_id: u64, sealed: &CustodialSealed, purpose: ReleasePurpose) -> ReleaseContext {
+fn release(secret_id: u64, purpose: ReleasePurpose) -> ReleaseContext {
     ReleaseContext {
-        custodial: true,
-        issued_at: 10,
         cluster: a(TENANT),
         requester: Requester::Node,
         requester_id: LEADER,
@@ -133,26 +93,9 @@ fn release(secret_id: u64, sealed: &CustodialSealed, purpose: ReleasePurpose) ->
             secret_id,
             version: PositiveU32(1),
         },
-        content_hash: custody::content_hash(
-            sealed.key_id,
-            &sealed.encrypted_value.0,
-            sealed.wrap_hash,
-        ),
         expires_at: 100,
-        observed_core_head: [0; 32],
+        observed_block: 1,
         purpose,
-    }
-}
-
-fn recovery() -> AsymmetricWrap {
-    AsymmetricWrap {
-        encapsulation: NonEmptyBytes(h(
-            "dccf9fc001b345c77474e76e1021bde04f7ea0ed8ee61f7f6f1a4e47a5af2f5493b58e92d141646a0bdab9d44eba5e08664ec05dcadfa9242f74d7821c336a8962f3f9faf2ddfed037da671b958b28b7",
-        )),
-        nonce: NonEmptyBytes(vec![0x55; 24]),
-        ciphertext: NonEmptyBytes(h(
-            "c112b004ba3125120563fa69f18db2cdf44ddc51bc1cae2f0b52313a2f16521e022a63dc0532630229fce301800c7115",
-        )),
     }
 }
 
@@ -164,9 +107,10 @@ fn store(name: &str) -> std::path::PathBuf {
 }
 
 #[test]
-fn the_machine_key_opens_the_go_machine_slots_and_share_file() {
-    let master = master();
-    assert_eq!(master.signing_public_key().0, h(LEADER_KEY));
+#[ignore = "the Go migration does not write key material in the new form yet"]
+fn the_machine_key_opens_the_go_share_file() {
+    let node_keys = node_keys();
+    assert_eq!(node_keys.signing_key().public_key.0, h(LEADER_KEY));
     let share = Share::restore(CustodySuite::Standard, &h(SHARE)).unwrap();
     assert_eq!(share.public(), a(PUBLIC_KEY));
     assert_eq!(
@@ -187,17 +131,24 @@ fn the_machine_key_opens_the_go_machine_slots_and_share_file() {
         h("0a1869696969696969696969696969696969696969696969696912305663eb10c1d3c1dcc93ce35cc2ec0e6f1e6449c583042a08c52fd421e35186d466be3da8a86021d23af4cc14f117b622"),
     )
     .unwrap();
-    master.attach_store(&dir).unwrap();
-    let held = master.share(a(PUBLIC_KEY)).unwrap();
+    node_keys.attach_store(&dir).unwrap();
+    let held = node_keys.share(a(PUBLIC_KEY)).unwrap();
     assert_eq!(held.material().to_vec(), h(SHARE));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
+#[ignore = "the Go migration does not write key material in the new form yet"]
 fn a_secret_the_go_migration_sealed_opens() {
-    let master = master();
+    let node_keys = node_keys();
     let share = Share::restore(CustodySuite::Standard, &h(SHARE)).unwrap();
-    let source = CustodySource::CustodyAssignmentId(ASSIGNMENT);
+    let source = CustodySource {
+        holder: CustodySourceHolder::CustodyEntitlementId(ENTITLEMENT),
+    };
+    let signer = node_keys.signer();
+    let signed = |_: &CustodyKeyContext, c: &ReleaseContribution, digest: &[u8; 32]| {
+        c.author == PRINCIPAL && auth::vault::valid_signature(&h(LEADER_KEY), digest, &c.signature)
+    };
     let space = sealed(
         7,
         "636363636363636363636363636363636363636363636363c4fed6cbcd04bac59d87951d68559f9a8f535a0060a2cc7c954b3bbf5a43f207a1c8ab925a0f569bc40dad",
@@ -237,41 +188,57 @@ fn a_secret_the_go_migration_sealed_opens() {
             &system,
             key(&share, 8, None),
             [0; 32],
-            ReleasePurpose::IngressCertificate,
+            ReleasePurpose::RuntimeInput,
             &b"an issued private key"[..],
         ),
     ] {
-        assert!(master.unwrap_key(id + 1, context.clone(), stored).is_none());
-        let parts = master.unwrap_key(id, context, stored).unwrap();
+        assert!(
+            node_keys
+                .unwrap_key(id + 1, context.clone(), stored)
+                .is_none()
+        );
+        let parts = node_keys.unwrap_key(id, context, stored).unwrap();
         assert!(custody::valid(&parts));
         assert_eq!(parts.wrap.origin, origin);
         assert_eq!(custody::wrap_hash(&parts), stored.wrap_hash);
         let recipient = Recipient::new().unwrap();
-        let context = release(id, stored, purpose);
+        let context = release(id, purpose);
         let custodian = share
             .contribute(
                 ShareRole::Custodian,
                 source,
+                PRINCIPAL,
                 &recipient.request(context.clone()),
                 &parts,
+                |digest| signer.sign(digest).as_ref().try_into().unwrap(),
             )
             .unwrap();
         let revealed = CustodialRelease {
             parts: parts.clone(),
-            primary: None,
+            leader: None,
             custodian,
         };
-        assert_eq!(recipient.decrypt(context.clone(), revealed).unwrap(), value);
+        assert_eq!(
+            recipient
+                .decrypt(context.clone(), revealed, signed)
+                .unwrap(),
+            value
+        );
         let input = LocalInput {
             parts,
-            primary: None,
+            leader: None,
             source,
         };
-        assert_eq!(recipient.open_input(context, input, &share).unwrap(), value);
+        assert_eq!(
+            recipient
+                .open_input(context, input, &share, signed)
+                .unwrap(),
+            value
+        );
     }
     let context = key(&share, 7, Some(SpaceNumber(3)));
     assert_eq!(
-        master
+        node_keys
             .unwrap_key(12, context, &space)
             .unwrap()
             .wrap
@@ -280,158 +247,6 @@ fn a_secret_the_go_migration_sealed_opens() {
             "0a203423e96f4a01eb9aed619f55495c4a8c0c04a3995ccdfeb009af0f24fa54730c124865656565656565656565656565656565656565656565656548f113695443ad95adb1866cfca75313738f604dff8f5a889bda5ba56cebdf165d2de6c091fdc657b92d0eb4ede1b8291a2076d6f6478a1b3004e9dc34f4dc367335a4e5db918861625da624612294ce020622200caeaee3bd1ae02db5ad9fbc10b6ac00092bc9ef291f5fcf6edb19b2d457b80532206161616161616161616161616161616161616161616161616161616161616161"
         )
     );
-    let primary = SecretSealed::PrimarySealed(PrimarySealed {
-        master_key_version: PositiveU32(1),
-        ciphertext: NonEmptyBytes(h(
-            "e840452a63f69c48adef27a55f51d5cb1d09cf8ef16535dbd42380d325ff5e8e12ea33",
-        )),
-        nonce: NonEmptyBytes(vec![0x68; 24]),
-    });
-    assert_eq!(master.unseal(13, &primary).unwrap(), b"a system credential");
-    assert!(master.unseal(12, &primary).is_none());
-}
-
-#[test]
-fn the_root_recovers_a_key_the_go_migration_minted() {
-    let share = Share::restore(CustodySuite::Standard, &h(SHARE)).unwrap();
-    let context = key(&share, 7, Some(SpaceNumber(3)));
-    let root = root();
-    let code = Credential(CODE.to_vec());
-    let recovery = recovery();
-    assert_eq!(
-        <[u8; 32]>::from(Sha256::digest(recovery.encoded())),
-        a("ee10947a556f1088330f7449f5d11abd71496eccd964dd6418814c802a5182b5")
-    );
-    let terms = MintTerms {
-        cluster: a(TENANT),
-        leader: LEADER,
-        leadership_epoch: 1,
-        assignment_id: ASSIGNMENT,
-        suite: CustodySuite::Standard,
-        key_id: 7,
-        space_id: Some(SpaceNumber(3)),
-        key_epoch: PositiveU64(1),
-        root_id: 1,
-        recovery_key_hash: Sha256::digest(root.recovery_public_key.encoded()).into(),
-        primary_point: None,
-        attempt: [0x52; 32],
-    };
-    assert_eq!(
-        terms.encoded(),
-        h(
-            "0a202c6d09acab7d3b2b6045c510600f331bcd4e7aeafec2cf78705a52038d4c740a10021801200128013007380340014801522029561ae2c999c358718abe9915fc1933a4d554ce40c394b9b68c440cb23d11f962205252525252525252525252525252525252525252525252525252525252525252"
-        )
-    );
-    assert_eq!(
-        terms.digest(),
-        a("8a0d488587a904aa9965850224547fb6e7e73f50b0145632ec4f3640c125e6c5")
-    );
-    let offer = MintOffer {
-        terms,
-        signature: Some(NonEmptyBytes(h(
-            "fc7b041634b5646fb65ab42ffa76d6f665f20209a51a9118ac078f43a4b2f3ca88be8dab3b889f28a44a3919d7ede969675c419ee58051b5c8b0f92bc06f6901",
-        ))),
-    };
-    let leader = ControlMember {
-        node_id: LEADER,
-        signing_public_key: NonEmptyBytes(h(LEADER_KEY)),
-    };
-    assert!(valid_offer(&offer, &leader));
-    let contribution = CustodianContribution {
-        id: 0,
-        offer: offer.clone(),
-        custodian_point: a(PUBLIC_KEY),
-        proof: ShareProof {
-            challenge: a("3d2f4ff28c11d7923faed1e897d15d4b98fbf6ac8c92104b124ea5977804e107"),
-            response: a("d09e921dcc88ede6d010dc45cff266a3f826ae4e4aed03eb108a6bbf23ef5903"),
-            second_response: None,
-        },
-        recovery_hash: a("ee10947a556f1088330f7449f5d11abd71496eccd964dd6418814c802a5182b5"),
-    };
-    assert_eq!(
-        contribution.encoded(),
-        h(
-            "12ba010a760a202c6d09acab7d3b2b6045c510600f331bcd4e7aeafec2cf78705a52038d4c740a10021801200128013007380340014801522029561ae2c999c358718abe9915fc1933a4d554ce40c394b9b68c440cb23d11f9622052525252525252525252525252525252525252525252525252525252525252521240fc7b041634b5646fb65ab42ffa76d6f665f20209a51a9118ac078f43a4b2f3ca88be8dab3b889f28a44a3919d7ede969675c419ee58051b5c8b0f92bc06f69011a20aa52509282ed84a2ad6ff67bc6a66d94e90abb0b17214653f196affecd458e5922440a203d2f4ff28c11d7923faed1e897d15d4b98fbf6ac8c92104b124ea5977804e1071220d09e921dcc88ede6d010dc45cff266a3f826ae4e4aed03eb108a6bbf23ef59032a20ee10947a556f1088330f7449f5d11abd71496eccd964dd6418814c802a5182b5"
-        )
-    );
-    assert_eq!(
-        custody::confirm_mint(&offer, None, ASSIGNMENT, &contribution.confirmation()),
-        Some((context.clone(), None))
-    );
-    let signature = NonEmptyBytes(h(
-        "c5369fda23ec635ad0ef33fb2b4d8b6f9cc14a3a8fdf694738498f7f038906aa9c01fe9dee73a3c730821743c399125e01640092b50b4a359b5ec150053c850b",
-    ));
-    let write = AuthoredWrite {
-        author_kind: AuthorKind::Node,
-        author: LEADER,
-        author_time: TIME,
-        session: None,
-        mutations: vec![Mutation::Create(contribution.clone().into()).into()],
-        signature: Some(signature.clone()),
-    };
-    assert_eq!(write.mint_contribution(&recovery), Some(contribution));
-    let digest = write.node_digest(&a(TENANT), cluster::ACQUIRE_CUSTODY);
-    assert_eq!(
-        digest,
-        a("cc54eaa1d890450563e2de3edf8cf664ac61e1c57b8c762c104f3c233d7e500e")
-    );
-    assert!(valid_signature(
-        &leader.signing_public_key,
-        &digest,
-        &signature
-    ));
-
-    let record = CustodialKeyRecovery::from(LogicalCustodialKeyRecovery {
-        id: 0,
-        key_id: 7,
-        root_key_id: 1,
-        material: CustodialKeyRecoveryMaterial::Standard(Standard {
-            wrapped_private_key: recovery,
-        }),
-    });
-    let recovery_slot = |purpose, nonce, ciphertext| {
-        slot(
-            purpose,
-            SecretKeyslotRecipient::Recovery(Recovery {
-                root_key_id: 1,
-                wrap: RecoveryWrap::SymmetricWrap(wrap(nonce, ciphertext)),
-            }),
-        )
-    };
-    let copies = PreparedRoot {
-        root,
-        slots: vec![
-            recovery_slot(
-                KeyPurpose::PrimaryMaster,
-                0x66,
-                "974820ccd2b4d19bdafc3931f320a93b15b52162c5c44c54580b1593721de4547aa5d2da06438e18dff2f40a3e63e7449c7f0ad6616237b89818e1783884de5abb0f5505f384104dfa89fb4b3952f3ba",
-            ),
-            recovery_slot(
-                KeyPurpose::Keeper,
-                0x77,
-                "7b6127d6b9c3d02d882706fcf20ade13b3e8f4a6adba0fe3d605cdfa4e3572bc248bde679698ffe89291f350bf468fca",
-            ),
-        ],
-        custody: vec![record],
-    };
-    let assignment = CustodyAssignment {
-        id: ASSIGNMENT,
-        holder: CustodyAssignmentHolder::NodeId(LEADER),
-        spaces: CustodyAssignmentSpaces::AllSpaces(AllSpaces {}),
-        system: true,
-    };
-    let (restored, pairs) = Master::restore(
-        a(TENANT),
-        CustodySuite::Standard,
-        &copies,
-        &code,
-        std::slice::from_ref(&context.key),
-        &assignment,
-    )
-    .unwrap();
-    assert!(pairs.is_empty());
-    let held = restored.share(a(PUBLIC_KEY)).unwrap();
-    assert_eq!(held.material().to_vec(), h(SHARE));
 }
 
 fn origin_write() -> (EventHeader, datamodel::block::Mutation) {
@@ -440,6 +255,7 @@ fn origin_write() -> (EventHeader, datamodel::block::Mutation) {
         author: 5,
         session: Some(EventHeaderSession::UserSessionId(9)),
         author_time: TIME,
+        nonce: None,
         operation_id: client::SECRET_VALUE,
     };
     let secret = Secret::from(LogicalSecret {
@@ -448,7 +264,6 @@ fn origin_write() -> (EventHeader, datamodel::block::Mutation) {
         space_id: Some(SpaceNumber(3)),
         directory_id: None,
         sealed: None,
-        value: None,
     });
     (header, Mutation::Create(secret.into()).into())
 }
@@ -475,8 +290,18 @@ fn the_origin_of_a_write_is_the_one_the_go_migration_computes() {
 #[test]
 #[ignore]
 fn print_values_sealed_by_rust() {
-    let master = master();
-    let root = root();
+    let node_keys = node_keys();
+    let recovery = datamodel::control::RecipientEntry {
+        version: datamodel::control::EntityVersion(1),
+        value: datamodel::control::WrappingRecipient {
+            id: 1,
+            wrapping_key: custody::RecoverySecret::new(
+                datamodel::control::WrappingScheme::HpkeX25519,
+                zeroize::Zeroizing::new([0x44; 32]),
+            )
+            .wrapping_key(),
+        },
+    };
     let share = Share::restore(CustodySuite::Standard, &h(SHARE)).unwrap();
     let context = key(&share, 7, Some(SpaceNumber(3)));
     let show = |name: &str, bytes: &[u8]| {
@@ -484,26 +309,20 @@ fn print_values_sealed_by_rust() {
     };
     let parts =
         custody::encrypt(context.clone(), [0x71; 32], b"sealed by the rust primary").unwrap();
-    let Some(SecretSealed::CustodialSealed(c)) = master.protect(21, &parts) else {
+    let Some(c) = node_keys.protect(21, PositiveU32(1), &parts) else {
         panic!()
     };
-    assert_eq!(master.unwrap_key(21, context.clone(), &c), Some(parts));
+    assert_eq!(node_keys.unwrap_key(21, context.clone(), &c), Some(parts));
     show("encrypted value", &c.encrypted_value.0);
     show("wrap hash", &c.wrap_hash);
-    show("keeper seal", &c.sealed_dek_wrap.ciphertext.0);
-    show("keeper nonce", &c.sealed_dek_wrap.nonce.0);
-    let Some(SecretSealed::PrimarySealed(p)) = master.seal(22, b"a credential sealed by rust")
-    else {
-        panic!()
-    };
-    show("primary sealed", &p.ciphertext.0);
-    show("primary nonce", &p.nonce.0);
+    show("guard seal", &c.sealed_dek_wrap.ciphertext.0);
+    show("guard nonce", &c.sealed_dek_wrap.nonce.0);
     let dir = store("print");
-    master.attach_store(&dir).unwrap();
-    master.keep(share).unwrap();
+    node_keys.attach_store(&dir).unwrap();
+    node_keys.keep(share).unwrap();
     show("share file", &std::fs::read(dir.join(PUBLIC_KEY)).unwrap());
     std::fs::remove_dir_all(dir).unwrap();
-    let copy = master.recovery(&root, &context, None).unwrap();
+    let copy = node_keys.recovery(&recovery, &context, None).unwrap();
     let datamodel::partitions::redacted::CustodialKeyRecoveryMaterial::Standard(s) =
         copy.redacted.material
     else {

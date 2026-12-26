@@ -1,6 +1,6 @@
 # Areas of work
 
-16 December 2026.
+20 December 2026.
 
 Keep related changes together in their agreed sprint. Each section
 records what other work can rely on until then. [Proposed areas](#proposed-areas)
@@ -23,7 +23,11 @@ History stays in state until a prune applies the
 [eligibility and dependency rules](../../datamodel/materialised/retention.dm).
 
 - **Pruning in the engine.** Implement policy changes, scheduling, replay,
-  counters and state roots. Test that restoring a snapshot gives the same
+  counters and state roots. [Replay](../../rust/crates/engine/src/replay.rs)
+  currently rejects empty mutation lists. Allow one empty event only
+  for a valid dedicated prune block. Include it at its global position
+  in [both histories](../../rust/crates/datamodel/src/block_codec.rs)
+  and in redacted frames. Test that restoring a snapshot gives the same
   result as full replay when pinned versions survive their successors.
 - **Redacted replay.** Decide how to authenticate dependencies hidden from
   a verifier, including reported chunks that pin core settings.
@@ -53,9 +57,9 @@ settle three questions.
   keeps it indefinitely. Decide which of expiry, revocation or completion
   starts the retention period for each type and what evidence must survive.
 
-The model currently prunes both streams in one block. If core and reported
-prune independently, define how each prune checks pins from the other
-stream, including when one stream still retains an eligible record.
+The model prunes both entity partitions in one block. If Core and Reported
+ever prune independently, define how each prune checks pins from the other
+partition, including when one partition still retains an eligible record.
 
 ## Block log compaction and subscription bootstrap
 
@@ -74,15 +78,21 @@ snapshot covers the worker's view. Replaying history still requires the log.
 
 ## Primary replication and failover
 
-**Base case.** Rust supports signed control changes, Full replay and live
-replication, primary material transfer and [planned handover](primary-replication-and-acceptance-rule.md#rust-implementation).
-The default self-hosted installation runs one leader.
+**Base case.** Rust supports the control sequence with a promotion as a
+control decision, Full replay and live replication, the transfer of
+control material and [planned handover](primary-replication-and-acceptance-rule.md#rust-implementation).
+The default self-hosted installation runs one leader and starts no
+follower.
 
+- Start a follower from the node binary and add the command that
+  proposes a promotion.
 - Connect the managed controller, routing, automatic reconnection and
   cross-host receipt transport. Reconcile outstanding acknowledgements
   on restart before serving a replicated tenant.
-- Resolve [worker elections, fencing and competing histories](primary-replication-and-acceptance-rule.md#deferred-implementation-decisions).
-  A rejected history currently stops at `Rebase`.
+- Resolve [fencing and competing histories](primary-replication-and-acceptance-rule.md#deferred-implementation-decisions).
+  A rejected history stops at `Rebase`.
+- Restore a [lost leader](leader-identity-and-root-recovery.md#restore-of-a-lost-leader)
+  that has no standby.
 
 ## Rate limits, quotas and resource budgets
 
@@ -94,11 +104,11 @@ calls, transfers and replay reads. Each member subscription has byte and frame
 limits on outstanding deliveries. Engine threads serve runnable tenants
 round-robin. Fixed [admission limits](../engineering/primary-networking.md#admission-limits)
 cover sockets, client tunnels, credential attempts by address, queued
-openings and the request rate of a tenant and of a principal. Per-tenant
-storage and bandwidth budgets remain open.
+openings and the request rate of a tenant, of a principal and of a member
+node. Per-tenant storage and bandwidth budgets remain open.
 
-- Set request rates for members and per session. Make the limits
-  configurable and decide the shares of the users of one tenant.
+- Set request rates per session. Make the limits configurable and decide
+  the shares of the users of one tenant.
 - Define storage quotas and budgets for concurrent operations and expensive
   computation.
 - Limit simultaneous subscriptions, replay work and bandwidth. Check that
@@ -122,12 +132,23 @@ settings version that locates it.
 
 ## Secret custody and signed operations
 
-**Base case.** [Self-hosted custody](../engineering/secrets.md) trusts the
-primary with key selection, authorisation and the first custodian's keys.
-Worker admission assigns all scopes. A control-only standby receives no custody assignment.
+**Base case.** Control states who may hold the keys of a scope, as the
+[custody entitlement](../../spec/index.html#custody-entitlements) of a
+principal. The leader of a [self-hosted cluster](../engineering/secrets.md)
+founds with an entitlement for every space and for ingress and holds the
+first custodian's keys. Approving a worker gives it no entitlement. A
+standby holds the control material by role. The key reconciler on the
+leader asks holders for missing material and for recovery copies.
 
-The [independent custody proposal](secret-keys-shares-and-keeper.md)
-covers separate provisioning, root proofs, signed releases and standby
+- Run a custodian with no node, apart from the cluster.
+- Have the leader check the verification level of a member against the
+  minimums of the verification policy. A worker checks its own.
+- Retire old recovery copies automatically once the
+  [evidence for it](control-and-custody.md#open-decisions-and-checks) is
+  defined.
+
+The [independent custody proposal](secret-keys-shares-and-guard.md)
+covers separate provisioning, signed releases and standby
 recovery. Coordinate signed input and redacted views with
 [verification](signed-writes-and-verification.md).
 
@@ -139,55 +160,86 @@ list of the exact version assigned to the recipient.
 
 ## Confirmed small pieces of work
 
+- **Full replay of signed worker reports.** Check required node proofs
+  on reported-only writes during [full verification](../../spec/index.html#full-verification)
+  and standby replay in `VerifiedWrites`. Admission already checks them.
+  Test `InstanceStatuses` and `NodeStatus` with valid, missing and invalid
+  proofs under a valid block seal. Keep leader-issued read sessions and
+  historical `TrustedLeader` records subject to their own evidence rules.
+
+- **Implemented. Write proofs and retries.** [Protocol 30](../../spec/index.html#write-proofs)
+  uses one proposal digest, an eight-byte nonce and a canonical proof
+  commitment. The Rust writer and verifier enforce the [same retry rule](../../spec/index.html#replay-protection)
+  for signed and unsigned proposals. Login challenges remain transient.
+- **Implemented. Link key registration at copy time.** The issuer signs
+  [`RegisterLinkKey`](../../datamodel/protocols/client/links.dm) before
+  sharing an invitation or recovery URL. Registered copies survive
+  sign-out and temporary key expiry. All copies share the parent's limits.
+- **Implemented. [Accounts and recovery](../../spec/index.html#accounts-and-recovery).**
+  Users sign in with a permanent key. Both trust modes check human
+  signatures on live proposals affecting Core and require signed user invites and
+  recovery links. `TrustedLeader` still permits unsigned history.
+- **Planned. Full history rewrite.** The [offline tool](../../rust/crates/history-rewrite/README.md)
+  targets the two existing trusted clusters. It stops where it would
+  write the control model, and its [completion](rust-primary-remaining-work.md#control-and-custody)
+  comes first. Then dry-run a copy of each log with its actual public
+  origin. Check the internal CA fingerprint against an enrolled worker.
+  Review all refusals and identify users
+  who need a new key before stopping writes. Rewrite into separate storage and verify the result.
+  Retain the original for rollback, refresh replicas and worker caches,
+  and reissue outstanding links. A fixture run cannot establish that
+  either deployed history is suitable.
+
 - **Completed.** [`CoreMutation`](../../datamodel/wire/core_stream.dm)
   carries `header`, `unredacted` and `commitments` in cluster protocol 29.
-  Readers derive the body commitment. Workers can still read protocol 28
-  frames from their local cache.
+  Readers derive the body commitment. Protocol 30 workers refresh their
+  cached history after the rewrite.
 - **Completed.** The [Rust workload client](../../rust/crates/client/README.md#service-account-writes)
   generates an Ed25519 key per session. The node signs the binding to the
-  instance and service account. The workload signs its own writes. Primary
-  admission and independent replay check both signatures in `VerifiedWrites`.
-- **To do. Signed secret releases.** Make each [release](../../datamodel/protocols/client/secrets.dm)
-  a transient request with no log entry. In `VerifiedWrites`, require the
-  end requester to sign. Prompt a bearer-only user to establish a signing
-  key on first reveal. Never fall back to an unsigned request in this mode.
-  Keep bearer-only reveals available in `TrustedPrimary`.
-  - Sign the signer type and ID (`UserSigningKey`, `AgentSigningKey`,
-    `InstanceSession` or `Node`), exact `SecretRef` (ID and version), fresh
-    single-use recipient public key, observed block sequence and short
-    expiry. Bind the signature to the cluster and operation. Use the
-    signed request digest to identify the exchange. The client can sign
-    directly without `PrepareReveal`.
-  - The primary checks permissions and forwards the unchanged signed
-    request with the encrypted material and custody source. The custodian
-    must catch up through the observed block or refuse. Using its latest
-    [verified core history](../engineering/signed-core.md), it checks the
-    signer's authority, expiry and revocation, verifies the signature and
-    request lifetime, and checks the supplied material against the exact
-    version's commitments and its own custody assignment or pair. Encrypt
-    the response to the signed recipient key.
-  - Defer [independent permission checks](secret-keys-shares-and-keeper.md#what-a-custodian-verifies)
-    and [detection of withheld or conflicting history](signed-writes-and-verification.md#freshness).
-    The observed block sets a minimum replay position.
-- **To do. Intermediate trust mode.** Design `VerifiedProvenance` (working
-  name) between `TrustedPrimary` and `VerifiedWrites`. Use one cluster
-  mode for workers and custodians. Verify signing key chains and signed
-  secret requests without requiring every ordinary write to be signed.
-  - **Worker verification remains open.** Weigh the guarantees of checking
-    signed deployments, revocations and freshness against implementation
-    complexity and how much changing state each worker must receive.
-  - **Controlled sources** are another option to explore. An administrator
-    could sign a rarely changing cluster-wide policy listing approved
-    repositories and trusted image signing keys. Workers could verify the
-    executable independently of the primary. Container configuration
-    would still need separate consideration.
+  instance and service account. The workload signs its own writes.
+  Both modes require these signatures and signed node reports and
+  ACME submissions. `VerifiedWrites` adds independent replay.
+- **Implemented. [Signed agent requests](../engineering/signed-core.md#agent-request-and-pickup).**
+  Each invitation stores a public key. Its holder signs the request.
+  The owner signs approval. The agent signs activation, writes and
+  self-revocation of the signing key. Direct issuance has been retired.
+- **Implemented. Signed secret releases.** [Reveals and node inputs](../../spec/index.html#secret-releases)
+  require an end-requester signature in both modes. Remote custodians
+  check the signature and version commitments. Only `VerifiedWrites`
+  requires independent verification of the key history. Independent
+  permission checks and detection of withheld history remain open.
+- **Decided. No intermediate trust mode.** `TrustedLeader` and
+  `VerifiedWrites` remain the only write modes. In `VerifiedWrites`
+  independent proposals affecting Core require author proofs. The leader records
+  [read sessions](../../spec/index.html#accounts-and-recovery)
+  in Reported under the block seal. Each guarantee depends on
+  [what consumers verify](signed-writes-and-verification.md#write-modes-and-consumer-levels).
+  - **Remaining.** Custodians check a runtime release against the signed
+    deployment version. A remote image is fixed by digest. Decide whether
+    approving an agent key requires the permanent key.
+  - **Deferred.** A lighter worker subscription, with distrusted keys in
+    a control decision and endorsement of existing versions. Controlled
+    sources become a later policy layer. They cannot replace signed
+    deployments.
 
 ## Proposed areas
 
 The following areas are candidates.
 
+- **Emergency invalidation after a leader compromise.** Consider a
+  control-authorised block cutoff for read sessions. Require fresh
+  sign-in for sessions issued before the cutoff. Preserve independent
+  signing keys. Ordinary leadership transfers would continue to honour
+  existing sessions.
+
 - **[User keys, sessions, invites and recovery](user-invite-links.md).**
-  Finish the transition away from unsigned bootstrap. Decide root rotation policy.
+  A [change of the root signers](../../spec/index.html#control-authorisation)
+  is a control decision in both modes. [Guard rotation](../../spec/index.html#guard-key-rotation)
+  and [custodial rotation](../../spec/index.html#on-demand-custodial-rotation)
+  use a scoped permission. Remaining work includes successor identity
+  recovery and optional assistance
+  from surviving key holders. Keep the split of a recovery key
+  outside the protocol.
 - [Migration of existing clusters](../go-divergences.md#cutover-checklist).
 - **Access for agents and service-account workloads.**
   [Survey](rust-primary-remaining-work.md#access-for-agents-and-service-account-workloads).

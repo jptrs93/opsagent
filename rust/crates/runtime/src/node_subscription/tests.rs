@@ -11,37 +11,39 @@ use projection::NodeFrame;
 const TENANT: TenantId = [7; 32];
 fn block(seq: u64) -> Block {
     let head = StreamHead {
-        write_seq: seq,
         hash: [5; 32],
         state_root: [6; 32],
     };
-    let stream = StreamBlock {
-        events: vec![WriteEvent {
-            header: EventHeader {
-                author_kind: AuthorKind::Node,
-                author: 1,
-                session: None,
-                author_time: 7,
-                operation_id: 2,
-            },
-            mutations: vec![
-                Change::Delete {
-                    entity_type: EntityType::CustodialKey,
-                    id: seq,
-                    version: 2,
-                }
-                .into(),
-            ],
-            signature: None,
-        }],
+    let write = WriteEvent {
+        header: EventHeader {
+            author_kind: AuthorKind::Node,
+            author: 1,
+            session: None,
+            author_time: 7,
+            nonce: None,
+            operation_id: 2,
+        },
+        mutations: vec![
+            Change::Delete {
+                entity_type: if seq.is_multiple_of(2) {
+                    EntityType::InstanceStatus
+                } else {
+                    EntityType::CustodialKey
+                },
+                id: seq,
+                version: 2,
+            }
+            .into(),
+        ],
+        signature: None,
     };
     Block {
         block_seq: PositiveU64(seq),
         epoch: 1,
         time: 7,
-        core: (seq % 2 == 1).then_some(stream.clone()),
-        reported: (seq.is_multiple_of(2)).then_some(stream),
+        writes: vec![write],
         seal: BlockSeal {
+            write_seq: seq,
             core: head.clone(),
             reported: head,
             signature: vec![1],
@@ -49,12 +51,15 @@ fn block(seq: u64) -> Block {
     }
 }
 fn history(head: u64) -> (tempfile::TempDir, Reader) {
+    history_of((1..=head).map(block))
+}
+fn history_of(blocks: impl Iterator<Item = Block>) -> (tempfile::TempDir, Reader) {
     let dir = tempfile::tempdir().unwrap();
     let mut log = blocklog::Log::open(dir.path(), 16 << 20).unwrap();
-    let records = (1..=head)
-        .map(|seq| {
-            blocklog::Record::encode(TENANT, seq, 1, |buf| {
-                block_codec::encode_block(&block(seq), buf)
+    let records = blocks
+        .map(|block| {
+            blocklog::Record::encode(TENANT, block.block_seq.0, 1, |buf| {
+                block_codec::encode_block(&block, buf)
             })
             .unwrap()
         })
@@ -79,7 +84,7 @@ fn advance(s: &mut Subscription, head: u64, out: &mut VecDeque<Output>) -> Optio
     s.advance(
         TENANT,
         head,
-        || {
+        |_| {
             if mode == Entities {
                 Data::EntitySnapshot(p::EntityFrame {
                     block_seq: head,
@@ -133,6 +138,44 @@ fn take(out: &mut VecDeque<Output>) -> Connect {
 }
 
 #[test]
+fn sparse_replay_keeps_mixed_writes_epoch_predecessors_and_the_tip() {
+    let (_dir, reader) = history_of((1..=6).map(|seq| {
+        let mut b = block(seq);
+        if seq == 3 {
+            let report = block(2).writes.remove(0);
+            b.writes[0].mutations.push(report.mutations[0].clone());
+            b.writes.insert(0, report);
+        }
+        if seq >= 3 {
+            b.seal.write_seq += 1;
+        }
+        if seq >= 5 {
+            b.epoch = 2;
+        }
+        b
+    }));
+    for mode in [Redacted, Entities] {
+        let mut s = sub(mode, 0, 6);
+        let read = advance(&mut s, 6, &mut VecDeque::new()).unwrap();
+        let batch = read.batch(&reader).unwrap();
+        let frames = batch.redacted_frames(0).unwrap();
+        assert_eq!((batch.first, batch.through), (1, 6));
+        assert_eq!(
+            frames.iter().map(|f| f.block_seq).collect::<Vec<_>>(),
+            [1, 3, 4, 5, 6]
+        );
+        let [mixed] = frames[1].events.as_slice() else {
+            panic!()
+        };
+        assert_eq!(mixed.write_seq, 4);
+        assert_eq!(mixed.mutations.len(), 2);
+        assert!(frames[2].events.is_empty());
+        assert!(frames[4].events.is_empty());
+        assert_eq!(frames[4].write_seq, 7);
+    }
+}
+
+#[test]
 fn replay_ignores_long_gap_buffers_short_tail_and_captures_one_snapshot() {
     let (_dir, reader) = history(69);
     let mut s = sub(Redacted, 1, 66);
@@ -155,7 +198,7 @@ fn replay_ignores_long_gap_buffers_short_tail_and_captures_one_snapshot() {
             .iter()
             .map(|f| f.block_seq)
             .collect::<Vec<_>>(),
-        (2..=65).collect::<Vec<_>>()
+        (3..=65).step_by(2).collect::<Vec<_>>()
     );
     let rest = advance(&mut s, 69, &mut out).unwrap();
     assert_eq!((rest.after, rest.target), (65, 66));
@@ -179,6 +222,7 @@ fn replay_ignores_long_gap_buffers_short_tail_and_captures_one_snapshot() {
         };
         assert_eq!((batch.first, batch.through), (after + 1, seq));
         let expected = (after + 1..=seq)
+            .filter(|n| n % 2 == 1 || *n == seq)
             .map(|n| CoreStreamFrame::from_block(&block(n)))
             .collect::<Vec<_>>();
         assert_eq!(batch.redacted_frames(after).unwrap(), expected);
@@ -233,7 +277,7 @@ fn full_replays_canonical_bytes_and_enters_live_without_projection() {
     let first = advance(&mut s, 3, &mut out).unwrap();
     assert!(publish(&mut s, 4, 160, &mut out));
     s.received(first.batch(&reader).unwrap(), &mut out);
-    assert!(s.advance(TENANT, 4, || panic!(), &mut out).is_none());
+    assert!(s.advance(TENANT, 4, |_| panic!(), &mut out).is_none());
     assert!(publish(&mut s, 5, 160, &mut out));
     for (after, through) in [(1, 3), (3, 4)] {
         let Connect::Replay(batch) = take(&mut out) else {
@@ -254,7 +298,7 @@ fn full_replays_canonical_bytes_and_enters_live_without_projection() {
 fn full_already_at_head_has_no_synthetic_replay_batch() {
     let mut s = sub(Full, 12, 12);
     let mut out = VecDeque::new();
-    assert!(s.advance(TENANT, 12, || panic!(), &mut out).is_none());
+    assert!(s.advance(TENANT, 12, |_| panic!(), &mut out).is_none());
     assert!(matches!(take(&mut out), Connect::CaughtUp(12)));
     assert!(out.is_empty());
 }

@@ -21,7 +21,7 @@ function possibleScopes(entry) {
     if (!choices.length) return [];
     const noun = entry.resource.toLowerCase();
     return [h3("How can this permission be scoped?"),
-        choices.includes("spaces") ? [
+        entry.kind === "custody" ? p(entry.reach) : choices.includes("spaces") ? [
             ul(li("All " + noun + " in all spaces."), li("All " + noun + " in selected spaces."),
                 entry.kind === "deployment" ? li("Specific deployments.") : ""),
             p("Space rules also cover new " + noun + " created in those spaces."),
@@ -60,7 +60,7 @@ function scopeDetails(entry, context, lines, denied) {
         if (accounts && l.only) return l.only.join(", ");
         if (l.general && lines.length > 1) {
             if (accounts) return "Other accounts";
-            if (lines.some(other => !other.general && !other.only)) return "Other spaces";
+            if (lines.some(other => !other.general && !other.only && !other.system)) return "Other spaces";
         }
         return l.title;
     };
@@ -81,7 +81,7 @@ function scopeDetails(entry, context, lines, denied) {
             scope.push(p("All " + noun + " in the following spaces, including those created later."));
         }
         const header = lines.every(l => l.input) ? "Template input" : accounts ? "Service accounts"
-            : lines.some(l => l.input) ? "Scope" : "Space";
+            : lines.some(l => l.input || l.system) ? "Scope" : "Space";
         scope.push(table({class: "explain-table"},
             thead(tr(scoped ? th(header) : "", showTargets ? th("Deployments") : "",
                 decisions ? th(service ? "Account" : "User") : "", decisions && !service ? th(robotIcon(), "Agent") : "")),

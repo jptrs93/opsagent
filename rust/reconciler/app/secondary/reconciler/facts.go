@@ -2,7 +2,6 @@ package reconciler
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"slices"
 	"time"
@@ -10,7 +9,6 @@ import (
 	"github.com/jptrs93/opsagent/rust/reconciler/apigen"
 	"github.com/jptrs93/opsagent/rust/reconciler/lib/network"
 	"github.com/jptrs93/opsagent/rust/reconciler/lib/nodecapacity"
-	"github.com/jptrs93/opsagent/rust/reconciler/lib/wgkey"
 )
 
 // underlayRetry is how soon the reconciler observes again while the route
@@ -32,27 +30,18 @@ type Observer struct {
 	// Capacity reads the capacity of the machine. Its zero value reads this
 	// machine.
 	Capacity     nodecapacity.Reader
-	key          *wgkey.Key
+	WgPublicKey  apigen.WgPublicKey
 	lastUnderlay string
 	architecture apigen.Maybe[apigen.CpuArchitecture]
 	capacity     apigen.Maybe[apigen.NodeCapacity]
 	capacityAt   time.Time
 }
 
-// Observe reads the facts of the node. It loads the WireGuard key of the
-// node, or makes one; a key that cannot be loaded is the one error. A route
-// to the primary that does not resolve leaves the last underlay address it
-// resolved. The architecture and the capacity are read every
-// capacityInterval, and on every observe until a read succeeds; a read that
-// fails is logged and leaves the values last read.
-func (o *Observer) Observe(ctx context.Context) (apigen.NodeFacts, error) {
-	if o.key == nil {
-		key, err := wgkey.LoadOrGenerate(o.DataDir)
-		if err != nil {
-			return apigen.NodeFacts{}, fmt.Errorf("loading WireGuard node key: %w", err)
-		}
-		o.key = &key
-	}
+// Observe reads the facts of the node. A route to the primary that does not
+// resolve leaves the last underlay address it resolved. The architecture and
+// the capacity are read every capacityInterval, and on every observe until a
+// read succeeds; a read that fails is logged and leaves the values last read.
+func (o *Observer) Observe(ctx context.Context) apigen.NodeFacts {
 	underlay := o.UnderlayAddress
 	if underlay == "" {
 		resolved, err := resolveDefaultUnderlayAddress(o.UnderlayTarget)
@@ -66,7 +55,7 @@ func (o *Observer) Observe(ctx context.Context) (apigen.NodeFacts, error) {
 	o.readCapacity(ctx)
 	inventory := currentHostAddresses(ctx)
 	facts := apigen.NodeFacts{
-		WgPublicKey:          o.key.PublicBase64(),
+		WgPublicKey:          o.WgPublicKey,
 		HostAddresses:        inventory.wire(),
 		HostAddressesUnknown: inventory.unknown,
 		Architecture:         o.architecture,
@@ -75,7 +64,7 @@ func (o *Observer) Observe(ctx context.Context) (apigen.NodeFacts, error) {
 	if addr, err := apigen.ParseAddr(underlay); err == nil {
 		facts.UnderlayAddress = apigen.Some(addr)
 	}
-	return facts, nil
+	return facts
 }
 
 func (o *Observer) readCapacity(ctx context.Context) {
@@ -114,10 +103,7 @@ func sameFacts(a, b apigen.NodeFacts) bool {
 func (h *Host) runFacts(ctx context.Context) {
 	var last *apigen.NodeFacts
 	for {
-		facts, err := h.observer.Observe(ctx)
-		if err != nil {
-			panic(err)
-		}
+		facts := h.observer.Observe(ctx)
 		if facts.HostAddressesUnknown && last != nil {
 			facts.HostAddresses, facts.HostAddressesUnknown = last.HostAddresses, last.HostAddressesUnknown
 		}
@@ -150,7 +136,7 @@ func (h hostAddressInventory) wire() []apigen.IpAddress {
 	if h.unknown {
 		return nil
 	}
-	return apigen.CanonicalAddresses(h.addresses)
+	return apigen.First(apigen.CanonicalAddresses(h.addresses), apigen.MaxHostAddresses)
 }
 
 func currentHostAddresses(ctx context.Context) hostAddressInventory {

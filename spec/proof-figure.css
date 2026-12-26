@@ -1,0 +1,82 @@
+#od-acceptance { margin: 1.5rem auto; max-width: 40rem; break-inside: avoid; }
+#od-acceptance .stages {
+  display: grid;
+  grid-template-columns: 1fr minmax(7rem, 1fr) 1fr;
+  align-items: center;
+  text-align: center;
+  font-size: 0.88rem;
+  line-height: 1.4;
+}
+#od-acceptance b { display: block; font-weight: 600; }
+#od-acceptance .proposal b { color: #2856ad; }
+#od-acceptance .accepted b { color: #08715e; }
+#od-acceptance small { display: block; color: #515b6c; font-size: 0.83rem; }
+#od-acceptance .arrows { padding-inline: 0.8rem; }
+#od-acceptance .arrows span { display: block; position: relative; border-top: 1px solid #8995a5; margin: 0.5rem 0; }
+#od-acceptance .arrows span::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  top: -4px;
+  width: 6px;
+  height: 6px;
+  border: solid #68768d;
+  border-width: 1px 1px 0 0;
+  transform: rotate(45deg);
+}
+#od-acceptance .arrows span + span::after { left: 0; transform: rotate(-135deg); }
+#od-acceptance figcaption { font-size: 0.88rem; text-align: center; color: #515b6c; margin-top: 1rem; }
+
+#od-write-proof {
+  container-type: inline-size;
+  margin: 1.5rem 0;
+  break-inside: avoid;
+}
+#od-write-proof .flow {
+  --line: #98a6bb;
+  max-width: 640px;
+  margin: auto;
+  text-align: center;
+  font-size: 14px;
+  line-height: 1.4;
+}
+#od-write-proof b { display: block; font-weight: 620 }
+#od-write-proof span { display: block; font-size: 0.92em; color: #515b6c }
+#od-write-proof i { font: 1em ui-monospace, monospace }
+#od-write-proof .paths {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  position: relative;
+  padding: 18px 0;
+}
+#od-write-proof .paths > div {
+  display: grid;
+  grid-row: span 5;
+  grid-template-rows: subgrid;
+  padding: 0 4px;
+  align-items: end;
+}
+#od-write-proof .paths > div:first-child b { color: #2856ad }
+#od-write-proof .paths > div:last-child b { color: #08715e }
+#od-write-proof .paths::before, #od-write-proof .paths::after {
+  content: "";
+  position: absolute;
+  left: 25%;
+  width: 50%;
+  height: 10px;
+  border: solid var(--line);
+}
+#od-write-proof .paths::before { top: 5px; border-width: 1px 1px 0 }
+#od-write-proof .paths::after { bottom: 5px; border-width: 0 1px 1px }
+#od-write-proof .paths b + b::before, #od-write-proof .seal::before {
+  content: "↓";
+  display: block;
+  font-size: 16px;
+  font-weight: 400;
+  color: #68768d;
+}
+#od-write-proof .paths b + span { margin-top: 0.65em }
+#od-write-proof figcaption { color: #51555b; font-size: 14px; line-height: 1.5; margin-top: 1rem }
+@container (max-width: 450px) {
+  #od-write-proof .flow { font-size: 12px }
+}

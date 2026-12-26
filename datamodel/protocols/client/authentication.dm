@@ -1,3 +1,4 @@
+import "control"
 import "entities/core"
 import "wire"
 
@@ -28,46 +29,53 @@ type PasskeyAssertion {
     user_handle@5: ?bytes
 }
 
-type PasskeyRegistration {
-    credential_id@1: bytes
-    client_data_json@2: bytes
-    attestation_object@3: bytes
-    transports@4: []string
-}
-
 /// Only fresh sign-ins issue a credential. ResumeSession never echoes it.
 type SignedIn {
     session@1: SessionInfo
     credential@2: Credential
 }
 
-/// Public parameters of the founding administrative key. No root
-/// recovery envelopes or private browser credential are sent.
+/// What a holder of a root signing key needs to prepare a write of the
+/// root: the root signing policy of the current control state with the
+/// keys of its signers, the control sequence number and the control head.
+/// No recovery copy or private browser credential is sent.
 type AdminContext {
     tenant@1: [32]u8
-    salt@2: bytes
-    public_key@3: [32]u8
+    signing@2: control.RootSigning
     relying_party_id@4: string
     issued_at@5: i64
+    /// The author ID of a write of the root.
+    control_seq@6: control.EntityVersion
+    /// The digest of a write of the root binds it.
+    control_head@7: [32]u8
+    /// The principal of each signer of signing, in the same order.
+    signers@8: []control.ControlPrincipal
 }
 
 type LoginMethods {
     passkey_enabled@1: bool
-    passkey_required@2: bool
     local_ca_available@3: bool
     admin@4: ?AdminContext
 }
 
-type PasswordCredentials {
+/// An ephemeral challenge scoped to a connection and operation.
+type KeyChallenge {
+    tenant@1: [32]u8
+    challenge@2: [32]u8
+}
+
+type KeyAssertion {
     username@1: string
-    password@2: string
+    /// Ed25519 or an uncompressed P-256 point.
+    public_key@2: bytes
+    signature@3: bytes
 }
 
 /// Fresh, connection-bound WebAuthn challenge material. Only the
 /// authenticated owner receives this context. Signing keys are public.
 type SigningContext {
     tenant@1: [32]u8
-    nonce@2: [32]u8
+    nonce@2: [16]u8
     relying_party_id@3: string
     credentials@4: []core.UserKey
     signing_keys@5: []core.UserSigningKey
@@ -75,19 +83,18 @@ type SigningContext {
     agent_keys@7: []core.AgentSigningKey
     /// Only cluster administrators receive candidate public credentials.
     pending_keys@8: []core.UserKey
-    /// The owner signs profile edits over the exact resulting body.
-    /// Other account fields come from AccountView.
-    user_version@9: u32
-    invite@10: ?u64
     user_handle@11: bytes
-    write_trust@12: core.ControlPolicy.WriteTrust
+    write_trust@12: control.VerificationPolicy.WriteTrust
+    /// Acceptance time of each signing_keys version, in the same order.
+    signing_key_times@13: []i64
+    /// Acceptance time of each agent_keys version, in the same order.
+    agent_key_times@14: []i64
 }
 
 type AccountView {
     user_id@1: u64
     name@2: ?string
     email@3: ?string
-    has_password@4: bool
     /// One for each live WebAuthn UserKey of the user.
     passkeys@5: []type AccountPasskey {
         /// The WebAuthn credential ID.
@@ -103,20 +110,16 @@ type AccountView {
     signing@8: ?SigningContext
 }
 
-type PasswordChange {
-    current@1: ?string
-    next@2: string
-}
-
 protocol Client@1 {
-    /// The founding administrative key signs a new user, its cluster
-    /// administrator grant and one permanent ES256 credential. No login.
+    /// The root signs a new user, its cluster administrator grant and one
+    /// permanent credential. No login.
     operation AdmitAdmin@64 {
         messages {
-            Request@1: AuthoredWrite
+            Request@1: ProposedWrite
             Result@2: Empty
             Refused@3: Failure
         }
+
         transitions {
             start on client.Request -> Processing
             Processing on server.Result -> end
@@ -168,39 +171,45 @@ protocol Client@1 {
         }
     }
 
-    /// Authenticate this connection after session creation commits.
-    /// Refuse while another operation that binds a session is pending.
-    operation PasswordLogin@8 {
+    /// Prove possession of a live Ed25519 or P-256 key. Consume the
+    /// challenge once. Only the resulting read session enters the log.
+    operation KeyLogin@72 {
         messages {
-            Request@1: PasswordCredentials
-            Authenticated@2: SignedIn
-            Refused@3: Failure
+            Begin@1: Empty
+            Challenge@2: KeyChallenge
+            Proof@3: KeyAssertion
+            Authenticated@4: SignedIn
+            Refused@5: Failure
         }
 
         transitions {
-            start on client.Request -> Processing
-            Processing on server.Authenticated -> end
-            Processing on server.Refused -> end
+            start on client.Begin -> Starting
+            Starting on server.Challenge -> AwaitingProof
+            Starting on server.Refused -> end
+            AwaitingProof on client.Proof -> Verifying
+            Verifying on server.Authenticated -> end
+            Verifying on server.Refused -> end
         }
     }
 
-    /// Revoke the named user session and terminate its connections.
+    /// Close a read session using the authenticated connection in either
+    /// trust mode. Supply a nonce. A write proof is optional.
     operation RevokeSession@9 {
         messages {
-            Request@1: u64
-            Result@2: Empty
-            Refused@3: Failure
+            Request@1: ProposedWrite
+            Written@2: wire.BlockFrame
+            Refused@3: wire.OperationError
         }
 
         transitions {
             start on client.Request -> Processing
-            Processing on server.Result -> end
+            Processing on server.Written -> end
             Processing on server.Refused -> end
         }
 
         laws access {
             own_session@1 {
-                prose "A user (themselves and not their agent) revokes a session of their own that is not yet revoked."
+                prose "The caller is the owning user in person. Submit exactly one complete UserSession update at the next version. Change only status from Active to Revoked."
             }
         }
     }
@@ -223,97 +232,6 @@ protocol Client@1 {
         laws access {
             own_account@1 {
                 prose "A user (themselves and not their agent) reads their own account."
-            }
-        }
-    }
-
-    /// Set the name of the bound user.
-    operation RenameAccount@11 {
-        messages {
-            Request@1: string
-            Result@2: wire.BlockFrame
-            Refused@3: Failure
-        }
-
-        transitions {
-            start on client.Request -> Processing
-            Processing on server.Result -> end
-            Processing on server.Refused -> end
-        }
-
-        laws access {
-            own_account@1 {
-                prose "A user (themselves and not their agent) renames their own account."
-            }
-        }
-    }
-
-    /// Set the password of the bound user.
-    operation ChangePassword@12 {
-        messages {
-            Request@1: PasswordChange
-            Result@2: Empty
-            Refused@3: Failure
-        }
-
-        transitions {
-            start on client.Request -> Processing
-            Processing on server.Result -> end
-            Processing on server.Refused -> end
-        }
-
-        laws access {
-            own_account@1 {
-                prose "A user (themselves and not their agent) who is Active changes the credentials of their own account."
-            }
-        }
-    }
-
-    /// Bind the registration challenge to the signed-in user. Create the
-    /// UserKey of the passkey and return the updated account.
-    operation PasskeyRegister@13 {
-        messages {
-            Begin@1: Empty
-            Challenge@2: RegistrationOptions
-            Proof@3: PasskeyRegistration
-            Registered@4: AccountView
-            Refused@5: Failure
-        }
-
-        transitions {
-            start on client.Begin -> Starting
-            Starting on server.Challenge -> AwaitingProof
-            Starting on server.Refused -> end
-            AwaitingProof on client.Proof -> Verifying
-            Verifying on server.Registered -> end
-            Verifying on server.Refused -> end
-        }
-
-        laws access {
-            own_account@1 {
-                prose "A user (themselves and not their agent) who is Active changes the credentials of their own account."
-            }
-        }
-    }
-
-    /// Revoke the UserKey of the WebAuthn credential ID, subject to the
-    /// active sign-in policy.
-    operation DeletePasskey@14 {
-        messages {
-            Request@1: bytes
-            Result@2: Empty
-            Refused@3: Failure
-        }
-
-        transitions {
-            start on client.Request -> Processing
-            Processing on server.Result -> end
-            Processing on server.Refused -> end
-        }
-
-        laws access {
-            own_account@1 {
-                prose "A user (themselves and not their agent) removes a passkey of their own account."
             }
         }
     }

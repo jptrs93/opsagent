@@ -1,4 +1,4 @@
-import {exact, all, inputRef, rule, subjects} from "../model.js";
+import {exact, all, clusterScope, inputRef, rule, subjects} from "../model.js";
 
 const spaces = ["production", "staging", "development", "analytics"].map((name, i) => ({name, id: i + 1}));
 const spaceInput = {id: 1, name: "spaces", field: "spaces"};
@@ -21,6 +21,7 @@ function workload(scope, cluster, agent) {
 const templates = [
     {id: 1, name: "cluster_admin", builtin: true, inputs: [], rules: [
         ...workload(all(), true, false),
+        rule("custody", ["Rotate"], {spaces: clusterScope()}),
         rule("serviceAccount", ["View", "Manage", "RunAs"]),
         rule("networkPolicy", ["View", "Manage"]),
         rule("node", ["View", "ViewLogs", "Enrol", "Update", "Evict", "Upgrade"]),

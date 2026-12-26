@@ -8,19 +8,31 @@ holds the conversion and the worker calls it at two points of its start.
 This is the worker half of the switch. [The migration of a Go
 primary](go-primary-migration.md) covers the history of the primary.
 
+**Status.** The conversion of the keys of a Go worker is not written.
+The identity step stops with one error, `the conversion of a Go worker's
+keys to a node seed is not written yet`, for a directory that holds a Go
+worker to adopt. The rest of this document describes the conversion to
+the earlier key design. See the [key design](../future-work/key-design.md).
+
 ## What is converted
 
 | Go worker | Rust worker | Step |
 | --- | --- | --- |
-| `tls/node.key`, `tls/node.crt`, `tls/ca.crt` and the node id in `secondary.db` | `member/key.pem`, `member/cert.pem`, `member/ca.pem`, `member/node.id` | Identity |
+| `tls/node.key`, `tls/node.crt`, `tls/ca.crt`, `member/signing.key`, `wireguard.key` and the node id in `secondary.db` | `node.seed`, `member/cert.pem`, `member/ca.pem`, `member/node.id` | Identity, not written |
 | The last status of each instance of the node, in `secondary.db` | The reports of `worker-<node>.matdb` | Store |
 | The log files, their key variants and the commit marker of each deployment, in `-log-archive/log.db` | The [log index](log-storage.md#commit-and-recovery) of `worker-<node>.matdb` | Store |
 
+A Rust worker derives its signing key, TLS key and WireGuard key from
+one seed in `node.seed`. A Go worker holds three independent keys: the
+TLS key at `tls/node.key`, the signing seed at `member/signing.key`,
+which the [preparation release](go-migration-preparation.md) makes, and
+the WireGuard key at `wireguard.key`. No seed gives those three keys.
+The Rust worker signs node reports, ACME submissions and
+[instance-session creation](auth.md#the-session-of-an-instance) with the
+signing key of its seed in either trust mode.
+
 These need no conversion:
 
-- The signing seed at `member/signing.key`, which the
-  [preparation release](go-migration-preparation.md) makes, and the
-  WireGuard key at `wireguard.key`. Both workers read them.
 - The log files themselves. Both workers keep the same
   [WAL and Parquet files](log-storage.md) in the same directories, and
   the index alone differs.
@@ -109,9 +121,10 @@ before the worker of such a node starts.
 
 If the reply with the new certificate is lost after the write, the worker
 still holds the certificate of the Go primary and the primary refuses it.
-Start the worker with a node invite of the cluster. A worker with an
-invite asks for the status of its key, and the primary answers the key of
-a member with a certificate. The invite is not used and no node is made.
+Start the worker with a [signed node invitation](signed-core.md#node-invitations)
+for the cluster. The worker asks for the status of its key first.
+The primary returns a certificate for the existing member. This uses
+no invitation allowance and creates no new node.
 
 ## The store step
 

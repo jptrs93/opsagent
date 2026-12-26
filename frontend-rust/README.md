@@ -37,7 +37,7 @@ assigns typed dependency indexes in canonical order before signing a write.
 It expands the same indexes into independent editable references on read.
 
 From the repository root, a fresh local installation can be started with
-these commands. The primary prints the initial root key on creation. Open
+these commands. The primary prints the root phrase on creation. Open
 `http://localhost:8080/root-key` to create the first administrator.
 
 ```sh
@@ -50,8 +50,9 @@ rust/target/debug/opendeploy-node run --data "$data" --observe-only
 ```
 
 Use `pnpm dev` for the Vite server. It proxies `/tunnel` and `/transfer` to
-the primary on port 8080. Run the primary with the browser's actual origin
-for passkeys, e.g. `--origin http://localhost:5173` for Vite's default URL.
+the primary on port 8080. Initialise a development cluster with
+`--origin http://localhost:5173` for Vite's default URL. Later starts
+use the committed public origin. Changing it revokes every live passkey.
 
 ## Publishing a hostname
 
@@ -97,21 +98,67 @@ the form.
 
 ## Responsibilities
 
-* [Signing](core/src/signing.rs) handles root-signed administrator
-  admission, passkey endorsement, per-tab Ed25519 keys, agent decisions
-  and explicit revocation. See [signed core replay](../docs/engineering/signed-core.md)
-  for setup, coverage and limits. On a primary that is trusted a write
-  is not signed and asks for no passkey. The one exception is the
-  approval of an agent request that states a signing key. A passkey
-  prompt names one passkey: the one this browser last signed in with,
-  kept in local storage under `opendeploy.passkey`, or else the first
-  passkey of the user.
+* [Administrator admission and recovery](core/src/signing/admin.rs)
+  use the root phrase locally in both trust modes. The browser verifies
+  the control sequence from the cluster ID, signs the administrator
+  lookup challenge and then signs a separate write for the selected
+  account. A root with a threshold above one gets the write as a file
+  for the other signers. Sign in separately after admission or recovery.
+* [Control](src/pages/control.js) shows the control state, the pending
+  work of the key reconciler and the recovery copies, as the leader
+  states them or as the browser verified them with a root phrase. It
+  opens a decision file or a root write file, shows what a signature on
+  it permits and who has signed it, adds the signature of the phrase and
+  submits it. The [client](../rust/crates/client/src/root/report.rs)
+  states the changes, one line each, as the `root` commands print them. The same core
+  functions rotate the cluster CA and a wrapping recipient and rewrap
+  recovery copies. The core verifies, signs and submits.
+  [src/lib/controlState.js](src/lib/controlState.js) makes the rows.
+* [Permanent keys](core/src/signing/credentials.rs) let a user sign in
+  with a passkey or a 12-word signing phrase. The browser asks the user
+  to back up and repeat a new phrase before registering the key. The
+  [shared Rust library](../rust/crates/admin-key/src/phrase.rs) derives
+  the cluster-specific Ed25519 key locally. Only the public key enters
+  cluster state. Sign-in authenticates a fresh challenge. The browser
+  keeps no stored copy of the words or private key. A cluster without a
+  public origin still supports signing phrases.
+* [Signing](core/src/signing.rs) uses a temporary Ed25519 key per tab for
+  ordinary human core writes in both trust modes. The first such write
+  asks for a permanent key to authorise the temporary one. Privileged
+  changes prompt for a permanent signature directly, including adding
+  or revoking a permanent key. A user must retain at least one key.
+  A passkey write assertion is [compressed](../rust/crates/datamodel/src/authority/passkey.rs)
+  only when its bytes match the versioned template. Login challenges
+  and assertions stay out of history. In `TrustedLeader` the leader
+  still seals system secret values, which lack client custody parts.
+  See [signed core replay](../docs/engineering/signed-core.md).
+* [Secret releases](../rust/crates/client/src/secrets.rs) require a
+  requester signature in both trust modes. A reveal, space certificate
+  check or cross-space move can prompt for a permanent key to authorise
+  a temporary key in this tab. With a live key the tab signs a fresh
+  release request locally. Releases do not produce log writes. The
+  browser does not check who signed a contribution to a release: a
+  session holds neither the control state nor the custodian pairs, so
+  it takes the value as the leader states it, and the check is planned.
+* [Agent approval](core/src/signing/agents.rs) creates a signing key
+  for a pending request. The [key list](core/src/signing/keys.rs)
+  shows temporary user and agent signing keys independently of read
+  sessions. Each expires at its active version's acceptance time plus its
+  lifetime. Signing out attempts to revoke the local key before ending the
+  read session. Neither signing out nor listing keys creates a key.
+  Revoking a read session submits its complete next version, including
+  the bearer hash, from the current viewer or a fresh scoped snapshot.
 * `core/src/lib.rs` holds the Rust client, session and live viewer. The
   browser opens a WebSocket at `/tunnel`. The shared client in
   `../rust/crates/client` owns exchange IDs, ordered replies, streaming and
   encoding. The browser stores the opaque resume credential in local storage
   under `opendeploy.session`. On a new connection the Rust client resumes
-  the session and reads the account again.
+  the session and reads the account again. The primary closes a tunnel
+  with no session after a minute [without a message](../docs/engineering/primary-networking.md#admission-limits).
+  The browser shows nothing then and opens a new tunnel at its next
+  request. The first administrator and a signed link ask nothing of the
+  primary while their passkey prompt is open, so `src/browser/index.js`
+  sends a request every 30 seconds until the prompt returns.
 * `core/src/view.rs` publishes replacements for affected UI collections.
   A deleted subtree can invalidate multiple collections. The shared Rust
   viewer applies removals, maintains version indexes and retains write
@@ -129,19 +176,34 @@ the form.
   and sends a browser Blob directly by HTTP PUT to `/transfer`. The page
   hashes the file incrementally and checks the identifier's size and digest
   before creating an asset. Downloads use the same single-use ticket scheme.
-  The renderer caps previews at 10 MiB. The progress indicator currently
-  reports the beginning and end of a transfer.
+  The renderer caps previews at 10 MiB. The progress indicator reports
+  the beginning and end of a transfer.
 * `src/access/` supplies the rule and template editors, permission previews
   and breakdowns on Users & access. `records.js` maps those forms to the
   Rust model's presentation shapes. `live.js` reads the committed viewer
   and submits versioned edits over the tunnel. Invitations and approvals
   use the same grant editor. The Rust primary evaluates permissions.
-* A signed administrator can [copy a user invitation](core/src/signing/links.rs)
-  again. Each copy expires with the signing authority or the parent.
-  The fragment holds the private key. Recovery requires separate approval.
-  Legacy links are shown once. An agent link holds its key in the state,
-  and the list of agent links copies it again. It points an agent at
-  `/agent-instructions.txt`, the index of the [agent pages](../rust/crates/agent-pages/README.md). A worker installation command uses `/download/opendeploy-node-<uname -m>`
+* Each [link copy](core/src/signing/links.rs) has its own key. The
+  browser signs and submits `RegisterLinkKey` before displaying a user
+  invite, recovery link, node invite or agent link. The URL fragment
+  carries the cluster digest, registered key ID and private seed. Only
+  the public key enters cluster state. Each copy shares its parent’s
+  expiry and use limit. Revoking the parent disables all copies. Copies
+  survive temporary signing key expiry or revocation, subject to the
+  issuer’s active account, permanent key and current permissions.
+* The invite and recovery routes select the operation for the browser’s
+  proof of possession. Before enrolment the browser checks the returned
+  key, purpose and cluster against the URL. It also checks a recovery
+  profile against the registered key and reuses the existing user handle.
+  Recovery via a link requires separate approval. A rename submits the
+  whole profile through `EntityWrites`. Both rename and approval preserve
+  the user handle.
+* In **Sessions**, choose **Copy** beside any open agent link to make
+  a fresh prompt or URL. The agent proves possession of that copy’s key
+  and waits for the owner to approve its separate signing key. The URL
+  points to `/agent-instructions.txt`, the index of the
+  [agent pages](../rust/crates/agent-pages/README.md).
+* A worker installation command uses `/download/opendeploy-node-<uname -m>`
   on the primary's origin, the cluster address and a detected Linux underlay
   address. Check the address on multi-interface hosts. A private web CA
   needs both curl's `--cacert` and the installer's `--web-ca`.
@@ -170,5 +232,5 @@ The browser tests do not exercise live third-party Git or image discovery,
 multi-gigabyte transfers or all settings variants.
 Local tests cover query conversion and rendering of
 representative samples.
-Some writes still report a general validation failure because the primary
-currently returns the rejection class without individual law paths.
+Some writes report a general validation failure because the primary
+returns the rejection class without individual law paths.

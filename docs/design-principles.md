@@ -54,8 +54,22 @@ the affected paths in its [subscription](../datamodel/protocols/client/state.dm)
 
 Keep permission to request an action separate from the material needed
 to carry it out. A [secret grant](../datamodel/entities/core/secret.dm)
-can change without redistributing keys. A [custody assignment](../datamodel/entities/core/custody_assignment.dm)
+can change without redistributing keys. A [custody entitlement](../datamodel/control/policy.dm)
 can change without giving the holder permission to request a reveal.
+
+Keep the authority of the cluster apart from the state it governs. The
+[control sequence](ubiquitous-language.md#control) records who leads,
+who may hold a key and who may change either, so a participant can check
+a request against it without reading any other write. An assignment to
+a role, a permission to change control and an entitlement to hold a key
+are separate records. Giving one gives none of the others.
+
+Derive what follows from a decision. The leader writes the operational
+effects of a control decision in the same write, and a full verifier
+derives them again and compares. The [key reconciler](ubiquitous-language.md#secret-custody)
+computes the keys each holder should have from committed state at each
+run and stores no result. No second statement of authority exists to
+keep in step.
 
 ## Coordinate through cluster state and reconcile locally
 

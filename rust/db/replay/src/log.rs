@@ -7,7 +7,7 @@ use std::ops::Range;
 use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
 
-use clustersim::blocklog::{self, CORE_FIELD, REPORTED_FIELD, ReadError};
+use clustersim::blocklog::{self, ReadError};
 use datamodel::block::{self, BlockSeal, MutationKind, StreamHead};
 use datamodel::codec::{self, Malformed, Reader as Fields};
 use datamodel::entities::core::{NonEmptyBytes, PositiveU64};
@@ -83,7 +83,7 @@ pub(crate) struct Batches<'a> {
 enum From<'a> {
     File {
         reader: blocklog::Reader,
-        seqs: [u64; 2],
+        seq: u64,
     },
     Held {
         blocks: std::slice::Iter<'a, (BlockMeta, Spans)>,
@@ -168,7 +168,7 @@ impl Log {
         let from = match &self.source {
             Source::File { path, .. } => From::File {
                 reader: blocklog::Reader::open(path)?,
-                seqs: [0; 2],
+                seq: repeat * self.last.seal.write_seq,
             },
             Source::Held { blocks, .. } => From::Held {
                 blocks: blocks.iter(),
@@ -188,8 +188,7 @@ impl Log {
 
     fn shifted(&self, mut meta: BlockMeta, repeat: u64) -> BlockMeta {
         meta.block_seq.0 += repeat * self.last.block_seq.0;
-        meta.seal.core.write_seq += repeat * self.last.seal.core.write_seq;
-        meta.seal.reported.write_seq += repeat * self.last.seal.reported.write_seq;
+        meta.seal.write_seq += repeat * self.last.seal.write_seq;
         meta
     }
 
@@ -256,8 +255,10 @@ impl Log {
 
     fn place(&self, entity_type: u32, position: u64) -> (Place, u64) {
         let once = &self.places[&entity_type];
-        let place = once[(position % once.len() as u64) as usize];
-        (place, position / once.len() as u64 * self.entity_ids)
+        let repeat = position / once.len() as u64;
+        let mut place = once[(position % once.len() as u64) as usize];
+        place.write_seq += repeat * self.last.seal.write_seq;
+        (place, repeat * self.entity_ids)
     }
 
     pub(crate) fn key(&self, entity_type: u32, position: u64) -> ElementKey {
@@ -332,8 +333,7 @@ impl Ahead<'_> {
     pub(crate) fn element(&mut self, position: u64) -> io::Result<Element> {
         let once = &self.log.places[&self.entity_type];
         let at = (position % once.len() as u64) as usize;
-        let place = once[at];
-        let shift = position / once.len() as u64 * self.log.entity_ids;
+        let (place, shift) = self.log.place(self.entity_type, position);
         if !place.valued {
             return Ok(place.element(None, shift));
         }
@@ -360,7 +360,7 @@ impl Iterator for Batches<'_> {
         let shift = repeat * log.entity_ids;
         let mut batch: Vec<Block> = Vec::new();
         match &mut self.from {
-            From::File { reader, seqs } => {
+            From::File { reader, seq } => {
                 let mut bytes = 0;
                 while batch.len() < BLOCKS_OF_A_BATCH && bytes < BYTES_OF_A_BATCH
                     || !batch.len().is_multiple_of(multiple)
@@ -371,7 +371,7 @@ impl Iterator for Batches<'_> {
                         None => break,
                     };
                     bytes += reader.last_length;
-                    let (meta, elements) = elements_of(block, seqs, shift);
+                    let (meta, elements) = elements_of(block, seq, shift);
                     batch.push(Block {
                         meta: log.shifted(meta, repeat),
                         elements,
@@ -407,34 +407,32 @@ impl Iterator for Batches<'_> {
 
 fn elements_of(
     block: block::Block,
-    seqs: &mut [u64; 2],
+    seq: &mut u64,
     shift: u64,
 ) -> (BlockMeta, Vec<(u32, Vec<Element>)>) {
     let mut elements: BTreeMap<u32, Vec<Element>> = BTreeMap::new();
-    for (stream, seq) in [block.core, block.reported].into_iter().zip(seqs) {
-        for event in stream.into_iter().flat_map(|stream| stream.events) {
-            *seq += 1;
-            for (idx, mutation) in (0u32..).zip(event.mutations) {
-                let header = &mutation.header;
-                let mut metadata = seq.to_le_bytes().to_vec();
-                metadata.extend(idx.to_le_bytes());
-                assert_eq!(metadata.len(), KIND_AT);
-                metadata.push(header.kind as u8);
-                let element = Element {
-                    key: ElementKey {
-                        entity_id: header.entity_id + shift,
-                        version: header.version,
-                    },
-                    body: storage::Element {
-                        metadata: NonEmptyBytes(metadata),
-                        value: mutation.body.payload.map(NonEmptyBytes),
-                    },
-                };
-                elements
-                    .entry(header.entity_type)
-                    .or_default()
-                    .push(element);
-            }
+    for event in block.writes {
+        *seq += 1;
+        for (idx, mutation) in (0u32..).zip(event.mutations) {
+            let header = &mutation.header;
+            let mut metadata = seq.to_le_bytes().to_vec();
+            metadata.extend(idx.to_le_bytes());
+            assert_eq!(metadata.len(), KIND_AT);
+            metadata.push(header.kind as u8);
+            let element = Element {
+                key: ElementKey {
+                    entity_id: header.entity_id + shift,
+                    version: header.version,
+                },
+                body: storage::Element {
+                    metadata: NonEmptyBytes(metadata),
+                    value: mutation.body.payload.map(NonEmptyBytes),
+                },
+            };
+            elements
+                .entry(header.entity_type)
+                .or_default()
+                .push(element);
         }
     }
     let meta = BlockMeta {
@@ -451,10 +449,10 @@ fn index_blocks(
     places: &mut BTreeMap<u32, Vec<Place>>,
 ) -> Result<(Source, u64, BlockMeta), ReadError> {
     let mut reader = blocklog::Reader::open(path.as_ref())?;
-    let mut seqs = [0; 2];
+    let mut seq = 0;
     let mut last = Vec::new();
     while let Some((at, bytes)) = reader.next_bytes()? {
-        let indexed = index_block(bytes, at, &mut seqs, places);
+        let indexed = index_block(bytes, at, &mut seq, places);
         last.clear();
         last.extend_from_slice(bytes);
         indexed.map_err(|_| ReadError::Malformed { block: reader.read })?;
@@ -477,47 +475,49 @@ fn index_blocks(
 fn index_block(
     bytes: &[u8],
     at: u64,
-    seqs: &mut [u64; 2],
+    seq: &mut u64,
     places: &mut BTreeMap<u32, Vec<Place>>,
 ) -> Result<(), Malformed> {
     let offset_of = |part: &[u8]| at + (part.as_ptr() as usize - bytes.as_ptr() as usize) as u64;
     let mut fields = Fields::new(bytes);
     fields.varint_field(1)?;
     fields.varint_field(2)?;
-    for (tag, seq) in [CORE_FIELD, REPORTED_FIELD].into_iter().zip(seqs) {
-        let Some(stream) = fields.len_field(tag)? else {
-            continue;
-        };
-        let mut stream = Fields::new(stream);
-        let mut events = Fields::new(codec::nonempty(stream.len_field(1)?)?);
-        while !events.is_empty() {
-            let mut event = Fields::new(events.len_prefixed()?);
-            event.len_field(1)?;
-            *seq += 1;
-            let mut mutations = Fields::new(codec::nonempty(event.len_field(2)?)?);
-            let mut idx = 0;
-            while !mutations.is_empty() {
-                let mutation = mutations.len_prefixed()?;
-                let mut parts = Fields::new(mutation);
-                let mut header = Fields::new(codec::nonempty(parts.len_field(1)?)?);
-                let entity_type = codec::u32_of(codec::nonzero(header.varint_field(1)?)?)?;
-                let kind = codec::u8_of(header.varint_field(2)?.ok_or(Malformed)?)?;
-                let entity_id = codec::nonzero(header.varint_field(3)?)?;
-                let version = codec::u32_of(codec::nonzero(header.varint_field(4)?)?)?;
-                let mut body = Fields::new(codec::nonempty(parts.len_field(2)?)?);
-                let payload = body.len_field(1)?;
-                places.entry(entity_type).or_default().push(Place {
-                    entity_id,
-                    write_seq: *seq,
-                    payload: offset_of(payload.unwrap_or(mutation)),
-                    version,
-                    idx,
-                    length: codec::u32_of(payload.map_or(0, <[u8]>::len) as u64)?,
-                    kind,
-                    valued: payload.is_some(),
-                });
-                idx += 1;
-            }
+    let mut events = Fields::new(codec::nonempty(fields.len_field(3)?)?);
+    while !events.is_empty() {
+        let mut event = Fields::new(events.len_prefixed()?);
+        event.len_field(1)?;
+        *seq += 1;
+        let mut mutations = Fields::new(codec::nonempty(event.len_field(2)?)?);
+        let mut idx = 0;
+        while !mutations.is_empty() {
+            let mutation = mutations.len_prefixed()?;
+            let mut parts = Fields::new(mutation);
+            let mut header = Fields::new(codec::nonempty(parts.len_field(1)?)?);
+            let entity_type = codec::u32_of(codec::nonzero(header.varint_field(1)?)?)?;
+            let kind = codec::u8_of(header.varint_field(2)?.ok_or(Malformed)?)?;
+            let entity_id = codec::nonzero(header.varint_field(3)?)?;
+            let version = codec::u32_of(codec::nonzero(header.varint_field(4)?)?)?;
+            // Split records are already the stored body. An unsplit or
+            // synthetic payload is the bytes in field 1 of that body.
+            let stored = codec::nonempty(parts.len_field(2)?)?;
+            let mut body = Fields::new(stored);
+            let payload = match body.len_field(1)? {
+                Some(bytes) => Some(bytes),
+                None if body.is_empty() => None,
+                None if datamodel::partitions::is_split(entity_type) => Some(stored),
+                None => return Err(Malformed),
+            };
+            places.entry(entity_type).or_default().push(Place {
+                entity_id,
+                write_seq: *seq,
+                payload: offset_of(payload.unwrap_or(mutation)),
+                version,
+                idx,
+                length: codec::u32_of(payload.map_or(0, <[u8]>::len) as u64)?,
+                kind,
+                valued: payload.is_some(),
+            });
+            idx += 1;
         }
     }
     Ok(())
@@ -539,39 +539,52 @@ fn read_database(
     places: &mut BTreeMap<u32, Vec<Place>>,
 ) -> rusqlite::Result<(Source, u64, BlockMeta)> {
     let log = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let mut rows = read_rows(&log, "core")?;
-    for (block_seq, added) in read_rows(&log, "reported")? {
-        rows.entry(block_seq).or_default().extend(added);
-    }
+    let mut core = read_rows(&log, "core")?;
+    let mut reported = read_rows(&log, "reported")?;
     let mut metas = log.prepare(
         "select block_seq, epoch, time, core_write_seq, core_hash, reported_write_seq, reported_hash
          from blocks order by block_seq",
     )?;
     let metas = metas.query_map([], |row| {
-        Ok(BlockMeta {
+        let core_end: u64 = row.get(3)?;
+        let reported_end: u64 = row.get(5)?;
+        let meta = BlockMeta {
             block_seq: PositiveU64(row.get(0)?),
             epoch: row.get(1)?,
             time: row.get(2)?,
             seal: BlockSeal {
+                write_seq: core_end + reported_end,
                 core: StreamHead {
-                    write_seq: row.get(3)?,
                     hash: row.get(4)?,
                     state_root: [0; 32],
                 },
                 reported: StreamHead {
-                    write_seq: row.get(5)?,
                     hash: row.get(6)?,
                     state_root: [0; 32],
                 },
                 signature: Vec::new(),
             },
-        })
+        };
+        Ok((meta, core_end, reported_end))
     })?;
     let mut payloads = Vec::new();
     let mut blocks = Vec::new();
+    let mut previous_reports = 0;
     for meta in metas {
-        let meta = meta?;
-        let mut of_block = rows.remove(&meta.block_seq.0).unwrap_or_default();
+        let (meta, core_end, reported_end) = meta?;
+        // This legacy SQLite fixture supplies benchmark rows only.
+        // Number the two lists consecutively, core first in each block.
+        let mut of_block = core.remove(&meta.block_seq.0).unwrap_or_default();
+        for row in &mut of_block {
+            row.write_seq += previous_reports;
+        }
+        if let Some(reports) = reported.remove(&meta.block_seq.0) {
+            for mut row in reports {
+                row.write_seq += core_end;
+                of_block.push(row);
+            }
+        }
+        previous_reports = reported_end;
         of_block.sort_by_key(|row| row.entity_type);
         let spans = of_block.chunk_by(|a, b| a.entity_type == b.entity_type);
         let spans = spans.map(|rows| {

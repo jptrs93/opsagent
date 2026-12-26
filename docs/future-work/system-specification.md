@@ -134,7 +134,7 @@ Version 0.1 — Draft
 
 6. Blocks and commitments
    6.1 Genesis
-   6.2 Streams and write sequences
+   6.2 Global write order and branch heads
    6.3 Block construction
    6.4 Mutation and event commitments
    6.5 Stream heads
@@ -143,12 +143,13 @@ Version 0.1 — Draft
    6.8 Durability and publication
 
 7. Cluster control
-   7.1 Founding authority
-   7.2 Control records
-   7.3 Leadership and epochs
-   7.4 Standby membership
-   7.5 Trust modes and transitions
-   7.6 Leadership changes and recovery
+   7.1 Trust anchor and root signers
+   7.2 Control sequence and control decisions
+   7.3 Principals, assignments and grants
+   7.4 Leadership epochs and handover
+   7.5 Custody entitlements and recovery recipients
+   7.6 Trust modes and transitions
+   7.7 Leader replacement and recovery
 
 8. Identity and authentication
    8.1 Root authority
@@ -181,8 +182,8 @@ Version 0.1 — Draft
 11. Secrets and key custody
     11.1 Key hierarchy
     11.2 Secret encryption
-    11.3 Keeper protection
-    11.4 Custodian assignments
+    11.3 Secret guard
+    11.4 Custodians and scopes
     11.5 Standard custody
     11.6 Threshold custody
     11.7 Key establishment and distribution
@@ -289,7 +290,7 @@ moving the rest of the documentation.
 | [Write acceptance](entity-partitions-and-write-acceptance.md) | Settled transformations and worked examples |
 | [Engine design](../engineering/refining-the-engine.md) | State commitments and hashing |
 | [Primary exchanges](../engineering/primary-protocol.md) and [protocol crate](../../rust/crates/protocol/README.md) | Exchange behaviour and framing required by each supported transport |
-| [Secret custody](secret-keys-shares-and-keeper.md) | Agreed procedures and the guarantees of each configuration |
+| [Secret custody](secret-keys-shares-and-guard.md) | Agreed procedures and the guarantees of each configuration |
 
 As each chapter lands, replace duplicated requirements with links, retain
 implementation guidance in engineering notes and update the

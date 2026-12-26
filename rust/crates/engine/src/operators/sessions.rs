@@ -11,7 +11,7 @@ impl WriteContext<'_> {
         invite.unredacted.uses += 1;
         let delta = self.prepare_changes([self.put(invite)?])?;
         self.apply(
-            self.primary_header(system::CONSUME_AGENT_INVITE),
+            self.leader_header(system::CONSUME_AGENT_INVITE),
             None,
             delta,
         )?;
@@ -19,7 +19,7 @@ impl WriteContext<'_> {
     }
 
     pub(crate) fn request_expired(&self, id: u64) -> Result<bool> {
-        let request = self.version::<AgentSession>(id, 1)?.unwrap();
+        let request = self.version_view::<AgentSession>(id, 1)?.unwrap();
         Ok(self.now.saturating_sub(request.metadata.acceptance.time) >= 10 * 60_000)
     }
 
@@ -33,49 +33,71 @@ impl WriteContext<'_> {
     }
 
     pub(crate) fn end_sessions(&mut self, user: u64) -> Result<()> {
+        let changes = self.recovery_cleanup(user)?;
+        if !changes.is_empty() {
+            let delta = self.prepare_changes(changes)?;
+            self.apply(self.leader_header(system::END_SESSIONS), None, delta)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn recovery_cleanup(&self, user: u64) -> Result<Vec<crate::Mutation>> {
+        let mut changes = vec![];
         use AgentSessionStatus::*;
         let at = self.time();
-        let mut changes = Vec::new();
         // Use the same event order whether each session is staged or committed.
-        let refs: BTreeSet<_> = self.view().referring_to(USER, user).collect();
+        let mut refs: BTreeSet<_> = self.view().referring_to(USER, user).collect();
+        for series in [USER_SESSION, AGENT_SESSION, AGENT_INVITE] {
+            refs.extend(self.created_ids(series).map(|id| (series, id)));
+        }
         for (series, id) in refs {
             match series {
                 USER_SESSION => {
-                    let mut s = self.view().require::<UserSession>(id)?;
-                    if s.unredacted.revoked_at.is_none() && s.unredacted.expires_at > at {
-                        s.unredacted.revoked_at = Some(at);
+                    let row = self.latest_view::<UserSession>(id)?.ok_or(Error::Denied)?;
+                    let session = row.value.ok_or(Error::Denied)?;
+                    let public = session.unredacted();
+                    if public.user_id() == user
+                        && public.status() == UserSessionStatus::Active
+                        && row
+                            .metadata
+                            .acceptance
+                            .time
+                            .saturating_add(public.lifetime())
+                            > at
+                    {
+                        let mut s = session.to_owned_record()?;
+                        s.unredacted.status = UserSessionStatus::Revoked;
                         changes.push(self.put(s)?);
                     }
                 }
                 AGENT_SESSION => {
-                    let mut s = self.view().require::<AgentSession>(id)?;
-                    s.unredacted.status = match s.unredacted.status {
+                    let session = self.view().require_view::<AgentSession>(id)?;
+                    let public = session.unredacted();
+                    if public.user_id() != user {
+                        continue;
+                    }
+                    let status = match public.status() {
                         Pending => Rejected,
-                        Approved => Revoked,
+                        Approved | Active => Revoked,
                         Rejected | Revoked => continue,
                     };
+                    let mut s = session.to_owned_record()?;
+                    s.unredacted.status = status;
                     changes.push(self.put(s)?);
                 }
                 AGENT_INVITE => {
-                    let mut link = self.view().require::<AgentSessionInvite>(id)?;
-                    if link.unredacted.revoked_at.is_none()
-                        && link.unredacted.expires_at > at
-                        && link
-                            .unredacted
-                            .max_uses
-                            .is_none_or(|max| link.unredacted.uses < max.0)
+                    let invite = self.view().require_view::<AgentSessionInvite>(id)?;
+                    let public = invite.unredacted();
+                    if public.user_id() == user && crate::submission::agent_invite_open(public, at)
                     {
-                        link.unredacted.revoked_at = Some(at);
+                        let mut link = invite.to_owned_record()?;
+                        link.unredacted.status = AgentSessionInviteStatus::Revoked;
                         changes.push(self.put(link)?);
                     }
                 }
                 _ => {}
             }
         }
-        if !changes.is_empty() {
-            let delta = self.prepare_changes(changes)?;
-            self.apply(self.primary_header(system::END_SESSIONS), None, delta)?;
-        }
-        Ok(())
+        Ok(changes)
     }
 }

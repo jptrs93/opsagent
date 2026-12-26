@@ -35,11 +35,12 @@ import (
 	"github.com/jptrs93/opsagent/rust/reconciler/lib/nodesoftware"
 	"github.com/jptrs93/opsagent/rust/reconciler/lib/repo/git"
 	"github.com/jptrs93/opsagent/rust/reconciler/lib/repo/githubcredentials"
-	"github.com/jptrs93/opsagent/rust/reconciler/lib/wgkey"
+	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
 
 type Config struct {
 	NodeIdentifier    string
+	WireGuardKey      wgtypes.Key
 	DataDir           string
 	GitCacheDir       string
 	NetproxyStatePath string
@@ -103,14 +104,9 @@ func Start(ctx context.Context, cfg Config) *Reconciler {
 			r.software.proxyStatus(st, config)
 		}
 	})
-	// WireGuard is the only cross-node transport, so a key failure stops
-	// the node. The key is held in memory here and programmed with the
-	// network of the first snapshot.
-	key, err := wgkey.LoadOrGenerate(cfg.DataDir)
-	if err != nil {
-		panic(fmt.Sprintf("loading WireGuard node key: %v", err))
-	}
-	network.Default.SetWGPrivateKey(key.Private)
+	// The key is held in memory here and programmed with the network of
+	// the first snapshot.
+	network.Default.SetWGPrivateKey(cfg.WireGuardKey)
 	// A failure to read the persisted runtime inputs is not fatal: the
 	// inputs start empty and are fetched again.
 	inputs, err := runtimeinputs.NewPersistent(cfg.Assets, cfg.Secrets, cfg.PlainValues, cfg.InputPersistence)

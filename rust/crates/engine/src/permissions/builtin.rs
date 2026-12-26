@@ -160,6 +160,16 @@ fn every_secret_permission() -> Vec<AuthzSecretPermission> {
     vec![View, Reveal, Write, Delete]
 }
 
+pub fn custody_rotation() -> AuthzTemplateRule {
+    allow(
+        false,
+        AuthzTemplateRuleKind::AuthzCustodyTemplateRule(AuthzCustodyTemplateRule {
+            permissions: vec![AuthzCustodyPermission::Rotate],
+            spaces: AuthzCustodyTemplateRuleSpaces::AuthzClusterScope(AuthzClusterScope {}),
+        }),
+    )
+}
+
 pub fn templates() -> [AuthzGrantTemplate; 2] {
     let cluster_admin = [
         in_spaces(
@@ -182,6 +192,7 @@ pub fn templates() -> [AuthzGrantTemplate; 2] {
         ),
         for_the_cluster(),
         agent(every_space()),
+        vec![custody_rotation()],
     ]
     .concat();
     let space_admin = [

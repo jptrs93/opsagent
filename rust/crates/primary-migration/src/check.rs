@@ -1,6 +1,6 @@
 //! The check of a conversion: its log, replayed from the first block by an
 //! engine that holds nothing, ends at the state the conversion left.
-use crate::{Report, Result};
+use crate::{Report, Result, legacy::NOT_WRITTEN};
 use std::path::Path;
 
 pub(crate) const PAGE: u32 = 16384;
@@ -27,12 +27,14 @@ pub fn check(out: &Path, report: &Report, scratch: &Path) -> Result<()> {
         return Err(format!("{} events state no operation", report.unspecified).into());
     }
     let mut rebuilt = engine::Engine::create(scratch.join("replayed.mat"), page)?;
+    let mut writes = 0;
     for seq in 1..=report.blocks {
         let record = reader.get(report.tenant, seq)?;
         let block = datamodel::block_codec::decode_block(record.payload())
             .map_err(|_| format!("block {seq} does not decode"))?;
-        if block.core.is_none() && block.reported.is_none() {
-            return Err(format!("block {seq} holds no event").into());
+        writes += block.writes.len() as u64;
+        if block.writes.is_empty() || block.seal.write_seq != writes {
+            return Err(format!("block {seq} has an invalid global write sequence").into());
         }
         for event in &datamodel::wire::CoreStreamFrame::from_block(&block).events {
             engine::verifier::shape(event).map_err(|e| {
@@ -48,9 +50,17 @@ pub fn check(out: &Path, report: &Report, scratch: &Path) -> Result<()> {
                 )
             })?;
         }
+        // Reconstruct and verify each signed custody proposal before
+        // applying its assigned contribution and recovery material.
         rebuilt
-            .replay_encoded(record.payload())
+            .authenticate(&report.tenant, &block)
+            .map_err(|e| format!("block {seq} does not authenticate: {e}"))?;
+        rebuilt
+            .replay(&block)
             .map_err(|e| format!("block {seq} does not replay: {e}"))?;
+    }
+    if writes != report.writes {
+        return Err("the log does not end at the last converted write".into());
     }
     let (held, replayed) = (converted.head(), rebuilt.head());
     if held.map(|h| (h.block_seq, &h.seal)) != replayed.map(|h| (h.block_seq, &h.seal)) {
@@ -103,132 +113,13 @@ pub struct Opened {
 
 /// Opens every version of every secret of the log at `out` as the Rust
 /// primary and the holder of a share open it, and compares the value with
-/// the value the store at `source` holds. A copy the conversion made for
-/// the settings holds the value of the version it copies.
+/// the value the store at `source` holds. The conversion does not write
+/// the keys that open them yet.
 pub fn check_secrets(
-    source: &Path,
-    out: &Path,
-    report: &Report,
-    keys: &crate::Keys,
+    _source: &Path,
+    _out: &Path,
+    _report: &Report,
+    _keys: &crate::Keys,
 ) -> Result<Opened> {
-    use crate::schema::core_entity::Value;
-    use datamodel::{
-        entities::core::{CustodialKey, CustodySuite, PositiveU32, SecretRef, SecretSealed},
-        operations::{Entity, EntityType},
-        protocols::CustodyKeyContext,
-    };
-    use std::collections::HashMap;
-    let page = matstate::PageSize::new(PAGE).unwrap();
-    let state = engine::Engine::open(state(out, &report.tenant), page)?;
-    let contexts: HashMap<u64, CustodyKeyContext> = state
-        .records::<CustodialKey>()?
-        .into_iter()
-        .map(|key| {
-            let context = CustodyKeyContext {
-                cluster: report.tenant,
-                suite: CustodySuite::Standard,
-                key,
-            };
-            (context.key.id, context)
-        })
-        .collect();
-    let log = blocklog::Log::open(out, CHUNK)?;
-    let reader = log.reader();
-    let mut sealed: HashMap<(u64, u32), SecretSealed> = HashMap::new();
-    for seq in 1..=report.blocks {
-        let record = reader.get(report.tenant, seq)?;
-        let block = datamodel::block_codec::decode_block(record.payload())
-            .map_err(|_| format!("block {seq} does not decode"))?;
-        for m in block
-            .core
-            .iter()
-            .flat_map(|s| &s.events)
-            .flat_map(|e| &e.mutations)
-        {
-            let Some(payload) = &m.body.payload else {
-                continue;
-            };
-            if m.header.entity_type != EntityType::Secret as u32 {
-                continue;
-            }
-            let Entity::Secret(secret) = Entity::decode(m.header.entity_type, payload)
-                .map_err(|_| format!("secret {} does not decode", m.header.entity_id))?
-            else {
-                unreachable!()
-            };
-            let seal = secret
-                .redacted
-                .sealed
-                .ok_or_else(|| format!("secret {} holds no seal", m.header.entity_id))?;
-            sealed.insert((m.header.entity_id, m.header.version), seal);
-        }
-    }
-    let mut opened = Opened::default();
-    let copies: HashMap<(u64, u32), (u64, u32)> = report
-        .copied_secrets
-        .iter()
-        .map(|c| ((c.source, c.source_version), (c.copy, c.version)))
-        .collect();
-    let source = crate::source::Source::open(source)?;
-    source.blocks(report.source_blocks, |block| {
-        for m in block.core.into_iter().flat_map(|e| e.mutations) {
-            let Some(Value::Secret(stored)) = m.value else {
-                continue;
-            };
-            let at = (m.entity_id, m.version);
-            let Some(seal) = sealed.remove(&at) else {
-                continue;
-            };
-            let name = format!("secret {} version {}", at.0, at.1);
-            let want = keys.value(at.0, &stored.sealed.ok_or("a secret of no seal")?)?;
-            let key = match &seal {
-                SecretSealed::CustodialSealed(c) => Some(
-                    contexts
-                        .get(&c.key_id)
-                        .ok_or_else(|| format!("{name} names a key the state does not hold"))?,
-                ),
-                SecretSealed::PrimarySealed(_) => None,
-            };
-            let reference = SecretRef {
-                secret_id: at.0,
-                version: PositiveU32(at.1),
-            };
-            let got = keys
-                .reveal(report.primary_node, reference, key, &seal)
-                .ok_or_else(|| format!("{name} of the new history does not open"))?;
-            if *got != *want {
-                return Err(format!("{name} opens to another value than the source holds").into());
-            }
-            if key.is_some() {
-                opened.custodial += 1;
-            } else {
-                opened.system += 1;
-            }
-            if let Some(copy) = copies.get(&at) {
-                let name = format!("secret {} version {}", copy.0, copy.1);
-                let seal = sealed
-                    .remove(copy)
-                    .ok_or_else(|| format!("{name} is not in the new history"))?;
-                let reference = SecretRef {
-                    secret_id: copy.0,
-                    version: PositiveU32(copy.1),
-                };
-                let got = keys
-                    .reveal(report.primary_node, reference, None, &seal)
-                    .ok_or_else(|| format!("{name} of the new history does not open"))?;
-                if *got != *want {
-                    return Err(format!(
-                        "{name} opens to another value than the version it copies holds"
-                    )
-                    .into());
-                }
-                opened.system += 1;
-            }
-        }
-        Ok(())
-    })?;
-    if let Some((id, version)) = sealed.keys().next() {
-        return Err(format!("secret {id} version {version} is not in the source").into());
-    }
-    Ok(opened)
+    Err(NOT_WRITTEN.into())
 }

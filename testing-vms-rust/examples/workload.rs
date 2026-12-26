@@ -1,11 +1,63 @@
 //! Check a real deployment through the public tunnel of the systemd VM.
+#[expect(
+    dead_code,
+    reason = "the workload test does not invite nodes or reveal secrets"
+)]
+#[path = "../support/operator.rs"]
+mod operator;
 use client::{Client, msg, payload as p, viewer::Following};
 use datamodel::{
+    Record,
+    authority::{ProofScheme, WriteProof},
     entities::{core::*, reported::RunningStatus},
+    operation_id::client::{ENTITY_WRITES, SECRET_VALUE},
     operations::{EntityType, Mutation},
     wire::{CoreStateLeafValue as Leaf, ReportedStateLeafValue as Report},
 };
+use operator::Operator;
+use ring::signature::Ed25519KeyPair;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use zeroize::Zeroizing;
+
+/// What the probe in the container prints: the bearer of its session and
+/// the seed of the key that signs the writes of that session.
+struct Instance {
+    token: p::Credential,
+    key: Ed25519KeyPair,
+}
+
+impl Instance {
+    fn parse(line: &str) -> Result<Self> {
+        let (token, seed) = line.trim().split_once(' ').ok_or("missing session key")?;
+        Ok(Self {
+            token: p::Credential {
+                secret: token.as_bytes().to_vec(),
+            },
+            key: Ed25519KeyPair::from_seed_unchecked(&hex::decode(seed)?)
+                .map_err(|_| "invalid session key")?,
+        })
+    }
+
+    fn create(&self, session: &p::SessionInfo, space: &str) -> Result<p::ProposedWrite> {
+        let space = Space {
+            id: SpaceNumber(0),
+            name: Label(space.into()),
+        };
+        let mut write = session.write(ENTITY_WRITES, now(), [Mutation::Create(space.into())]);
+        let mut proof = WriteProof {
+            key_id: session.session_id,
+            scheme: ProofScheme::Ed25519,
+            signature: vec![],
+        };
+        let event = write.signing_event(None).map_err(|_| "invalid proposal")?;
+        let digest = proof
+            .challenge(&session.cluster, &event, None)
+            .map_err(|_| "invalid proposal")?;
+        proof.signature = self.key.sign(&digest).as_ref().to_vec();
+        write.signature = Some(NonEmptyBytes(proof.encoded()));
+        Ok(write)
+    }
+}
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -18,40 +70,26 @@ async fn deploy() -> Result {
     let port = std::env::var("OPD_TUNNEL_PORT")?;
     let client = connect(&port).await?;
     let name = "Systemd operator".to_string();
-    let password = "local-e2e-password".to_string();
-    let mut secret = String::new();
+    let phrase = include_str!("../testdata/systemd-operator.txt").trim();
+    let mut secret = Zeroizing::new(String::new());
     std::io::stdin().read_line(&mut secret)?;
     let mode = std::env::args().nth(1).unwrap_or_default();
     let setup = mode == "setup";
-    let login = if setup {
-        client
-            .create_root_admin(p::NewAdmin {
-                proof: p::RootProof {
-                    root_key: secret.trim().to_string(),
-                },
-                name,
-                password: Some(password),
-            })
-            .await?
-    } else {
-        client
-            .password_login(p::PasswordCredentials {
-                username: name,
-                password,
-            })
-            .await?
-    };
+    if setup {
+        operator::admit(&client, &name, phrase, secret.trim()).await?;
+    }
+    let client = Operator::login(client, &name, phrase).await?;
     if setup {
         let account = ServiceAccount {
             id: 0,
             name: Label("session-test".into()),
         };
         let receipt = client
-            .entity_writes(
-                login
-                    .session
-                    .write(now(), [Mutation::Create(account.into())]),
-            )
+            .entity_writes(client.session.write(
+                ENTITY_WRITES,
+                now(),
+                [Mutation::Create(account.into())],
+            ))
             .await?;
         let id = receipt
             .core
@@ -70,11 +108,11 @@ async fn deploy() -> Result {
             .as_container_mut()
             .service_account = Some(id);
         client
-            .entity_writes(
-                login
-                    .session
-                    .write(now(), [Mutation::Create(deployment.into())]),
-            )
+            .entity_writes(client.session.write(
+                ENTITY_WRITES,
+                now(),
+                [Mutation::Create(deployment.into())],
+            ))
             .await?;
     }
     let mut stream = client.follow_state().await?;
@@ -108,18 +146,16 @@ async fn deploy() -> Result {
         }
         "upgrade" => {
             let target = std::env::args().nth(2).ok_or("missing release")?;
-            return upgrade(&client, &login.session, &mut stream, target).await;
+            return upgrade(&client, &client.session, &mut stream, target).await;
         }
         "proxy" => {
             let target = std::env::args().nth(2).ok_or("missing release")?;
-            return proxy(&client, &login.session, &mut stream, target).await;
+            return proxy(&client, &client.session, &mut stream, target).await;
         }
         "recreate" | "post-upgrade" => (),
         _ => return Err("expected setup, recreate, upgrade, proxy or post-upgrade".into()),
     }
-    let token = p::Credential {
-        secret: secret.trim().as_bytes().to_vec(),
-    };
+    let probe = Instance::parse(&secret)?;
     let account = deployment
         .unredacted
         .spec
@@ -131,16 +167,21 @@ async fn deploy() -> Result {
             if let Some(Leaf::NodeWrapper(node)) = stream.viewer.latest(EntityType::Node, 1)
                 && let Some(actual) = &node.value.unredacted.reported.release
                 && let Some(want) = &node.value.unredacted.release
-                && actual.version == want.version
+                && actual.version.0 == want.version.0
             {
                 assert_eq!(actual.sha256, want.agent_sha256);
                 // The cluster stated the release after the install on the
                 // machine, so the node no longer keeps an external install.
                 assert_eq!(actual.external_time, None);
                 // The release moved alone: the proxy stays on its own.
-                let proxy = node.value.unredacted.proxy().ok_or("node states no proxy")?;
+                let proxy = node
+                    .value
+                    .unredacted
+                    .proxy()
+                    .ok_or("node states no proxy")?;
                 assert_ne!(proxy.version, want.version);
-                let (version, proxy) = (node.metadata.authorship.version.0, proxy.version.0.clone());
+                let (version, proxy) =
+                    (node.metadata.authorship.version.0, proxy.version.0.clone());
                 proxy_runs(&mut stream, version, &proxy).await?;
                 break;
             }
@@ -149,25 +190,22 @@ async fn deploy() -> Result {
             }
         }
         let instance = connect(&port).await?;
-        let session = instance.resume_session(token).await?;
+        let session = instance.resume_session(probe.token.clone()).await?;
         assert_eq!(session.kind, p::SessionKind::Instance);
         assert_eq!(session.principal_id, account);
-        let space = Space {
-            id: SpaceNumber(0),
-            name: Label("after-upgrade".into()),
-        };
         instance
-            .entity_writes(session.write(now(), [Mutation::Create(space.into())]))
+            .entity_writes(probe.create(&session, "after-upgrade")?)
             .await?;
         println!("The upgraded worker issued a fresh session to the running container");
         return Ok(());
     }
-    service_access(&client, &login.session, account, &port, token.clone()).await?;
+    service_access(&client, &client.session, account, &port, &probe).await?;
     let (version, _) = stream.viewer.edit_base(EntityType::Deployment, id).unwrap();
     deployment.unredacted.scheduling.running = false;
     println!("Stopping the deployment");
     client
-        .entity_writes(login.session.write(
+        .entity_writes(client.session.write(
+            ENTITY_WRITES,
             now(),
             [Mutation::Update {
                 entity: deployment.clone().into(),
@@ -184,13 +222,13 @@ async fn deploy() -> Result {
     }
     let instance = connect(&port).await?;
     assert!(matches!(
-        instance.resume_session(token).await,
+        instance.resume_session(probe.token).await,
         Err(client::Error::Refused(_))
     ));
     println!("Finalization invalidated the session");
     println!("Recreating with pinned secret, plain value and asset");
     deployment.unredacted.scheduling.running = true;
-    deployment.unredacted.dependencies = inputs(&client, &login.session, &port).await?;
+    deployment.unredacted.dependencies = inputs(&client, &client.session, &port).await?;
     let env = &mut deployment
         .redacted
         .spec
@@ -215,7 +253,8 @@ async fn deploy() -> Result {
         ),
     ]);
     client
-        .entity_writes(login.session.write(
+        .entity_writes(client.session.write(
+            ENTITY_WRITES,
             now(),
             [Mutation::Update {
                 entity: deployment.into(),
@@ -237,30 +276,20 @@ async fn connect(port: &str) -> Result<Client> {
 }
 
 async fn service_access(
-    admin: &Client,
+    admin: &Operator,
     session: &p::SessionInfo,
     account: u64,
     port: &str,
-    token: p::Credential,
+    probe: &Instance,
 ) -> Result {
     let instance = connect(port).await?;
-    let service = instance.resume_session(token).await?;
+    let service = instance.resume_session(probe.token.clone()).await?;
     assert_eq!(service.kind, p::SessionKind::Instance);
     assert_eq!(service.principal_id, account);
     let _view = instance.state_snapshot().await?;
-    let write = || {
-        service.write(
-            now(),
-            [Mutation::Create(
-                Space {
-                    id: SpaceNumber(0),
-                    name: Label("from-service".into()),
-                }
-                .into(),
-            )],
-        )
-    };
-    let denied = instance.entity_writes(write()).await;
+    let denied = instance
+        .entity_writes(probe.create(&service, "from-service")?)
+        .await;
     assert!(
         matches!(
             denied,
@@ -290,15 +319,17 @@ async fn service_access(
         }),
     };
     admin
-        .entity_writes(session.write(now(), [Mutation::Create(grant.into())]))
+        .entity_writes(session.write(ENTITY_WRITES, now(), [Mutation::Create(grant.into())]))
         .await?;
-    instance.entity_writes(write()).await?;
+    instance
+        .entity_writes(probe.create(&service, "from-service")?)
+        .await?;
     println!("The instance created a space only after the grant");
     Ok(())
 }
 
 async fn upgrade(
-    client: &Client,
+    client: &Operator,
     session: &p::SessionInfo,
     stream: &mut Following,
     target: String,
@@ -322,7 +353,13 @@ async fn upgrade(
         .ok_or("missing release pair for node")?;
     // The proxy stays on the release that runs, which the node took from
     // its own reconciler while it stated no proxy.
-    let running = node.unredacted.reported.release.clone().ok_or("no running release")?.version;
+    let running = node
+        .unredacted
+        .reported
+        .release
+        .clone()
+        .ok_or("no running release")?
+        .version;
     let held = client
         .releases(running.0.clone())
         .await?
@@ -340,13 +377,19 @@ async fn upgrade(
         reconciler_sha256: pair.reconciler_sha256,
         time: now(),
     });
-    node.unredacted.capabilities.containers.as_mut().ok_or("node runs no containers")?.proxy = Some(ProxyRelease {
-        version: running,
+    node.unredacted
+        .capabilities
+        .containers
+        .as_mut()
+        .ok_or("node runs no containers")?
+        .proxy = Some(ProxyRelease {
+        version: NonEmptyString(running.0),
         sha256: proxy.reconciler_sha256,
     });
     println!("Asking the node to upgrade its release to {target}");
     client
         .entity_writes(session.write(
+            ENTITY_WRITES,
             now(),
             [Mutation::Update {
                 entity: node.into(),
@@ -360,7 +403,7 @@ async fn upgrade(
 }
 
 async fn proxy(
-    client: &Client,
+    client: &Operator,
     session: &p::SessionInfo,
     stream: &mut Following,
     target: String,
@@ -381,13 +424,19 @@ async fn proxy(
         .iter()
         .find(|b| Some(b.architecture) == node.unredacted.reported.architecture)
         .ok_or("missing release for node")?;
-    node.unredacted.capabilities.containers.as_mut().ok_or("node runs no containers")?.proxy = Some(ProxyRelease {
+    node.unredacted
+        .capabilities
+        .containers
+        .as_mut()
+        .ok_or("node runs no containers")?
+        .proxy = Some(ProxyRelease {
         version: NonEmptyString(target.clone()),
         sha256: pair.reconciler_sha256,
     });
     println!("Asking the node to run the proxy of {target}");
     client
         .entity_writes(session.write(
+            ENTITY_WRITES,
             now(),
             [Mutation::Update {
                 entity: node.into(),
@@ -408,8 +457,8 @@ async fn proxy_runs(stream: &mut Following, node_version: u32, release: &str) ->
             matches!(leaf, Report::NodeReportedStatus(s)
                 if s.unredacted.node_id == 1
                     && s.unredacted.node_version.0 == node_version
-                    && s.redacted.failures.is_empty()
-                    && s.redacted.proxy.as_ref().is_some_and(|p| p.version == release))
+                    && s.redacted.failures == Default::default()
+                    && s.redacted.proxy.as_ref().is_some_and(|p| p.version.0 == release))
         });
         if stated {
             return Ok(());
@@ -428,7 +477,7 @@ fn now() -> i64 {
 }
 
 async fn inputs(
-    client: &Client,
+    client: &Operator,
     session: &p::SessionInfo,
     port: &str,
 ) -> Result<DeploymentDependencies> {
@@ -438,10 +487,12 @@ async fn inputs(
         key: FileName("memory".into()),
         directory_id: None,
         sealed: None,
-        value: Some(NonEmptyBytes(b"8".to_vec())),
     });
     let receipt = client
-        .secret_value(session.write(now(), [Mutation::Create(secret.into())]))
+        .secret_value(
+            session.write(SECRET_VALUE, now(), [Mutation::Create(secret.into())]),
+            Zeroizing::new(b"8".to_vec()),
+        )
         .await?;
     let secret_id = receipt
         .core
@@ -486,6 +537,7 @@ async fn inputs(
     });
     let receipt = client
         .entity_writes(session.write(
+            ENTITY_WRITES,
             now(),
             [
                 Mutation::Create(asset.into()),

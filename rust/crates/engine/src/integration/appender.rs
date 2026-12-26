@@ -1,30 +1,33 @@
 use super::*;
 use blocklog::{Appender, Log as DiskLog, TenantId};
+use datamodel::control::WriteTrust;
 use std::{fs, thread};
 
 const A: TenantId = [1; 32];
 const B: TenantId = [2; 32];
-struct Directory(PathBuf);
+pub(super) struct Directory(PathBuf);
 impl Directory {
-    fn new(name: &str) -> Self {
+    pub(super) fn new(name: &str) -> Self {
         let path = std::env::temp_dir().join(format!("engine-log-{}-{name}", std::process::id()));
         fs::create_dir(&path).unwrap();
         Self(path)
     }
-    fn start(&self) -> io::Result<(Appender, thread::JoinHandle<()>)> {
+    pub(super) fn start(&self) -> io::Result<(Appender, thread::JoinHandle<()>)> {
         DiskLog::open(&self.0, 1024 * 1024)?.start(64 * 1024)
     }
-    fn engine(&self, n: u8) -> Result<Engine> {
+    pub(super) fn engine(&self, n: u8) -> Result<Engine> {
         Engine::create(
             self.0.join(format!("{n}.mat")),
             PageSize::new(16384).unwrap(),
         )
     }
     fn reopen(&self, n: u8) -> Result<Engine> {
-        Engine::open(
+        let mut engine = Engine::open(
             self.0.join(format!("{n}.mat")),
             PageSize::new(16384).unwrap(),
-        )
+        )?;
+        engine.fixture_unsigned = true;
+        Ok(engine)
     }
 }
 impl Drop for Directory {
@@ -37,8 +40,21 @@ fn sign(p: &Proposal) -> io::Result<NonEmptyBytes> {
     Ok(NonEmptyBytes(p.block_seq.0.to_be_bytes().to_vec()))
 }
 
+/// Found the cluster of a fresh engine in the block that its turn builds.
+fn found(engine: &mut Engine, trust: WriteTrust) -> Result<()> {
+    cluster::found_engine(engine, &cluster::default_founding(trust), vec![node()])
+}
+
+/// The seal of a leader whose writes are verified.
+fn seal(p: &Proposal) -> io::Result<NonEmptyBytes> {
+    let changes = cluster::default_founding(WriteTrust::VerifiedWrites).changes();
+    let cluster = ::control::genesis(&changes, &[]).unwrap().cluster_id;
+    let signature = cluster::pair(1).sign(&p.seal_digest(&cluster));
+    Ok(NonEmptyBytes(signature.as_ref().to_vec()))
+}
+
 fn first(engine: &mut Engine) -> Result<Vec<u64>> {
-    engine.start_primary(1, 1, 0)?;
+    found(engine, WriteTrust::TrustedLeader)?;
     let mut replies = Vec::new();
     for name in ["default", "web"] {
         let ids = engine.submit_fixture(10, op(vec![create(name)]), |_, _| Ok(()))?;
@@ -62,9 +78,14 @@ fn holds_replies_and_applies_one_batch_per_tenant_after_durability() -> Result<(
         let done = writer.wait()?.unwrap();
         assert_eq!(done.tenant, id);
         assert_eq!(done.replies, [1, 2]);
-        let events = &done.block.core.as_ref().unwrap().events;
-        assert_eq!(events.len(), 4);
-        for pair in events.as_chunks::<2>().0 {
+        let events = &done.block.writes;
+        assert_eq!(events.len(), 6);
+        assert_eq!(events[0].header.operation_id, crate::control::APPLY_CONTROL);
+        assert_eq!(
+            events[1].header.operation_id,
+            crate::operations::system::BOOTSTRAP_ACCESS
+        );
+        for pair in events[2..].as_chunks::<2>().0 {
             assert_eq!(pair[0].header.operation_id, submission::ENTITY_WRITES);
             assert_eq!(
                 pair[1].header.operation_id,
@@ -164,33 +185,45 @@ fn refused_turn_and_signing_failure_release_claims_before_the_next_turn() -> Res
     let (appender, thread) = dir.start()?;
     let mut writer = Committer::new(appender);
     writer.attach(A, dir.engine(1)?, |_, _| unreachable!())?;
-    assert!(matches!(
-        writer.run(A, first, |_| Err(io::Error::other("key unavailable"))),
-        Err(Error::Log(_))
-    ));
+    // Only a leader whose writes are verified signs the seal of each block.
+    // A refused turn discards the founding with it, so each turn founds.
+    let trust = WriteTrust::VerifiedWrites;
+    let failed = writer.run(
+        A,
+        |e| {
+            found(e, trust)?;
+            let reply = e.submit_fixture(10, op(vec![create("default")]), |_, _| Ok(()))?;
+            Ok(vec![reply[0].entity_id])
+        },
+        |_| Err(io::Error::other("key unavailable")),
+    );
+    assert!(matches!(failed, Err(Error::Log(_))));
     assert!(
         writer
             .run(
                 A,
                 |e| {
+                    found(e, trust)?;
                     e.submit_fixture(11, op(vec![create("default")]), |_, _| Ok(()))?;
                     Err(Error::Denied)
                 },
-                sign
+                seal
             )
             .is_err()
     );
     assert!(writer.ready(&A).unwrap().head().is_none());
+    assert!(writer.ready(&A).unwrap().control().is_none());
     assert!(writer.try_accept()?.is_none());
     assert!(
         writer
             .run(
                 A,
                 |e| {
+                    found(e, trust)?;
                     let reply = e.submit_fixture(12, op(vec![create("default")]), |_, _| Ok(()))?;
                     Ok(vec![reply[0].entity_id])
                 },
-                sign
+                seal
             )?
             .is_none()
     );
@@ -270,7 +303,7 @@ fn rejects_an_unauthenticated_or_divergent_anchor() -> Result<()> {
     ));
 
     let mut other = dir.engine(2)?;
-    other.start_primary(1, 1, 0)?;
+    found(&mut other, WriteTrust::TrustedLeader)?;
     other.submit_fixture(1, op(vec![create("default")]), |_, _| Ok(()))?;
     other.commit(&mut Log::default())?;
     other.close()?;
@@ -382,67 +415,99 @@ fn completion_collapses_intermediate_entity_versions_and_keeps_deletions() -> Re
 }
 
 #[test]
-fn historical_control_exceptions_do_not_authorize_live_successors() -> Result<()> {
-    use crate::control::ControlVerification::*;
-    let dir = Directory::new("historical-control");
-    let mut disk = DiskLog::open(&dir.0, 1024 * 1024)?;
-    let mut engine = dir.engine(1)?;
-    let (mut record, leader, _) = super::authority::trusted_genesis()?;
-    let tenant = record.statement.digest();
-    engine.apply_control(1, &tenant, record.clone(), vec![leader])?;
-    let mut log = Log::default();
-    let first = engine.commit(&mut log)?.unwrap();
-
-    // Construct an old unsigned successor directly, outside live admission.
-    record.id = 2;
-    record.statement.sequence.0 = 2;
-    record.statement.parent = ControlStatementParent::ControlSuccessor(ControlSuccessor {
-        previous_hash: tenant,
-        resume_from: engine.block_reference().unwrap(),
-    });
-    assert!(
-        engine
-            .apply_control(2, &tenant, record.clone(), vec![])
-            .is_err()
-    );
-    let mut w = engine.open_block(2, 2)?;
-    let delta = w.prepare_changes([Mutation::Create(record.clone().into())])?;
-    w.apply(
-        EventHeader {
-            author_kind: AuthorKind::Node,
-            author: 1,
-            author_time: 2,
-            session: None,
-            operation_id: crate::control::APPLY_CONTROL,
-        },
-        None,
-        delta,
-    )?;
-    let second = w.commit(&mut log)?;
-    for b in [first, second] {
-        disk.append(&[blocklog::Record::encode(
-            tenant,
-            b.block_seq.0,
-            crate::commit::BLOCK_VERSION,
-            |out| encode_block(&b, out),
-        )?])?;
+fn restart_restores_requests_before_the_checkpoint_and_accepts_an_unseen_peer() -> Result<()> {
+    let dir = Directory::new("request-window");
+    let (appender, thread) = dir.start()?;
+    let mut writer = Committer::new(appender);
+    writer.attach(A, dir.engine(1)?, |_, _| unreachable!())?;
+    // The founding block is at time 0, and a request is not ahead of its block.
+    let proposal = |name, nonce| {
+        let mut request = op(vec![create(name)]).at(0);
+        request.header.nonce = Some([nonce; 8]);
+        request
+    };
+    for (name, nonce) in [("first", 1), ("later", 2)] {
+        writer.run(
+            A,
+            |e| {
+                if e.head().is_none() {
+                    found(e, WriteTrust::TrustedLeader)?;
+                }
+                e.submit_fixture(10, proposal(name, nonce), |_, _| Ok(()))?;
+                Ok(())
+            },
+            sign,
+        )?;
+        writer.wait()?.unwrap();
     }
-    let reader = disk.reader();
-    assert!(dir.engine(2)?.recover_controlled(&reader, tenant).is_err());
-    let mut loaded = dir.engine(3)?;
-    loaded.recover_history(&reader, tenant, Warn)?;
-    assert_eq!(loaded.block_reference(), engine.block_reference());
-    loaded.close()?;
-    let mut reopened = dir.reopen(3)?;
-    assert!(reopened.recover_controlled(&reader, tenant).is_err());
-    reopened.recover_history(&reader, tenant, Disabled)?;
-    let previous_hash = record.statement.digest();
-    record.id = 3;
-    record.statement.sequence.0 = 3;
-    record.statement.parent = ControlStatementParent::ControlSuccessor(ControlSuccessor {
-        previous_hash,
-        resume_from: reopened.block_reference().unwrap(),
-    });
-    assert!(reopened.apply_control(3, &tenant, record, vec![]).is_err());
+    writer.detach(&A).close()?;
+    writer.attach(A, dir.reopen(1)?, |_, _| Ok(()))?;
+    writer.run(
+        A,
+        |e| {
+            e.start_primary(1, 1, 11)?;
+            // Change the name to isolate replay protection from the space law.
+            assert!(matches!(
+                e.submit_fixture(11, proposal("other", 1), |_, _| Ok(())),
+                Err(Error::Denied)
+            ));
+            e.submit_fixture(11, proposal("other", 3), |_, _| Ok(()))?;
+            Ok(())
+        },
+        sign,
+    )?;
+    writer.wait()?.unwrap();
+    writer.detach(&A).close()?;
+    drop(writer);
+    thread.join().unwrap();
+    Ok(())
+}
+
+#[test]
+fn proposal_age_is_inclusive_and_refusals_consume_nothing() -> Result<()> {
+    let (_file, mut engine) = File::create("request-expiry");
+    let mut w = engine.open_block(1, 300_001)?;
+    let request = |time| {
+        let mut operation = op(vec![create("first")]).at(time);
+        operation.header.nonce = Some([42; 8]);
+        operation
+    };
+    assert!(matches!(
+        w.submit(request(0), |_, _| Ok(())),
+        Err(Error::Denied)
+    ));
+    assert!(matches!(
+        w.submit(request(300_002), |_, _| Ok(())),
+        Err(Error::Denied)
+    ));
+    assert!(w.submit(request(1), |_, _| Err(Error::Denied)).is_err());
+    w.submit(request(1), |_, _| Ok(()))?;
+    let block = w.commit(&mut Log::default())?;
+    let mut duplicate = block.clone();
+    duplicate.writes.push(duplicate.writes[0].clone());
+    let (_file2, mut reader) = File::create("request-replay");
+    assert!(matches!(reader.replay(&duplicate), Err(Error::Denied)));
+    reader.replay(&block)?;
+    Ok(())
+}
+
+#[test]
+fn a_mixed_write_consumes_the_request_identity_once() -> Result<()> {
+    use crate::verifier::admission::ReplayWindow;
+    let (_file, mut engine) = File::create("request-streams");
+    let mut w = engine.open_block(1, 10)?;
+    w.submit(op(vec![create("first")]), |_, _| Ok(()))?;
+    let mut block = w.commit(&mut Log::default())?;
+    let mut report = block.writes[0].mutations[0].clone();
+    report.header.entity_type = crate::series::INSTANCE_STATUS;
+    block.writes[0].mutations.push(report);
+    let window = ReplayWindow::default();
+    window.check_block(&block)?;
+    // Even an otherwise identical write containing only the reported
+    // mutation cannot reuse the same request identity.
+    let mut duplicate = block.writes[0].clone();
+    duplicate.mutations.remove(0);
+    block.writes.push(duplicate);
+    assert!(window.check_block(&block).is_err());
     Ok(())
 }

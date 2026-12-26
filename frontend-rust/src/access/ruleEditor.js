@@ -8,7 +8,7 @@ import {catalogue, search} from "./catalogue.js";
 import {permissionDialog} from "./explanationPanel.js";
 import {checkIcon, infoIcon, closeIcon, cogIcon, columnsIcon, fileIcon, folderIcon, keyRoundIcon, linkIcon, lockIcon,
     plainValueSlidersIcon, robotIcon, searchIcon, secretKeyIcon, shieldCheckIcon, userPlusIcon} from "../lib/icons.js";
-import {byId, target, checkRule, all, exact, scopeFields, inputProblem, inputRef, inputsFor, resources, rule,
+import {byId, target, checkRule, all, clusterScope, exact, scopeFields, inputProblem, inputRef, inputsFor, resources, rule,
     scopeNames} from "./model.js";
 import {pickItems} from "./picker.js";
 import {action, block, button, choice, field, foot, h3, input, label, permissionBadge, segments, small, span,
@@ -18,7 +18,7 @@ const icons = {
     deployment: columnsIcon, secret: secretKeyIcon, plainValue: plainValueSlidersIcon, asset: fileIcon,
     networkPolicy: linkIcon, serviceAccount: robotIcon, node: columnsIcon, space: folderIcon,
     nodeAccessPolicy: shieldCheckIcon, spaceDomainPolicy: lockIcon, cluster: cogIcon,
-    user: userPlusIcon, access: keyRoundIcon,
+    user: userPlusIcon, access: keyRoundIcon, custody: shieldCheckIcon,
 };
 export const resourceIcon = kind => span({class: "resource-icon"}, icons[kind]());
 
@@ -28,6 +28,7 @@ export function scopeChips(db, r, inputs) {
     for (const key of scopeFields(r)) {
         const s = r[key];
         if (s.mode === "input") chips.push(["$" + byId(inputs, s.id).name, "input"]);
+        else if (s.mode === "cluster") chips.push(["all spaces + system", "all"]);
         else if (key === "spaces" && s.mode === "all") chips.push(["all spaces", "all"]);
         else if (s.mode === "exact") {
             chips.push(...s.ids.map(id => [target(db, key, id).name, key === "spaces" ? "" : "target"]));
@@ -46,7 +47,9 @@ export function ruleEditor(ctx, {original, otherRules, template, service, inputs
     const args = structuredClone(inputs);
     const draft = structuredClone({
         effect: original?.effect ?? "allow", delegated: original?.delegated ?? false,
-        spaces: original?.spaces ?? exact(), deployments: original?.deployments ?? exact(),
+        system: original?.spaces?.mode === "cluster",
+        spaces: original?.spaces?.mode === "cluster" ? all() : original?.spaces ?? exact(),
+        deployments: original?.deployments ?? exact(),
         accounts: original?.accounts ?? {mode: "all"},
     });
     const picked = new Set(original?.permissions.map(p => permissionId(original.kind, p)));
@@ -77,6 +80,7 @@ export function ruleEditor(ctx, {original, otherRules, template, service, inputs
         return kinds().map(kind => {
             const fields = {effect: draft.effect, delegated: !service && draft.delegated};
             for (const key of fieldsFor(kind)) fields[key] = structuredClone(draft[key]);
+            if (kind === "custody" && fields.spaces.mode === "all" && draft.system) fields.spaces = clusterScope();
             return rule(kind, resources[kind].permissions.filter(p => picked.has(permissionId(kind, p))), fields);
         });
     }
@@ -108,7 +112,7 @@ export function ruleEditor(ctx, {original, otherRules, template, service, inputs
             const all = entries.every(entry => picked.has(entry.id));
             return block("perm-group",
                 block("line", h3(resourceIcon(kind), resources[kind].name,
-                    small(resources[kind].scopes.includes("spaces") ? "in spaces" : "cluster-wide")),
+                    small(kind === "custody" ? "in spaces or cluster-wide" : resources[kind].scopes.includes("spaces") ? "in spaces" : "cluster-wide")),
                     button({type: "button", class: "link", onclick() {
                         for (const entry of entries) all ? picked.delete(entry.id) : picked.add(entry.id);
                         list();
@@ -241,6 +245,9 @@ export function ruleEditor(ctx, {original, otherRules, template, service, inputs
             scope.mode === "exact" ? rows.length ? pick() : small("No " + noun + " available.") : "",
             scope.mode === "exact" && !spaces ? small("A rule on specific " + noun + " cannot create one.") : "",
             scope.mode === "all" ? small("Includes " + noun + " created later.") : "",
+            spaces && scope.mode === "all" && kinds().includes("custody")
+                ? label({class: "delegate"}, input({type: "checkbox", checked: draft.system,
+                    onchange: e => { draft.system = e.target.checked; render(); }}), "Include system ingress for custody.rotate") : "",
         ];
     }
 

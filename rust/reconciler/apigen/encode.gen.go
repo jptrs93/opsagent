@@ -174,7 +174,6 @@ func (m *RunnerStatus) encodeUnchecked() []byte {
 			}
 		}
 	}
-	b = AppendRepeated(b, m.NetworkDiagnostics, AppendFieldDecorator(AppendStringElem, 7))
 	{
 		if m.ExitCode.Present {
 			v := m.ExitCode.Value
@@ -260,9 +259,9 @@ func (m *NodeReportedStatus) encodeUnchecked() []byte {
 			}
 		}
 	}
-	for _, item := range m.Failures {
+	if m.Failures != (ReconcileFailures{}) {
 		b = AppendTag(b, 4, BytesType)
-		b = AppendBytes(b, item.encodeUnchecked())
+		b = AppendBytes(b, m.Failures.encodeUnchecked())
 	}
 	{
 		if m.Proxy.Present {
@@ -274,17 +273,30 @@ func (m *NodeReportedStatus) encodeUnchecked() []byte {
 			}
 		}
 	}
-	b = AppendStringField(b, m.RuntimeVersions, 6)
+	if m.RuntimeVersions != (RuntimeVersions{}) {
+		b = AppendTag(b, 6, BytesType)
+		b = AppendBytes(b, m.RuntimeVersions.encodeUnchecked())
+	}
 	b = AppendStringField(b, m.NvidiaDriverVersion, 7)
 	b = AppendStringField(b, m.NvidiaContainerToolkitVersion, 8)
 	return append(b, m.unknownFields...)
 }
 
-func (m *ReconcileFailure) encodeUnchecked() []byte {
+func (m *ReconcileFailures) encodeUnchecked() []byte {
 	var b []byte
-	b = AppendInt32Field(b, int32(m.Part), 1)
-	b = AppendStringField(b, m.Reason, 2)
-	return append(b, m.unknownFields...)
+	b = AppendUint32Field(b, m.Release, 1)
+	b = AppendUint32Field(b, m.Proxy, 2)
+	b = AppendUint32Field(b, m.ProfileSsh, 3)
+	b = AppendUint32Field(b, m.ProfileSudo, 4)
+	b = AppendUint32Field(b, m.Dependencies, 5)
+	return b
+}
+
+func (m *RuntimeVersions) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendStringField(b, m.Containerd, 1)
+	b = AppendStringField(b, m.Runc, 2)
+	return b
 }
 
 func (m *ProxyStatus) encodeUnchecked() []byte {
@@ -599,7 +611,7 @@ func (m *ProjectionPeer) encodeUnchecked() []byte {
 	var b []byte
 	b = AppendUint64Field(b, m.NodeID, 1)
 	b = AppendStringField(b, m.UnderlayAddress, 2)
-	b = AppendStringField(b, m.WgPublicKey, 3)
+	b = AppendBytesField(b, m.WgPublicKey[:], 3)
 	b = AppendUint32Field(b, m.WgListenPort, 4)
 	for _, item := range m.IngressPublish {
 		b = AppendTag(b, 5, BytesType)
@@ -632,7 +644,12 @@ func mergeProjectionPeer(b []byte, m *ProjectionPeer) (*ProjectionPeer, error) {
 		case 2:
 			b, m.UnderlayAddress, err = ConsumeString(b, typ)
 		case 3:
-			b, m.WgPublicKey, err = ConsumeString(b, typ)
+			var key []byte
+			b, key, err = ConsumeBytes(b, typ)
+			if err == nil && len(key) != len(m.WgPublicKey) {
+				err = errParse
+			}
+			copy(m.WgPublicKey[:], key)
 		case 4:
 			b, m.WgListenPort, err = ConsumeVarUint32(b, typ)
 		case 5:

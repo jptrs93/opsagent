@@ -5,6 +5,13 @@ day. It runs v0.0.665. Nothing in this brief has been done on allevia. Every ste
 copies or reads an allevia database needs a confirmation for that
 occasion.
 
+**The rollout needs the conversion to the control model first**, which
+is planned and not built. The steps below move a cluster to Rust
+v0.0.665, which is of the earlier form, and the tools of a build of
+`main` stop on such a cluster with `the conversion of an earlier cluster
+to the control model is not built yet`. See
+[what the conversion has to do](../../rust/crates/history-rewrite/README.md).
+
 The procedure itself is in [the migration of a Go primary](../engineering/go-primary-migration.md#the-switch)
 and [the worker migration](../engineering/go-worker-migration.md#the-switch).
 This brief orders the work and lists what is specific to allevia.

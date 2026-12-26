@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"slices"
 	"sync"
@@ -29,6 +30,51 @@ const (
 	reportTimeout  = 15 * time.Second
 	reportInterval = 10 * time.Second
 )
+
+// The values are those of AcmeFailureReason in the specification.
+type Reason uint8
+
+const (
+	Unknown Reason = iota + 1
+	HostnameUnclaimed
+	PublisherChanged
+	DeadlineExceeded
+	InitiatorDisconnected
+	OrderLost
+	CaUnreachable
+	RateLimited
+	OrderRefused
+	ChallengeNotOffered
+	ValidationFailed
+)
+
+var reasonNames = [...]string{"", "Unknown", "HostnameUnclaimed", "PublisherChanged", "DeadlineExceeded", "InitiatorDisconnected", "OrderLost", "CaUnreachable", "RateLimited", "OrderRefused", "ChallengeNotOffered", "ValidationFailed"}
+
+func (r Reason) String() string { return reasonNames[r] }
+
+func caReason(err error) Reason {
+	var authorization *acme.AuthorizationError
+	var order *acme.OrderError
+	var problem *acme.Error
+	var transport *url.Error
+	switch {
+	case errors.As(err, &authorization):
+		return ValidationFailed
+	case errors.As(err, &order):
+		return OrderRefused
+	case errors.As(err, &problem):
+		if _, limited := acme.RateLimit(problem); limited {
+			return RateLimited
+		}
+		if problem.StatusCode >= http.StatusInternalServerError {
+			return CaUnreachable
+		}
+		return OrderRefused
+	case errors.As(err, &transport):
+		return CaUnreachable
+	}
+	return Unknown
+}
 
 // Primary is what a node states its writes to. Write answers with the
 // refusal of a write the primary refused, and nil for a write it made.
@@ -256,7 +302,7 @@ func (n *Node) step(ctx context.Context) {
 			go n.issue(runCtx, r, a)
 		case r == nil:
 			n.runs[a.ID] = &run{}
-			go n.fail(ctx, a.ID, errors.New("the initiator holds no order for this attempt"))
+			go n.fail(ctx, a.ID, OrderLost, errors.New("the initiator holds no order for this attempt"))
 		case a.State == apigen.AcmeIssuanceState_ACME_ISSUANCE_STATE_CHALLENGE_READY && r.ready != nil:
 			r.setReady()
 		}
@@ -308,8 +354,8 @@ func (n *Node) reportReady(ctx context.Context, attemptID uint64) {
 	}
 }
 
-func (n *Node) fail(ctx context.Context, attemptID uint64, cause error) {
-	slog.WarnContext(ctx, fmt.Sprintf("ACME attempt %d failed", attemptID), "err", cause)
+func (n *Node) fail(ctx context.Context, attemptID uint64, reason Reason, cause error) {
+	slog.WarnContext(ctx, fmt.Sprintf("ACME attempt %d failed reason=%s", attemptID, reason), "err", cause)
 	reportCtx, cancel := context.WithTimeout(ctx, reportTimeout)
 	defer cancel()
 	err := n.report(reportCtx, attemptID, func(a *apigen.AcmeIssuanceAttempt) error {
@@ -317,7 +363,7 @@ func (n *Node) fail(ctx context.Context, attemptID uint64, cause error) {
 			return errNoReport
 		}
 		a.State = apigen.AcmeIssuanceState_ACME_ISSUANCE_STATE_FAILED
-		a.Failure = apigen.Some(apigen.AcmeIssuanceFailure{Reason: cause.Error(), RetryAfter: time.UnixMilli(time.Now().Add(apigen.AcmeRetryDelay(a.Attempt)).UnixMilli())})
+		a.Failure = apigen.Some(apigen.AcmeIssuanceFailure{Reason: uint32(reason), RetryAfter: time.UnixMilli(time.Now().Add(apigen.AcmeRetryDelay(a.Attempt)).UnixMilli())})
 		return nil
 	})
 	if err != nil && !errors.Is(err, errNoReport) {
@@ -336,9 +382,9 @@ func challengeType(method apigen.AcmeChallenge) string {
 // the session that delivered it ends, and nothing is reported then: the
 // primary has already closed the attempt.
 func (n *Node) issue(ctx context.Context, r *run, attempt apigen.AcmeIssuanceAttempt) {
-	chain, key, err := n.order(ctx, r, attempt)
+	chain, key, reason, err := n.order(ctx, r, attempt)
 	if err == nil {
-		err = n.reportCertificate(ctx, attempt.ID, chain, key)
+		reason, err = Unknown, n.reportCertificate(ctx, attempt.ID, chain, key)
 	}
 	if err == nil {
 		slog.InfoContext(ctx, fmt.Sprintf("ACME certificate registered for %s attempt=%d", attempt.Hostname, attempt.ID))
@@ -347,90 +393,93 @@ func (n *Node) issue(ctx context.Context, r *run, attempt apigen.AcmeIssuanceAtt
 	if ctx.Err() != nil {
 		return
 	}
-	n.fail(ctx, attempt.ID, err)
+	n.fail(ctx, attempt.ID, reason, err)
 }
 
-func (n *Node) order(ctx context.Context, r *run, attempt apigen.AcmeIssuanceAttempt) ([]byte, []byte, error) {
-	client, err := n.acmeClient(ctx)
+func (n *Node) order(ctx context.Context, r *run, attempt apigen.AcmeIssuanceAttempt) ([]byte, []byte, Reason, error) {
+	client, reason, err := n.acmeClient(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, reason, err
 	}
 	order, err := client.AuthorizeOrder(ctx, acme.DomainIDs(attempt.Hostname))
 	if err != nil {
-		return nil, nil, fmt.Errorf("opening the order: %w", err)
+		return nil, nil, caReason(err), fmt.Errorf("opening the order: %w", err)
 	}
 	want := challengeType(attempt.Method)
 	for _, authzURL := range order.AuthzURLs {
 		authz, err := client.GetAuthorization(ctx, authzURL)
 		if err != nil {
-			return nil, nil, fmt.Errorf("reading the authorisation: %w", err)
+			return nil, nil, caReason(err), fmt.Errorf("reading the authorisation: %w", err)
 		}
 		if authz.Status == acme.StatusValid {
 			continue
 		}
 		index := slices.IndexFunc(authz.Challenges, func(c *acme.Challenge) bool { return c.Type == want })
 		if index < 0 {
-			return nil, nil, fmt.Errorf("the CA offers no %s challenge", want)
+			return nil, nil, ChallengeNotOffered, fmt.Errorf("the CA offers no %s challenge", want)
 		}
 		challenge := authz.Challenges[index]
 		keyAuthorization, err := client.HTTP01ChallengeResponse(challenge.Token)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, Unknown, err
+		}
+		if !apigen.IsAcmeToken(challenge.Token) || !apigen.IsAcmeKeyAuthorization(keyAuthorization) {
+			return nil, nil, Unknown, errors.New("the token of the challenge is not in the form of an ACME token")
 		}
 		if err := n.reportChallenge(ctx, attempt.ID, apigen.AcmeChallengeAnswer{Token: challenge.Token, KeyAuthorization: keyAuthorization}); err != nil {
-			return nil, nil, fmt.Errorf("reporting the challenge: %w", err)
+			return nil, nil, Unknown, fmt.Errorf("reporting the challenge: %w", err)
 		}
 		select {
 		case <-r.ready:
 		case <-ctx.Done():
-			return nil, nil, ctx.Err()
+			return nil, nil, Unknown, ctx.Err()
 		}
 		if _, err := client.Accept(ctx, challenge); err != nil {
-			return nil, nil, fmt.Errorf("asking the CA to validate: %w", err)
+			return nil, nil, caReason(err), fmt.Errorf("asking the CA to validate: %w", err)
 		}
 		if _, err := client.WaitAuthorization(ctx, authzURL); err != nil {
-			return nil, nil, fmt.Errorf("validation: %w", err)
+			return nil, nil, caReason(err), fmt.Errorf("validation: %w", err)
 		}
 	}
 	certKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, Unknown, err
 	}
 	csr, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{DNSNames: []string{attempt.Hostname}}, certKey)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, Unknown, err
 	}
 	chain, _, err := client.CreateOrderCert(ctx, order.FinalizeURL, csr, true)
 	if err != nil {
-		return nil, nil, fmt.Errorf("finalising the order: %w", err)
+		return nil, nil, caReason(err), fmt.Errorf("finalising the order: %w", err)
 	}
 	keyDER, err := x509.MarshalECPrivateKey(certKey)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, Unknown, err
 	}
 	var chainPEM []byte
 	for _, der := range chain {
 		chainPEM = append(chainPEM, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})...)
 	}
-	return chainPEM, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), nil
+	return chainPEM, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), 0, nil
 }
 
-func (n *Node) acmeClient(ctx context.Context) (*acme.Client, error) {
+func (n *Node) acmeClient(ctx context.Context) (*acme.Client, Reason, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.client != nil {
-		return n.client, nil
+		return n.client, 0, nil
 	}
 	key, err := accountKey(n.AccountKeyPath)
 	if err != nil {
-		return nil, fmt.Errorf("the ACME account key: %w", err)
+		return nil, Unknown, fmt.Errorf("the ACME account key: %w", err)
 	}
 	client := &acme.Client{Key: key, DirectoryURL: n.DirectoryURL, HTTPClient: n.HTTPClient}
 	if _, err := client.Register(ctx, &acme.Account{}, acme.AcceptTOS); err != nil && !errors.Is(err, acme.ErrAccountAlreadyExists) {
-		return nil, fmt.Errorf("registering the ACME account: %w", err)
+		return nil, caReason(err), fmt.Errorf("registering the ACME account: %w", err)
 	}
 	n.client = client
-	return client, nil
+	return client, 0, nil
 }
 
 // accountKey reads the node's account key, and generates it at first use. The

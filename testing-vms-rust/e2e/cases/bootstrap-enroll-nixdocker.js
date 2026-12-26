@@ -27,6 +27,7 @@ import {serviceAccountAfterUpgradeCases, serviceAccountCases} from './service-ac
 import {installVirtualAuthenticator} from '../helpers/webauthn.js';
 import {
   acceptWaitingWorker,
+  workerMachineID,
   createNodeInvite,
   revokeNodeInvite,
   bootstrapFirstUser,
@@ -51,7 +52,7 @@ import {
   expectDeploymentRunning,
   runBackupRestoreSetup,
   signOutAndLoginWithPasskey,
-  passwordLoginRoundTrip,
+  phraseLoginRoundTrip,
   uploadAsset,
   upgradeNodeSoftware,
   upgradeOpenDeployAgents,
@@ -125,8 +126,8 @@ export const orderedCases = [
   },
   {
     id: 'bootstrap',
-    title: 'create the first administrator with the root key',
-    description: 'Creates the first cluster admin with the root key the installer printed and is signed in as that user, rotates the root key when the dashboard asks, checks the installer key is refused, and registers a passkey from the You tab.',
+    title: 'create the first administrator with the root phrase',
+    description: 'Creates the first cluster admin with the root phrase the installer printed, signs in with a new signing phrase and registers a passkey from the You tab.',
     requires: ['virtual-authenticator-installed'],
     async run(ctx) {
       await bootstrapFirstUser(ctx.page);
@@ -170,19 +171,19 @@ export const orderedCases = [
     },
   },
   {
-    id: 'password-login',
-    title: 'sign in with the operator password',
-    description: 'Signs out, rejects a wrong password, signs in with the operator password set at enrolment, then returns to the passkey operator.',
+    id: 'phrase-login',
+    title: 'sign in with the operator signing phrase',
+    description: 'Signs out, rejects a mismatched username, signs in with the locally generated phrase, then returns to the passkey operator.',
     requires: ['passkey-login'],
     async run(ctx) {
-      await passwordLoginRoundTrip(ctx.page);
+      await phraseLoginRoundTrip(ctx.page);
     },
   },
   ...userInviteCases,
   {
     id: 'node-invite-created',
     title: 'create a node invite',
-    description: 'Makes a node invite in the UI, checks its link and install command, and hands the link to the workers, which were installed with an invite the primary does not hold.',
+    description: 'Makes a node invite in the UI, checks its link and install command, and hands both to the orchestrator, which installs the workers with them.',
     requires: ['passkey-login'],
     async run(ctx) {
       await createNodeInvite(ctx.page, {label: NODE_INVITE_LABEL});
@@ -195,7 +196,7 @@ export const orderedCases = [
     requires: ['node-invite-created'],
     async run(ctx) {
       await acceptWaitingWorker(ctx.page, {
-        machineID: requiredEnv('OPD_WORKER_1_MACHINE_ID'),
+        machineID: await workerMachineID(1),
         workerName: 'worker-1',
       });
     },
@@ -207,7 +208,7 @@ export const orderedCases = [
     requires: ['worker-enrolled'],
     async run(ctx) {
       await acceptWaitingWorker(ctx.page, {
-        machineID: requiredEnv('OPD_WORKER_2_MACHINE_ID'),
+        machineID: await workerMachineID(2),
         workerName: 'worker-2',
         expectNoPending: true,
       });

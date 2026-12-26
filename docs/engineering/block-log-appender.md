@@ -9,7 +9,8 @@ incoming queues and the signing keys. See the
 ## Two independent decisions
 
 A tenant owns a numbered chain. The [self-hosted primary](../../rust/crates/primary/README.md)
-signs seals in VerifiedWrites and keeps unsigned heads in TrustedPrimary. One engine thread processes a
+signs seals in VerifiedWrites and keeps unsigned heads in TrustedLeader,
+except on the block of a leader replacement. One engine thread processes a
 bounded batch of work already waiting for that tenant. It seals at the
 end of the batch if at least one operation wrote. It sends a complete
 record to the appender. There is no cross-tenant request to seal.
@@ -23,7 +24,7 @@ no sequence or chain. An idle log incurs no batching timer.
 
 ## Durability and publication
 
-1. The engine computes stream heads, signs through the host, and prepares
+1. The engine computes the global position and both branch heads, signs through the host, and prepares
    the MatDB records. The submitting thread encodes and checksums the
    tenant block. `Committer` retains the prepared records and replies.
 2. While this tenant has a sealed block outstanding, new operations for
@@ -50,10 +51,10 @@ authoritative.
 
 ## Entity encoding
 
-[StoredMutationBody](../../datamodel/block/block.dm) separates the
-redacted and unredacted records for each split type on disk. The
-[codec](../../rust/crates/datamodel/src/block_codec.rs) joins them for
-full replay. A [redacted reader](../../rust/crates/datamodel/src/redacted.rs)
+The [full block encoding](../../spec/index.html#mutation-body-encoding)
+preserves both partitions of a split entity. The
+[codec](../../rust/crates/datamodel/src/block_codec.rs) reads the
+complete payload for full replay. A [redacted reader](../../rust/crates/datamodel/src/redacted.rs)
 receives the unredacted partition in `unredacted` and the digest of the
 redacted partition followed by any custody digests in `commitments`.
 Both readers derive the same body commitment and event hash. The state root
@@ -86,12 +87,17 @@ synced before the log becomes available. The tests truncate a group at
 every byte and check damage before a second group.
 
 A `Reader` looks up a durable record by tenant ID and block sequence.
-Tenant record version 4 records the write trust policy and supports
-unsigned seals. Earlier formats are rejected before decoding. During controlled
-recovery the engine checks the materialised anchor and authenticates
-each subsequent VerifiedWrites seal against the authorised leader before
-replay. Both modes reproduce the stream hashes and state roots. A MatDB head
-ahead of the log or a mismatched anchor stops startup for that tenant.
+Tenant record version 5 adds request nonces and canonical write proof
+commitments. The [offline history rewrite](../../rust/crates/history-rewrite/README.md)
+upgrades a version 4 log. Its conversion to the control sequence is
+**planned**.
+The primary checks the version before opening MatDB. During controlled
+recovery the engine checks the materialised anchor and the seal of its
+head. It authenticates each subsequent block before replay: the control
+decision the block opens with, and the seal under the leader of the
+resulting control state. Both modes reproduce the history hashes and
+state roots. A MatDB head ahead of the log or a mismatched anchor stops
+startup for that tenant.
 
 The physical reader indexes complete outer block boundaries and exposes
 a durable byte position across chunks. Each sync wakes the
@@ -102,7 +108,7 @@ storage. The writer keeps a stable physical history ID in `log.id`.
 
 - [Sparse stream heads](../future-work/event-log-storage.md#sparse-stream-heads)
   retain each signature and write full heads every ten tenant blocks,
-  at genesis and at leadership changes. Version 3 still stores every
+  at genesis and at leadership changes. Version 5 still stores every
   head. Update anchor checks, replica catch-up and redacted replay
   together when introducing the new tenant record encoding.
 - Measure group sizes and sync latency on the target drives, including

@@ -2,8 +2,10 @@
 use crate::{
     Result,
     convert::Converter,
+    legacy::NOT_WRITTEN,
     schema::{self as old, core_entity::Value},
 };
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use datamodel::{
     entities::{core::*, reported::*},
     operations::Entity,
@@ -41,6 +43,7 @@ impl Converter<'_> {
         id: u64,
         version: u32,
         value: Value,
+        accepted_at: i64,
     ) -> Result<(Entity, Option<LogicalAssetContent>)> {
         let entity: Entity = match value {
             Value::Instance(x) => {
@@ -146,8 +149,11 @@ impl Converter<'_> {
                 max_uses: limit(x.max_uses),
                 uses: x.uses,
                 expires_at: x.expires_at,
-                revoked_at: x.revoked_at,
-                link_key: x.link_key,
+                status: if x.revoked_at.is_some() {
+                    NodeInviteStatus::Revoked
+                } else {
+                    NodeInviteStatus::Active
+                },
             })
             .into(),
             Value::AgentSessionInvite(x) => AgentSessionInvite::from(LogicalAgentSessionInvite {
@@ -156,19 +162,29 @@ impl Converter<'_> {
                 max_uses: limit(x.max_uses),
                 uses: x.uses,
                 expires_at: x.expires_at,
-                revoked_at: x.revoked_at,
+                status: if x.revoked_at.is_some() {
+                    AgentSessionInviteStatus::Revoked
+                } else {
+                    AgentSessionInviteStatus::Active
+                },
                 user_id: x.user_id,
-                link_key: x.link_key,
             })
             .into(),
-            Value::UserRecovery(x) => UserRecovery::from(LogicalUserRecovery {
+            Value::UserRecovery(x) => UserRecovery {
                 id,
                 user_id: x.user_id,
                 expires_at: x.expires_at,
-                revoked_at: x.revoked_at,
-                redeemed_at: x.redeemed_at,
-                link_key: x.link_key,
-            })
+                status: match (x.revoked_at, x.redeemed_at) {
+                    (None, None) => UserRecoveryStatus::Active,
+                    (Some(_), None) => UserRecoveryStatus::Revoked,
+                    (None, Some(_)) => UserRecoveryStatus::Redeemed,
+                    (Some(_), Some(_)) => {
+                        return Err(
+                            format!("user recovery {id} is both revoked and redeemed").into()
+                        );
+                    }
+                },
+            }
             .into(),
             Value::InstanceStatus(x) => InstanceStatus::from(LogicalInstanceStatus {
                 instance_id: id,
@@ -186,33 +202,51 @@ impl Converter<'_> {
             })
             .into(),
             Value::NodeReportedStatus(x) => {
-                let mut failures = vec![];
+                let mut failures = ReconcileFailures::default();
                 for f in x.failures {
-                    failures.push(ReconcileFailure {
-                        part: match old::ReconcilePart::try_from(f.part) {
-                            Ok(old::ReconcilePart::Agent) => ReconcilePart::Release,
-                            Ok(old::ReconcilePart::Proxy) => ReconcilePart::Proxy,
-                            Ok(old::ReconcilePart::ProfileSsh) => ReconcilePart::ProfileSsh,
-                            Ok(old::ReconcilePart::ProfileSudo) => ReconcilePart::ProfileSudo,
-                            _ => return Err(format!("ReconcilePart {}", f.part).into()),
-                        },
-                        reason: f.reason,
-                    });
+                    let free = match old::ReconcilePart::try_from(f.part) {
+                        Ok(old::ReconcilePart::Agent) => {
+                            failures.release.replace(ReleaseFailure::Unknown).is_none()
+                        }
+                        Ok(old::ReconcilePart::Proxy) => {
+                            failures.proxy.replace(proxy_failure(&f.reason)).is_none()
+                        }
+                        Ok(old::ReconcilePart::ProfileSsh) => failures
+                            .profile_ssh
+                            .replace(ProfileSshFailure::Unknown)
+                            .is_none(),
+                        Ok(old::ReconcilePart::ProfileSudo) => failures
+                            .profile_sudo
+                            .replace(ProfileSudoFailure::Unknown)
+                            .is_none(),
+                        _ => return Err(format!("ReconcilePart {}", f.part).into()),
+                    };
+                    if !free {
+                        return Err(format!("node status {id}: two failures of one part").into());
+                    }
                 }
+                let accounts = x.profile.map(|p| p.missing_accounts).unwrap_or_default();
                 NodeReportedStatus::from(LogicalNodeReportedStatus {
                     node_id: id,
                     node_version: PositiveU32(x.node_version),
-                    missing_accounts: x.profile.map(|p| p.missing_accounts).unwrap_or_default(),
+                    missing_accounts: accounts.into_iter().map(AccountName).collect(),
                     failures,
                     proxy: match x.proxy {
                         Some(p) => Some(ProxyStatus {
-                            version: p.version,
+                            version: SoftwareVersion(p.version),
                             preparer: p.preparer.map(preparer).transpose()?,
                             runner: p.runner.map(runner).transpose()?,
                         }),
                         None => None,
                     },
-                    runtime_versions: x.runtime_versions,
+                    runtime_versions: runtime_versions(&x.runtime_versions).ok_or_else(|| {
+                        format!(
+                            "node status {id}: the runtime versions are not the line of containerd and runc"
+                        )
+                    })?,
+                    nvidia_driver_version: stated(x.nvidia_driver_version).map(SoftwareVersion),
+                    nvidia_container_toolkit_version: stated(x.nvidia_container_toolkit_version)
+                        .map(SoftwareVersion),
                 })
                 .into()
             }
@@ -262,8 +296,12 @@ impl Converter<'_> {
             .into(),
             Value::Deployment(x) => Deployment::from(self.deployment(id, x)?).into(),
             Value::User(x) => User::from(self.user(id, x)?).into(),
-            Value::UserSession(x) => UserSession::from(self.user_session(id, x)).into(),
-            Value::AgentSession(x) => AgentSession::from(self.agent_session(id, x)?).into(),
+            Value::UserSession(x) => {
+                UserSession::from(self.user_session(id, x, accepted_at)?).into()
+            }
+            Value::AgentSession(x) => {
+                AgentSession::from(self.agent_session(id, x, accepted_at)?).into()
+            }
             Value::UserInvite(x) => UserInvite::from(self.user_invite(id, x)?).into(),
             Value::AcmeIssuanceAttempt(x) => self.acme_attempt(id, x)?.into(),
             Value::SystemConfig(x) => {
@@ -324,52 +362,21 @@ impl Converter<'_> {
         Ok((asset.into(), added))
     }
 
-    /// The secret sealed again under the keys of the new history: to the
-    /// key of its space, or under the master. A version that keeps the seal
-    /// of the version before it keeps the new seal too. With no keys the
-    /// secret keeps the seal the Go primary gave it.
+    /// The secret sealed again to the key of its scope, which the
+    /// conversion does not write yet.
     fn sealed_secret(&mut self, id: u64, version: u32, x: old::Secret) -> Result<LogicalSecret> {
         // A secret of a space the settings alone name is a system secret.
         let system = self.setting_secrets.system.contains(&id);
-        let custodial = !system && crate::Keys::custodial(&x);
-        let (Some(sealed), true) = (x.sealed, x.value.is_empty()) else {
+        let (Some(_), true) = (&x.sealed, x.value.is_empty()) else {
             return Err("expected sealed secret".into());
         };
-        if self.setting_secrets.shared.contains(&id) {
-            self.setting_secrets
-                .seals
-                .insert((id, version), sealed.clone());
-        }
         self.report.system_secrets += u64::from(system && version == 1);
         let fs = x.fs.ok_or("a secret of no name")?;
-        let resealed = match (self.keys, self.resealed.get(&id)) {
-            (None, _) => SecretSealed::PrimarySealed(PrimarySealed {
-                master_key_version: PositiveU32(sealed.smk_version),
-                ciphertext: NonEmptyBytes(sealed.ciphertext),
-                nonce: NonEmptyBytes(sealed.nonce),
-            }),
-            (_, Some((held, resealed))) if *held == sealed.ciphertext => resealed.clone(),
-            (Some(keys), _) => {
-                let key =
-                    if custodial {
-                        Some(self.custody.get(&x.space_id).ok_or_else(|| {
-                            format!("space {} of the secret has no key", x.space_id)
-                        })?)
-                    } else {
-                        None
-                    };
-                let resealed = keys.seal(id, key, &keys.value(id, &sealed)?)?;
-                self.resealed
-                    .insert(id, (sealed.ciphertext, resealed.clone()));
-                resealed
-            }
-        };
         Ok(LogicalSecret {
             id,
             key: FileName(fs.key),
             space_id: (x.space_id != 0 && !system).then_some(SpaceNumber(x.space_id)),
-            sealed: Some(resealed),
-            value: None,
+            sealed: Some(Err(NOT_WRITTEN)?),
             directory_id: fs.directory_id.filter(|_| !system),
         })
     }
@@ -390,11 +397,13 @@ impl Converter<'_> {
         use old::NodeLifecycleStatus as Status;
         let operator = x.operator.clone().unwrap_or_default();
         let reported = x.reported.clone().unwrap_or_default();
-        let key = self
-            .founding
-            .node_signing_public_keys
-            .get(&id)
-            .ok_or_else(|| format!("node {id} has no signing key"))?;
+        if !self.founding.node_signing_public_keys.contains_key(&id) {
+            return Err(format!("node {id} has no signing key").into());
+        }
+        // The seed of a node gives its keys, and a node of the Go primary has
+        // none. The founding decision gives the principal of the primary node.
+        let (signing_key, tls_key_fingerprint, enrollment_signature, principal_id) =
+            Err(NOT_WRITTEN)?;
         // The Go primary runs the workloads of its own node in process, and
         // states no worker role for it.
         let containers =
@@ -431,15 +440,16 @@ impl Converter<'_> {
                 enrolled_time: operator.enrolled_time,
             },
             reported: NodeReported {
-                identifier: match self.keys {
-                    Some(keys) if id == self.primary => keys.member(),
-                    _ => reported.identifier,
-                },
+                tls_key_fingerprint,
                 underlay_address: match address(reported.underlay_address)? {
                     Address::V4(a) => NodeReportedUnderlayAddress::IPv4Address(a),
                     Address::V6(a) => NodeReportedUnderlayAddress::IPv6Address(a),
                 },
-                wg_public_key: reported.wg_public_key,
+                wg_public_key: STANDARD
+                    .decode(&reported.wg_public_key)
+                    .ok()
+                    .and_then(|key| key.try_into().ok())
+                    .ok_or_else(|| format!("node {id} has no WireGuard key of 32 bytes"))?,
                 host_addresses: reported
                     .host_addresses
                     .into_iter()
@@ -467,8 +477,8 @@ impl Converter<'_> {
                             .map(|d| {
                                 Ok(NodeDevice {
                                     kind: case!(d.kind, DeviceKind => DeviceKind { NvidiaGpu }),
-                                    id: NonEmptyString(d.id),
-                                    model: NonEmptyString(d.model),
+                                    id: DeviceId(d.id),
+                                    model: DeviceModel(d.model),
                                     memory_bytes: d.memory_bytes.map(PositiveU64),
                                 })
                             })
@@ -480,7 +490,7 @@ impl Converter<'_> {
                 // node is installed on the machine.
                 release: match reported.agent {
                     Some(a) => Some(RunningRelease {
-                        version: NonEmptyString(a.version),
+                        version: SoftwareVersion(a.version),
                         sha256: digest(&a.sha256, "agent digest")?,
                         external_time: None,
                     }),
@@ -491,10 +501,12 @@ impl Converter<'_> {
             invite: x.invite,
             release: None,
             profile,
-            signing_public_key: NonEmptyBytes(key.to_vec()),
+            signing_key,
             capabilities: NodeCapabilities {
                 containers: containers.then_some(ContainerCapability { proxy: None }),
             },
+            enrollment_signature,
+            principal_id,
         })
     }
 }
@@ -539,9 +551,42 @@ fn ssh(s: old::SshServer) -> Result<SshServer> {
     })
 }
 
+/// A text of the source, where the empty text states nothing.
+fn stated(text: String) -> Option<String> {
+    (!text.is_empty()).then_some(text)
+}
+
+/// The two texts the reconciler stated whole of a proxy have a value, and
+/// every other text is Unknown.
+fn proxy_failure(reason: &str) -> ProxyFailure {
+    match reason {
+        "the proxy crashed" => ProxyFailure::Crashed,
+        "the image of the proxy could not be prepared" => ProxyFailure::ImageFailed,
+        _ => ProxyFailure::Unknown,
+    }
+}
+
+/// The versions of the line the reconciler made of the runtimes of a
+/// machine, `containerd 2.3.7, runc 1.5.3` with a runtime that is not
+/// installed left out. No line states no runtime.
+fn runtime_versions(line: &str) -> Option<RuntimeVersions> {
+    let mut versions = RuntimeVersions::default();
+    if line.is_empty() {
+        return Some(versions);
+    }
+    let mut parts = line.split(", ").peekable();
+    let mut version = |name: &str| {
+        let part = parts.next_if(|part| part.starts_with(name))?;
+        Some(SoftwareVersion(part[name.len()..].into()))
+    };
+    versions.containerd = version("containerd ");
+    versions.runc = version("runc ");
+    (parts.next().is_none() && versions != RuntimeVersions::default()).then_some(versions)
+}
+
 fn preparer(x: old::PreparerStatus) -> Result<PreparerStatus> {
     Ok(PreparerStatus {
-        artifact: x.artifact,
+        artifact: stated(x.artifact).map(ImageReference),
         inputs: case!(x.inputs, InputsStatus => InputsStatus { Resolving, Ready, Failed }),
         image: match x.image {
             Some(image) => optional_case!(image, ImageStatus => ImageStatus {
@@ -555,19 +600,18 @@ fn preparer(x: old::PreparerStatus) -> Result<PreparerStatus> {
 fn runner(x: old::RunnerStatus) -> Result<RunnerStatus> {
     Ok(RunnerStatus {
         running_pid: x.running_pid.map(PositiveU32),
-        running_artifact: x.running_artifact,
+        running_artifact: stated(x.running_artifact).map(ImageReference),
         status: case!(x.status, RunningStatus => RunningStatus {
             NoDeployment, Running, Stopped, Starting, Crashed,
         }),
         number_of_restarts: x.number_of_restarts,
         last_restart_at: x.last_restart_at,
-        network_diagnostics: x.network_diagnostics,
         exit_code: x.exit_code,
         crash_reason: optional_case!(x.crash_reason, CrashReason => CrashReason {
             NetworkRecoveryFailed, NetworkPublishFailed, ReadinessListenerFailed,
             ReadinessTimedOut, StartFailed, OomKilled, NodeOutOfMemory, DeviceUnavailable,
         }),
-        devices: x.devices,
+        devices: x.devices.into_iter().map(DeviceId).collect(),
     })
 }
 

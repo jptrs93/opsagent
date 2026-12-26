@@ -1,6 +1,7 @@
 // @generated from the module wire of datamodel/model.root. Do not edit.
 
 mod block_frame;
+mod control_sequence;
 mod core_stream;
 mod instance_session;
 mod node_projection;
@@ -14,6 +15,7 @@ pub use block_frame::{
     ReportedFrame, ReportedStateChange, ReportedStateLeaf, ReportedStateLeafValue, SecretsStatus,
     ViewerMessage,
 };
+pub use control_sequence::{CheckpointPin, ControlSequence};
 pub use core_stream::{CoreEvent, CoreMutation, CoreStreamFrame};
 pub use instance_session::{
     ApiEndpoint, InstanceSessionError, InstanceSessionErrorKind, InstanceSessionGranted,

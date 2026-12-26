@@ -1,10 +1,11 @@
 //! A writer call borrows the engine only for the duration of one operation.
 //! Empty calls reserve neither the next sequence nor the block timestamp.
 use crate::{BlockLog, Caller, Engine, Entity, Error, Mutation, Operation, Result, WriteContext};
-use crate::{Rule, hold, law};
+use crate::{hold, law};
 use datamodel::{
     block::{Block, EventHeader, MutationHeader},
-    entities::core::{SecretSealed, SpaceNumber},
+    custody::Scope,
+    entities::core::CustodialSealed,
 };
 
 pub(crate) use datamodel::operation_id::system;
@@ -14,12 +15,29 @@ impl Engine {
         self.pending.is_some()
     }
 
+    /// The time of the block that holds the pending writes.
+    pub fn pending_time(&self) -> Option<i64> {
+        self.pending.as_ref().map(|block| block.time)
+    }
+
+    /// True when the pending block opens a leadership epoch after the
+    /// first. Its decision is alone in the block.
+    fn pending_opens_epoch(&self) -> bool {
+        self.pending
+            .as_ref()
+            .zip(self.head())
+            .is_some_and(|(block, head)| block.control.is_some() && block.epoch != head.epoch)
+    }
+
     pub(crate) fn write<T>(
         &mut self,
         now: i64,
         f: impl FnOnce(&mut WriteContext<'_>) -> Result<T>,
     ) -> Result<T> {
         let epoch = self.scheduler.as_ref().ok_or(Error::Unavailable)?.epoch;
+        if self.pending_opens_epoch() {
+            return Err(Error::Busy);
+        }
         let mut writer = self.open_block(epoch, now)?;
         if writer.engine.recheck.is_some() {
             writer
@@ -49,26 +67,26 @@ impl Engine {
         );
         self.write(now, |w| {
             assert!(
-                initial.iter().all(|v| {
-                    matches!(
-                        v,
-                        Entity::User(_)
-                            | Entity::UserSession(_)
-                            | Entity::AuthzGrant(_)
-                            | Entity::AuthzGrantTemplate(_)
-                            | Entity::RootKey(_)
-                            | Entity::SecretKeyslot(_)
-                    )
-                }),
+                initial.iter().all(|v| matches!(
+                    v,
+                    Entity::User(_)
+                        | Entity::UserSession(_)
+                        | Entity::AuthzGrant(_)
+                        | Entity::AuthzGrantTemplate(_)
+                        | Entity::GuardKey(_)
+                        | Entity::GuardKeyRecovery(_)
+                )),
                 "access bootstrap takes access records alone"
             );
             let delta = w.prepare_changes(initial.into_iter().map(Mutation::Create))?;
+            w.check_guard_records(&delta)?;
             w.apply(
                 EventHeader {
-                    author_kind: datamodel::block::AuthorKind::RootKey,
+                    author_kind: datamodel::block::AuthorKind::Root,
                     author: 0,
                     session: None,
                     author_time: now,
+                    nonce: None,
                     operation_id: system::BOOTSTRAP_ACCESS,
                 },
                 None,
@@ -89,10 +107,11 @@ impl Engine {
             let delta = w.prepare_changes([Mutation::Create(config.into())])?;
             w.apply(
                 EventHeader {
-                    author_kind: datamodel::block::AuthorKind::RootKey,
+                    author_kind: datamodel::block::AuthorKind::Root,
                     author: 0,
                     session: None,
                     author_time: now,
+                    nonce: None,
                     operation_id: system::PROVISION_SETTINGS,
                 },
                 None,
@@ -109,26 +128,17 @@ impl Engine {
         operation: Operation,
     ) -> Result<Vec<MutationHeader>> {
         self.write(now, |w| {
-            if operation.header.operation_id == datamodel::operation_id::client::VIEWED_UPDATES
-                && matches!(
-                    operation.changes.first(),
-                    Some(
-                        crate::Mutation::Create(crate::Entity::AgentSigningKey(_))
-                            | crate::Mutation::Update {
-                                entity: crate::Entity::AgentSigningKey(_),
-                                ..
-                            }
-                    )
-                )
-            {
-                return w.agent_key_decision(caller, operation);
+            use datamodel::operation_id::client;
+            match operation.header.operation_id {
+                client::APPROVE_AGENT_KEY | client::REVOKE_AGENT_SIGNING_KEY => {
+                    return w.agent_key_decision(caller, operation);
+                }
+                client::REVOKE_USER_SIGNING_KEY => {
+                    return w.revoke_user_signing_key(caller, operation);
+                }
+                _ => {}
             }
-            if operation.header.operation_id
-                == datamodel::operation_id::client::REVOKE_SIGNING_SESSION
-            {
-                return w.revoke_signing_session(caller, operation);
-            }
-            w.submit(operation, |w, op| w.authorize(caller, op))
+            w.submit_as(caller, operation)
         })
     }
 
@@ -138,48 +148,32 @@ impl Engine {
         now: i64,
         caller: Caller,
         operation: Operation,
-        reseal: impl FnOnce(u64, u64, &SecretSealed) -> Result<SecretSealed>,
+        reseal: impl FnOnce(u64, u64, &CustodialSealed) -> Result<CustodialSealed>,
     ) -> Result<Vec<MutationHeader>> {
         self.write(now, |w| {
             w.move_entity(operation, |w, op| w.authorize(caller, op), reseal)
         })
     }
 
+    /// The value of a secret, sealed to a key of the given scope. The host
+    /// adds the guard seal for the assigned ID.
     pub fn submit_protected(
         &mut self,
         now: i64,
         caller: Caller,
         operation: Operation,
-        space: SpaceNumber,
-        seal: impl FnOnce(u64) -> Result<SecretSealed>,
+        scope: Scope,
+        seal: impl FnOnce(u64) -> Result<CustodialSealed>,
     ) -> Result<Vec<MutationHeader>> {
         self.write(now, |w| {
             w.submit_value(
                 operation,
                 |w, op| w.authorize(caller, op),
                 |id, v| {
-                    if v.redacted.value.is_some() {
-                        return Err(Error::Rule(Rule::SecretValueShape));
-                    }
-                    hold(
-                        v.unredacted.space_id == Some(space),
-                        &law::SECRET_PROTECTION,
-                    )?;
+                    hold(v.unredacted.scope() == scope, &law::SECRET_PROTECTION)?;
                     seal(id)
                 },
             )
-        })
-    }
-
-    pub fn submit_secret(
-        &mut self,
-        now: i64,
-        caller: Caller,
-        operation: Operation,
-        seal: impl FnOnce(u64, &[u8]) -> Result<SecretSealed>,
-    ) -> Result<Vec<MutationHeader>> {
-        self.write(now, |w| {
-            w.submit_secret(operation, |w, op| w.authorize(caller, op), seal)
         })
     }
 
@@ -250,12 +244,13 @@ impl Engine {
 }
 
 impl WriteContext<'_> {
-    pub(crate) fn primary_header(&self, operation_id: u32) -> EventHeader {
+    pub(crate) fn leader_header(&self, operation_id: u32) -> EventHeader {
         EventHeader {
             author_kind: datamodel::block::AuthorKind::Node,
-            author: self.engine.scheduler.as_ref().unwrap().primary,
+            author: self.engine.scheduler.as_ref().unwrap().leader,
             session: None,
             author_time: self.time(),
+            nonce: None,
             operation_id,
         }
     }

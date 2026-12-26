@@ -1,4 +1,4 @@
-"""e2e inspect datamodel | python3 rust/crates/agent-pages/generate.py
+"""bunait inspect datamodel | python3 rust/crates/agent-pages/generate.py
 
 Writes `pages/schema.json`, which `pages/opendeploy.py` loads, and
 `src/reference.rs`, the description of each type and operation. See the
@@ -274,6 +274,21 @@ def python(model, codec, op):
     ty = model.ty(messages[first["message"]]["ty"])
     value = sample(model, ty)
     codec.field(messages[first["message"]]["tag"], ty, plain(value), True)
+    if name == "CheckSignedLink":
+        return [
+            "    # The browser proves possession of the copy key before requesting",
+            "    # a recovery profile. The link's private seed stays in the browser.",
+        ]
+    if name == "RequestAgentSession":
+        return ["    print(c.request(link))", "    # Show the approval code to the owner. The module saves the private key and credential."]
+    if name == "CollectAgentSession":
+        return ["    c.collect()", "    # Poll for approval, activate the key and resume the session."]
+    if name == "RotateCustodialKeys":
+        return ["    c.rotate_custodial_keys(scope)", "    # Requires delegated custody.rotate. The scope is a space number, \"ingress\" or \"leader\". The receipt confirms reservation."]
+    if name == "RevokeAgentSession":
+        return ["    c.revoke_session()", "    # Closes this read session. The signing key is independent."]
+    if name == "RevokeAgentSigningKey":
+        return ["    c.revoke_signing_key()", "    # Revoke the collected key while the connection is still authenticated."]
     empty = value == {}
     text = literal(value, 4)
     one = (first["message"] == "Request" and all(t["sender"] == "server" and t["to"] == "end"

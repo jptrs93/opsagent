@@ -36,7 +36,7 @@ cleanup(){
 trap cleanup EXIT
 cp -R "$stage/releases" "$work/releases"
 # Only the public CA certificate enters the guest. The cluster has a
-# separate authority, identified by the fingerprint in the invite.
+# separate authority, identified by the verified control policy.
 cat >"$work/certs.cnf" <<EOF
 [req]
 distinguished_name=dn
@@ -88,10 +88,17 @@ toolchain=$(cd ../rust && rustup show active-toolchain | cut -d ' ' -f 1)
 CARGO_TARGET_DIR=../rust/target cargo "+$toolchain" build --locked --example remote
 free_port(){ python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }
 # The client of this test signs no write, which a cluster takes under the
-# trusted-primary policy alone.
-../rust/target/debug/opendeploy-node init --no-local-worker --write-trust trusted-primary --data "$work/data" --cluster "127.0.0.1:$(free_port)" \
+# trusted-leader policy alone.
+# The phrase goes to a file of its own with mode 0600, and the rest of the
+# output to the log of the primary.
+install -m 0600 /dev/null "$work/root-phrase"
+../rust/target/debug/opendeploy-node init --no-local-worker --write-trust trusted-leader --data "$work/data" --cluster "127.0.0.1:$(free_port)" \
   --https "127.0.0.1:$(free_port)" --cert "$work/web.pem" --key "$work/web.key" --web-ca "$work/web-ca.pem" \
-  --web "$PWD/../frontend-rust/dist" --releases "$work/releases" >"$work/primary"
+  --web "$PWD/../frontend-rust/dist" --releases "$work/releases" |
+  awk -v phrase="$work/root-phrase" '/^Root phrase: /{sub(/^Root phrase: /, ""); print >phrase; next} {print}' >"$work/primary"
+[[ $(wc -w <"$work/root-phrase") -eq 24 ]]
+genesis=$(sed -n 's/^Cluster ID: //p' "$work/primary")
+[[ $genesis =~ ^[0-9a-f]{64}$ ]]
 ../rust/target/debug/opendeploy-node run --observe-only --data "$work/data" >>"$work/primary" &
 primary=$!
 for ((i=0;i<100;i++)); do
@@ -105,18 +112,18 @@ ssh -N -o ExitOnForwardFailure=yes -o ControlMaster=no -o ControlPath=none \
   -F "${LIMA_HOME:-$HOME/.lima}/$guest/ssh.config" -R "127.0.0.1:18008:$secure" -R "127.0.0.1:19443:$cluster" "lima-$guest" &
 tunnel=$!
 export OPD_REMOTE_WEB=$secure OPD_REMOTE_WEB_CA=$work/web-ca.pem OPD_REMOTE_SECRET
-OPD_REMOTE_SECRET=$(openssl rand -hex 20)
-export OPD_REMOTE_INVITE
-OPD_REMOTE_INVITE=$(openssl rand -hex 16)
+OPD_REMOTE_SECRET=$(openssl rand -hex 16)
 remote(){ ../rust/target/debug/examples/remote "$@"; }
-sed -n 's/^Root key: //p' "$work/primary" | remote invite >"$work/invite"
+remote invite <"$work/root-phrase" >"$work/invite"
+[[ $(sed -n 2p "$work/invite") == "$genesis" ]]
 inside curl -fsS --retry 6 --retry-connrefused --cacert /tmp/web-ca.pem \
   "https://127.0.0.1:18008/download/opendeploy-node-$image_arch" -o /tmp/opendeploy-node
 inside chmod +x /tmp/opendeploy-node
 inside bash -ec '
   read -r invite
+  read -r genesis
   if [[ -d /tmp/runtime ]]; then export OPENDEPLOY_RUNTIME_DIR=/tmp/runtime; fi
-  /tmp/opendeploy-node install worker --invite "$invite" --version "$1" --cluster-addr 127.0.0.1:19443 --web-ca /tmp/web-ca.pem \
+  /tmp/opendeploy-node install worker --invite "$invite" --trusted-genesis "$genesis" --version "$1" --cluster-addr 127.0.0.1:19443 --web-ca /tmp/web-ca.pem \
       --underlay-address "$(hostname -I | cut -d" " -f1)"
 ' -- "$version" <"$work/invite"
 if ! remote approve; then
@@ -164,7 +171,7 @@ inside bash -ec '
   systemctl start opendeploy-node
   dir=/var/lib/opendeploy/member
   for n in {1..90}; do
-    if [[ -f $dir/evicted && ! -f $dir/key.pem && ! -f $dir/inputs.key ]] && ! pgrep -x loadgen >/dev/null; then
+    if [[ -f $dir/evicted && ! -e /var/lib/opendeploy/node.seed && ! -e $dir/cert.pem ]] && ! pgrep -x loadgen >/dev/null; then
       echo "Worker evicted offline discarded its local identity and removed the workload"
       # The marker keeps the unit from starting the node again.
       sleep 6

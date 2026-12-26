@@ -20,5 +20,9 @@ type NodeMetricsChunk@R25 {
         node_metrics_chunk_file@2 {
             unique (node_id, day, seq)
         }
+        /// a node cannot fill the state with files it only states
+        unarchived_per_node@3 {
+            prose "One node has at most 100,000 NodeMetricsChunk without an archive copy."
+        }
     }
 }

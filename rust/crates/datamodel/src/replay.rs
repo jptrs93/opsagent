@@ -17,14 +17,21 @@ impl ReplayBatch {
         }
     }
 
-    /// A reported-only block still carries both heads and its seal.
+    /// The range describes scanned blocks. Genesis and the final checkpoint
+    /// are explicit. The core verifier checks every gap against the history hash.
     pub fn redacted_frames(&self, after: u64) -> Result<Vec<CoreStreamFrame>, Malformed> {
         let frames = self.records::<CoreStreamFrame>(after)?;
-        if frames
-            .iter()
-            .map(|frame| frame.block_seq)
-            .ne(self.first..=self.through)
-        {
+        if after == 0 && frames.first().map(|f| f.block_seq) != Some(1) {
+            return Err(Malformed);
+        }
+        let mut previous = after;
+        for frame in &frames {
+            if frame.block_seq <= previous {
+                return Err(Malformed);
+            }
+            previous = frame.block_seq;
+        }
+        if previous != self.through {
             return Err(Malformed);
         }
         Ok(frames)

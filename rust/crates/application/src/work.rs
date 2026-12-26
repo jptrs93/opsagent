@@ -80,7 +80,7 @@ impl Executor {
         work: impl FnOnce() -> T + Send + 'static,
     ) -> Result<(), Busy> {
         // Reserve before spawning. An overload never parks an owner or
-        // builds a backlog of password records in Tokio's blocking queue.
+        // builds a backlog of authentication work in Tokio's blocking queue.
         let slot = slots.clone().try_acquire_owned().map_err(|_| Busy)?;
         self.runtime.spawn_blocking(move || {
             let value = work();

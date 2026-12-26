@@ -1,7 +1,7 @@
 import {serviceAccountsS, usersMapS} from "../state/deployments.js";
 
 // The name of the author of a write, as authorOf states one. A write that
-// names no user and no service account, of a node or of the root key, has
+// names no user and no service account, of a node or of the root, has
 // no name.
 export const authorDisplayName = (author) => {
     if (author?.serviceAccount) {

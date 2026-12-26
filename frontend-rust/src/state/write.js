@@ -1,8 +1,9 @@
 import {record} from '../browser/model.js';
+import {LINK_ACTIVE, LINK_REVOKED, USER_ACTIVE, USER_REJECTED} from '../lib/userLinks.js';
 // The one write: a list of mutations, each the whole entity it leaves and
 // the version it makes. A page builds its mutations from the entities the
 // tree holds and sends them in one request.
-import {request} from '../browser/index.js';
+import {nodeKeys, request} from '../browser/index.js';
 import {RULE_UNCHANGED, WriteRefused, refusedBy} from '../lib/writeRefusal.js';
 import {heldEntity} from './deployments.js';
 import {
@@ -74,42 +75,39 @@ export const ASSET_MOVE = 'assetMove';
 export const SECRET_VALUE = 'secretValue';
 export const SECRET_PLACEMENT = 'secretPlacement';
 export const SECRET_MOVE = 'secretMove';
-export const VIEWED_UPDATES = 'viewedUpdates';
+export const REVOKE_LINK = 'revokeLink';
 export const USER_APPROVAL = 'userApproval';
 
 const bytesOf = value => new TextEncoder().encode(value);
 
-// createSecret sends the create of a secret with the value it states, which
-// the primary seals. A secret states its value in a write of its own group.
-export const createSecret = ({spaceId, directoryId, key, value}) => writeGroup(SECRET_VALUE,
-    create(SECRET, {id: 0, spaceId: Number(spaceId), fs: {key: key.trim(), directoryId}, value: bytesOf(value)}));
+// secretValue sends a write of a secret with its value beside it. The
+// browser encrypts the value to the key of the scope of the secret, and the
+// write states no value.
+const secretValue = (value, ...mutations) => send(SECRET_VALUE, mutations, changes => ({value: bytesOf(value), changes}));
+
+// createSecret sends the create of a secret and its value.
+export const createSecret = ({spaceId, directoryId, key, value}) => secretValue(value,
+    create(SECRET, {id: 0, spaceId: Number(spaceId), fs: {key: key.trim(), directoryId}}));
 
 // setSecret sends the next value of a secret, with the mutations of the
 // deployments that move to the value version the write makes: the one after
-// held(SECRET, id).at.
-export const setSecret = (id, value, ...deployments) => writeGroup(SECRET_VALUE,
-    update(SECRET, id, entity => { entity.value = bytesOf(value); }), ...deployments);
+// held(SECRET, id).at. The mutation of the secret states it as it is.
+export function setSecret(id, value, ...deployments) {
+    const current = held(SECRET, id);
+    if (!current?.entity) throw notLoaded();
+    return secretValue(value, mutation(SECRET, UPDATE, id, current.version + 1, structuredClone(current.entity)), ...deployments);
+}
 
 // placeSecret sends the key and the directory of a secret as change leaves
 // them. The secret keeps its value: the tree holds a secret with no value,
 // and the write states none.
 export const placeSecret = (id, change) => writeGroup(SECRET_PLACEMENT, update(SECRET, id, entity => { change(entity.fs); }));
 
-// The time a write states, in whole seconds: the tables of the sessions
-// hold seconds.
-const now = () => new Date(Math.floor(Date.now() / 1000) * 1000);
-
 // revokeLink revokes a user invite, a user recovery, a node invite or an
-// agent session invite. The write retains the link key.
-export const revokeLink = (type, id) => writeGroup(VIEWED_UPDATES, update(type, id, entity => { entity.revokedAt = now(); }));
-
-const SESSION_APPROVED = 2, USER_ACTIVE = 1, USER_REJECTED = 4;
-
-// approveAgentSession approves the request of an agent for a session of the
-// user who is signed in.
-export const approveAgentSession = id => writeGroup(VIEWED_UPDATES, update(AGENT_SESSION, id, entity => {
-    entity.status = SESSION_APPROVED;
-    entity.approvedAt = now();
+// agent session invite. Revocation disables every copy of that link.
+export const revokeLink = (type, id) => writeGroup(REVOKE_LINK, update(type, id, entity => {
+    if (entity.status !== LINK_ACTIVE) throw stale();
+    entity.status = LINK_REVOKED;
 }));
 
 // approveUser makes a locked user active and gives it a grant for each
@@ -128,6 +126,7 @@ const NODE_MEMBER_ACTIVE = 3, NODE_ENROLLMENT_CANCELLED = 2;
 // Approval enrolls the worker with its existing binaries. Upgrading to a
 // verified release is a separate operation.
 export const acceptEnrollment = (id, name) => write(update(NODE, id, entity => {
+    if (!nodeKeys.signed(entity)) throw new Error('The request of this node is not signed by its own key. Reject it.');
     entity.status = NODE_MEMBER_ACTIVE;
     entity.operator.name = name;
     entity.operator.enrolledTime = new Date();
@@ -174,7 +173,9 @@ export const rejectEnrollment = id => write(update(NODE, id, entity => { entity.
 // mutation is left: every update it was given changed nothing.
 export const write = (...mutations) => writeGroup(ENTITY_WRITES, ...mutations);
 
-export async function writeGroup(operation, ...mutations) {
+export const writeGroup = (operation, ...mutations) => send(operation, mutations, changes => changes);
+
+async function send(operation, mutations, input) {
     const stated = mutations.flat().filter(Boolean);
     if (!stated.length) return;
     try {
@@ -182,7 +183,7 @@ export async function writeGroup(operation, ...mutations) {
             const field = fields[header.entityType];
             return body.payload ? {header, body: {payload: {value: {[field]: record(field, body.payload.value[field])}}}} : {header, body};
         });
-        return await request(operation, changes);
+        return await request(operation, input(changes));
     } catch (error) {
         if (!error.refusal) throw error;
         const refused = new WriteRefused(error.refusal);

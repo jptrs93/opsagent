@@ -1,28 +1,41 @@
 /// The owner approves the exact agent key. The agent proves possession
-/// at activation. The numeric public association is independent of the
-/// reported bearer. Revocation and activation are visible in core.
+/// at activation in both modes. Both events are independent of read access.
 type AgentSigningKey@R46 {
     id@1: u64 [key]
-    agent_session_id@2: u64
-    user_key_id@3: UserKey.id
+    /// Permanent parent of the approving signing key. Older trusted records may omit it.
+    user_key_id@3: ?UserKey.id
     public_key@4: [32]u8
-    expires_at@5: i64
+    /// Milliseconds from acceptance of activation.
+    lifetime@5: i64
     user_id@6: User.id
-    activated_at@7: ?i64
-    revoked_at@8: ?i64
+    status@7: enum AgentSigningKeyStatus@E7 {
+        AwaitingCollection@1
+        Active@2
+        Revoked@3
+        transitions {
+            start -> AwaitingCollection
+            AwaitingCollection -> Active | Revoked
+            Active -> Revoked
+        }
+    }
+    laws value {
+        lifetime_bound@6 {
+            assert lifetime > 0 && lifetime <= 21600000
+        }
+    }
     laws instance {
         binding@1 on update {
-            immutable (agent_session_id, user_key_id, public_key, expires_at, user_id)
+            immutable (user_key_id, public_key, lifetime, user_id)
         }
         permanent@2 on delete { forbid true }
         pending@3 on create {
-            assert after.activated_at is absent && after.revoked_at is absent
+            assert after.status == AwaitingCollection
         }
         transition@4 on update {
             prose "Activate once within fifteen minutes of approval, or revoke. Revocation is final."
         }
     }
     laws entity {
-        one_key@5 { unique (agent_session_id) }
+        one_key@5 { prose "Each agent public key can be approved only once." }
     }
 }

@@ -1,8 +1,14 @@
 use blocklog::{Log, TenantId};
 use datamodel::{
     block::{AuthorKind, EventHeader, EventHeaderSession},
+    control::{
+        AllSpaces, CustodyEntitlementSelectors, ExactScope, RecipientEntry, VerificationLevel,
+        VerificationPolicy, WriteTrust,
+    },
+    custody::{Holder, Scope as KeyScope},
     entities::{core::*, reported::*},
 };
+use datamodel::{operation_id::client as ops, wire::CoreStateLeafValue};
 use engine::{Caller, Committer, Engine, Error, Mutation, Operation, Proposal, Result, submission};
 use matstate::PageSize;
 use runtime::{
@@ -15,15 +21,20 @@ use std::{
     fs, io,
     path::PathBuf,
     sync::{
-        Arc,
+        Arc, LazyLock,
         atomic::{AtomicI64, Ordering},
     },
     thread,
     time::{Duration, Instant},
 };
 
-const A: TenantId = [1; 32];
-const B: TenantId = [2; 32];
+static LEADER: LazyLock<Arc<auth::vault::Seed>> =
+    LazyLock::new(|| Arc::new(auth::vault::Seed::from_file(&[1; 32]).unwrap()));
+static TENANTS: LazyLock<[TenantId; 10]> = LazyLock::new(|| {
+    std::array::from_fn(|i| cluster_id(&founding_of(i as u8 + 1, &LEADER, false)))
+});
+static A: LazyLock<TenantId> = LazyLock::new(|| TENANTS[0]);
+static B: LazyLock<TenantId> = LazyLock::new(|| TENANTS[1]);
 const ALICE: ConnectionId = ConnectionId {
     application: 1,
     id: 1,
@@ -33,9 +44,19 @@ const BOB: ConnectionId = ConnectionId {
     ..ALICE
 };
 
+fn tag(tenant: &TenantId) -> u8 {
+    let found = TENANTS.iter().position(|id| id == tenant);
+    found.map_or(0, |i| i as u8 + 1)
+}
+
+fn state_file(tenant: &TenantId) -> String {
+    format!("{}.mat", tag(tenant))
+}
+
 #[derive(Default)]
 struct TestHost {
     fail_sign: bool,
+    unsigned_seal: bool,
     time: Arc<AtomicI64>,
     tick: i64,
     vault: runtime::vault::Vault,
@@ -44,17 +65,25 @@ struct TestHost {
     cluster_loaded: std::sync::atomic::AtomicBool,
     listeners: Option<edge::listeners::Watch>,
     settings: Option<SystemConfig>,
-    bootstrap_custody: bool,
-    recovery: Arc<std::sync::OnceLock<RootKey>>,
-    seed: Option<fn(&mut Engine) -> Result<()>>,
-    authority: Arc<std::sync::OnceLock<runtime::pki::Authority>>,
 }
 
-const SESSION: Identity = Identity {
-    principal_id: 9,
-    caller: Caller::UserSession(88),
-    expires_at: 100,
-};
+impl TestHost {
+    fn sealer(&self) -> Arc<auth::vault::Seed> {
+        let unlocked = self.vault.current();
+        unlocked.map_or_else(|| LEADER.clone(), |keys| keys.seed().clone())
+    }
+}
+
+fn session(tenant: TenantId, observed_block: u64) -> Identity {
+    Identity {
+        cluster: tenant,
+        write_trust: WriteTrust::VerifiedWrites,
+        observed_block,
+        principal_id: 9,
+        caller: Caller::UserSession(88),
+        expires_at: 100,
+    }
+}
 
 fn reply(outputs: &mut VecDeque<Output>, connection: ConnectionId, id: u64) -> Result<Reply> {
     typed_reply(outputs, connection, RequestId(id))
@@ -88,23 +117,34 @@ impl Host for TestHost {
         _: i64,
         credential: &[u8],
     ) -> Result<Caller> {
-        match credential {
-            [t, 1] if *t == tenant[0] => Ok(SESSION.caller),
-            [t, 2] if *t == tenant[0] => Ok(Caller::UserSession(89)),
+        match (tag(&tenant), credential) {
+            (0, _) => runtime::authenticate(engine, credential),
+            (t, [of, 1]) if t == *of => Ok(Caller::UserSession(88)),
+            (t, [of, 2]) if t == *of => Ok(Caller::UserSession(89)),
+            (t, [of, 3]) if t == *of => Ok(Caller::UserSession(90)),
             _ => runtime::authenticate(engine, credential),
         }
     }
 
-    fn sign(&self, tenant: TenantId, _: &Proposal) -> io::Result<NonEmptyBytes> {
+    fn sign(&self, tenant: TenantId, proposal: &Proposal) -> io::Result<NonEmptyBytes> {
         if self.fail_sign {
             return Err(io::Error::other("key unavailable"));
         }
-        Ok(NonEmptyBytes(tenant.to_vec()))
+        let signature = self.sealer().signer().sign(&proposal.seal_digest(&tenant));
+        Ok(NonEmptyBytes(signature.as_ref().to_vec()))
     }
 
     fn verify(&self, tenant: &TenantId, block: &datamodel::block::Block) -> Result<()> {
-        assert_eq!(block.seal.signature, tenant.to_vec());
-        Ok(())
+        if self.unsigned_seal {
+            assert!(block.seal.signature.is_empty());
+            return Ok(());
+        }
+        let reference = engine::control::reference(block.block_seq.0, &block.seal);
+        engine::control::verify(
+            &self.sealer().signing_key().public_key,
+            &engine::control::seal_digest(tenant, block.epoch, &reference),
+            &NonEmptyBytes(block.seal.signature.clone()),
+        )
     }
     fn vault(&self, _: TenantId) -> Option<&runtime::vault::Vault> {
         Some(&self.vault)
@@ -121,7 +161,7 @@ impl Host for TestHost {
         engine: &Engine,
         changes: &runtime::EntityChanges,
     ) -> Result<()> {
-        if tenant != A {
+        if tenant != *A && !self.unsigned_seal {
             return Ok(());
         }
         if let Some(directory) = &self.cluster {
@@ -152,8 +192,8 @@ fn alice_session() -> UserSession {
         token_hash: Some(NonEmptyBytes(vec![7])),
         requesting_address: "local".into(),
         user_agent: "test".into(),
-        expires_at: 100,
-        revoked_at: None,
+        lifetime: 100,
+        status: UserSessionStatus::Active,
     })
 }
 
@@ -215,6 +255,10 @@ fn access_rules(with_nodes: bool) -> Vec<AuthzRule> {
     ];
     if with_nodes {
         kinds.extend([
+            K::AuthzCustodyRule(AuthzCustodyRule {
+                permissions: vec![AuthzCustodyPermission::Rotate],
+                spaces: AuthzCustodyRuleSpaces::AuthzClusterScope(AuthzClusterScope {}),
+            }),
             K::AuthzNodeRule(AuthzNodeRule {
                 permissions: {
                     use AuthzNodePermission::*;
@@ -256,7 +300,6 @@ fn initial_access() -> Vec<engine::Entity> {
         name: Some(NonEmptyString("alice".into())),
         email: None,
         web_authn_id: vec![9; 16],
-        password_hash: None,
         status: UserStatus::Active,
         invite: None,
     });
@@ -282,7 +325,7 @@ fn initial_access() -> Vec<engine::Entity> {
         user_key_id: None,
         id: 89,
         user_id: 10,
-        expires_at: 200,
+        lifetime: 200,
         session_id: NonEmptyString("bob".into()),
         token_hash: Some(NonEmptyBytes(vec![8])),
         ..LogicalUserSession::try_from(session.clone()).unwrap()
@@ -311,16 +354,20 @@ fn tenants(
     fs::create_dir(&dir.0)?;
     let (log, worker) = Log::open(&dir.0, 1 << 20)?.start(1 << 16)?;
     let host = TestHost::default();
+    let node_keys = auth::vault::NodeKeys::new(LEADER.clone(), CustodySuite::Tdh2a);
     let mut genesis = Committer::new(log.clone());
     let page = PageSize::new(16384).unwrap();
     for &tenant in ids {
-        let path = dir.0.join(format!("{}.mat", tenant[0]));
+        let path = dir.0.join(state_file(&tenant));
+        let founding = founding_of(tag(&tenant), &LEADER, false);
+        let leader = enrollment_tests::primary();
         genesis.attach(tenant, Engine::create(&path, page)?, |_, _| unreachable!())?;
         genesis.run(
             tenant,
             |engine| {
-                engine.start_primary(1, 1, 0)?;
-                engine.bootstrap_access(0, initial_access())
+                found(engine, &founding, leader, &node_keys, initial_access(), 0)?;
+                // The key reconciler reads the custody suite of the cluster.
+                engine.provision_settings(0, enrollment_tests::cluster::settings(":9443", false))
             },
             |p| host.sign(tenant, p),
         )?;
@@ -330,9 +377,11 @@ fn tenants(
     drop(genesis);
     let mut configs = Vec::new();
     for &id in ids {
+        let mut engine = Engine::open(dir.0.join(state_file(&id)), page)?;
+        engine.fixture_unsigned = true;
         configs.push(TenantConfig {
             id,
-            engine: Engine::open(dir.0.join(format!("{}.mat", id[0])), page)?,
+            engine,
             primary: Primary { node: 1, epoch: 1 },
         });
     }
@@ -343,7 +392,7 @@ fn setup(
     name: &str,
     batch: usize,
 ) -> Result<(Directory, EngineRuntime, TestHost, thread::JoinHandle<()>)> {
-    let (dir, log, configs, worker) = tenants(name, &[A, B])?;
+    let (dir, log, configs, worker) = tenants(name, &[*A, *B])?;
     let host = TestHost::default();
     let mut rt = EngineRuntime::new(log, batch.try_into().unwrap());
     for tenant in configs {
@@ -388,7 +437,7 @@ fn disconnect(tenant: TenantId, connection: ConnectionId) -> Input {
 }
 
 fn resume_session(tenant: TenantId, account: u8) -> Request {
-    Request::ResumeSession(Credential(vec![tenant[0], account]))
+    Request::ResumeSession(Credential(vec![tag(&tenant), account]))
 }
 
 fn connect(
@@ -402,7 +451,7 @@ fn connect(
     assert!(rt.run_ready(0, host)?);
     assert!(matches!(
         reply(&mut rt.outbox, connection, 0)?,
-        Reply::Authenticated(SESSION)
+        Reply::Authenticated(bound) if bound == session(tenant, 1)
     ));
     Ok(())
 }
@@ -413,52 +462,94 @@ fn protected(
     key: &str,
     value: &[u8],
 ) -> Result<Exchange> {
-    let Reply::CustodialKey(public) = app_request(app, c, 81, Exchange::CustodialKey(1))? else {
+    protected_in(app, c, Some(SpaceNumber(1)), key, value)
+}
+
+/// A secret value encrypted to the key of its scope: the space, or the
+/// leader scope for a system secret.
+fn protected_in(
+    app: &runtime::Application,
+    c: ConnectionId,
+    space: Option<SpaceNumber>,
+    key: &str,
+    value: &[u8],
+) -> Result<Exchange> {
+    let scope = space.map_or(KeyScope::Leader, KeyScope::Space);
+    let Reply::CustodialKey(public) = app_request(app, c, 81, Exchange::CustodialKey(scope))?
+    else {
         panic!()
     };
     let secret = Secret::from(LogicalSecret {
         id: 0,
         key: FileName(key.into()),
-        space_id: Some(SpaceNumber(1)),
+        space_id: space,
         directory_id: None,
         sealed: None,
-        value: None,
     });
     let op = Operation {
         header: user_header(submission::SECRET_VALUE),
         signature: None,
-        changes: vec![Mutation::Create(secret.into())],
+        changes: vec![Mutation::Create(secret.into()).into()],
     };
     let parts = custody::encrypt(public, op.custody_origin().unwrap(), value).unwrap();
     Ok(Exchange::Protected(op, Box::new(parts)))
 }
+fn reveal_context(reference: SecretRef, requester_id: u64) -> datamodel::protocols::ReleaseContext {
+    datamodel::protocols::ReleaseContext {
+        cluster: *A,
+        requester: datamodel::protocols::Requester::UserSigningKey,
+        requester_id,
+        reference,
+        expires_at: 30_000,
+        observed_block: 1,
+        purpose: datamodel::protocols::ReleasePurpose::SessionReveal,
+    }
+}
+
 fn reveal(app: &runtime::Application, c: ConnectionId, r: SecretRef) -> Result<Vec<u8>> {
-    let Reply::PreparedRelease(ctx) = app_request(app, c, 82, Exchange::PrepareReveal(r))? else {
-        panic!()
-    };
     let recipient = custody::Recipient::new().unwrap();
-    let Reply::Secret(result) = app_request(
-        app,
-        c,
-        83,
-        Exchange::RevealSecret(Box::new(recipient.request(ctx.clone()))),
-    )?
+    let request = enrollment_tests::issuer_release(&recipient, r);
+    let ctx = request.context.clone();
+    let Reply::Secret(result) = app_request(app, c, 83, Exchange::RevealSecret(Box::new(request)))?
     else {
         panic!()
     };
-    let datamodel::protocols::ReleasedValueContent::CustodialRelease(v) = result.content else {
+    // A session reads no custodian pair, so it holds the author of a
+    // contribution for a pair to the scope of the key of the release.
+    let Reply::ControlStatus(status) = app_request(app, c, 84, Exchange::ControlStatus)? else {
         panic!()
     };
-    Ok(recipient.decrypt(ctx, *v).unwrap())
+    let signed = |key: &datamodel::protocols::CustodyKeyContext,
+                  c: &datamodel::protocols::ReleaseContribution,
+                  digest: &[u8; 32]| {
+        auth::custodian::signed_for_scope(&status.state, key, c, digest)
+    };
+    Ok(recipient.decrypt(ctx, result.content, signed).unwrap())
 }
 
 fn user_header(operation_id: u32) -> EventHeader {
     EventHeader {
         author_kind: AuthorKind::User,
         author: 9,
-        session: Some(EventHeaderSession::UserSessionId(88)),
-        author_time: 1,
+        session: None,
+        author_time: 0,
+        nonce: Some(datamodel::protocols::ProposedWrite::fresh_nonce()),
         operation_id,
+    }
+}
+
+fn revoke_user_session(mut session: UserSession, version: u32) -> Operation {
+    session.unredacted.status = UserSessionStatus::Revoked;
+    Operation {
+        header: user_header(ops::REVOKE_SESSION),
+        changes: vec![
+            Mutation::Update {
+                entity: session.into(),
+                version,
+            }
+            .into(),
+        ],
+        signature: None,
     }
 }
 
@@ -469,13 +560,16 @@ fn create(name: &str) -> Request {
 fn create_space(name: &str) -> Operation {
     Operation {
         header: user_header(submission::ENTITY_WRITES),
-        changes: vec![Mutation::Create(
-            Space {
-                id: SpaceNumber(0),
-                name: Label(name.into()),
-            }
+        changes: vec![
+            Mutation::Create(
+                Space {
+                    id: SpaceNumber(0),
+                    name: Label(name.into()),
+                }
+                .into(),
+            )
             .into(),
-        )],
+        ],
         signature: None,
     }
 }
@@ -492,15 +586,15 @@ fn accept(rt: &mut EngineRuntime, now: i64) -> Result<()> {
 #[test]
 fn resume_session_binds_only_a_verified_identity_and_gates_following_requests() -> Result<()> {
     let (_dir, mut rt, host, worker) = setup("resume_session", 4)?;
-    assert_eq!(resume_session(A, 1).operation_id(), 0x0001_0002);
-    register(&mut rt, ALICE, A);
+    assert_eq!(resume_session(*A, 1).operation_id(), 0x0001_0002);
+    register(&mut rt, ALICE, *A);
     for (id, req) in [
         (1, Request::Query(Query::Head)),
-        (2, resume_session(B, 1)),
+        (2, resume_session(*B, 1)),
         (3, Request::Subscribe { series: None }),
         (4, create("denied")),
     ] {
-        rt.receive(request(A, ALICE, id, req));
+        rt.receive(request(*A, ALICE, id, req));
     }
     rt.run_ready(1, &host)?;
     rt.run_ready(1, &host)?;
@@ -510,14 +604,14 @@ fn resume_session_binds_only_a_verified_identity_and_gates_following_requests() 
             Err(Error::Denied)
         ));
     }
-    rt.receive(request(A, ALICE, 5, resume_session(A, 1)));
-    rt.receive(request(A, ALICE, 6, Request::Query(Query::Head)));
-    rt.receive(request(A, ALICE, 7, resume_session(A, 2)));
-    rt.receive(request(A, ALICE, 8, create("web")));
+    rt.receive(request(*A, ALICE, 5, resume_session(*A, 1)));
+    rt.receive(request(*A, ALICE, 6, Request::Query(Query::Head)));
+    rt.receive(request(*A, ALICE, 7, resume_session(*A, 2)));
+    rt.receive(request(*A, ALICE, 8, create("web")));
     rt.run_ready(2, &host)?;
     assert!(matches!(
         reply(&mut rt.outbox, ALICE, 5)?,
-        Reply::Authenticated(SESSION)
+        Reply::Authenticated(bound) if bound == session(*A, 1)
     ));
     assert!(matches!(
         reply(&mut rt.outbox, ALICE, 6)?,
@@ -540,11 +634,11 @@ fn resume_session_binds_only_a_verified_identity_and_gates_following_requests() 
 #[test]
 fn logout_clears_the_subscription_and_allows_a_new_identity() -> Result<()> {
     let (_dir, mut rt, host, worker) = setup("logout", 4)?;
-    connect(&mut rt, &host, ALICE, A)?;
-    rt.receive(request(A, ALICE, 1, Request::Subscribe { series: None }));
-    rt.receive(request(A, ALICE, 2, Request::Logout));
-    rt.receive(request(A, ALICE, 3, Request::Query(Query::Head)));
-    rt.receive(request(A, ALICE, 4, resume_session(A, 2)));
+    connect(&mut rt, &host, ALICE, *A)?;
+    rt.receive(request(*A, ALICE, 1, Request::Subscribe { series: None }));
+    rt.receive(request(*A, ALICE, 2, Request::Logout));
+    rt.receive(request(*A, ALICE, 3, Request::Query(Query::Head)));
+    rt.receive(request(*A, ALICE, 4, resume_session(*A, 2)));
     rt.run_ready(1, &host)?;
     assert!(matches!(
         reply(&mut rt.outbox, ALICE, 1)?,
@@ -571,20 +665,20 @@ fn logout_clears_the_subscription_and_allows_a_new_identity() -> Result<()> {
         })
     ));
     assert_eq!(rt.next_wakeup(), Some(200));
-    rt.receive(request(A, ALICE, 5, create("wrong-user")));
+    rt.receive(request(*A, ALICE, 5, create("wrong-user")));
     rt.run_ready(2, &host)?;
     assert!(matches!(
         reply(&mut rt.outbox, ALICE, 5),
         Err(Error::Denied)
     ));
-    register(&mut rt, BOB, A);
-    rt.receive(request(A, BOB, 1, resume_session(A, 1)));
-    rt.receive(request(A, BOB, 2, create("web")));
+    register(&mut rt, BOB, *A);
+    rt.receive(request(*A, BOB, 1, resume_session(*A, 1)));
+    rt.receive(request(*A, BOB, 2, create("web")));
     let mut remaining = close(rt, 3, &host)?;
     worker.join().unwrap();
     assert!(matches!(
         reply(&mut remaining, BOB, 1)?,
-        Reply::Authenticated(SESSION)
+        Reply::Authenticated(bound) if bound == session(*A, 1)
     ));
     assert!(matches!(
         reply(&mut remaining, BOB, 2)?,
@@ -596,15 +690,15 @@ fn logout_clears_the_subscription_and_allows_a_new_identity() -> Result<()> {
 
 #[test]
 fn one_publication_pass_releases_all_waiting_tenants_before_their_next_turn() -> Result<()> {
-    let (_dir, log, configs, worker) = tenants("publish-batch", &[A, B])?;
+    let (_dir, log, configs, worker) = tenants("publish-batch", &[*A, *B])?;
     let host = TestHost::default();
     let mut rt = EngineRuntime::new(log.clone(), 1.try_into().unwrap());
     for config in configs {
         rt.attach(config, 0, &host)?;
     }
-    connect(&mut rt, &host, ALICE, A)?;
-    connect(&mut rt, &host, BOB, B)?;
-    for (tenant, connection) in [(A, ALICE), (B, BOB)] {
+    connect(&mut rt, &host, ALICE, *A)?;
+    connect(&mut rt, &host, BOB, *B)?;
+    for (tenant, connection) in [(*A, ALICE), (*B, BOB)] {
         rt.receive(request(tenant, connection, 1, create("web")));
         rt.receive(request(tenant, connection, 2, Request::Query(Query::Head)));
         assert!(rt.run_ready(1, &host)?);
@@ -641,20 +735,20 @@ fn one_publication_pass_releases_all_waiting_tenants_before_their_next_turn() ->
 #[test]
 fn one_block_holds_success_and_refusal_while_another_tenant_runs() -> Result<()> {
     let (_dir, mut rt, host, worker) = setup("batch", 4)?;
-    connect(&mut rt, &host, ALICE, A)?;
-    connect(&mut rt, &host, BOB, B)?;
-    rt.receive(request(A, ALICE, 1, Request::Subscribe { series: None }));
-    rt.receive(request(A, ALICE, 2, create("web")));
-    rt.receive(request(A, ALICE, 3, create("web")));
-    rt.receive(request(A, ALICE, 4, create("api")));
+    connect(&mut rt, &host, ALICE, *A)?;
+    connect(&mut rt, &host, BOB, *B)?;
+    rt.receive(request(*A, ALICE, 1, Request::Subscribe { series: None }));
+    rt.receive(request(*A, ALICE, 2, create("web")));
+    rt.receive(request(*A, ALICE, 3, create("web")));
+    rt.receive(request(*A, ALICE, 4, create("api")));
     rt.run_ready(1, &host)?;
     assert!(matches!(
         reply(&mut rt.outbox, ALICE, 1)?,
         Reply::Subscribed(Some(1))
     ));
     rt.run_ready(2, &host)?;
-    rt.receive(request(A, ALICE, 5, Request::Query(Query::Head)));
-    rt.receive(request(B, BOB, 2, Request::Query(Query::Head)));
+    rt.receive(request(*A, ALICE, 5, Request::Query(Query::Head)));
+    rt.receive(request(*B, BOB, 2, Request::Query(Query::Head)));
     assert!(rt.run_ready(3, &host)?);
     assert!(!rt.run_ready(3, &host)?);
     assert!(matches!(
@@ -693,26 +787,26 @@ fn one_block_holds_success_and_refusal_while_another_tenant_runs() -> Result<()>
 #[test]
 fn disconnect_preserves_both_submitted_and_queued_writes() -> Result<()> {
     let (_dir, mut rt, host, worker) = setup("disconnect", 1)?;
-    connect(&mut rt, &host, ALICE, A)?;
-    rt.receive(request(A, ALICE, 1, Request::Subscribe { series: None }));
+    connect(&mut rt, &host, ALICE, *A)?;
+    rt.receive(request(*A, ALICE, 1, Request::Subscribe { series: None }));
     rt.run_ready(1, &host)?;
     rt.outbox.clear();
-    rt.receive(request(A, ALICE, 2, create("web")));
-    rt.receive(request(A, ALICE, 3, create("queued")));
+    rt.receive(request(*A, ALICE, 2, create("web")));
+    rt.receive(request(*A, ALICE, 3, create("queued")));
     rt.run_ready(2, &host)?;
-    rt.receive(disconnect(A, ALICE));
+    rt.receive(disconnect(*A, ALICE));
     let next = ConnectionId { id: 2, ..ALICE };
-    register(&mut rt, next, A);
-    rt.receive(request(A, next, 1, Request::Query(Query::Head)));
-    rt.receive(request(A, next, 2, resume_session(A, 1)));
-    rt.receive(request(A, next, 3, Request::Query(Query::Head)));
+    register(&mut rt, next, *A);
+    rt.receive(request(*A, next, 1, Request::Query(Query::Head)));
+    rt.receive(request(*A, next, 2, resume_session(*A, 1)));
+    rt.receive(request(*A, next, 3, Request::Query(Query::Head)));
     let mut remaining = close(rt, 3, &host)?;
     worker.join().unwrap();
     remaining.retain(|o| matches!(o,Output::Send{connection,..} if *connection==next));
     assert!(matches!(reply(&mut remaining, next, 1), Err(Error::Denied)));
     assert!(matches!(
         reply(&mut remaining, next, 2)?,
-        Reply::Authenticated(SESSION)
+        Reply::Authenticated(bound) if bound == session(*A, 3)
     ));
     assert!(matches!(
         reply(&mut remaining, next, 3)?,
@@ -725,12 +819,12 @@ fn disconnect_preserves_both_submitted_and_queued_writes() -> Result<()> {
 #[test]
 fn expiry_while_committing_closes_only_the_expired_connection() -> Result<()> {
     let (_dir, mut rt, host, worker) = setup("expiry", 4)?;
-    connect(&mut rt, &host, ALICE, A)?;
-    register(&mut rt, BOB, A);
-    rt.receive(request(A, BOB, 1, resume_session(A, 2)));
-    rt.receive(request(A, ALICE, 1, Request::Subscribe { series: None }));
-    rt.receive(request(A, BOB, 2, Request::Subscribe { series: None }));
-    rt.receive(request(A, ALICE, 2, create("web")));
+    connect(&mut rt, &host, ALICE, *A)?;
+    register(&mut rt, BOB, *A);
+    rt.receive(request(*A, BOB, 1, resume_session(*A, 2)));
+    rt.receive(request(*A, ALICE, 1, Request::Subscribe { series: None }));
+    rt.receive(request(*A, BOB, 2, Request::Subscribe { series: None }));
+    rt.receive(request(*A, ALICE, 2, create("web")));
     rt.run_ready(1, &host)?;
     rt.outbox.clear();
     rt.run_ready(2, &host)?;
@@ -753,7 +847,7 @@ fn expiry_while_committing_closes_only_the_expired_connection() -> Result<()> {
             }
         })
     ));
-    rt.receive(disconnect(A, BOB));
+    rt.receive(disconnect(*A, BOB));
     assert_eq!(rt.next_wakeup(), None);
     assert!(rt.outbox.is_empty());
     close(rt, 102, &host)?;
@@ -764,8 +858,8 @@ fn expiry_while_committing_closes_only_the_expired_connection() -> Result<()> {
 #[test]
 fn completion_checks_expiry_even_when_the_timer_has_not_run() -> Result<()> {
     let (_dir, mut rt, host, worker) = setup("expiry-at-accept", 4)?;
-    connect(&mut rt, &host, ALICE, A)?;
-    rt.receive(request(A, ALICE, 1, create("web")));
+    connect(&mut rt, &host, ALICE, *A)?;
+    rt.receive(request(*A, ALICE, 1, create("web")));
     rt.run_ready(99, &host)?;
     accept(&mut rt, 100)?;
     assert!(matches!(
@@ -773,8 +867,8 @@ fn completion_checks_expiry_even_when_the_timer_has_not_run() -> Result<()> {
         Some(Output::Close { connection: ALICE })
     ));
     let next = ConnectionId { id: 2, ..ALICE };
-    register(&mut rt, next, B);
-    rt.receive(request(B, next, 2, resume_session(B, 1)));
+    register(&mut rt, next, *B);
+    rt.receive(request(*B, next, 2, resume_session(*B, 1)));
     rt.run_ready(100, &host)?;
     assert!(matches!(reply(&mut rt.outbox, next, 2), Err(Error::Denied)));
     assert!(rt.outbox.is_empty());
@@ -786,12 +880,12 @@ fn completion_checks_expiry_even_when_the_timer_has_not_run() -> Result<()> {
 #[test]
 fn pending_requests_run_round_robin() -> Result<()> {
     let (_dir, mut rt, host, worker) = setup("fair", 2)?;
-    connect(&mut rt, &host, ALICE, A)?;
-    connect(&mut rt, &host, BOB, B)?;
+    connect(&mut rt, &host, ALICE, *A)?;
+    connect(&mut rt, &host, BOB, *B)?;
     for i in 1..=4 {
-        rt.receive(request(A, ALICE, i, Request::Query(Query::Head)));
+        rt.receive(request(*A, ALICE, i, Request::Query(Query::Head)));
     }
-    rt.receive(request(B, BOB, 1, Request::Query(Query::Head)));
+    rt.receive(request(*B, BOB, 1, Request::Query(Query::Head)));
     rt.run_ready(1, &host)?;
     assert_eq!(rt.outbox.len(), 2);
     rt.run_ready(1, &host)?;
@@ -811,19 +905,19 @@ fn pending_requests_run_round_robin() -> Result<()> {
 #[test]
 fn unsubscribe_precedes_the_next_write() -> Result<()> {
     let (_dir, mut rt, host, worker) = setup("unsubscribe", 4)?;
-    connect(&mut rt, &host, ALICE, A)?;
-    connect(&mut rt, &host, BOB, A)?;
-    rt.receive(request(A, BOB, 2, Request::Subscribe { series: None }));
-    rt.receive(request(A, ALICE, 1, create("web")));
+    connect(&mut rt, &host, ALICE, *A)?;
+    connect(&mut rt, &host, BOB, *A)?;
+    rt.receive(request(*A, BOB, 2, Request::Subscribe { series: None }));
+    rt.receive(request(*A, ALICE, 1, create("web")));
     rt.receive(request(
-        A,
+        *A,
         BOB,
         3,
         Request::Unsubscribe {
             subscription: RequestId(2),
         },
     ));
-    rt.receive(request(A, ALICE, 2, create("api")));
+    rt.receive(request(*A, ALICE, 2, create("api")));
     let mut remaining = close(rt, 2, &host)?;
     worker.join().unwrap();
     assert!(matches!(
@@ -866,15 +960,15 @@ fn unsubscribe_precedes_the_next_write() -> Result<()> {
 #[test]
 fn failed_signing_releases_no_success_or_event() -> Result<()> {
     let (_dir, mut rt, host, worker) = setup("failure", 4)?;
-    connect(&mut rt, &host, ALICE, A)?;
-    rt.receive(request(A, ALICE, 1, Request::Subscribe { series: None }));
+    connect(&mut rt, &host, ALICE, *A)?;
+    rt.receive(request(*A, ALICE, 1, Request::Subscribe { series: None }));
     rt.run_ready(1, &host)?;
     rt.outbox.clear();
     let host = TestHost {
         fail_sign: true,
         ..TestHost::default()
     };
-    rt.receive(request(A, ALICE, 2, create("web")));
+    rt.receive(request(*A, ALICE, 2, create("web")));
     assert!(matches!(rt.run_ready(2, &host), Err(Error::Log(_))));
     assert!(rt.outbox.is_empty());
     drop(rt);
@@ -891,23 +985,23 @@ fn million_connections() -> Result<()> {
         id: u64::from(n / 16),
     };
     for n in 0..1_000_000 {
-        register(&mut rt, connection(n), A);
+        register(&mut rt, connection(n), *A);
     }
     assert!(!rt.run_ready(1, &host)?);
     let last = connection(999_999);
-    rt.receive(request(A, last, 6, resume_session(A, 1)));
-    rt.receive(request(A, last, 7, Request::Query(Query::Head)));
+    rt.receive(request(*A, last, 6, resume_session(*A, 1)));
+    rt.receive(request(*A, last, 7, Request::Query(Query::Head)));
     rt.run_ready(2, &host)?;
     assert!(matches!(
         reply(&mut rt.outbox, last, 6)?,
-        Reply::Authenticated(SESSION)
+        Reply::Authenticated(bound) if bound == session(*A, 1)
     ));
     assert!(matches!(
         reply(&mut rt.outbox, last, 7)?,
         Reply::Head(Some(1))
     ));
     for n in 0..1_000_000 {
-        rt.receive(disconnect(A, connection(n)));
+        rt.receive(disconnect(*A, connection(n)));
     }
     close(rt, 3, &host)?;
     worker.join().unwrap();
@@ -917,13 +1011,13 @@ fn million_connections() -> Result<()> {
 #[test]
 fn resumed_session_cannot_write_as_another_session() -> Result<()> {
     let (_dir, mut rt, host, worker) = setup("write-session", 4)?;
-    connect(&mut rt, &host, ALICE, A)?;
+    connect(&mut rt, &host, ALICE, *A)?;
     let Request::Write(mut op) = create("web") else {
         unreachable!()
     };
     op.header.session = Some(EventHeaderSession::UserSessionId(89));
-    rt.receive(request(A, ALICE, 1, Request::Write(op)));
-    rt.receive(request(A, ALICE, 2, Request::Query(Query::Head)));
+    rt.receive(request(*A, ALICE, 1, Request::Write(op)));
+    rt.receive(request(*A, ALICE, 2, Request::Query(Query::Head)));
     let mut remaining = close(rt, 1, &host)?;
     worker.join().unwrap();
     assert!(matches!(
@@ -940,7 +1034,7 @@ fn resumed_session_cannot_write_as_another_session() -> Result<()> {
 #[test]
 fn pending_resume_session_debug_output_hides_the_credential() {
     let input = request(
-        A,
+        *A,
         ALICE,
         1,
         Request::ResumeSession(Credential(vec![85, 99, 117])),
@@ -951,15 +1045,15 @@ fn pending_resume_session_debug_output_hides_the_credential() {
 #[test]
 fn revoking_a_bound_session_stops_writes_and_notifications() -> Result<()> {
     let (_dir, mut rt, host, worker) = setup("revoke", 4)?;
-    connect(&mut rt, &host, ALICE, A)?;
-    rt.receive(request(A, ALICE, 1, Request::Subscribe { series: None }));
+    connect(&mut rt, &host, ALICE, *A)?;
+    rt.receive(request(*A, ALICE, 1, Request::Subscribe { series: None }));
     rt.run_ready(1, &host)?;
     assert!(matches!(
         reply(&mut rt.outbox, ALICE, 1)?,
         Reply::Subscribed(Some(1))
     ));
 
-    rt.receive(request(A, ALICE, 5, Request::SubscribeState));
+    rt.receive(request(*A, ALICE, 5, Request::SubscribeState));
     rt.run_ready(1, &host)?;
     assert!(matches!(
         rt.outbox.pop_front(),
@@ -976,29 +1070,15 @@ fn revoking_a_bound_session_stops_writes_and_notifications() -> Result<()> {
         Reply::Following(_)
     ));
 
-    let mut session = alice_session();
-    session.redacted.token_hash = None;
-    session.unredacted.revoked_at = Some(2);
-    let revoke = Operation {
-        header: user_header(submission::VIEWED_UPDATES),
-        changes: vec![Mutation::Update {
-            entity: session.into(),
-            version: 2,
-        }],
-        signature: None,
-    };
-    rt.receive(request(A, ALICE, 2, Request::Write(revoke)));
-    rt.receive(request(A, ALICE, 3, create("late")));
+    let revoke = revoke_user_session(alice_session(), 2);
+    rt.receive(request(*A, ALICE, 2, Request::Write(revoke)));
+    rt.receive(request(*A, ALICE, 3, create("late")));
     rt.run_ready(2, &host)?;
     assert!(rt.outbox.is_empty());
     accept(&mut rt, 3)?;
     assert!(matches!(
         reply(&mut rt.outbox, ALICE, 2)?,
-        Reply::Written {
-            seq: 2,
-            frame: None,
-            ..
-        }
+        Reply::SelfRevoked(frame) if frame.block.block_seq.0 == 2 && frame.core.is_none() && frame.reported.is_none()
     ));
     assert!(matches!(
         reply(&mut rt.outbox, ALICE, 3),
@@ -1010,8 +1090,8 @@ fn revoking_a_bound_session_stops_writes_and_notifications() -> Result<()> {
     ));
     assert!(rt.outbox.is_empty());
     let next = ConnectionId { id: 2, ..ALICE };
-    register(&mut rt, next, A);
-    rt.receive(request(A, next, 4, resume_session(A, 1)));
+    register(&mut rt, next, *A);
+    rt.receive(request(*A, next, 4, resume_session(*A, 1)));
     rt.run_ready(4, &host)?;
     assert!(matches!(reply(&mut rt.outbox, next, 4), Err(Error::Denied)));
     close(rt, 4, &host)?;
@@ -1024,7 +1104,7 @@ fn next_output(app: &runtime::Application) -> Output<ExchangeId> {
 }
 
 fn app_resume_session(tenant: TenantId, account: u8) -> Exchange {
-    Exchange::ResumeSession(Credential(vec![tenant[0], account]))
+    Exchange::ResumeSession(Credential(vec![tag(&tenant), account]))
 }
 
 fn app_request(
@@ -1040,7 +1120,7 @@ fn app_request(
 
 #[test]
 fn four_applications_share_two_engine_threads_and_one_appender() -> Result<()> {
-    let ids = (1..=10).map(|n| [n; 32]).collect::<Vec<_>>();
+    let ids = TENANTS.to_vec();
     let (_dir, log, mut configs, worker) = tenants("threads", &ids)?;
     let other = configs.split_off(5);
     let mut runtime = Runtime::start(
@@ -1060,13 +1140,13 @@ fn four_applications_share_two_engine_threads_and_one_appender() -> Result<()> {
         let connection = app.connect(tenant)?;
         assert!(matches!(
             app_request(app, connection, 1, app_resume_session(tenant, 1))?,
-            Reply::Authenticated(SESSION)
+            Reply::Authenticated(bound) if bound == session(tenant, 1)
         ));
         connections.push(connection);
     }
     let app = runtime.application(1);
-    let watcher = app.connect(A)?;
-    app_request(app, watcher, 1, app_resume_session(A, 1))?;
+    let watcher = app.connect(*A)?;
+    app_request(app, watcher, 1, app_resume_session(*A, 1))?;
     assert!(matches!(
         app_request(
             app,
@@ -1079,8 +1159,8 @@ fn four_applications_share_two_engine_threads_and_one_appender() -> Result<()> {
         Reply::Subscribed(Some(1))
     ));
     let app = runtime.application(2);
-    let other = app.connect(A)?;
-    app_request(app, other, 1, app_resume_session(A, 1))?;
+    let other = app.connect(*A)?;
+    app_request(app, other, 1, app_resume_session(*A, 1))?;
     app_request(
         app,
         other,
@@ -1141,11 +1221,11 @@ fn four_applications_share_two_engine_threads_and_one_appender() -> Result<()> {
 #[test]
 fn shutdown_syncs_the_submitted_block_and_skips_the_queue() -> Result<()> {
     let (dir, mut rt, host, worker) = setup("shutdown", 1)?;
-    connect(&mut rt, &host, ALICE, A)?;
+    connect(&mut rt, &host, ALICE, *A)?;
     let mut submitted = create_space("first");
     submitted.changes.extend(create_space("second").changes);
-    rt.receive(request(A, ALICE, 1, Request::Write(submitted)));
-    rt.receive(request(A, ALICE, 2, create("queued")));
+    rt.receive(request(*A, ALICE, 1, Request::Write(submitted)));
+    rt.receive(request(*A, ALICE, 2, create("queued")));
     rt.run_ready(2, &host)?;
     rt.shutdown()?;
     worker.join().unwrap();
@@ -1160,12 +1240,12 @@ fn shutdown_syncs_the_submitted_block_and_skips_the_queue() -> Result<()> {
 #[test]
 fn internal_query_does_not_submit_a_block_or_bypass_session_permissions() -> Result<()> {
     let (_dir, mut rt, host, worker) = setup("internal", 4)?;
-    connect(&mut rt, &host, ALICE, A)?;
+    connect(&mut rt, &host, ALICE, *A)?;
     let query = Request::Query(Query::GithubCheckTokenUsage);
     assert_eq!(query.operation_id(), 0x0004_0001);
     assert_eq!(create("web").operation_id(), submission::ENTITY_WRITES);
-    rt.receive(request(A, ALICE, 1, query));
-    rt.receive(request(A, ALICE, 2, Request::Query(Query::Head)));
+    rt.receive(request(*A, ALICE, 1, query));
+    rt.receive(request(*A, ALICE, 2, Request::Query(Query::Head)));
     rt.run_ready(1, &host)?;
     assert!(matches!(
         reply(&mut rt.outbox, ALICE, 1),
@@ -1182,7 +1262,7 @@ fn internal_query_does_not_submit_a_block_or_bypass_session_permissions() -> Res
 
 #[test]
 fn an_idle_engine_wakes_for_expiry_and_routes_a_close() -> Result<()> {
-    let (_dir, log, configs, worker) = tenants("timer", &[A])?;
+    let (_dir, log, configs, worker) = tenants("timer", &[*A])?;
     let time = Arc::new(AtomicI64::new(1));
     let mut runtime = Runtime::start(
         log,
@@ -1195,18 +1275,18 @@ fn an_idle_engine_wakes_for_expiry_and_routes_a_close() -> Result<()> {
         },
     )?;
     let app = runtime.application(0);
-    let connection = app.connect(A)?;
+    let connection = app.connect(*A)?;
     assert!(matches!(
-        app_request(app, connection, 1, app_resume_session(A, 1))?,
-        Reply::Authenticated(SESSION)
+        app_request(app, connection, 1, app_resume_session(*A, 1))?,
+        Reply::Authenticated(bound) if bound == session(*A, 1)
     ));
     time.store(100, Ordering::Relaxed);
     assert!(matches!(next_output(app), Output::Close { connection: id } if id == connection));
     app.disconnect(connection)?;
-    let next = app.connect(A)?;
+    let next = app.connect(*A)?;
     assert_ne!(next, connection);
     assert!(matches!(
-        app_request(app, next, 1, app_resume_session(A, 2))?,
+        app_request(app, next, 1, app_resume_session(*A, 2))?,
         Reply::Authenticated(_)
     ));
     runtime.shutdown()?;
@@ -1217,8 +1297,8 @@ fn an_idle_engine_wakes_for_expiry_and_routes_a_close() -> Result<()> {
 #[test]
 fn deterministic_drain_rechecks_expiry_after_waiting_for_a_commit() -> Result<()> {
     let (_dir, mut rt, mut host, worker) = setup("expiry-at-shutdown", 4)?;
-    connect(&mut rt, &host, ALICE, A)?;
-    rt.receive(request(A, ALICE, 1, create("web")));
+    connect(&mut rt, &host, ALICE, *A)?;
+    rt.receive(request(*A, ALICE, 1, create("web")));
     rt.run_ready(98, &host)?;
     // Idle at 99, then the session reaches expiry during the wait for sync.
     host.tick = 1;
@@ -1235,22 +1315,22 @@ fn deterministic_drain_rechecks_expiry_after_waiting_for_a_commit() -> Result<()
 #[test]
 fn engine_routes_independent_registrations_on_the_same_connection() -> Result<()> {
     let (_dir, mut rt, host, worker) = setup("registrations", 8)?;
-    connect(&mut rt, &host, ALICE, A)?;
+    connect(&mut rt, &host, ALICE, *A)?;
     let spaces = Some(engine::series::SPACE);
     for (id, series) in [(1, None), (2, spaces), (3, spaces)] {
-        rt.receive(request(A, ALICE, id, Request::Subscribe { series }));
+        rt.receive(request(*A, ALICE, id, Request::Subscribe { series }));
     }
-    rt.receive(request(A, ALICE, 4, create("first")));
+    rt.receive(request(*A, ALICE, 4, create("first")));
     rt.receive(request(
-        A,
+        *A,
         ALICE,
         5,
         Request::Unsubscribe {
             subscription: RequestId(2),
         },
     ));
-    rt.receive(request(A, ALICE, 6, create("second")));
-    rt.receive(request(A, ALICE, 7, Request::Logout));
+    rt.receive(request(*A, ALICE, 6, create("second")));
+    rt.receive(request(*A, ALICE, 7, Request::Logout));
     let mut out = close(rt, 1, &host)?;
     worker.join().unwrap();
     for id in 1..=3 {
@@ -1298,7 +1378,7 @@ fn engine_routes_independent_registrations_on_the_same_connection() -> Result<()
 
 #[test]
 fn application_refuses_replacement_and_routes_stream_until_explicit_stop() -> Result<()> {
-    let (_dir, log, configs, worker) = tenants("exchanges", &[A])?;
+    let (_dir, log, configs, worker) = tenants("exchanges", &[*A])?;
     let mut runtime = Runtime::start(
         log,
         1.try_into().unwrap(),
@@ -1307,8 +1387,8 @@ fn application_refuses_replacement_and_routes_stream_until_explicit_stop() -> Re
         TestHost::default,
     )?;
     let app = runtime.application(0);
-    let connection = app.connect(A)?;
-    app_request(app, connection, 3, app_resume_session(A, 1))?;
+    let connection = app.connect(*A)?;
+    app_request(app, connection, 3, app_resume_session(*A, 1))?;
     let subscribe = || Exchange::Subscribe { series: None };
     assert!(matches!(
         app_request(app, connection, 41, subscribe())?,
@@ -1348,7 +1428,7 @@ fn application_refuses_replacement_and_routes_stream_until_explicit_stop() -> Re
     assert!(matches!(next_output(app), Output::Send {
         connection: to, message: Message::Reply { id: ExchangeId(47), result: Ok(Reply::LoggedOut) }
     } if to == connection));
-    app_request(app, connection, 3, app_resume_session(A, 1))?;
+    app_request(app, connection, 3, app_resume_session(*A, 1))?;
     app_request(app, connection, 49, subscribe())?;
     // Two live invocations cannot share the same routing key.
     app.open(connection, ExchangeId(49), Exchange::Head)?;
@@ -1361,7 +1441,7 @@ fn application_refuses_replacement_and_routes_stream_until_explicit_stop() -> Re
 #[test]
 fn repository_validation_is_authorized_and_shared_across_application_threads() -> Result<()> {
     use runtime::{Services, git};
-    let (_dir, log, configs, worker) = tenants("repositories", &[A])?;
+    let (_dir, log, configs, worker) = tenants("repositories", &[*A])?;
     let catalog = Arc::new(git::PublicCatalog::default());
     let mut runtime = Runtime::start_with_services(
         log,
@@ -1385,12 +1465,12 @@ fn repository_validation_is_authorized_and_shared_across_application_threads() -
         })
     };
     let app = runtime.application(0);
-    let conn = app.connect(A)?;
+    let conn = app.connect(*A)?;
     assert!(matches!(
         app_request(app, conn, 1, check()),
         Err(Error::Denied)
     ));
-    app_request(app, conn, 2, app_resume_session(A, 1))?;
+    app_request(app, conn, 2, app_resume_session(*A, 1))?;
     // Deployment creation needs a live space. Refusal releases the exchange ID.
     assert!(matches!(
         app_request(app, conn, 1, check()),
@@ -1422,8 +1502,8 @@ fn repository_validation_is_authorized_and_shared_across_application_threads() -
         },
     );
     let other = runtime.application(1);
-    let second = other.connect(A)?;
-    app_request(other, second, 2, app_resume_session(A, 1))?;
+    let second = other.connect(*A)?;
+    app_request(other, second, 2, app_resume_session(*A, 1))?;
     for (index, tunnel) in [(0, conn), (1, second)] {
         let app = runtime.application(index);
         let Reply::Repository(found) = app_request(app, tunnel, 1, check())? else {
@@ -1438,8 +1518,8 @@ fn repository_validation_is_authorized_and_shared_across_application_threads() -
         ));
     }
     let app = runtime.application(1);
-    let denied = app.connect(A)?;
-    app_request(app, denied, 2, app_resume_session(A, 2))?;
+    let denied = app.connect(*A)?;
+    app_request(app, denied, 2, app_resume_session(*A, 2))?;
     assert!(matches!(
         app_request(app, denied, 1, check()),
         Err(Error::Denied)
@@ -1453,7 +1533,7 @@ fn single(
     name: &str,
     services: runtime::Services,
 ) -> Result<(Directory, Runtime, thread::JoinHandle<()>)> {
-    let (dir, log, configs, worker) = tenants(name, &[A])?;
+    let (dir, log, configs, worker) = tenants(name, &[*A])?;
     let runtime = Runtime::start_with_services(
         log,
         1.try_into().unwrap(),
@@ -1462,13 +1542,10 @@ fn single(
         Arc::new(services),
         || {
             let host = TestHost::default();
-            host.vault.unlock(
-                runtime::vault::Master::generate(
-                    PositiveU32(1),
-                    datamodel::entities::core::CustodySuite::Tdh2a,
-                )
-                .unwrap(),
-            );
+            host.vault.unlock(runtime::vault::NodeKeys::new(
+                LEADER.clone(),
+                datamodel::entities::core::CustodySuite::Tdh2a,
+            ));
             host
         },
     )?;
@@ -1507,8 +1584,8 @@ fn stalled_discovery_does_not_block_the_inbox_or_shutdown() -> Result<()> {
     };
     let (_dir, mut runtime, worker) = single("stall", services)?;
     let app = runtime.application(0);
-    let c = app.connect(A)?;
-    app_request(app, c, 1, app_resume_session(A, 1))?;
+    let c = app.connect(*A)?;
+    app_request(app, c, 1, app_resume_session(*A, 1))?;
     app_request(app, c, 2, Exchange::Write(create_space("apps")))?;
     app_request(app, c, 3, Exchange::Subscribe { series: None })?;
     let lookup = |repo: &str| {
@@ -1545,81 +1622,55 @@ fn stalled_discovery_does_not_block_the_inbox_or_shutdown() -> Result<()> {
 }
 
 #[test]
-fn password_login_publishes_before_binding_and_revocation_survives_restart() -> Result<()> {
-    let (dir, mut runtime, worker) = single("password", Default::default())?;
+fn session_revocation_survives_restart() -> Result<()> {
+    let (dir, mut runtime, worker) = single("revoke-session", Default::default())?;
     let app = runtime.application(0);
-    let c = app.connect(A)?;
-    let password = || Credential(b"fixture password".to_vec());
-    let login = |password| Exchange::PasswordLogin {
-        username: "alice".into(),
-        password,
-    };
-    assert!(matches!(
-        app_request(app, c, 1, Exchange::AuthMethods)?,
-        Reply::Methods {
-            passkey_required: false,
-            passkey_enabled: false,
-            ..
-        }
-    ));
-    app_request(app, c, 2, app_resume_session(A, 1))?;
-    app_request(
-        app,
-        c,
-        3,
-        Exchange::ChangePassword {
-            current: None,
-            next: password(),
-        },
-    )?;
-    assert!(matches!(
-        app_request(
-            app,
-            c,
-            4,
-            Exchange::ChangePassword {
-                current: None,
-                next: password()
-            }
-        ),
-        Err(Error::Denied)
-    ));
-    app_request(app, c, 5, Exchange::Logout)?;
-    assert!(matches!(
-        app_request(app, c, 6, login(Credential(b"wrong".to_vec()))),
-        Err(Error::Denied)
-    ));
-    assert!(matches!(
-        app_request(app, c, 7, Exchange::Head),
-        Err(Error::Denied)
-    ));
-    let Reply::SignedIn {
-        identity,
-        credential,
-    } = app_request(app, c, 6, login(password()))?
-    else {
+    let c = app.connect(*A)?;
+    let Reply::Authenticated(identity) = app_request(app, c, 1, app_resume_session(*A, 1))? else {
         panic!()
     };
-    assert_eq!(identity.principal_id, 9);
     let Caller::UserSession(id) = identity.caller else {
         panic!()
     };
-    assert!(matches!(
-        app_request(app, c, 7, Exchange::Head)?,
-        Reply::Head(Some(3))
-    ));
-    app_request(app, c, 8, Exchange::RenameAccount("new-name".into()))?;
-    let Reply::Account(info) = app_request(app, c, 9, Exchange::Account)? else {
+    let Reply::State(snapshot) = app_request(app, c, 12, Exchange::StateSnapshot)? else {
         panic!()
     };
-    assert!(info.has_password);
-    assert_eq!(info.name.as_deref(), Some("new-name"));
-    app_request(app, c, 10, Exchange::Logout)?;
-    let copy = Credential(credential.0.clone());
-    assert!(
-        matches!(app_request(app,c,11,Exchange::ResumeSession(copy))?,Reply::Authenticated(i) if i==identity)
+    let changes = &snapshot
+        .block
+        .as_ref()
+        .unwrap()
+        .core
+        .as_ref()
+        .unwrap()
+        .changes;
+    let session = changes
+        .iter()
+        .find_map(|change| match &change.leaf.as_ref()?.value {
+            CoreStateLeafValue::UserSessionWrapper(s) if s.value.unredacted.id == id => Some(s),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        session.value.redacted.token_hash.as_ref().unwrap().0,
+        vec![7]
     );
-    app_request(app, c, 12, Exchange::RevokeSession(id))?;
+    let next = session.metadata.authorship.version.0 + 1;
+    let mut hidden = session.value.clone();
+    hidden.redacted.token_hash = None;
+    assert!(
+        app_request(
+            app,
+            c,
+            13,
+            Exchange::Write(revoke_user_session(hidden, next))
+        )
+        .is_err()
+    );
+    let revoke = revoke_user_session(session.value.clone(), next);
+    assert!(matches!(
+        app_request(app, c, 14, Exchange::Write(revoke))?,
+        Reply::SelfRevoked(_)
+    ));
     assert!(matches!(next_output(app),Output::Close{connection} if connection==c));
     runtime.shutdown()?;
     worker.join().unwrap();
@@ -1634,7 +1685,7 @@ fn password_login_publishes_before_binding_and_revocation_survives_restart() -> 
             .token_hash
             .unwrap()
             .0,
-        credential.digest()
+        vec![7]
     );
     assert!(matches!(
         engine.session_identity(identity.caller, 1),
@@ -1645,11 +1696,11 @@ fn password_login_publishes_before_binding_and_revocation_survives_restart() -> 
 
 #[test]
 fn assets_and_secrets_use_pinned_authorized_versions() -> Result<()> {
-    let (_dir, mut runtime, worker) = enrollment_tests::with_custody("blobs")?;
+    let (_dir, mut runtime, worker, _) = enrollment_tests::with_custody("blobs")?;
     let gateway = runtime.gateway();
     let app = runtime.application(0);
-    let c = app.connect(A)?;
-    app_request(app, c, 1, app_resume_session(A, 1))?;
+    let c = app.connect(*A)?;
+    app_request(app, c, 1, app_resume_session(*A, 1))?;
     app_request(app, c, 2, Exchange::Write(create_space("apps")))?;
     let asset = AssetRef {
         asset_id: 1,
@@ -1666,16 +1717,19 @@ fn assets_and_secrets_use_pinned_authorized_versions() -> Result<()> {
         panic!()
     };
     let mut op = create_space("unused");
-    op.changes = vec![Mutation::Create(
-        Asset::from(LogicalAsset {
-            id: 0,
-            key: FileName("logo".into()),
-            directory_id: None,
-            space_id: SpaceNumber(1),
-            content_id: stored.content_id,
-        })
+    op.changes = vec![
+        Mutation::Create(
+            Asset::from(LogicalAsset {
+                id: 0,
+                key: FileName("logo".into()),
+                directory_id: None,
+                space_id: SpaceNumber(1),
+                content_id: stored.content_id,
+            })
+            .into(),
+        )
         .into(),
-    )];
+    ];
     let Reply::Written {
         frame: Some(frame), ..
     } = app_request(app, c, 4, Exchange::Write(op))?
@@ -1716,13 +1770,21 @@ fn assets_and_secrets_use_pinned_authorized_versions() -> Result<()> {
     };
     assert!(frame.core.as_ref().unwrap().changes.iter().any(|c|matches!(
         &c.leaf.as_ref().unwrap().value,
-        datamodel::wire::CoreStateLeafValue::SecretWrapper(v) if v.value.redacted.sealed.is_none() && v.value.redacted.value.is_none()
+        datamodel::wire::CoreStateLeafValue::SecretWrapper(v) if v.value.redacted.sealed.is_none()
     )));
     let r = SecretRef {
         secret_id: 7,
         version: PositiveU32(1),
     };
-    assert_eq!(reveal(app, c, r.clone())?, b"secret-test-value");
+    let reader = enrollment_tests::issuer_reader(app)?;
+    assert_eq!(reveal(app, reader, r.clone())?, b"secret-test-value");
+    let mut unsigned =
+        enrollment_tests::issuer_release(&custody::Recipient::new().unwrap(), r.clone());
+    unsigned.signature = [0; 64];
+    assert!(matches!(
+        app_request(app, reader, 84, Exchange::RevealSecret(Box::new(unsigned))),
+        Err(Error::Denied)
+    ));
     assert!(matches!(
         app_request(
             app,
@@ -1733,12 +1795,20 @@ fn assets_and_secrets_use_pinned_authorized_versions() -> Result<()> {
                 hostname: "example.org".into()
             }
         ),
-        Err(Error::Unavailable)
+        Err(Error::Denied)
     ));
     app_request(app, c, 9, Exchange::Logout)?;
-    app_request(app, c, 10, app_resume_session(A, 2))?;
+    app_request(app, c, 10, app_resume_session(*A, 2))?;
     assert!(matches!(
-        app_request(app, c, 11, Exchange::PrepareReveal(r)),
+        app_request(
+            app,
+            c,
+            11,
+            Exchange::RevealSecret(Box::new(enrollment_tests::issuer_release(
+                &custody::Recipient::new().unwrap(),
+                r
+            )))
+        ),
         Err(Error::Denied)
     ));
     assert!(matches!(
@@ -1756,7 +1826,7 @@ fn challenges_belong_to_one_exchange_and_login_occupies_its_slot() -> Result<()>
     let mut services = Services::default();
     let url = Url::parse("https://cluster.example.org").unwrap();
     services.passkeys.insert(
-        A,
+        *A,
         Arc::new(
             WebauthnBuilder::new("cluster.example.org", &url)
                 .unwrap()
@@ -1766,24 +1836,20 @@ fn challenges_belong_to_one_exchange_and_login_occupies_its_slot() -> Result<()>
     );
     let (_dir, mut runtime, worker) = single("challenges", services)?;
     let app = runtime.application(0);
-    let c = app.connect(A)?;
+    let c = app.connect(*A)?;
     let Reply::LoginChallenge(first) = app_request(app, c, 1, Exchange::PasskeyLogin)? else {
         panic!()
     };
     assert!(matches!(
-        app_request(app, c, 2, app_resume_session(A, 1)),
+        app_request(app, c, 2, app_resume_session(*A, 1)),
         Err(Error::Request("login already in progress"))
     ));
-    let wrong_step = serde_json::from_value(serde_json::json!({
-        "id":"AQ","rawId":"AQ","type":"public-key",
-        "response":{"attestationObject":"AQ","clientDataJSON":"AQ"}
-    }))
-    .unwrap();
-    app.send(
-        c,
-        ExchangeId(1),
-        Continuation::Registration(Box::new(wrong_step)),
-    )?;
+    let answer = datamodel::protocols::RootSignerAnswer {
+        signer_id: 1,
+        signature: [0; 64],
+        checkpoint: None,
+    };
+    app.send(c, ExchangeId(1), Continuation::RootSignature(answer))?;
     assert!(matches!(
         next_output(app),
         Output::Send {
@@ -1799,161 +1865,484 @@ fn challenges_belong_to_one_exchange_and_login_occupies_its_slot() -> Result<()>
     };
     assert_ne!(first.public_key.challenge, second.public_key.challenge);
     app.disconnect(c)?;
-    let c = app.connect(A)?;
-    app_request(app, c, 1, app_resume_session(A, 1))?;
-    let Reply::RegistrationChallenge(options) = app_request(app, c, 2, Exchange::PasskeyRegister)?
-    else {
+    let c = app.connect(*A)?;
+    let Reply::KeyChallenge(challenge) = app_request(app, c, 2, Exchange::KeyLogin)? else {
         panic!()
     };
-    assert_eq!(options.public_key.user.id.as_slice(), &[9; 16]);
-    assert!(
-        options
-            .public_key
-            .authenticator_selection
-            .unwrap()
-            .require_resident_key
-    );
-    app.open(c, ExchangeId(3), Exchange::Logout)?;
+    assert_eq!(challenge.tenant, *A);
     assert!(matches!(
-        next_output(app),
-        Output::Send {
-            message: Message::Reply {
-                id: ExchangeId(2),
-                result: Err(Error::Denied)
-            },
-            ..
-        }
+        app_request(app, c, 3, Exchange::PasskeyLogin),
+        Err(Error::Request("login already in progress"))
     ));
-    assert!(matches!(
-        next_output(app),
-        Output::Send {
-            message: Message::Reply {
-                id: ExchangeId(3),
-                result: Ok(Reply::LoggedOut)
-            },
-            ..
-        }
-    ));
+    app.disconnect(c)?;
     runtime.shutdown()?;
     worker.join().unwrap();
     Ok(())
 }
 
+/// The first guard key of a cluster and its copy for the guard recipient.
+fn founding_guard(
+    node_keys: &auth::vault::NodeKeys,
+    tenant: &TenantId,
+    recipient: &RecipientEntry,
+) -> Vec<engine::Entity> {
+    let version = engine::custody::FIRST_GUARD_VERSION;
+    let commitment = node_keys.generate_guard(version).unwrap();
+    guard_records(node_keys, tenant, recipient, commitment)
+}
+
+/// The records of a guard key that the node holds already. One fixture
+/// host founds several tenants with the same key.
+fn guard_records(
+    node_keys: &auth::vault::NodeKeys,
+    tenant: &TenantId,
+    recipient: &RecipientEntry,
+    commitment: [u8; 32],
+) -> Vec<engine::Entity> {
+    let version = engine::custody::FIRST_GUARD_VERSION;
+    let guard = GuardKey {
+        id: 1,
+        version,
+        commitment: Some(commitment),
+    };
+    let copy = GuardKeyRecovery::from(LogicalGuardKeyRecovery {
+        id: 1,
+        guard_key_id: 1,
+        recipient: recipient.into(),
+        wrap: node_keys.guard_copy(tenant, version, recipient).unwrap(),
+    });
+    vec![guard.into(), copy.into()]
+}
+
+fn root_keys() -> auth::vault::RootKeys {
+    auth::vault::RootKeys::of(&auth::vault::Phrase::generate().unwrap())
+}
+
+static PHRASE: LazyLock<auth::vault::Phrase> =
+    LazyLock::new(|| auth::vault::Phrase::generate().unwrap());
+
+/// The root of every fixture cluster.
+static ROOT: LazyLock<auth::vault::RootKeys> = LazyLock::new(fixture_root);
+
+fn fixture_root() -> auth::vault::RootKeys {
+    auth::vault::RootKeys::of(&PHRASE)
+}
+
+fn root_bundle() -> RootBundle {
+    ROOT.bundle()
+}
+
+type Authorities = std::collections::BTreeMap<u8, (Vec<u8>, Vec<u8>)>;
+static AUTHORITIES: LazyLock<std::sync::Mutex<Authorities>> = LazyLock::new(Default::default);
+
+/// `founding_of` states the fingerprint of this CA. A fixture that seals
+/// another one states that fingerprint in its founding.
+fn fixture_ca(nonce: u8) -> runtime::pki::Authority {
+    let mut made = AUTHORITIES.lock().unwrap();
+    let (certificate, key) = made.entry(nonce).or_insert_with(|| {
+        let ca = runtime::pki::Authority::generate("test-cluster", 0).unwrap();
+        (ca.certificate, ca.key.0.clone())
+    });
+    runtime::pki::Authority {
+        certificate: certificate.clone(),
+        key: runtime::Credential(key.clone()),
+    }
+}
+
+fn founding_of(nonce: u8, leader: &auth::vault::Seed, custodian: bool) -> control::Founding {
+    let ingress = ExactScope {
+        scope: KeyScope::Ingress.into(),
+    };
+    let selectors = vec![
+        CustodyEntitlementSelectors::AllSpaces(AllSpaces {}),
+        CustodyEntitlementSelectors::ExactScope(ingress),
+    ];
+    control::Founding {
+        bundle: root_bundle(),
+        leader: leader.principal_key(),
+        standbys: vec![],
+        leader_entitlement: custodian.then_some(selectors),
+        verification: VerificationPolicy {
+            write_trust: WriteTrust::VerifiedWrites,
+            worker_minimum: VerificationLevel::Projection,
+            custodian_minimum: VerificationLevel::Redacted,
+        },
+        cluster_ca_fingerprint: runtime::pki::fingerprint(&fixture_ca(nonce).certificate).unwrap(),
+        nonce: [nonce; 32],
+    }
+}
+
+fn founded(founding: &control::Founding) -> control::Verified {
+    control::genesis(&founding.changes(), &[]).unwrap()
+}
+
+fn cluster_id(founding: &control::Founding) -> TenantId {
+    founded(founding).cluster_id
+}
+
+fn found(
+    e: &mut Engine,
+    founding: &control::Founding,
+    leader: Node,
+    node_keys: &auth::vault::NodeKeys,
+    mut access: Vec<engine::Entity>,
+    now: i64,
+) -> Result<()> {
+    let genesis = founded(founding);
+    let recipient = control::guard_recipient(&genesis.state);
+    access.extend(founding_guard(node_keys, &genesis.cluster_id, recipient));
+    found_with(e, founding, leader, access, now)
+}
+
+fn found_with(
+    e: &mut Engine,
+    founding: &control::Founding,
+    leader: Node,
+    access: Vec<engine::Entity>,
+    now: i64,
+) -> Result<()> {
+    e.fixture_unsigned = true;
+    e.start_primary(1, 1, now)?;
+    let write = ControlWrite {
+        changes: founding.changes(),
+        signatures: vec![],
+    };
+    let input = engine::control::ControlInput {
+        nodes: vec![leader],
+        leader: None,
+        seal: None,
+    };
+    e.apply_control(now, 1, write, input)?;
+    e.bootstrap_access(now, access)
+}
+
+/// A decision is the first write of its block.
+fn decide_on(
+    e: &mut Engine,
+    now: i64,
+    edit: impl FnOnce(&mut control::Decision<'_>),
+) -> Result<()> {
+    let previous = e.control().expect("a founded cluster").clone();
+    let mut decision = control::Decision::new(&previous.state);
+    edit(&mut decision);
+    let mut submission = auth::vault::propose(&previous, decision.finish())?;
+    let signer = ROOT.signer(&previous.state).unwrap();
+    let role = datamodel::control::SignatureRole::Root;
+    auth::vault::countersign(&previous, &mut submission, &signer, role)?;
+    let input = engine::control::ControlInput {
+        nodes: submission.nodes,
+        leader: None,
+        seal: None,
+    };
+    e.apply_control(now, submission.control_seq.0, submission.write, input)
+}
+
 #[test]
-fn invite_and_recovery_are_single_use_and_do_not_sign_in_the_recipient() -> Result<()> {
-    use runtime::access::{Invitation, NewCredentials};
-    let (_dir, mut runtime, worker) = single("links", Default::default())?;
+fn a_cluster_is_founded_from_a_bundle_of_three_signers() -> Result<()> {
+    use auth::vault::{self, NodeKeys};
+    let dir = tempfile::tempdir()?;
+    let page = PageSize::new(16384).unwrap();
+    let signers = [root_keys(), root_keys(), root_keys()];
+    let bundle = vault::root_bundle(
+        signers.iter().map(|keys| keys.signing_key()).collect(),
+        2,
+        signers[0].custody.wrapping_key(),
+        signers[0].guard.wrapping_key(),
+    );
+    let mut file = RootBundleFile {
+        bundle: bundle.clone(),
+        signatures: vec![],
+    };
+    for (id, keys) in (1..).zip(&signers) {
+        assert!(vault::verify_bundle_file(&file).is_err());
+        let signer = vault::RootSigner::new(id, keys.signing.clone());
+        signer.sign_bundle(&mut file).unwrap();
+    }
+    assert_eq!(vault::verify_bundle_file(&file), Ok(&bundle));
+
+    let mut founding = founding_of(4, &LEADER, true);
+    founding.bundle = bundle;
+    let genesis = founded(&founding);
+    let id = genesis.cluster_id;
+    assert_eq!(genesis.control_seq, 1);
+    assert_eq!(genesis.control_head, id);
+    assert_ne!(id, TENANTS[3]);
+    let root = &genesis.state.root_signing.value;
+    assert_eq!((root.signers.len(), root.threshold), (3, 2));
+    for (signer, keys) in control::root_signers(&genesis.state).zip(&signers) {
+        assert_eq!(signer.signing_key, keys.signing_key());
+    }
+    let recipient = control::custody_recipient(&genesis.state);
+    assert_eq!(
+        recipient.value.wrapping_key,
+        signers[0].custody.wrapping_key()
+    );
+
+    let (log, worker) = Log::open(dir.path(), 1 << 20)?.start(1 << 16)?;
+    let reader = log.reader.clone();
+    let host = TestHost::default();
+    host.vault
+        .unlock(NodeKeys::new(LEADER.clone(), CustodySuite::Tdh2a));
+    let node_keys = host.vault.current().unwrap();
+    let state = dir.path().join("founded.mat");
+    let mut writer = Committer::new(log);
+    writer.attach(id, Engine::create(&state, page)?, |_, _| unreachable!())?;
+    writer.run(
+        id,
+        |e| {
+            let leader = enrollment_tests::primary();
+            let tls = leader.unredacted.reported.tls_key_fingerprint;
+            found(e, &founding, leader, &node_keys, initial_access(), 0)?;
+            e.provision_settings(0, enrollment_tests::cluster::settings(":9443", false))?;
+            runtime::enrollment::bootstrap(e, id, &host, &genesis, &tls, fixture_ca(4))
+        },
+        |p| host.sign(id, p),
+    )?;
+    writer.wait()?.unwrap();
+    let engine = writer.detach(&id);
+    assert_eq!(engine.control(), Some(&genesis));
+    let head = engine.head().unwrap().clone();
+    assert_eq!(head.block_seq.0, 1);
+    engine.close()?;
+    drop(writer);
+    worker.join().unwrap();
+
+    let record = reader.get(id, 1)?;
+    let block = <datamodel::block::Block as datamodel::Record>::decode(record.payload()).unwrap();
+    let first = &block.writes[0];
+    assert_eq!(first.header.operation_id, engine::control::APPLY_CONTROL);
+    assert_eq!(first.header.author_kind, AuthorKind::Root);
+    let decisions = |write: &&datamodel::block::WriteEvent| {
+        write.header.operation_id == engine::control::APPLY_CONTROL
+    };
+    assert_eq!(block.writes.iter().filter(decisions).count(), 1);
+
+    let mut replay = Engine::create(dir.path().join("replay.mat"), page)?;
+    replay.recover_controlled(&reader, id)?;
+    assert_eq!(replay.control(), Some(&genesis));
+    assert_eq!(replay.head(), Some(&head));
+    assert_eq!(replay.leader_node(), 1);
+    let mut other = Engine::open(&state, page)?;
+    assert!(matches!(
+        other.recover_controlled(&reader, *A),
+        Err(Error::Law(&engine::law::CONTROL_WRITE_COMMITMENT))
+    ));
+    Ok(())
+}
+
+// Admit the first user through the public root-signed write path.
+fn login_cluster(
+    mut services: runtime::Services,
+    material: impl FnOnce(TenantId) -> UserKeyMaterial,
+) -> Result<(
+    tempfile::TempDir,
+    TenantId,
+    Runtime,
+    thread::JoinHandle<()>,
+    auth::vault::RootKeys,
+)> {
+    use auth::vault::{NodeKeys, Seed};
+    let dir = tempfile::tempdir()?;
+    let (log, worker) = Log::open(dir.path(), 1 << 20)?.start(1 << 16)?;
+    let host = TestHost {
+        unsigned_seal: true,
+        // Publish signed CA changes through the live listener refresh path.
+        cluster: Some(Default::default()),
+        ..Default::default()
+    };
+    let ca = runtime::pki::Authority::generate("test-cluster", 0).unwrap();
+    host.vault.unlock(NodeKeys::new(
+        Seed::generate().unwrap(),
+        CustodySuite::Standard,
+    ));
+    let leader = host.vault.current().unwrap();
+    let keys = root_keys();
+    let mut founding = founding_of(3, leader.seed(), true);
+    founding.bundle = keys.bundle();
+    founding.verification.write_trust = WriteTrust::TrustedLeader;
+    founding.cluster_ca_fingerprint = runtime::pki::fingerprint(&ca.certificate).unwrap();
+    let position = founded(&founding);
+    let id = position.cluster_id;
+    let mut primary = enrollment_tests::primary();
+    primary.unredacted.signing_key = leader.signing_key();
+    let tls = primary.unredacted.reported.tls_key_fingerprint;
+    if let Some(rp) = services.passkeys.remove(&*A) {
+        services.passkeys.insert(id, rp);
+    }
+    let mut writer = Committer::new(log.clone());
+    writer.attach(
+        id,
+        Engine::create(dir.path().join("login.mat"), PageSize::new(16384).unwrap())?,
+        |_, _| unreachable!(),
+    )?;
+    writer.run(
+        id,
+        |e| {
+            let [template, _] = engine::builtin::templates();
+            found(e, &founding, primary, &leader, vec![template.into()], 0)?;
+            let mut cfg = enrollment_tests::cluster::settings(":9443", false);
+            cfg.unredacted.custody_suite = leader.suite;
+            e.provision_settings(0, cfg)?;
+            runtime::enrollment::bootstrap(e, id, &host, &position, &tls, ca)
+        },
+        |p| host.sign(id, p),
+    )?;
+    writer.wait()?.unwrap();
+    writer.detach(&id).close()?;
+    let engine = Engine::open(dir.path().join("login.mat"), PageSize::new(16384).unwrap())?;
+    let config = TenantConfig {
+        id,
+        engine,
+        primary: Primary { node: 1, epoch: 1 },
+    };
+    drop(writer);
+    let mut host = Some(host);
+    let mut runtime = Runtime::start_with_services(
+        log,
+        1.try_into().unwrap(),
+        vec![vec![config]],
+        8.try_into().unwrap(),
+        Arc::new(services),
+        || host.take().unwrap(),
+    )?;
     let app = runtime.application(0);
-    let admin = app.connect(A)?;
-    let peer = app.connect(A)?;
-    let bob = app.connect(A)?;
-    app_request(app, admin, 1, app_resume_session(A, 1))?;
-    app_request(app, bob, 1, app_resume_session(A, 2))?;
-    let invite = || {
-        Exchange::CreateInvite(Invitation {
-            label: Some(Label("dev".into())),
-            max_uses: 1,
-            expires_in_days: None,
-            grants: vec![],
+    let c = app.connect(id)?;
+    let proposed = datamodel::authority::admin_proposal(
+        position.control_seq.into(),
+        0,
+        [3; 8],
+        "alice".into(),
+        vec![9; 16],
+        material(id),
+    );
+    let mut event = datamodel::block::WriteEvent {
+        header: proposed.header.into(),
+        mutations: proposed.mutations,
+        signature: None,
+    };
+    let signer = keys.signer(&position.state).unwrap();
+    let head = &position.control_head;
+    auth::authority::sign_root(&id, position.control_seq, head, &mut event, &signer).unwrap();
+    let op = Operation {
+        header: event.header,
+        signature: event.signature,
+        changes: event
+            .mutations
+            .into_iter()
+            .map(|m| m.try_into().unwrap())
+            .collect(),
+    };
+    app_request(app, c, 1, Exchange::Write(op))?;
+    app.disconnect(c)?;
+    Ok((dir, id, runtime, worker, keys))
+}
+
+#[test]
+fn phrase_login_requires_a_fresh_proof_and_no_public_origin() -> Result<()> {
+    use ring::signature::KeyPair;
+    let phrase = admin_key::phrase::generate().unwrap();
+    let (_dir, tenant, mut runtime, worker, _) = login_cluster(Default::default(), |id| {
+        let key = admin_key::phrase::derive(&phrase, &id).unwrap();
+        UserKeyMaterial::ExternalSigningKey(ExternalSigningKey {
+            public_key: key.public_key().as_ref().try_into().unwrap(),
         })
-    };
-    assert!(matches!(
-        app_request(app, bob, 2, invite()),
-        Err(Error::Denied)
-    ));
-    let Reply::CreatedLink { token, .. } = app_request(app, admin, 2, invite())? else {
-        panic!()
-    };
-    let credentials = || NewCredentials {
-        password: Some(Credential(b"new password".to_vec())),
-        register_passkey: false,
-    };
-    let accept = || Exchange::AcceptInvite {
-        link: Credential(token.0.clone()),
-        name: "new".into(),
-        credentials: credentials(),
-    };
-    assert!(matches!(
-        app_request(app, peer, 1, accept())?,
-        Reply::PendingApproval(_)
-    ));
-    assert!(matches!(
-        app_request(app, peer, 1, accept()),
-        Err(Error::Denied)
-    ));
-    assert!(matches!(
-        app_request(app, peer, 1, Exchange::Head),
-        Err(Error::Denied)
-    ));
-    let Reply::CreatedLink { token, .. } =
-        app_request(app, admin, 2, Exchange::CreateRecovery(10))?
-    else {
-        panic!()
-    };
-    assert!(
-        matches!(app_request(app,peer,2,Exchange::LinkInfo(Credential(token.0.clone())))?,Reply::LinkInfo(Some(name)) if name=="bob")
-    );
-    assert!(matches!(
-        app_request(
-            app,
-            peer,
-            2,
-            Exchange::RedeemRecovery {
-                link: token,
-                credentials: credentials()
-            }
-        )?,
-        Reply::PendingApproval(10)
-    ));
-    assert!(matches!(next_output(app),Output::Close{connection} if connection==bob));
-    assert!(matches!(
-        app_request(app, peer, 2, app_resume_session(A, 2)),
-        Err(Error::Denied)
-    ));
-    runtime.shutdown()?;
-    worker.join().unwrap();
-    Ok(())
-}
-
-#[test]
-fn agent_delegation_can_resume_and_self_revoke() -> Result<()> {
-    let (_dir, mut runtime, worker) = single("agent", Default::default())?;
+    })?;
+    let key = admin_key::phrase::derive(&phrase, &tenant).unwrap();
     let app = runtime.application(0);
-    let human = app.connect(A)?;
-    let agent = app.connect(A)?;
-    app_request(app, human, 1, app_resume_session(A, 1))?;
-    let Reply::Agent(token) = app_request(app, human, 2, Exchange::CreateAgentSession)? else {
-        panic!()
-    };
-    assert!(
-        matches!(app_request(app,agent,1,Exchange::ResumeSession(token.credential))?,Reply::Authenticated(identity) if identity.caller==Caller::AgentSession(token.session_id))
-    );
+    let c = app.connect(tenant)?;
     assert!(matches!(
-        app_request(app, agent, 2, Exchange::CreateAgentSession),
-        Err(Error::Denied)
+        app_request(app, c, 1, Exchange::AuthMethods)?,
+        Reply::Methods {
+            passkey_enabled: false,
+            ..
+        }
     ));
-    for (connection, shown) in [(human, true), (agent, false)] {
-        let Reply::State(snapshot) = app_request(app, connection, 4, Exchange::StateSnapshot)?
-        else {
+    let begin = || -> Result<_> {
+        let Reply::KeyChallenge(ctx) = app_request(app, c, 2, Exchange::KeyLogin)? else {
             panic!()
         };
-        let changes = &snapshot
-            .block
-            .as_ref()
-            .unwrap()
-            .core
-            .as_ref()
-            .unwrap()
-            .changes;
-        assert_eq!(changes.iter().any(|c| c.path.first() == Some(&4)), shown);
-    }
-    app_request(
-        app,
-        agent,
-        3,
-        Exchange::RevokeAgentSession(token.session_id),
-    )?;
-    assert!(matches!(next_output(app),Output::Close{connection} if connection==agent));
+        assert_eq!(ctx.tenant, tenant);
+        let public = key.public_key().as_ref();
+        let digest = datamodel::authority::login_digest(&ctx, "alice", public);
+        Ok(datamodel::protocols::KeyAssertion {
+            username: "alice".into(),
+            public_key: public.to_vec(),
+            signature: key.sign(&digest).as_ref().to_vec(),
+        })
+    };
+    let finish = |proof| {
+        app.send(c, ExchangeId(2), Continuation::KeyAssertion(proof))?;
+        typed_reply(&mut VecDeque::from([next_output(app)]), c, ExchangeId(2))
+    };
+    let mut wrong = begin()?;
+    wrong.username = "bob".into();
+    assert!(matches!(finish(wrong), Err(Error::Denied)));
+    let proof = begin()?;
+    let Reply::SignedIn {
+        identity,
+        credential,
+    } = finish(proof.clone())?
+    else {
+        panic!()
+    };
+    assert_eq!(identity.principal_id, 1);
+    app_request(app, c, 3, Exchange::Logout)?;
+    begin()?;
+    assert!(matches!(finish(proof), Err(Error::Denied)));
+    assert!(
+        matches!(app_request(app,c,5,Exchange::ResumeSession(credential))?,Reply::Authenticated(i) if i==identity)
+    );
+    // Authentication alone cannot author a core write, even on a trusted leader.
+    let Reply::Account(account) = app_request(app, c, 6, Exchange::Account)? else {
+        panic!()
+    };
+    let ctx = account.signing.unwrap();
+    assert!(ctx.relying_party_id.is_empty());
+    assert_eq!(ctx.credentials.len(), 1);
+    let temporary = ring::signature::Ed25519KeyPair::from_seed_unchecked(&[9; 32]).unwrap();
+    let delegate = UserSigningKey {
+        id: 0,
+        user_key_id: ctx.credentials[0].id,
+        user_id: identity.principal_id,
+        public_key: temporary.public_key().as_ref().try_into().unwrap(),
+        lifetime: 300_000,
+        status: UserSigningKeyStatus::Active,
+    };
+    let signed = |operation_id, change: Mutation, signer: &ring::signature::Ed25519KeyPair| {
+        let header = EventHeader {
+            author: identity.principal_id,
+            ..user_header(operation_id)
+        };
+        let mut event = datamodel::block::WriteEvent {
+            header: header.clone(),
+            mutations: vec![change.clone().into()],
+            signature: None,
+        };
+        auth::authority::sign(&tenant, &mut event, 1, signer, None).unwrap();
+        Operation {
+            header,
+            signature: event.signature,
+            changes: vec![change.into()],
+        }
+    };
+    let enable = signed(ops::ENABLE_WRITES, Mutation::Create(delegate.into()), &key);
+    let unsigned = Operation {
+        header: enable.header.clone(),
+        changes: enable.changes.clone(),
+        signature: None,
+    };
+    assert!(app_request(app, c, 7, Exchange::Write(unsigned)).is_err());
+    app_request(app, c, 8, Exchange::Write(enable))?;
+    let space = Space {
+        id: SpaceNumber(0),
+        name: Label("garden".into()),
+    };
+    let write = signed(
+        ops::ENTITY_WRITES,
+        Mutation::Create(space.into()),
+        &temporary,
+    );
+    app_request(app, c, 9, Exchange::Write(write))?;
     runtime.shutdown()?;
     worker.join().unwrap();
     Ok(())
@@ -1977,7 +2366,7 @@ fn register_sign_in_and_reject_a_replayed_passkey_assertion() -> Result<()> {
     const ORIGIN: &str = "https://cluster.example.org";
     let mut services = Services::default();
     services.passkeys.insert(
-        A,
+        *A,
         Arc::new(
             WebauthnBuilder::new(HOST, &Url::parse(ORIGIN).unwrap())
                 .unwrap()
@@ -1985,21 +2374,12 @@ fn register_sign_in_and_reject_a_replayed_passkey_assertion() -> Result<()> {
                 .unwrap(),
         ),
     );
-    let (_dir, mut runtime, worker) = single("webauthn", services)?;
-    let app = runtime.application(0);
-    let c = app.connect(A)?;
-    app_request(app, c, 1, app_resume_session(A, 1))?;
-    let Reply::RegistrationChallenge(options) = app_request(app, c, 2, Exchange::PasskeyRegister)?
-    else {
-        panic!()
-    };
     let client_data = |kind: &str, challenge: &[u8]| {
         json!({"type":kind,"challenge":B64::encode_string(challenge),"origin":ORIGIN,"crossOrigin":false}).to_string()
     };
-    let register = client_data("webauthn.create", &options.public_key.challenge);
     let id = [17; 32];
     let raw = B64::encode_string(&id);
-    // Local test authenticator with a fresh ES256 key and "none" attestation.
+    // Local test authenticator with a fresh ES256 key.
     let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).unwrap();
     let key = EcKey::generate(&group).unwrap();
     let point = key
@@ -2010,32 +2390,13 @@ fn register_sign_in_and_reject_a_replayed_passkey_assertion() -> Result<()> {
             &mut BigNumContext::new().unwrap(),
         )
         .unwrap();
-    let mut auth = sha256(HOST.as_bytes()).to_vec();
-    auth.extend([0x45, 0, 0, 0, 0]);
-    auth.extend([0; 16]);
-    auth.extend([0, 32]);
-    auth.extend(id);
-    // CBOR COSE EC2 key with the two uncompressed coordinates.
-    auth.extend([0xa5, 1, 2, 3, 0x26, 0x20, 1, 0x21, 0x58, 32]);
-    auth.extend(&point[1..33]);
-    auth.extend([0x22, 0x58, 32]);
-    auth.extend(&point[33..]);
-    let mut attestation = b"\xa3\x63fmt\x64none\x67attStmt\xa0\x68authData\x58".to_vec();
-    attestation.push(auth.len().try_into().unwrap());
-    attestation.extend(auth);
-    let proof=serde_json::from_value(json!({"id":raw,"rawId":raw,"type":"public-key","response":{"attestationObject":B64::encode_string(&attestation),"clientDataJSON":B64::encode_string(register.as_bytes())}})).unwrap();
-    app.send(
-        c,
-        ExchangeId(2),
-        Continuation::Registration(Box::new(proof)),
-    )?;
-    let Reply::Account(account) =
-        typed_reply(&mut VecDeque::from([next_output(app)]), c, ExchangeId(2))?
-    else {
-        panic!()
-    };
-    assert_eq!(account.passkeys[0].id, id);
-    app_request(app, c, 3, Exchange::Logout)?;
+    let material = UserKeyMaterial::WebAuthnKey(WebAuthnKey {
+        credential_id: NonEmptyBytes(id.to_vec()),
+        public_key: NonEmptyBytes(point.clone()),
+    });
+    let (_dir, tenant, mut runtime, worker, _) = login_cluster(services, |_| material)?;
+    let app = runtime.application(0);
+    let c = app.connect(tenant)?;
     let Reply::LoginChallenge(options) = app_request(app, c, 4, Exchange::PasskeyLogin)? else {
         panic!()
     };
@@ -2052,10 +2413,38 @@ fn register_sign_in_and_reject_a_replayed_passkey_assertion() -> Result<()> {
     };
     app.send(c, ExchangeId(4), assertion())?;
     assert!(
-        matches!(typed_reply(&mut VecDeque::from([next_output(app)]),c,ExchangeId(4))?,Reply::SignedIn{identity,..} if identity.principal_id==9)
+        matches!(typed_reply(&mut VecDeque::from([next_output(app)]),c,ExchangeId(4))?,Reply::SignedIn{identity,..} if identity.principal_id==1)
     );
+    let Reply::Account(account) = app_request(app, c, 7, Exchange::Account)? else {
+        panic!()
+    };
+    assert_eq!(account.passkeys[0].id, id);
+    let revoked = UserKey {
+        id: 1,
+        user_id: 1,
+        label: String::new(),
+        status: UserKeyStatus::Revoked,
+        material: UserKeyMaterial::WebAuthnKey(WebAuthnKey {
+            credential_id: NonEmptyBytes(id.to_vec()),
+            public_key: NonEmptyBytes(point),
+        }),
+    };
+    let revoke = Operation {
+        header: EventHeader {
+            author: 1,
+            ..user_header(ops::REVOKE_USER_KEY)
+        },
+        changes: vec![
+            Mutation::Update {
+                entity: revoked.into(),
+                version: 2,
+            }
+            .into(),
+        ],
+        signature: None,
+    };
     assert!(matches!(
-        app_request(app, c, 5, Exchange::DeletePasskey(id.to_vec())),
+        app_request(app, c, 5, Exchange::Write(revoke)),
         Err(Error::Denied)
     ));
     app_request(app, c, 6, Exchange::Logout)?;
@@ -2071,64 +2460,96 @@ fn register_sign_in_and_reject_a_replayed_passkey_assertion() -> Result<()> {
 }
 
 #[test]
-fn root_authority_is_rechecked_after_verification_and_rotation() -> Result<()> {
-    let (_dir, mut runtime, worker) = single("root", Default::default())?;
+fn the_root_inventory_and_the_admin_list_take_a_signature_of_a_signer_of_the_bundle() -> Result<()>
+{
+    use auth::vault;
+    use datamodel::protocols::{KeyChallenge, RecoveryInventory};
+    use ring::signature::KeyPair;
+
+    let (_dir, tenant, mut runtime, worker, keys) = login_cluster(Default::default(), |_| {
+        UserKeyMaterial::ExternalSigningKey(ExternalSigningKey {
+            public_key: enrollment_tests::pair(8)
+                .public_key()
+                .as_ref()
+                .try_into()
+                .unwrap(),
+        })
+    })?;
     let app = runtime.application(0);
-    let admin = app.connect(A)?;
-    let peer = app.connect(A)?;
-    app_request(app, admin, 1, app_resume_session(A, 1))?;
-    let Reply::RootKey(code) = app_request(app, admin, 2, Exchange::RotateRootKey)? else {
+    let peer = app.connect(tenant)?;
+    let signer = vault::RootSigner::new(1, keys.signing.clone());
+    let outsider = root_keys();
+    let outsider = vault::RootSigner::new(signer.id, outsider.signing.clone());
+    let unstated = vault::RootSigner::new(2, keys.signing.clone());
+    let answer = |signer: &vault::RootSigner, digest: [u8; 32]| signer.answer(&digest, None);
+    let challenge = |begin: Exchange| -> Result<KeyChallenge> {
+        let Reply::KeyChallenge(challenge) = app_request(app, peer, 1, begin)? else {
+            panic!()
+        };
+        assert_eq!(challenge.tenant, tenant);
+        Ok(challenge)
+    };
+    let finish = |step| {
+        app.send(peer, ExchangeId(1), step)?;
+        typed_reply(&mut VecDeque::from([next_output(app)]), peer, ExchangeId(1))
+    };
+    let inventory = |signer: &vault::RootSigner| -> Result<Box<RecoveryInventory>> {
+        let challenge = challenge(Exchange::RootRecovery)?;
+        let digest = datamodel::authority::root_recovery_digest(&challenge);
+        let proof = Continuation::RecoveryProof(answer(signer, digest));
+        let Reply::RecoveryInventory(v) = finish(proof)? else {
+            panic!()
+        };
+        Ok(v)
+    };
+    let admins = |signer: &vault::RootSigner| {
+        let challenge = challenge(Exchange::RootAdmins)?;
+        let digest = datamodel::authority::root_admins_digest(&challenge);
+        finish(Continuation::RootSignature(answer(signer, digest)))
+    };
+    for other in [&outsider, &unstated] {
+        assert!(matches!(inventory(other), Err(Error::Denied)));
+        assert!(matches!(admins(other), Err(Error::Denied)));
+    }
+    // A signature for one read does not authorise the other.
+    let crossed = challenge(Exchange::RootAdmins)?;
+    let digest = datamodel::authority::root_recovery_digest(&crossed);
+    let crossed = Continuation::RootSignature(answer(&signer, digest));
+    assert!(matches!(finish(crossed), Err(Error::Denied)));
+
+    let current = inventory(&signer)?;
+    let position = ::client::root::verify(&tenant, None, &current.control).unwrap();
+    assert_eq!(position.cluster_id, tenant);
+    assert_eq!(position.control_seq, 1);
+    assert_eq!(current.control.writes.len(), 1);
+    assert_eq!(keys.signer(&position.state).unwrap().id, signer.id);
+    assert_eq!(control::leadership_epoch(&position.state), 1);
+    assert!(current.head.block_seq >= 2);
+    let [guard] = &current.guard_keys[..] else {
         panic!()
     };
-    let copy = || Credential(code.0.clone());
-    assert!(
-        matches!(app_request(app,peer,1,Exchange::RootAdmins(copy()))?,Reply::RootAdmins(rows) if rows.len()==1)
-    );
-    assert!(matches!(
-        app_request(app, peer, 2, Exchange::UnlockSecrets(copy()))?,
-        Reply::Unlocked {
-            rotation_due: false
-        }
-    ));
-    let Reply::SignedIn { identity, .. } = app_request(
-        app,
-        peer,
-        3,
-        Exchange::CreateRootAdmin {
-            proof: copy(),
-            name: "newadmin".into(),
-            password: None,
-        },
-    )?
-    else {
+    assert_eq!(guard.version, engine::custody::FIRST_GUARD_VERSION);
+    assert!(guard.commitment.is_some());
+    let coverage = &current.coverage;
+    let custody = control::custody_recipient(&position.state);
+    let guard_recipient = control::guard_recipient(&position.state);
+    assert_eq!(coverage.custody, WrappingKeyRef::from(custody));
+    assert_eq!(coverage.guard, WrappingKeyRef::from(guard_recipient));
+    let [covered] = &coverage.guard_keys[..] else {
         panic!()
     };
-    assert!(
-        matches!(app_request(app,peer,4,Exchange::Account)?,Reply::Account(a) if a.cluster_admin)
-    );
-    app_request(app, peer, 5, Exchange::Logout)?;
-    let Reply::SignedIn {
-        identity: recovered,
-        ..
-    } = app_request(
-        app,
-        peer,
-        3,
-        Exchange::RecoverRootAdmin {
-            proof: copy(),
-            user: identity.principal_id,
-            password: None,
-        },
-    )?
-    else {
-        panic!()
-    };
-    assert_ne!(identity.caller, recovered.caller);
-    app_request(app, admin, 6, Exchange::RotateRootKey)?;
-    assert!(matches!(
-        app_request(app, peer, 7, Exchange::RootAdmins(code)),
-        Err(Error::Denied)
-    ));
+    assert_eq!(covered.guard_key_id, guard.id);
+    assert_eq!(covered.copies, [coverage.guard.clone()]);
+    assert!(covered.current);
+    assert!(!current.keys.is_empty());
+    for key in &current.keys {
+        let covered = coverage.keys.iter().find(|k| k.key_id == key.id);
+        assert_eq!(covered.is_some(), key.public_key().is_some());
+        assert!(covered.is_none_or(|k| k.current && k.copies == [coverage.custody.clone()]));
+    }
+    let leader = control::leader(&position.state).id;
+    assert!(current.work.iter().all(|w| w.principal_id == Some(leader)));
+    assert!(matches!(admins(&signer)?, Reply::RootAdmins(users) if users.len() == 1));
     runtime.shutdown()?;
     worker.join().unwrap();
     Ok(())
@@ -2148,17 +2569,17 @@ fn durable_assets_are_scoped_and_verified_before_delivery() -> Result<()> {
         let mut file = assets::temporary_file().await?;
         file.write_all(&[10, 11]).await?;
         file.flush().await?;
-        let stored = storage.store_file(A, file, [1; 32], None, true).await?;
+        let stored = storage.store_file(*A, file, [1; 32], None, true).await?;
         let reopened = Arc::new(assets::Directory(dir.0.clone()));
         let mut bytes = Vec::new();
         reopened
-            .reader(A, &stored.storage_key)
+            .reader(*A, &stored.storage_key)
             .await?
             .read_to_end(&mut bytes)
             .await?;
         assert_eq!(bytes, [10, 11]);
-        assert!(reopened.reader(B, &stored.storage_key).await.is_err());
-        assert!(reopened.reader(A, "../invalid").await.is_err());
+        assert!(reopened.reader(*B, &stored.storage_key).await.is_err());
+        assert!(reopened.reader(*A, "../invalid").await.is_err());
         let content = AssetContent::from(LogicalAssetContent {
             id: 1,
             storage_key: NonEmptyString(stored.storage_key),
@@ -2168,106 +2589,271 @@ fn durable_assets_are_scoped_and_verified_before_delivery() -> Result<()> {
             state: AssetContentState::Attached(Attached {}),
         });
         let storage = assets::Storage::new(reopened, 1.try_into().unwrap())?;
-        assert!(storage.verified_file(A, &content, None).await.is_err());
+        assert!(storage.verified_file(*A, &content, None).await.is_err());
         Ok(())
     })
 }
 
 #[test]
 fn pending_agent_approval_and_one_time_pickup() -> Result<()> {
-    use base64ct::{Base64UrlUnpadded, Encoding};
-    let (_dir, mut runtime, worker) = single("pickup", Default::default())?;
+    use auth::authority::agent_request;
+    use datamodel::operation_id::client;
+    use enrollment_tests::{issuer, issuer_reader, pair, sign_registration, with_custody};
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+    let agent = Ed25519KeyPair::from_seed_unchecked(&[3; 32]).unwrap();
+    let public_key = agent.public_key().as_ref().try_into().unwrap();
+    let link_key = Ed25519KeyPair::from_seed_unchecked(&[18; 32]).unwrap();
+    let (_dir, mut runtime, worker, _) = with_custody("pickup")?;
     let app = runtime.application(0);
-    let human = app.connect(A)?;
-    let peer = app.connect(A)?;
-    app_request(app, human, 1, app_resume_session(A, 1))?;
-    let key = "a".repeat(43);
+    let human = issuer_reader(app)?;
+    let peer = app.connect(*A)?;
+    let signed = |op, entity| {
+        let mut write = Operation {
+            header: EventHeader {
+                author: issuer().user_id,
+                ..user_header(op)
+            },
+            changes: vec![Mutation::Create(entity).into()],
+            signature: None,
+        };
+        let mut event = write.proposal();
+        auth::authority::sign(&*A, &mut event, issuer().id, &pair(7), None).unwrap();
+        write.signature = event.signature;
+        Exchange::Write(write)
+    };
     let invite = AgentSessionInvite::from(LogicalAgentSessionInvite {
         id: 0,
         label: Some(Label("ci".into())),
-        max_uses: Some(PositiveU32(1)),
+        max_uses: Some(PositiveU32(2)),
         uses: 0,
         expires_at: 50_000,
-        revoked_at: None,
-        user_id: 9,
-        link_key: key.clone(),
+        status: AgentSessionInviteStatus::Active,
+        user_id: issuer().user_id,
     });
     app_request(
         app,
         human,
         2,
-        Exchange::Write(Operation {
-            header: user_header(submission::ENTITY_WRITES),
-            changes: vec![Mutation::Create(invite.into())],
-            signature: None,
-        }),
+        signed(submission::ENTITY_WRITES, invite.into()),
     )?;
+
+    // Each copy registers its own signing key. The parent limits are shared.
+    let register = |key: &Ed25519KeyPair| {
+        let copy = datamodel::authority::CopyKey::agent_proposal(
+            &issuer(),
+            0,
+            1,
+            key.public_key().as_ref().try_into().unwrap(),
+        );
+        let copy = sign_registration(*A, copy);
+        assert!(matches!(
+            app_request(
+                app,
+                peer,
+                1,
+                Exchange::RegisterLinkKey(copy.clone().try_into().unwrap())
+            ),
+            Err(Error::Denied)
+        ));
+        let Reply::LinkKey(id) = app_request(
+            app,
+            human,
+            2,
+            Exchange::RegisterLinkKey(copy.try_into().unwrap()),
+        )?
+        else {
+            panic!()
+        };
+        Ok::<_, Error>(id)
+    };
+    let other_copy = register(&pair(17))?;
+    let key_id = register(&link_key)?;
+    assert_ne!(key_id, 1);
+    let wrong_copy = agent_request(&*A, 1, other_copy, &link_key, public_key, 0);
+    assert!(matches!(
+        app_request(app, peer, 3, Exchange::RequestAgentSession(wrong_copy)),
+        Err(Error::Denied)
+    ));
+    let request = agent_request(&*A, 1, key_id, &link_key, public_key, 0);
+    let mut tampered = request.clone();
+    tampered.signature[0] ^= 1;
+    assert!(matches!(
+        app_request(app, peer, 3, Exchange::RequestAgentSession(tampered)),
+        Err(Error::Denied)
+    ));
     let Reply::AgentRequest {
         pickup_secret,
-        approval_code,
+        credential,
         ..
-    } = app_request(
-        app,
-        peer,
-        3,
-        Exchange::RequestAgentSession(
-            Credential(format!("ai_1.{key}").into_bytes()),
-            Some([7; 32]),
-        ),
-    )?
+    } = app_request(app, peer, 3, Exchange::RequestAgentSession(request.clone()))?
     else {
         panic!()
     };
+    let resume = || Exchange::ResumeSession(Credential(credential.0.clone()));
+    assert!(matches!(
+        app_request(app, peer, 5, resume()),
+        Err(Error::Denied)
+    ));
     let collect = || Exchange::CollectAgentSession(Credential(pickup_secret.0.clone()), None);
     assert!(matches!(
         app_request(app, peer, 4, collect())?,
         Reply::AgentPickup {
             status: AgentSessionStatus::Pending,
-            issued: None,
+            pending_key: None,
             ..
         }
     ));
-    let approval = AgentSession::from(LogicalAgentSession {
-        requested_signing_key: None,
-        id: 1,
-        session_id: NonEmptyString(Base64UrlUnpadded::encode_string(&pickup_secret.digest())),
-        user_id: 9,
-        status: AgentSessionStatus::Approved,
-        approved_at: Some(1),
-        requesting_address: String::new(),
-        approval_code: Some(NonEmptyString(approval_code)),
-        token: None,
-        invite: Some(1),
-    });
+    let approval = AgentSigningKey {
+        id: 0,
+        user_id: issuer().user_id,
+        user_key_id: Some(issuer().user_key_id),
+        public_key,
+        lifetime: datamodel::authority::MAX_AGENT_LIFETIME,
+        status: AgentSigningKeyStatus::AwaitingCollection,
+    };
     app_request(
         app,
         human,
         3,
-        Exchange::Write(Operation {
-            header: user_header(submission::VIEWED_UPDATES),
-            changes: vec![Mutation::Update {
-                entity: approval.into(),
-                version: 2,
-            }],
-            signature: None,
-        }),
+        signed(client::APPROVE_AGENT_KEY, approval.into()),
     )?;
+    assert!(matches!(
+        app_request(app, peer, 5, resume()),
+        Err(Error::Denied)
+    ));
     let Reply::AgentPickup {
-        issued: Some(token),
+        status: AgentSessionStatus::Approved,
+        pending_key: Some(mut key),
         ..
     } = app_request(app, peer, 4, collect())?
     else {
         panic!()
     };
+    assert_eq!(key.public_key, public_key);
+    key.status = AgentSigningKeyStatus::Active;
+    let agent_key = key.id;
+    let mut activation = Operation {
+        header: EventHeader {
+            author_kind: AuthorKind::Agent,
+            author: issuer().user_id,
+            ..user_header(client::COLLECT_AGENT_SESSION)
+        },
+        changes: vec![
+            Mutation::Update {
+                entity: key.into(),
+                version: 2,
+            }
+            .into(),
+        ],
+        signature: None,
+    };
+    let mut event = activation.proposal();
+    auth::authority::sign(&*A, &mut event, agent_key, &agent, None).unwrap();
+    activation.signature = event.signature;
+    let activate =
+        Exchange::CollectAgentSession(Credential(pickup_secret.0.clone()), Some(activation));
+    assert!(matches!(
+        app_request(app, peer, 4, activate)?,
+        Reply::AgentPickup {
+            status: AgentSessionStatus::Active,
+            ..
+        }
+    ));
     assert!(matches!(
         app_request(app, peer, 4, collect()),
         Err(Error::Denied)
     ));
-    assert!(
-        matches!(app_request(app,peer,5,Exchange::ResumeSession(token.credential))?,Reply::Authenticated(s) if s.principal_id==9)
+    assert!(matches!(app_request(app, peer, 5, resume())?,
+            Reply::Authenticated(s) if s.principal_id == issuer().user_id && s.caller == Caller::AgentSession(1)));
+
+    // Replaying the signed request cannot consume the remaining use.
+    let other = app.connect(*A)?;
+    assert!(app_request(app, other, 1, Exchange::RequestAgentSession(request)).is_err());
+    // A saved URL works again for a fresh agent key, with fresh approval.
+    let second = Ed25519KeyPair::from_seed_unchecked(&[19; 32]).unwrap();
+    let second = agent_request(
+        &*A,
+        1,
+        key_id,
+        &link_key,
+        second.public_key().as_ref().try_into().unwrap(),
+        0,
     );
+    app_request(app, other, 2, Exchange::RequestAgentSession(second))?;
+    // A fresh key cannot spend a third use through the other copy.
+    let third = pair(20).public_key().as_ref().try_into().unwrap();
+    let spent = agent_request(&*A, 1, other_copy, &pair(17), third, 0);
+    assert!(app_request(app, other, 3, Exchange::RequestAgentSession(spent)).is_err());
+    agent_visibility_and_self_revocation(app, human, peer)?;
     runtime.shutdown()?;
     worker.join().unwrap();
+    Ok(())
+}
+
+fn agent_visibility_and_self_revocation(
+    app: &runtime::Application,
+    human: ConnectionId,
+    agent: ConnectionId,
+) -> Result<()> {
+    let sessions = |connection| -> Result<Vec<_>> {
+        let Reply::State(snapshot) = app_request(app, connection, 4, Exchange::StateSnapshot)?
+        else {
+            panic!()
+        };
+        Ok(snapshot
+            .block
+            .as_ref()
+            .unwrap()
+            .core
+            .as_ref()
+            .unwrap()
+            .changes
+            .iter()
+            .filter(|c| c.path.first() == Some(&4))
+            .map(|c| (c.path.clone(), c.leaf.as_ref().unwrap().value.clone()))
+            .collect())
+    };
+    let owned = sessions(human)?;
+    assert!(owned.iter().any(|(path, _)| *path == [4, 11, 2, 2]));
+    let visible = sessions(agent)?;
+    assert_eq!(visible.len(), 1);
+    assert!(owned.contains(&visible[0]));
+    let CoreStateLeafValue::AgentSessionWrapper(session) = &visible[0].1 else {
+        panic!()
+    };
+    assert_eq!(session.value.unredacted.id, 1);
+    assert!(
+        session
+            .value
+            .redacted
+            .token
+            .as_ref()
+            .unwrap()
+            .hash
+            .is_some()
+    );
+    let mut revoked = session.value.clone();
+    revoked.unredacted.status = AgentSessionStatus::Revoked;
+    let revoke = Operation {
+        header: EventHeader {
+            author_kind: AuthorKind::Agent,
+            author: session.value.unredacted.user_id,
+            ..user_header(ops::REVOKE_AGENT_SESSION)
+        },
+        changes: vec![
+            Mutation::Update {
+                entity: revoked.into(),
+                version: session.metadata.authorship.version.0 + 1,
+            }
+            .into(),
+        ],
+        signature: None,
+    };
+    assert!(matches!(
+        app_request(app, agent, 5, Exchange::Write(revoke))?,
+        Reply::SelfRevoked(_)
+    ));
+    assert!(matches!(next_output(app),Output::Close{connection} if connection==agent));
     Ok(())
 }
 
@@ -2307,8 +2893,8 @@ fn logout_discards_the_old_worker_result_even_after_exchange_id_reuse() -> Resul
     };
     let (_dir, mut runtime, worker) = single("logout-worker", services)?;
     let app = runtime.application(0);
-    let c = app.connect(A)?;
-    app_request(app, c, 1, app_resume_session(A, 1))?;
+    let c = app.connect(*A)?;
+    app_request(app, c, 1, app_resume_session(*A, 1))?;
     app_request(app, c, 2, Exchange::Write(create_space("apps")))?;
     let lookup = |name: &str| {
         Exchange::ValidateRepository(runtime::git::Check {
@@ -2328,7 +2914,7 @@ fn logout_discards_the_old_worker_result_even_after_exchange_id_reuse() -> Resul
         typed_reply(&mut outputs, c, ExchangeId(4))?,
         Reply::LoggedOut
     ));
-    app_request(app, c, 1, app_resume_session(A, 1))?;
+    app_request(app, c, 1, app_resume_session(*A, 1))?;
     app.open(c, ExchangeId(3), lookup("new"))?;
     send.send(()).unwrap();
     // Regardless of completion order the reused ID belongs to the new request.
@@ -2349,8 +2935,8 @@ fn asset_move_preserves_the_registered_content() -> Result<()> {
     let (_dir, mut runtime, worker) = single("move-asset", services)?;
     let gateway = runtime.gateway();
     let app = runtime.application(0);
-    let c = app.connect(A)?;
-    app_request(app, c, 1, app_resume_session(A, 1))?;
+    let c = app.connect(*A)?;
+    app_request(app, c, 1, app_resume_session(*A, 1))?;
     app_request(app, c, 2, Exchange::Write(create_space("apps")))?;
     app_request(app, c, 3, Exchange::Write(create_space("shared")))?;
     upload_bytes(
@@ -2378,7 +2964,7 @@ fn asset_move_preserves_the_registered_content() -> Result<()> {
         4,
         Exchange::Write(Operation {
             header: user_header(submission::ENTITY_WRITES),
-            changes: vec![Mutation::Create(asset(1).into())],
+            changes: vec![Mutation::Create(asset(1).into()).into()],
             signature: None,
         }),
     )?;
@@ -2389,12 +2975,14 @@ fn asset_move_preserves_the_registered_content() -> Result<()> {
                 Mutation::Clone {
                     source_id: 1,
                     entity: asset(2).into(),
-                },
+                }
+                .into(),
                 Mutation::Delete {
                     entity_type: engine::EntityType::Asset,
                     id: 1,
                     version: 2,
-                },
+                }
+                .into(),
             ],
             signature: None,
         })
@@ -2419,11 +3007,161 @@ fn asset_move_preserves_the_registered_content() -> Result<()> {
 }
 
 #[test]
-fn secret_move_reseals_the_existing_value_for_the_new_id() -> Result<()> {
-    let (_dir, mut runtime, worker) = enrollment_tests::with_custody("move-secret")?;
+fn custodial_rotation_establishes_new_epochs_and_preserves_old_secrets() -> Result<()> {
+    for suite in [CustodySuite::Standard, CustodySuite::Tdh2a] {
+        rotate_and_reveal(suite)?;
+    }
+    Ok(())
+}
+
+fn rotate_and_reveal(suite: CustodySuite) -> Result<()> {
+    let (_dir, mut runtime, worker, _) =
+        enrollment_tests::with_custody_suite("rotate-custody", suite)?;
     let app = runtime.application(0);
-    let c = app.connect(A)?;
-    app_request(app, c, 1, app_resume_session(A, 1))?;
+    let c = enrollment_tests::issuer_reader(app)?;
+    let alice = app.connect(*A)?;
+    let root = app.connect(*A)?;
+    app_request(app, alice, 1, app_resume_session(*A, 1))?;
+    app_request(app, alice, 2, Exchange::Write(create_space("apps")))?;
+    let Reply::Written { mutations, .. } =
+        app_request(app, alice, 3, protected(app, alice, "old", b"before")?)?
+    else {
+        panic!()
+    };
+    let old = SecretRef {
+        secret_id: mutations[0].entity_id,
+        version: PositiveU32(1),
+    };
+    let system = |n, key: &str, value: &[u8]| -> Result<_> {
+        let Reply::Written { mutations, .. } =
+            app_request(app, alice, n, protected_in(app, alice, None, key, value)?)?
+        else {
+            panic!()
+        };
+        Ok(SecretRef {
+            secret_id: mutations[0].entity_id,
+            version: PositiveU32(1),
+        })
+    };
+    let old_system = system(5, "old.system", b"cluster before")?;
+    let current = |scope| -> Result<_> {
+        let Reply::CustodialKey(context) = app_request(app, c, 2, Exchange::CustodialKey(scope))?
+        else {
+            panic!()
+        };
+        Ok(context)
+    };
+    for scope in [
+        KeyScope::Space(SpaceNumber(1)),
+        KeyScope::Ingress,
+        KeyScope::Leader,
+    ] {
+        let before = current(scope)?;
+        let pending = before.next_epoch().unwrap();
+        let mut write = Operation {
+            header: EventHeader {
+                author: enrollment_tests::issuer().user_id,
+                ..user_header(ops::ROTATE_CUSTODIAL_KEYS)
+            },
+            changes: vec![Mutation::Create(pending.clone().into()).into()],
+            signature: None,
+        };
+        let mut event = write.proposal();
+        auth::authority::sign(
+            &*A,
+            &mut event,
+            enrollment_tests::issuer().id,
+            &enrollment_tests::pair(7),
+            None,
+        )
+        .unwrap();
+        write.signature = event.signature;
+        let Reply::Written {
+            mutations,
+            frame: Some(_),
+            ..
+        } = app_request(app, c, 3, Exchange::Write(write))?
+        else {
+            panic!()
+        };
+        let after = current(scope)?;
+        assert_eq!(after.key.id, mutations[0].entity_id);
+        assert_eq!(after.key.epoch, pending.epoch);
+        assert_ne!(before.key.public_key(), after.key.public_key());
+    }
+    // The leader establishes a reserved guard version before the next
+    // request, so the version after it can be reserved at once.
+    for version in [2, 3] {
+        let guard = GuardKey {
+            id: 0,
+            version: PositiveU32(version),
+            commitment: None,
+        };
+        let mut write = Operation {
+            header: EventHeader {
+                author: enrollment_tests::issuer().user_id,
+                ..user_header(ops::ROTATE_GUARD_KEY)
+            },
+            changes: vec![Mutation::Create(guard.into()).into()],
+            signature: None,
+        };
+        let mut event = write.proposal();
+        auth::authority::sign(
+            &*A,
+            &mut event,
+            enrollment_tests::issuer().id,
+            &enrollment_tests::pair(7),
+            None,
+        )
+        .unwrap();
+        write.signature = event.signature;
+        let Reply::Written { mutations, .. } = app_request(app, c, 3, Exchange::Write(write))?
+        else {
+            panic!()
+        };
+        assert_eq!(mutations[0].entity_id, u64::from(version));
+    }
+    let inventory = enrollment_tests::inventory_on(app, root)?;
+    let position = ::client::root::verify(&A, None, &inventory.control).unwrap();
+    let custody = WrappingKeyRef::from(control::custody_recipient(&position.state));
+    let guard = WrappingKeyRef::from(control::guard_recipient(&position.state));
+    let coverage = &inventory.coverage;
+    assert_eq!(coverage.keys.len(), 6);
+    assert!(coverage.keys.iter().all(|k| k.current));
+    assert!(coverage.keys.iter().all(|k| k.copies == [custody.clone()]));
+    assert!(coverage.guard_keys.len() >= 2);
+    assert!(coverage.guard_keys.iter().all(|k| k.current));
+    assert!(
+        coverage
+            .guard_keys
+            .iter()
+            .all(|k| k.copies == [guard.clone()])
+    );
+    assert_eq!(reveal(app, c, old)?, b"before");
+    let Reply::Written { mutations, .. } =
+        app_request(app, alice, 4, protected(app, alice, "new", b"after")?)?
+    else {
+        panic!()
+    };
+    let new = SecretRef {
+        secret_id: mutations[0].entity_id,
+        version: PositiveU32(1),
+    };
+    assert_eq!(reveal(app, c, new)?, b"after");
+    assert_eq!(reveal(app, c, old_system)?, b"cluster before");
+    let new_system = system(6, "new.system", b"cluster after")?;
+    assert_eq!(reveal(app, c, new_system)?, b"cluster after");
+    runtime.shutdown()?;
+    worker.join().unwrap();
+    Ok(())
+}
+
+#[test]
+fn secret_move_reseals_the_existing_value_for_the_new_id() -> Result<()> {
+    let (_dir, mut runtime, worker, _) = enrollment_tests::with_custody("move-secret")?;
+    let app = runtime.application(0);
+    let c = app.connect(*A)?;
+    app_request(app, c, 1, app_resume_session(*A, 1))?;
     app_request(app, c, 2, Exchange::Write(create_space("apps")))?;
     app_request(app, c, 3, Exchange::Write(create_space("shared")))?;
     app_request(app, c, 4, protected(app, c, "password", b"moved value")?)?;
@@ -2431,11 +3169,13 @@ fn secret_move_reseals_the_existing_value_for_the_new_id() -> Result<()> {
         secret_id,
         version: PositiveU32(1),
     };
-    let original = reveal(app, c, pin(7))?;
-    let Reply::CustodialKey(public) = app_request(app, c, 5, Exchange::CustodialKey(2))? else {
+    let reader = enrollment_tests::issuer_reader(app)?;
+    let original = reveal(app, reader, pin(7))?;
+    let space = KeyScope::Space(SpaceNumber(2));
+    let Reply::CustodialKey(public) = app_request(app, c, 5, Exchange::CustodialKey(space))? else {
         panic!()
     };
-    let proposal = |value| {
+    let proposal = || {
         let op = Operation {
             header: user_header(submission::SECRET_MOVE),
             changes: vec![
@@ -2447,15 +3187,16 @@ fn secret_move_reseals_the_existing_value_for_the_new_id() -> Result<()> {
                         key: FileName("password".into()),
                         directory_id: None,
                         sealed: None,
-                        value,
                     })
                     .into(),
-                },
+                }
+                .into(),
                 Mutation::Delete {
                     entity_type: engine::EntityType::Secret,
                     id: 7,
                     version: 2,
-                },
+                }
+                .into(),
             ],
             signature: None,
         };
@@ -2463,15 +3204,11 @@ fn secret_move_reseals_the_existing_value_for_the_new_id() -> Result<()> {
             custody::encrypt(public.clone(), op.custody_origin().unwrap(), &original).unwrap();
         Exchange::Protected(op, Box::new(parts))
     };
-    assert!(matches!(
-        app_request(app, c, 6, proposal(Some(NonEmptyBytes(vec![1])))),
-        Err(Error::Rule(engine::Rule::MoveMutationsDiffer))
-    ));
-    let Reply::Written { mutations, .. } = app_request(app, c, 7, proposal(None))? else {
+    let Reply::Written { mutations, .. } = app_request(app, c, 7, proposal())? else {
         panic!()
     };
     assert_eq!(mutations[0].entity_id, 8);
-    assert_eq!(original, reveal(app, c, pin(8))?);
+    assert_eq!(original, reveal(app, reader, pin(8))?);
     runtime.shutdown()?;
     worker.join().unwrap();
     Ok(())
@@ -2482,14 +3219,14 @@ fn viewer_scope_gains_and_loses_unchanged_paths_at_commit() -> Result<()> {
     use datamodel::wire::CoreStateLeafValue as Leaf;
     let (_dir, mut runtime, worker) = single("viewer-scope", Default::default())?;
     let app = runtime.application(0);
-    let alice = app.connect(A)?;
-    let bob = app.connect(A)?;
+    let alice = app.connect(*A)?;
+    let bob = app.connect(*A)?;
     assert!(matches!(
         app_request(app, bob, 1, Exchange::StateSnapshot),
         Err(Error::Denied)
     ));
-    app_request(app, alice, 2, app_resume_session(A, 1))?;
-    app_request(app, bob, 2, app_resume_session(A, 2))?;
+    app_request(app, alice, 2, app_resume_session(*A, 1))?;
+    app_request(app, bob, 2, app_resume_session(*A, 2))?;
     let Reply::Written {
         frame: Some(frame), ..
     } = app_request(app, alice, 3, Exchange::Write(create_space("private")))?
@@ -2498,6 +3235,30 @@ fn viewer_scope_gains_and_loses_unchanged_paths_at_commit() -> Result<()> {
     };
     assert_eq!(frame.core.as_ref().unwrap().changes[0].path, [2, 1, 1]);
     assert!(frame.reported.is_none());
+
+    // Bob can always see Alice's profile. Only the administrator grant
+    // below gives him the complete document required for approval.
+    let engine::Entity::AuthzGrant(mut viewer) = initial_access().pop().unwrap() else {
+        panic!()
+    };
+    viewer.id = 0;
+    viewer.users = AuthzGrantUsers::AuthzExactUsers(AuthzExactUsers { users: vec![10] });
+    let AuthzGrantGrant::AuthzRules(rules) = &mut viewer.grant else {
+        panic!()
+    };
+    rules
+        .rules
+        .retain(|r| matches!(r.kind, AuthzRuleKind::AuthzUserRule(_)));
+    app_request(
+        app,
+        alice,
+        4,
+        Exchange::Write(Operation {
+            header: user_header(submission::ENTITY_WRITES),
+            changes: vec![Mutation::Create((*viewer).into()).into()],
+            signature: None,
+        }),
+    )?;
 
     app.open(bob, ExchangeId(4), Exchange::SubscribeState)?;
     assert!(
@@ -2516,8 +3277,19 @@ fn viewer_scope_gains_and_loses_unchanged_paths_at_commit() -> Result<()> {
             .iter()
             .any(|c| matches!(c.path.as_slice(), [2, ..] | [6, ..] | [4, 9, ..]))
     );
-    assert!(changes.iter().any(|c| matches!(&c.leaf.as_ref().unwrap().value,Leaf::UserSessionWrapper(s) if s.value.redacted.token_hash.is_none())));
-    assert!(changes.iter().any(|c| matches!(&c.leaf.as_ref().unwrap().value,Leaf::UserWrapper(u) if u.value.redacted.web_authn_id.is_empty())));
+    assert!(changes.iter().any(|c| matches!(
+        &c.leaf.as_ref().unwrap().value,
+        Leaf::UserSessionWrapper(s) if s.value.unredacted.id == 89
+            && s.value.redacted.token_hash == Some(NonEmptyBytes(vec![8]))
+    )));
+    assert!(changes.iter().any(|c| matches!(
+        &c.leaf.as_ref().unwrap().value,
+        Leaf::UserWrapper(u) if u.value.unredacted.id == 10 && u.value.redacted.web_authn_id == [10]
+    )));
+    assert!(changes.iter().any(|c| matches!(
+        &c.leaf.as_ref().unwrap().value,
+        Leaf::UserWrapper(u) if u.value.unredacted.id == 9 && u.value.redacted.web_authn_id.is_empty()
+    )));
     assert!(matches!(
         app_request(app, bob, 5, Exchange::Subscribe { series: None }),
         Err(Error::Request("subscription already open"))
@@ -2538,10 +3310,13 @@ fn viewer_scope_gains_and_loses_unchanged_paths_at_commit() -> Result<()> {
             grant.users = AuthzGrantUsers::AuthzExactUsers(AuthzExactUsers { users: vec![9] });
         }
         let mut op = create_space("unused");
-        op.changes = vec![Mutation::Update {
-            entity: (*grant).clone().into(),
-            version,
-        }];
+        op.changes = vec![
+            Mutation::Update {
+                entity: (*grant).clone().into(),
+                version,
+            }
+            .into(),
+        ];
         app_request(app, alice, 6, Exchange::Write(op))?;
         let Output::Send {
             connection,
@@ -2559,6 +3334,14 @@ fn viewer_scope_gains_and_loses_unchanged_paths_at_commit() -> Result<()> {
         let space = changes.iter().find(|c| c.path == [2, 1, 1]).unwrap();
         assert_eq!(space.removed, !visible);
         assert_eq!(space.leaf.is_some(), visible);
+        let alice = changes.iter().find(|c| c.path == [3, 9]).unwrap();
+        let Leaf::UserWrapper(row) = &alice.leaf.as_ref().unwrap().value else {
+            panic!()
+        };
+        assert_eq!(
+            row.value.redacted.web_authn_id,
+            if visible { vec![9; 16] } else { vec![] }
+        );
         let Reply::State(snapshot) = app_request(app, bob, 7, Exchange::StateSnapshot)? else {
             panic!()
         };
@@ -2597,7 +3380,7 @@ fn deployment_reads_and_reset_receipts_use_the_bound_tunnel() -> Result<()> {
     use runtime::DeletedFilter;
     let (_dir, mut runtime, worker) = single("deployment-queries", Default::default())?;
     let app = runtime.application(0);
-    let c = app.connect(A)?;
+    let c = app.connect(*A)?;
     let deleted = || Exchange::RecentlyDeleted(DeletedFilter::default());
     let reset = || Exchange::ResetNixStore(" org/repo ".into());
     assert_eq!(
@@ -2618,7 +3401,7 @@ fn deployment_reads_and_reset_receipts_use_the_bound_tunnel() -> Result<()> {
             Err(Error::Denied)
         ));
     }
-    app_request(app, c, 2, app_resume_session(A, 1))?;
+    app_request(app, c, 2, app_resume_session(*A, 1))?;
     assert!(
         matches!(app_request(app, c, 3, deleted())?, Reply::RecentlyDeleted(page) if page.total == 0)
     );
@@ -2672,21 +3455,21 @@ fn upload_bytes(gateway: &runtime::wire::Gateway, reply: Reply, data: &[u8]) -> 
     io_runtime().block_on(async {
         assert!(
             gateway
-                .upload(A, &ticket.token, ticket.size_bytes + 1)
+                .upload(*A, &ticket.token, ticket.size_bytes + 1)
                 .await
                 .is_err()
         );
-        assert!(gateway.download(A, &ticket.token).await.is_err());
+        assert!(gateway.download(*A, &ticket.token).await.is_err());
         assert!(
             gateway
-                .upload(B, &ticket.token, ticket.size_bytes)
+                .upload(*B, &ticket.token, ticket.size_bytes)
                 .await
                 .is_err()
         );
-        let mut upload = gateway.upload(A, &ticket.token, ticket.size_bytes).await?;
+        let mut upload = gateway.upload(*A, &ticket.token, ticket.size_bytes).await?;
         assert!(
             gateway
-                .upload(A, &ticket.token, ticket.size_bytes)
+                .upload(*A, &ticket.token, ticket.size_bytes)
                 .await
                 .is_err()
         );
@@ -2701,7 +3484,7 @@ fn download_bytes(gateway: &runtime::wire::Gateway, reply: Reply) -> io::Result<
         panic!()
     };
     io_runtime().block_on(async {
-        let mut download = gateway.download(A, &ticket.token).await?;
+        let mut download = gateway.download(*A, &ticket.token).await?;
         let mut data = Vec::new();
         while let Some(bytes) = download.next_chunk().await? {
             data.extend_from_slice(&bytes);
@@ -2720,7 +3503,7 @@ mod limits_tests;
 fn physical_backup_restores_the_published_tenant() -> Result<()> {
     use runtime::backup::{Config, Directory as Destination, prefix};
     let bucket = tempfile::tempdir()?;
-    let (dir, log, configs, worker) = tenants("backup-replay", &[A, B])?;
+    let (dir, log, configs, worker) = tenants("backup-replay", &[*A, *B])?;
     let physical = log.reader.physical.clone();
     let services = runtime::Services {
         backup: Some(Config::Enabled(Arc::new(Destination(
@@ -2737,8 +3520,8 @@ fn physical_backup_restores_the_published_tenant() -> Result<()> {
         TestHost::default,
     )?;
     let app = rt.application(0);
-    let c = app.connect(A)?;
-    app_request(app, c, 1, app_resume_session(A, 1))?;
+    let c = app.connect(*A)?;
+    app_request(app, c, 1, app_resume_session(*A, 1))?;
     let Reply::Written { seq, .. } =
         app_request(app, c, 3, Exchange::Write(create_space("backup")))?
     else {
@@ -2763,12 +3546,12 @@ fn physical_backup_restores_the_published_tenant() -> Result<()> {
     for single in [false, true] {
         let output = dir.0.join(if single { "one" } else { "all" });
         let selection = if single {
-            runtime::backup::Selection::Tenant(A)
+            runtime::backup::Selection::Tenant(*A)
         } else {
             runtime::backup::Selection::All
         };
         runtime::restore(&history, &output, selection)?;
-        let recovered = Engine::open(output.join(format!("{}.mat", hex::encode(A))), page)?;
+        let recovered = Engine::open(output.join(format!("{}.mat", hex::encode(*A))), page)?;
         assert_eq!(recovered.head(), original.head());
         assert_eq!(recovered.head().unwrap().block_seq.0, seq);
         assert_eq!(
@@ -2777,9 +3560,132 @@ fn physical_backup_restores_the_published_tenant() -> Result<()> {
         );
         recovered.close()?;
         let reader = Log::open(&output, 1 << 20)?.reader();
-        assert_eq!(reader.head(&B), u64::from(!single));
+        assert_eq!(reader.head(&*B), u64::from(!single));
         assert_ne!(reader.physical.id, physical.id);
     }
     original.close()?;
+    Ok(())
+}
+
+#[test]
+fn a_ca_rotation_verifies_the_offer_and_activates_only_after_commit() -> Result<()> {
+    use client::{Client, Driver, Frame, Message as Wire, root::Operator};
+    use futures_util::FutureExt;
+    use ring::signature::KeyPair;
+    use runtime::tunnel::Tunnel;
+
+    fn drive<T>(
+        app: &runtime::Application,
+        tunnel: &mut Tunnel,
+        driver: &mut Driver,
+        future: impl Future<Output = T>,
+        mut tamper: impl FnMut(&mut Wire),
+    ) -> T {
+        let mut future = std::pin::pin!(future);
+        loop {
+            if let Some(result) = future.as_mut().now_or_never() {
+                return result;
+            }
+            let bytes = driver
+                .outgoing
+                .next_bytes()
+                .now_or_never()
+                .unwrap()
+                .unwrap();
+            let mut frame = Frame::decode(&bytes).unwrap();
+            tamper(&mut frame.message);
+            let response = tunnel.receive(app, frame).unwrap().unwrap_or_else(|| {
+                let Output::Send {
+                    connection,
+                    message,
+                } = next_output(app)
+                else {
+                    panic!()
+                };
+                assert_eq!(connection, tunnel.connection);
+                Frame::decode(&tunnel.output(message).unwrap().encode()).unwrap()
+            });
+            let mut response = Frame::decode(&response.encode()).unwrap();
+            tamper(&mut response.message);
+            driver.receive(response).unwrap();
+        }
+    }
+
+    let (_dir, tenant, mut runtime, worker, keys) = login_cluster(Default::default(), |_| {
+        UserKeyMaterial::ExternalSigningKey(ExternalSigningKey {
+            public_key: enrollment_tests::pair(8)
+                .public_key()
+                .as_ref()
+                .try_into()
+                .unwrap(),
+        })
+    })?;
+    let app = runtime.application(0);
+    let mut tunnel = Tunnel::new(app.connect(tenant)?);
+    let (client, mut driver) = Client::connect();
+    let op = Operator {
+        client,
+        cluster: tenant,
+        checkpoint: None,
+        keys,
+    };
+    let initial = drive(app, &mut tunnel, &mut driver, op.inventory(), |_| {}).unwrap();
+    let stranger = Operator {
+        client: op.client.clone(),
+        cluster: tenant,
+        checkpoint: None,
+        keys: root_keys(),
+    };
+    let refused = drive(app, &mut tunnel, &mut driver, stranger.inventory(), |_| {});
+    assert!(refused.unwrap_err().to_string().contains("not a signer"));
+    use client::msg::RotateClusterCa as Ca;
+    for step in [1, 2, 3] {
+        let result = drive(
+            app,
+            &mut tunnel,
+            &mut driver,
+            op.rotate_cluster_ca(),
+            |ms| match (step, ms) {
+                (1, Wire::RotateClusterCa(Ca::Begin(v))) => v.signature[0] ^= 1,
+                (2, Wire::RotateClusterCa(Ca::Offer(v))) => v.fingerprint[0] ^= 1,
+                (3, Wire::RotateClusterCa(Ca::Request(decision))) => {
+                    decision.write.signatures[0].signature[0] ^= 1
+                }
+                _ => (),
+            },
+        );
+        assert!(result.is_err());
+        let inventory = drive(app, &mut tunnel, &mut driver, op.inventory(), |_| {}).unwrap();
+        assert_eq!(inventory.control, initial.control);
+    }
+    for sequence in [2, 3] {
+        let pin = drive(
+            app,
+            &mut tunnel,
+            &mut driver,
+            op.rotate_cluster_ca(),
+            |_| {},
+        )
+        .unwrap();
+        let inventory = drive(app, &mut tunnel, &mut driver, op.inventory(), |_| {}).unwrap();
+        assert_eq!(inventory.control.writes.len(), sequence);
+        let current = &inventory.position;
+        assert_eq!(current.control_seq as usize, sequence);
+        let identity = &current.state.cluster_identity.value;
+        assert_eq!(identity.cluster_ca_fingerprint, pin);
+        assert_eq!(
+            control::leader(&current.state),
+            control::leader(&initial.position.state)
+        );
+        assert_eq!(inventory.guard_keys, initial.guard_keys);
+    }
+    let before = drive(app, &mut tunnel, &mut driver, op.inventory(), |_| {}).unwrap();
+    let late = op.begin_cluster_ca(&initial);
+    let late = drive(app, &mut tunnel, &mut driver, late, |_| {});
+    assert!(client::root::is_stale(&late.unwrap_err()));
+    let after = drive(app, &mut tunnel, &mut driver, op.inventory(), |_| {}).unwrap();
+    assert_eq!(after.control, before.control);
+    runtime.shutdown()?;
+    worker.join().unwrap();
     Ok(())
 }

@@ -5,11 +5,11 @@ set -e
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 REPO_ROOT=$(dirname "$SCRIPT_DIR")
-E2E=${E2E:-$REPO_ROOT/../e2edesign/target/debug/e2e}
+BUNAIT=${BUNAIT:-$REPO_ROOT/../bunait-dsl/target/debug/bunait}
 
-"$E2E" check "$SCRIPT_DIR" >/dev/null
+"$BUNAIT" check "$SCRIPT_DIR" >/dev/null
 go run -C "$REPO_ROOT/backend" ./apigen/lawgen \
-  -e2e "$E2E" \
+  -e2e "$BUNAIT" \
   -model "$SCRIPT_DIR" \
   -out "$REPO_ROOT/backend/apigen/law_table_ext.go" \
   -js "$REPO_ROOT/frontend/src/lib/lawTable.js"

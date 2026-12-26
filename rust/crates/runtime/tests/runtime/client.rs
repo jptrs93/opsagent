@@ -10,10 +10,12 @@ struct Link<'a> {
     server: Tunnel,
     driver: Driver,
 }
-fn wire(frame: Frame) -> Frame {
-    let encoded = frame.encode();
-    let decoded = Frame::decode(&encoded).unwrap();
-    assert_eq!(decoded, frame);
+fn wire(frame: impl Into<protocol::Sent>) -> Frame {
+    let frame = frame.into();
+    let decoded = Frame::decode(&frame.encode()).unwrap();
+    if let protocol::Sent::Frame(frame) = frame {
+        assert_eq!(decoded, frame);
+    }
     decoded
 }
 impl Link<'_> {
@@ -50,7 +52,7 @@ impl Link<'_> {
 fn client_login_publication_and_viewer_converge() -> Result<()> {
     let (_dir, mut rt, worker) = single("external-client", Default::default())?;
     let app = rt.application(0);
-    let server = Tunnel::new(app.connect(A)?);
+    let server = Tunnel::new(app.connect(*A)?);
     let (client, driver) = Client::connect();
     let mut link = Link {
         app,
@@ -67,7 +69,7 @@ fn client_login_publication_and_viewer_converge() -> Result<()> {
     let identity = link
         .call(
             client.resume_session(p::Credential {
-                secret: vec![A[0], 1],
+                secret: vec![tag(&A), 1],
             }),
             1,
         )
@@ -88,7 +90,8 @@ fn client_login_publication_and_viewer_converge() -> Result<()> {
     state.apply_block(Arc::unwrap_or_clone(snapshot)).unwrap();
     let write = |name: &str| {
         identity.write(
-            1,
+            submission::ENTITY_WRITES,
+            0,
             [Mutation::Create(
                 Space {
                     id: SpaceNumber(0),
@@ -145,31 +148,27 @@ fn client_login_publication_and_viewer_converge() -> Result<()> {
         block_on(stream.next()),
         Ok(msg::SubscribeState::Stopped(_))
     ));
-    link.call(
-        client.change_password(p::PasswordChange {
-            current: None,
-            next: "fixture password".into(),
-        }),
-        1,
-    )
-    .unwrap();
     link.call(client.logout(), 1).unwrap();
-    let signed = link
-        .call(
-            client.password_login(p::PasswordCredentials {
-                username: "alice".into(),
-                password: "fixture password".into(),
-            }),
-            1,
-        )
+    let mut login = client.key_login().unwrap();
+    link.send();
+    link.receive();
+    let msg::KeyLogin::Challenge(challenge) = block_on(login.next()).unwrap() else {
+        panic!()
+    };
+    assert_eq!(challenge.tenant, *A);
+    login
+        .send(msg::KeyLogin::Proof(p::KeyAssertion {
+            username: "alice".into(),
+            public_key: vec![0; 32],
+            signature: vec![0; 64],
+        }))
         .unwrap();
-    assert_eq!(signed.session.principal_id, 9);
-    link.call(client.logout(), 1).unwrap();
-    assert_eq!(
-        link.call(client.resume_session(signed.credential), 1)
-            .unwrap(),
-        signed.session
-    );
+    link.send();
+    link.receive();
+    assert!(matches!(
+        block_on(login.next()),
+        Ok(msg::KeyLogin::Refused(_))
+    ));
     rt.shutdown()?;
     worker.join().unwrap();
     Ok(())
@@ -181,7 +180,7 @@ fn client_uploads_claims_and_reads_a_pinned_asset() -> Result<()> {
     let gateway = rt.gateway();
     let app = rt.application(0);
     let (client, driver) = Client::connect();
-    let server = Tunnel::new(app.connect(A)?);
+    let server = Tunnel::new(app.connect(*A)?);
     let mut link = Link {
         app,
         server,
@@ -190,7 +189,7 @@ fn client_uploads_claims_and_reads_a_pinned_asset() -> Result<()> {
     let session = link
         .call(
             client.resume_session(p::Credential {
-                secret: vec![A[0], 1],
+                secret: vec![tag(&A), 1],
             }),
             1,
         )
@@ -200,7 +199,11 @@ fn client_uploads_claims_and_reads_a_pinned_asset() -> Result<()> {
         name: Label("files".into()),
     };
     link.call(
-        client.entity_writes(session.write(1, [Mutation::Create(space.into())])),
+        client.entity_writes(session.write(
+            submission::ENTITY_WRITES,
+            0,
+            [Mutation::Create(space.into())],
+        )),
         1,
     )
     .unwrap();
@@ -231,7 +234,11 @@ fn client_uploads_claims_and_reads_a_pinned_asset() -> Result<()> {
         content_id: first.content_id,
     });
     link.call(
-        client.entity_writes(session.write(2, [Mutation::Create(asset.into())])),
+        client.entity_writes(session.write(
+            submission::ENTITY_WRITES,
+            0,
+            [Mutation::Create(asset.into())],
+        )),
         1,
     )
     .unwrap();

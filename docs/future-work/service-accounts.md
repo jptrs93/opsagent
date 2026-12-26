@@ -6,6 +6,11 @@ and [instance authentication](../engineering/auth.md#the-session-of-an-instance)
 The [client access gap](rust-primary-remaining-work.md#access-for-agents-and-service-account-workloads)
 affects workloads that cannot use the Rust library.
 
+Both modes require a fresh Ed25519 public key in the [session request](../../datamodel/wire/instance_session.dm).
+The node signs the session binding to the instance and service account.
+The workload signs subsequent writes with its private key. A bearer
+alone suffices for authorised reads.
+
 ## Open questions
 
 - How should a workload discover an API origin reachable under its DNS

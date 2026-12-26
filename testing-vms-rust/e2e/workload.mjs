@@ -1,16 +1,21 @@
 // Exercise the installed WASM bundle and query the live Linux worker.
 import {chromium, expect} from '@playwright/test';
-import {signInWithPassword} from './helpers/ui.js';
+import {readFileSync} from 'node:fs';
+import {signInWithPhrase} from './helpers/ui.js';
 
-const browser = await chromium.launch();
+// The primary serves a browser at the origin it was installed with alone.
+const origin = 'localhost:8080';
+const browser = await chromium.launch({
+  args: [`--host-resolver-rules=MAP ${origin} 127.0.0.1:${process.argv[2]}`],
+});
 const page = await browser.newPage();
 const errors = [];
 page.on('pageerror', error => errors.push(error.message));
 try {
   page.setDefaultTimeout(15_000);
-  await page.goto('http://127.0.0.1:' + process.argv[2]);
-  await signInWithPassword(page, {username: 'Systemd operator', password: 'local-e2e-password'});
-  await page.getByTestId('root-key-prompt-later').click();
+  await page.goto('http://' + origin);
+  const phrase = readFileSync(new URL('../testdata/systemd-operator.txt', import.meta.url), 'utf8').trim();
+  await signInWithPhrase(page, {username: 'Systemd operator', phrase});
   await page.getByTestId('nav-metrics').click();
   const overview = page.getByTestId('metrics-panel-overview');
   const row = overview.getByTestId('metrics-overview-row-loadgen').first();

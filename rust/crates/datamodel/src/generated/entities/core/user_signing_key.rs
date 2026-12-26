@@ -5,8 +5,14 @@ pub struct UserSigningKey {
     pub id: u64,
     pub user_id: u64,
     pub user_key_id: u64,
-    pub session_id: u64,
     pub public_key: [u8; 32],
-    pub expires_at: i64,
-    pub revoked_at: Option<i64>,
+    pub lifetime: i64,
+    pub status: UserSigningKeyStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u32)]
+pub enum UserSigningKeyStatus {
+    Active = 1,
+    Revoked = 2,
 }

@@ -2,6 +2,7 @@
 //! to the child. The writer serializes complete frames, including replies
 //! to concurrent fetches.
 use crate::{Config, Result, session, status};
+use auth::node::Seed;
 use client::{http2::Member, payload::RuntimeInputRefs};
 use datamodel::{entities::core::*, operations::Mutation};
 use openssl::base64::{decode_block, encode_block};
@@ -23,6 +24,13 @@ pub(crate) struct Frame {
     pub(crate) data: Value,
 }
 
+fn keys(seed: &Seed) -> Value {
+    json!({"kind":"keys","data":{
+        "wireguard": encode_block(&*seed.wireguard()),
+        "inputs": encode_block(&*seed.machine_key()),
+    }})
+}
+
 /// One mode of the reconciler binary as a child process, with its frames.
 pub(crate) struct Process {
     process: tokio::process::Child,
@@ -31,7 +39,12 @@ pub(crate) struct Process {
 }
 
 impl Process {
-    pub(crate) fn start(cfg: &Config, mode: &str, command: &mut Command) -> Result<Self> {
+    pub(crate) fn start(
+        cfg: &Config,
+        seed: &Seed,
+        mode: &str,
+        command: &mut Command,
+    ) -> Result<Self> {
         // A local worker connects over loopback. Its advertised address
         // comes from this installation, including after a host restore.
         if let Some(addr) = cfg.underlay_address {
@@ -50,13 +63,15 @@ impl Process {
         let mut lines = BufReader::new(process.stdout.take().unwrap()).lines();
         let (writes, mut rx) = mpsc::channel::<Value>(32);
         let (tx, reads) = mpsc::channel(128);
+        let mut next = Some(keys(seed));
         tokio::spawn(async move {
-            while let Some(message) = rx.recv().await {
+            while let Some(message) = next {
                 let mut encoded = serde_json::to_vec(&message).unwrap();
                 encoded.push(b'\n');
                 if out.write_all(&encoded).await.is_err() {
                     break;
                 }
+                next = rx.recv().await;
             }
         });
         tokio::spawn(async move {
@@ -124,14 +139,17 @@ pub(crate) struct Child {
 }
 
 impl Child {
-    pub(crate) fn start(cfg: &Config, identifier: &str) -> Result<Self> {
+    pub(crate) fn start(cfg: &Config, seed: &Seed) -> Result<Self> {
         let mut command = Command::new(&cfg.reconciler);
         if let Some(ca) = &cfg.web_ca {
             command.env("OPENDEPLOY_WEB_CA", ca);
         }
-        command.env("OPENDEPLOY_NODE_IDENTIFIER", identifier);
+        command.env(
+            "OPENDEPLOY_NODE_IDENTIFIER",
+            seed.signing_key().fingerprint(),
+        );
         Ok(Self {
-            process: Process::start(cfg, "containers", &mut command)?,
+            process: Process::start(cfg, seed, "containers", &mut command)?,
             assets: tempfile::tempdir_in(&cfg.data)?,
             proxies: crate::proxy::Proxies::open(cfg.releases.clone(), &cfg.data, &cfg.reconciler)?,
         })
@@ -162,17 +180,11 @@ impl Child {
         self.process.evict().await
     }
 
-    pub(crate) fn request(
-        &self,
-        frame: Frame,
-        member: Option<(Member, crate::custodian::Custodian)>,
-        node: u64,
-        signer: Option<std::sync::Arc<auth::authority::NodeSigner>>,
-    ) {
+    pub(crate) fn request(&self, frame: Frame, remote: Option<Remote>) {
         let tx = self.process.writes.clone();
         let assets = self.assets.path().to_owned();
         tokio::spawn(async move {
-            let reply = match provide(&frame, member, node, assets, signer.as_deref()).await {
+            let reply = match provide(&frame, remote, assets).await {
                 Ok(data) => json!({"kind":"reply","id":frame.id,"data":data}),
                 Err(e) => json!({"kind":"reply","id":frame.id,"error":e.to_string()}),
             };
@@ -189,14 +201,25 @@ struct Pin {
     version: u32,
 }
 
-async fn provide(
-    frame: &Frame,
-    member: Option<(Member, crate::custodian::Custodian)>,
-    node: u64,
-    assets: PathBuf,
-    signer: Option<&auth::authority::NodeSigner>,
-) -> Result<Value> {
-    let (member, custody) = member.ok_or("worker is disconnected")?;
+pub(crate) struct Remote {
+    pub(crate) member: Member,
+    pub(crate) custody: crate::custodian::Custodian,
+    pub(crate) observed_block: u64,
+    pub(crate) node: u64,
+    pub(crate) signer: std::sync::Arc<auth::authority::NodeSigner>,
+    pub(crate) control: datamodel::control::ControlState,
+}
+
+async fn provide(frame: &Frame, remote: Option<Remote>, assets: PathBuf) -> Result<Value> {
+    let Remote {
+        member,
+        custody,
+        observed_block,
+        node,
+        signer,
+        control,
+    } = remote.ok_or("worker is disconnected")?;
+    let signer = signer.as_ref();
     let client = &member.client;
     match frame.kind.as_str() {
         "secrets" | "plain_values" => {
@@ -220,7 +243,25 @@ async fn provide(
                 }
             }
             let result = client
-                .runtime_inputs(node, input, |r, c, i| custody.input(r, c, i))
+                .runtime_inputs(
+                    input,
+                    |reference, recipient| {
+                        use datamodel::protocols::{ReleaseContext, ReleasePurpose, Requester};
+                        let mut request = recipient.request(ReleaseContext {
+                            cluster: signer.tenant,
+                            requester: Requester::Node,
+                            requester_id: node,
+                            reference,
+                            expires_at: crate::now() + 30_000,
+                            observed_block,
+                            purpose: ReleasePurpose::RuntimeInput,
+                        });
+                        signer.sign_release(&mut request)?;
+                        Some(request)
+                    },
+                    |r, c, i| custody.input(r, c, i),
+                    |key, c, digest| auth::custodian::signed_for_scope(&control, key, c, digest),
+                )
                 .await?;
             let mut values = vec![];
             for mut item in result.secrets {
@@ -257,7 +298,6 @@ async fn provide(
             Ok(json!(path))
         }
         "instance_session" => {
-            let signer = signer.ok_or("missing instance session signer")?;
             let tenant = encode_block(&signer.tenant);
             let op = instance_session(node, &frame.data, signer)?;
             let receipt = client.instance_session(op).await?;
@@ -275,7 +315,7 @@ fn instance_session(
     node: u64,
     body: &Value,
     signer: &auth::authority::NodeSigner,
-) -> Result<client::payload::AuthoredWrite> {
+) -> Result<client::payload::ProposedWrite> {
     let digest = |field: &str| -> Result<[u8; 32]> {
         let text = body[field]
             .as_str()
@@ -285,10 +325,7 @@ fn instance_session(
             .map_err(|_| format!("invalid {field}").into())
     };
     let session = InstanceSession::from(LogicalInstanceSession {
-        signing_public_key: body
-            .get("signing_public_key")
-            .map(|_| digest("signing_public_key"))
-            .transpose()?,
+        signing_public_key: Some(digest("signing_public_key")?),
         id: 0,
         node_id: node,
         instance_id: body["instance_id"].as_u64().ok_or("missing instance")?,
@@ -297,32 +334,60 @@ fn instance_session(
             .ok_or("missing service account")?,
         secret_hash: digest("secret_hash")?,
     });
-    let mut op = session::write(node, Mutation::Create(session.into()));
+    let mut op = session::write(
+        node,
+        datamodel::operation_id::cluster::INSTANCE_SESSION,
+        Mutation::Create(session.into()),
+    );
     signer
-        .sign(
-            datamodel::operation_id::cluster::INSTANCE_SESSION,
-            &mut op,
-            None,
-        )
+        .sign(&mut op, None)
         .ok_or("signing instance session")?;
     Ok(op)
 }
 
+#[tokio::test]
+async fn the_keys_of_the_seed_are_the_first_frame_of_a_reconciler_process() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let cfg = crate::tests::config(&dir);
+    let seed = Seed::from_file(&[9; 32]).unwrap();
+    for mode in ["host", "containers"] {
+        let mut echo = Command::new("sh");
+        echo.args(["-c", "cat", "reconciler"]);
+        let mut process = Process::start(&cfg, &seed, mode, &mut echo)?;
+        process.send("inputs", json!([])).await?;
+        let first = process.next().await?;
+        assert_eq!(first.kind, "keys");
+        assert_eq!(
+            first.data,
+            json!({
+                "wireguard": encode_block(&*seed.wireguard()),
+                "inputs": encode_block(&*seed.machine_key()),
+            })
+        );
+        assert_eq!(
+            decode_block(first.data["wireguard"].as_str().unwrap())?.len(),
+            32
+        );
+        assert_eq!(process.next().await?.kind, "inputs");
+    }
+    Ok(())
+}
+
 #[test]
 fn worker_endorses_the_public_key_for_the_local_instance() -> Result<()> {
-    use auth::{authority::NodeSigner, credentials::Credential, vault::valid_signature};
+    use auth::{authority::NodeSigner, vault::valid_signature};
     use datamodel::{Record, authority::WriteProof, operation_id::cluster::INSTANCE_SESSION};
-    let signer = NodeSigner::new([8; 32], Credential(vec![9; 32]));
+    let signer = NodeSigner::new([8; 32], &Seed::from_file(&[9; 32]).unwrap());
     let mut data = json!({"instance_id":11, "service_account_id":4, "secret_hash":encode_block(&[5;32]), "signing_public_key":encode_block(&[6;32])});
     let op = instance_session(7, &data, &signer)?;
-    let event = op.signing_event(INSTANCE_SESSION, None).unwrap();
+    assert_eq!(op.header.operation_id, INSTANCE_SESSION);
+    let event = op.signing_event(None).unwrap();
     let proof = WriteProof::decode(&op.signature.unwrap().0).unwrap();
-    let public = NonEmptyBytes(signer.public_key().to_vec());
     let challenge = proof.challenge(&signer.tenant, &event, None).unwrap();
     assert!(valid_signature(
-        &public,
+        signer.public_key(),
         &challenge,
-        &NonEmptyBytes(proof.signature)
+        &proof.signature
     ));
     let session = datamodel::partitions::unredacted::InstanceSession::decode(
         event.mutations[0].unredacted.as_ref().unwrap(),
@@ -338,6 +403,8 @@ fn worker_endorses_the_public_key_for_the_local_instance() -> Result<()> {
     );
     assert_eq!(session.signing_public_key, Some([6; 32]));
     data["signing_public_key"] = json!(encode_block(&[6; 31]));
+    assert!(instance_session(7, &data, &signer).is_err());
+    data.as_object_mut().unwrap().remove("signing_public_key");
     assert!(instance_session(7, &data, &signer).is_err());
     Ok(())
 }

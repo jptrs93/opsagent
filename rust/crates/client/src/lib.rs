@@ -16,7 +16,11 @@ pub mod cluster;
 pub mod http2;
 pub mod logs;
 mod operations;
+#[cfg(feature = "root")]
+pub mod root;
 mod secrets;
+mod sessions;
+pub use secrets::ReleaseSigner;
 pub mod stream;
 pub mod viewer;
 #[cfg(feature = "websocket")]
@@ -86,6 +90,7 @@ type Delivery = Result<(Message, bool), Error>;
 #[derive(Debug)]
 struct Connection {
     next: u64,
+    session: Option<payload::SessionInfo>,
     limit: usize,
     exchanges: Exchanges,
     // Keep the slot until the peer sends a terminal message, even on cancellation.
@@ -137,15 +142,31 @@ impl Connection {
         // The server changes its limit before emitting these replies, including
         // when the caller is no longer waiting for its login result.
         match &frame.message {
-            Message::ResumeSession(msg::ResumeSession::Authenticated(_))
-            | Message::PasskeyLogin(msg::PasskeyLogin::Authenticated(_))
-            | Message::PasswordLogin(msg::PasswordLogin::Authenticated(_))
-            | Message::CreateRootAdmin(msg::CreateRootAdmin::Authenticated(_))
-            | Message::RecoverRootAdmin(msg::RecoverRootAdmin::Authenticated(_)) => {
+            Message::ResumeSession(msg::ResumeSession::Authenticated(session)) => {
+                self.session = Some(session.clone());
                 self.limit = framing::SESSION_LIMIT;
             }
-            Message::Logout(msg::Logout::LoggedOut(_)) => self.limit = framing::GUEST_LIMIT,
-            _ => {}
+            Message::PasskeyLogin(msg::PasskeyLogin::Authenticated(v))
+            | Message::KeyLogin(msg::KeyLogin::Authenticated(v)) => {
+                self.session = Some(v.session.clone());
+                self.limit = framing::SESSION_LIMIT;
+            }
+            // An authenticated inventory precedes a potentially large
+            // rotation. It grants no read session or ordinary permissions.
+            Message::RootRecovery(msg::RootRecovery::Result(_)) => {
+                self.limit = framing::SESSION_LIMIT;
+            }
+            Message::Logout(msg::Logout::LoggedOut(_)) => {
+                self.session = None;
+                self.limit = framing::GUEST_LIMIT;
+            }
+            message => {
+                if let Some(session) = &mut self.session
+                    && let Some(seq) = secrets::observed_block(message)
+                {
+                    session.observed_block = session.observed_block.max(seq);
+                }
+            }
         }
         let end = self.exchanges.operation(id).is_none();
         let slot = self.pending.get_mut(&id).unwrap();
@@ -235,6 +256,7 @@ impl Client {
         let (alive, closed) = oneshot::channel();
         let client = Self(Arc::new(Mutex::new(Some(Connection {
             next: 1,
+            session: None,
             limit,
             exchanges: Exchanges::default(),
             pending: HashMap::new(),

@@ -1,34 +1,39 @@
 use super::*;
-use crate::{Observation, access, archive, enrollment, git, registry};
-use datamodel::entities::core::UserInviteGrants;
+use crate::{Observation, archive, enrollment, git, registry};
+use datamodel::{
+    entities::core::NonEmptyBytes,
+    views::{Buffer, protocols::ProposedWriteView},
+};
 
-fn operation(operation_id: u32, v: p::AuthoredWrite) -> engine::Result<Operation> {
+pub(super) const TOO_MANY: Error = Error::Request("too many list items");
+
+fn operation(
+    operation_id: u32,
+    frame: &Buffer,
+    v: ProposedWriteView<&[u8]>,
+) -> engine::Result<Operation> {
+    if v.header().operation_id() != operation_id {
+        return Err(Error::Form(wire::MalformedReason::Header));
+    }
+    proposal(frame, v)
+}
+
+/// The entity of each mutation keeps the bytes of the frame. The engine
+/// checks the operation that the proposal names.
+pub(super) fn proposal(frame: &Buffer, v: ProposedWriteView<&[u8]>) -> engine::Result<Operation> {
     Ok(Operation {
-        header: EventHeader {
-            operation_id,
-            author_kind: v.author_kind,
-            author: v.author,
-            session: v.session,
-            author_time: v.author_time,
-        },
-        signature: v.signature,
+        header: v.header().owned().into(),
+        signature: v.signature().map(|s| NonEmptyBytes(s.to_vec())),
         changes: v
-            .mutations
-            .into_iter()
-            .map(TryInto::try_into)
+            .mutations()
+            .map(|m| {
+                let payload = m.body().payload().map(|bytes| frame.part(bytes));
+                Ok(engine::Change::validated(m.owned_header(), payload)?.0)
+            })
             .collect::<Result<_, datamodel::codec::Malformed>>()?,
     })
 }
 
-fn secret(s: String) -> Credential {
-    Credential(s.into_bytes())
-}
-fn credentials(v: p::NewCredentials) -> access::NewCredentials {
-    access::NewCredentials {
-        password: v.password.map(secret),
-        register_passkey: v.register_passkey,
-    }
-}
 fn chunk(v: p::ChunkRef) -> archive::ChunkRef {
     let kind = match v.kind {
         p::ChunkRefKind::Log => archive::Kind::Log,
@@ -38,118 +43,103 @@ fn chunk(v: p::ChunkRef) -> archive::ChunkRef {
     archive::ChunkRef { kind, id: v.id }
 }
 
-pub(super) fn open(op: u32, message: M) -> engine::Result<Exchange> {
+pub(super) fn open(op: u32, frame: &Buffer, message: R<'_>) -> engine::Result<Exchange> {
     use Exchange as E;
+    let most = limits::items_per_message(op);
     Ok(match message {
-        M::Connect(m::Connect::Hello(hello)) => E::MemberHello(hello),
-        M::NetworkStatus(m::NetworkStatus::Request(progress)) => E::NetworkStatus(progress),
-        M::Head(_) => E::Head,
-        M::Logout(_) => E::Logout,
-        M::ResumeSession(m::ResumeSession::Request(v)) => E::ResumeSession(Credential(v.secret)),
-        M::Subscribe(m::Subscribe::Request(v)) => E::Subscribe { series: v.series },
-        M::StateSnapshot(_) => E::StateSnapshot,
-        M::SubscribeState(_) => E::SubscribeState,
-        M::CheckSignedLink(m::CheckSignedLink::Request(v)) => E::CheckSignedLink(v),
-        M::CreateSignedLink(m::CreateSignedLink::Request(v)) => {
-            let op = match v.mutations.first().map(|m| m.header.entity_type) {
+        R::Connect(ConnectView::Hello(hello)) => E::MemberHello(hello.owned()),
+        R::NetworkStatus(NetworkStatusView::Request(progress)) => {
+            E::NetworkStatus(progress.owned())
+        }
+        R::Head(_) => E::Head,
+        R::Logout(_) => E::Logout,
+        R::ResumeSession(ResumeSessionView::Request(v)) => {
+            E::ResumeSession(Credential(v.owned().secret))
+        }
+        R::Subscribe(SubscribeView::Request(v)) => E::Subscribe { series: v.series() },
+        R::StateSnapshot(_) => E::StateSnapshot,
+        R::SubscribeState(_) => E::SubscribeState,
+        R::CheckSignedLink(CheckSignedLinkView::Request(v)) => E::CheckSignedLink(v.owned()),
+        R::CreateSignedLink(CreateSignedLinkView::Request(v)) => {
+            // This exchange wraps one of two signed parent operations.
+            let op = match v.mutations().next().map(|m| m.header().entity_type()) {
                 Some(engine::series::USER_INVITE) => c::CREATE_INVITE,
                 Some(engine::series::USER_RECOVERY) => c::CREATE_RECOVERY,
                 _ => return Err(engine::Error::Denied),
             };
-            E::CreateSignedLink(operation(op, v)?)
+            E::CreateSignedLink(operation(op, frame, v)?)
         }
-        M::RegisterLinkKey(m::RegisterLinkKey::Request(v)) => E::RegisterLinkKey(v),
-        M::SubmitSignedLink(m::SubmitSignedLink::Request(v)) => E::SubmitSignedLink(v),
-        M::AdmitAdmin(m::AdmitAdmin::Request(v)) => E::Write(operation(op, v)?),
-        M::AuthMethods(_) => E::AuthMethods,
-        M::PasskeyLogin(_) => E::PasskeyLogin,
-        M::PasskeyRegister(_) => E::PasskeyRegister,
-        M::PasswordLogin(m::PasswordLogin::Request(v)) => E::PasswordLogin {
-            username: v.username,
-            password: secret(v.password),
-        },
-        M::Account(_) => E::Account,
-        M::RevokeSession(m::RevokeSession::Request(id)) => E::RevokeSession(id),
-        M::RenameAccount(m::RenameAccount::Request(s)) => E::RenameAccount(s),
-        M::ChangePassword(m::ChangePassword::Request(v)) => E::ChangePassword {
-            current: v.current.map(secret),
-            next: secret(v.next),
-        },
-        M::DeletePasskey(m::DeletePasskey::Request(v)) => E::DeletePasskey(v),
-        M::RootAdmins(m::RootAdmins::Request(v)) => E::RootAdmins(secret(v.root_key)),
-        M::CreateRootAdmin(m::CreateRootAdmin::Request(v)) => E::CreateRootAdmin {
-            proof: secret(v.proof.root_key),
-            name: v.name,
-            password: v.password.map(secret),
-        },
-        M::RecoverRootAdmin(m::RecoverRootAdmin::Request(v)) => E::RecoverRootAdmin {
-            proof: secret(v.proof.root_key),
-            user: v.user_id,
-            password: v.password.map(secret),
-        },
-        M::RotateRootKey(_) => E::RotateRootKey,
-        M::UnlockSecrets(m::UnlockSecrets::Request(v)) => E::UnlockSecrets(secret(v.root_key)),
-        M::LinkInfo(m::LinkInfo::Request(v)) => E::LinkInfo(secret(v.token)),
-        M::AcceptInvite(m::AcceptInvite::Begin(v)) => E::AcceptInvite {
-            link: secret(v.link.token),
-            name: v.name,
-            credentials: credentials(v.credentials),
-        },
-        M::RedeemRecovery(m::RedeemRecovery::Begin(v)) => E::RedeemRecovery {
-            link: secret(v.link.token),
-            credentials: credentials(v.credentials),
-        },
-        M::CreateRecovery(m::CreateRecovery::Request(id)) => E::CreateRecovery(id),
-        M::CreateInvite(m::CreateInvite::Request(v)) => E::CreateInvite(access::Invitation {
-            label: v.label,
-            max_uses: v.max_uses,
-            expires_in_days: v.expires_in_days,
-            grants: v
-                .grants
-                .into_iter()
-                .map(|grant| match grant {
-                    p::InvitationGrants::AuthzRules(rules) => UserInviteGrants::AuthzRules(rules),
-                    p::InvitationGrants::AuthzTemplateGrant(t) => {
-                        UserInviteGrants::AuthzTemplateGrant(t)
-                    }
-                })
-                .collect(),
-        }),
-        M::RequestAgentSession(m::RequestAgentSession::Request(v)) => {
-            E::RequestAgentSession(secret(v.link), v.signing_key)
+        R::RegisterLinkKey(RegisterLinkKeyView::Request(v)) => {
+            E::RegisterLinkKey(proposal(frame, v)?)
         }
-        M::CollectAgentSession(m::CollectAgentSession::Request(v)) => E::CollectAgentSession(
-            Credential(v.pickup_secret),
-            v.activation.map(|w| operation(op, w)).transpose()?,
+        R::SubmitSignedLink(SubmitSignedLinkView::Request(v)) => {
+            E::SubmitSignedLink(proposal(frame, v)?)
+        }
+        R::AdmitAdmin(AdmitAdminView::Request(v)) => E::Write(operation(op, frame, v)?),
+        R::AuthMethods(_) => E::AuthMethods,
+        R::PasskeyLogin(_) => E::PasskeyLogin,
+        R::KeyLogin(KeyLoginView::Begin(_)) => E::KeyLogin,
+        R::RootAdmins(RootAdminsView::Begin(_)) => E::RootAdmins,
+        R::RecoverRootAdmin(RecoverRootAdminView::Request(v)) => E::Write(operation(op, frame, v)?),
+        R::Account(_) => E::Account,
+        R::RotateClusterCa(RotateClusterCaView::Begin(v)) => E::RotateClusterCa(v.owned()),
+        R::RestoreCustody(RestoreCustodyView::Request(v)) => {
+            E::RestoreCustody(v.owned_within(most).ok_or(TOO_MANY)?)
+        }
+        R::RootRecovery(RootRecoveryView::Begin(_)) => E::RootRecovery,
+        R::SubmitControl(SubmitControlView::Request(v)) => {
+            E::SubmitControl(Box::new(v.owned_within(most).ok_or(TOO_MANY)?))
+        }
+        R::ControlStatus(_) => E::ControlStatus,
+        R::RecoveryCopies(RecoveryCopiesView::Begin(_)) => E::RecoveryCopies,
+        R::RewrapRecovery(RewrapRecoveryView::Request(v)) => {
+            E::RewrapRecovery(v.owned_within(most).ok_or(TOO_MANY)?)
+        }
+        R::RetireRecoveryCopies(RetireRecoveryCopiesView::Request(v)) => {
+            E::RetireRecoveryCopies(v.owned_within(most).ok_or(TOO_MANY)?)
+        }
+        R::RequestAgentSession(RequestAgentSessionView::Request(v)) => {
+            E::RequestAgentSession(v.owned())
+        }
+        R::CollectAgentSession(CollectAgentSessionView::Request(v)) => E::CollectAgentSession(
+            Credential(v.pickup_secret().to_vec()),
+            v.activation()
+                .map(|w| operation(op, frame, w))
+                .transpose()?,
         ),
-        M::CreateAgentSession(_) => E::CreateAgentSession,
-        M::RevokeAgentSession(m::RevokeAgentSession::Request(id)) => E::RevokeAgentSession(id),
-        M::EnableWrites(m::EnableWrites::Request(v))
-        | M::RevokeSigningSession(m::RevokeSigningSession::Request(v))
-        | M::RevokeUserKey(m::RevokeUserKey::Request(v))
-        | M::RegisterUserKey(m::RegisterUserKey::Request(v))
-        | M::EntityWrites(m::EntityWrites::Request(v))
-        | M::DeploymentMove(m::DeploymentMove::Request(v))
-        | M::PlainValueMove(m::PlainValueMove::Request(v))
-        | M::AssetMove(m::AssetMove::Request(v))
-        | M::SecretPlacement(m::SecretPlacement::Request(v))
-        | M::ViewedUpdates(m::ViewedUpdates::Request(v))
-        | M::UserApproval(m::UserApproval::Request(v)) => E::Write(operation(op, v)?),
-        M::DeploymentHistory(m::DeploymentHistory::Request(id)) => E::DeploymentHistory(id),
-        M::RecentlyDeleted(m::RecentlyDeleted::Request(v)) => {
+        R::EnableWrites(EnableWritesView::Request(v))
+        | R::RevokeSession(RevokeSessionView::Request(v))
+        | R::RevokeAgentSession(RevokeAgentSessionView::Request(v))
+        | R::RevokeLink(RevokeLinkView::Request(v))
+        | R::RevokeUserSigningKey(RevokeUserSigningKeyView::Request(v))
+        | R::RevokeUserKey(RevokeUserKeyView::Request(v))
+        | R::RegisterUserKey(RegisterUserKeyView::Request(v))
+        | R::EntityWrites(EntityWritesView::Request(v))
+        | R::DeploymentMove(DeploymentMoveView::Request(v))
+        | R::PlainValueMove(PlainValueMoveView::Request(v))
+        | R::AssetMove(AssetMoveView::Request(v))
+        | R::SecretPlacement(SecretPlacementView::Request(v))
+        | R::RotateCustodialKeys(RotateCustodialKeysView::Request(v))
+        | R::RotateGuardKey(RotateGuardKeyView::Request(v))
+        | R::ApproveAgentKey(ApproveAgentKeyView::Request(v))
+        | R::RevokeAgentSigningKey(RevokeAgentSigningKeyView::Request(v))
+        | R::UserApproval(UserApprovalView::Request(v)) => E::Write(operation(op, frame, v)?),
+        R::DeploymentHistory(DeploymentHistoryView::Request(id)) => E::DeploymentHistory(id),
+        R::RecentlyDeleted(RecentlyDeletedView::Request(v)) => {
+            let v = v.owned();
             E::RecentlyDeleted(engine::DeletedFilter {
                 limit: v.limit,
                 space_id: v.space_id,
                 offset: v.offset,
             })
         }
-        M::ResetNixStore(m::ResetNixStore::Request(v)) => E::ResetNixStore(v),
-        M::DeploymentVersions(m::DeploymentVersions::Request(v)) => E::DeploymentVersions {
-            deployment_id: v.deployment_id,
-            selected_branch: v.selected_branch,
+        R::ResetNixStore(ResetNixStoreView::Request(v)) => E::ResetNixStore(v.to_owned()),
+        R::DeploymentVersions(DeploymentVersionsView::Request(v)) => E::DeploymentVersions {
+            deployment_id: v.deployment_id(),
+            selected_branch: v.selected_branch().map(str::to_owned),
         },
-        M::Releases(m::Releases::Request(v)) => E::Releases(v),
-        M::ValidateRepository(m::ValidateRepository::Request(v)) => match v.source {
+        R::Releases(ReleasesView::Request(v)) => E::Releases(v.to_owned()),
+        R::ValidateRepository(ValidateRepositoryView::Request(v)) => match v.owned().source {
             p::SourceCheckSource::Repository(r) => E::ValidateRepository(git::Check {
                 url: r.url,
                 branch: r.branch,
@@ -163,53 +153,54 @@ pub(super) fn open(op: u32, message: M) -> engine::Result<Exchange> {
                 list_tags: i.list_tags,
             }),
         },
-        M::UploadAsset(m::UploadAsset::Begin(size)) => E::UploadAsset(size),
-        M::DownloadAsset(m::DownloadAsset::Request(v)) => E::DownloadAsset(v),
-        M::SecretValue(m::SecretValue::Request(v)) | M::SecretMove(m::SecretMove::Request(v)) => {
-            let write = operation(op, v.write)?;
-            match v.parts {
-                Some(parts) => E::Protected(write, Box::new(parts)),
-                None => E::Write(write),
+        R::UploadAsset(UploadAssetView::Begin(size)) => E::UploadAsset(size),
+        R::DownloadAsset(DownloadAssetView::Request(v)) => E::DownloadAsset(v.owned()),
+        R::SecretValue(SecretValueView::Request(v)) | R::SecretMove(SecretMoveView::Request(v)) => {
+            let write = operation(op, frame, v.write())?;
+            E::Protected(write, Box::new(v.parts().owned()))
+        }
+        R::CustodialKey(CustodialKeyView::Request(v)) => E::CustodialKey(v.scope().into()),
+        R::RevealSecret(RevealSecretView::Request(v)) => E::RevealSecret(Box::new(v.owned())),
+        R::CheckCertificate(CheckCertificateView::Request(v)) => {
+            let v = v.owned();
+            E::CheckCertificate {
+                secret: v.secret,
+                hostname: v.hostname,
             }
         }
-        M::CustodialKey(m::CustodialKey::Request(space)) => E::CustodialKey(space),
-        M::PrepareReveal(m::PrepareReveal::Request(r)) => E::PrepareReveal(r),
-        M::RevealSecret(m::RevealSecret::Request(v)) => E::RevealSecret(v),
-        M::CheckCertificate(m::CheckCertificate::Request(v)) => E::CheckCertificate {
-            secret: v.secret,
-            hostname: v.hostname,
-        },
-        M::ClusterCaFingerprint(_) => E::ClusterCaFingerprint,
-        M::EnrollmentRequest(m::EnrollmentRequest::Request(v)) => {
+        R::EnrollmentRequest(EnrollmentRequestView::Request(v)) => {
             E::EnrollmentRequest(Box::new(enrollment::Enrollment {
-                invite: secret(v.invite),
-                worker_signature: v.worker_signature,
-                write: operation(op, v.write)?,
-                certificate_request: v.certificate_request,
-                cluster_protocol_version: v.cluster_protocol_version,
+                write: operation(op, frame, v.write())?,
+                certificate_request: v.certificate_request().to_vec(),
+                cluster_protocol_version: v.cluster_protocol_version(),
             }))
         }
-        M::EnrollmentStatus(m::EnrollmentStatus::Request(v)) => {
+        R::EnrollmentStatus(EnrollmentStatusView::Request(v)) => {
+            let v = v.owned();
             E::EnrollmentStatus(enrollment::CertificateRequest {
                 certificate_request: v.certificate_request,
                 cluster_protocol_version: v.cluster_protocol_version,
                 software_version: v.software_version,
+                checkpoint: v.checkpoint,
             })
         }
-        M::RenewCertificate(_) => E::RenewCertificate,
-        M::ArchiveStatus(_) => E::ArchiveStatus,
-        M::RunReport(m::RunReport::Request(v)) => E::Observe(Observation::RunReport {
-            instance_id: v.instance_id,
-            run: v.run,
+        R::RenewCertificate(_) => E::RenewCertificate,
+        R::ArchiveStatus(_) => E::ArchiveStatus,
+        R::RunReport(RunReportView::Request(v)) => E::Observe(Observation::RunReport {
+            instance_id: v.instance_id(),
+            run: v.run(),
         }),
-        M::PrepareOutput(m::PrepareOutput::Request(v)) => {
-            E::Observe(Observation::PrepareOutput(observe::deployment(v)))
+        R::PrepareOutput(PrepareOutputView::Request(v)) => {
+            E::Observe(Observation::PrepareOutput(observe::deployment(v.owned())))
         }
-        M::DeploymentLogs(m::DeploymentLogs::Request(v)) => {
-            E::Observe(Observation::DeploymentLogs(observe::logs(v)))
-        }
-        M::Metrics(m::Metrics::Request(v)) => E::Observe(Observation::Metrics(observe::metrics(v))),
-        M::ChunksSync(m::ChunksSync::Request(v)) => {
+        R::DeploymentLogs(DeploymentLogsView::Request(v)) => E::Observe(
+            Observation::DeploymentLogs(observe::logs(v.owned_within(most).ok_or(TOO_MANY)?)),
+        ),
+        R::Metrics(MetricsView::Request(v)) => E::Observe(Observation::Metrics(observe::metrics(
+            v.owned_within(most).ok_or(TOO_MANY)?,
+        ))),
+        R::ChunksSync(ChunksSyncView::Request(v)) => {
+            let v = v.owned_within(most).ok_or(TOO_MANY)?;
             E::Node(NodeRequest::ChunksSync(archive::Inventory {
                 from_day: v.from_day,
                 to_day: v.to_day,
@@ -218,33 +209,46 @@ pub(super) fn open(op: u32, message: M) -> engine::Result<Exchange> {
                 node_metrics: v.node_metrics,
             }))
         }
-        M::ChunksUploaded(m::ChunksUploaded::Request(v)) => E::Node(NodeRequest::ChunksUploaded(
-            v.into_iter().map(chunk).collect(),
-        )),
-        M::ChunksUploadWork(m::ChunksUploadWork::Request(v)) => {
+        R::ChunksUploaded(ChunksUploadedView::Request(v)) => {
+            if v.clone().count() > most {
+                return Err(TOO_MANY);
+            }
+            E::Node(NodeRequest::ChunksUploaded(
+                v.map(|c| chunk(c.owned())).collect(),
+            ))
+        }
+        R::ChunksUploadWork(ChunksUploadWorkView::Request(v)) => {
+            let v = v.owned_within(most).ok_or(TOO_MANY)?;
             E::Node(NodeRequest::ChunksUploadWork(archive::WorkRequest {
                 limit: v.limit,
                 exclude: v.exclude.into_iter().map(chunk).collect(),
             }))
         }
-        M::Asset(m::Asset::Request(v)) => E::Node(NodeRequest::Asset(v)),
-        M::RuntimeInputs(m::RuntimeInputs::Request(v)) => E::Node(NodeRequest::RuntimeInputs(v)),
-        M::AcquirePrimaryMaterial(m::AcquirePrimaryMaterial::Request(v)) => {
-            E::Node(NodeRequest::PrimaryMaterial(Box::new(v)))
+        R::Asset(AssetView::Request(v)) => E::Node(NodeRequest::Asset(v.owned())),
+        R::RuntimeInputs(RuntimeInputsView::Request(v)) => E::Node(NodeRequest::RuntimeInputs(
+            v.owned_within(most).ok_or(TOO_MANY)?,
+        )),
+        R::AcquirePrimaryMaterial(AcquirePrimaryMaterialView::Request(v)) => {
+            E::Node(NodeRequest::PrimaryMaterial(Box::new(v.owned())))
         }
-        M::AcquireCustody(m::AcquireCustody::Request(v)) => E::Node(NodeRequest::Acquire(v)),
-        M::GithubCredentials(_) => E::Node(NodeRequest::GithubCredentials),
-        M::IngressKey(_) => E::Node(NodeRequest::IngressKey),
-        M::AcmeAttemptCertificate(m::AcmeAttemptCertificate::Request(v)) => E::Node(
-            NodeRequest::Certificate(operation(op, v.write)?, Box::new(v.parts)),
-        ),
-        M::InstanceStatuses(m::InstanceStatuses::Request(v))
-        | M::NodeReport(m::NodeReport::Request(v))
-        | M::NodeStatus(m::NodeStatus::Request(v))
-        | M::InstanceSession(m::InstanceSession::Request(v))
-        | M::AcmeAttemptReport(m::AcmeAttemptReport::Request(v))
-        | M::AcmeAttemptFailure(m::AcmeAttemptFailure::Request(v)) => {
-            E::Node(NodeRequest::Write(operation(op, v)?))
+        R::AcquireCustody(AcquireCustodyView::Request(v)) => {
+            E::Node(NodeRequest::Acquire(v.owned()))
+        }
+        R::GithubCredentials(_) => E::Node(NodeRequest::GithubCredentials),
+        R::IngressKey(_) => E::Node(NodeRequest::IngressKey),
+        R::AcmeAttemptCertificate(AcmeAttemptCertificateView::Request(v)) => {
+            E::Node(NodeRequest::Certificate(
+                operation(op, frame, v.write())?,
+                Box::new(v.parts().owned()),
+            ))
+        }
+        R::InstanceStatuses(InstanceStatusesView::Request(v))
+        | R::NodeReport(NodeReportView::Request(v))
+        | R::NodeStatus(NodeStatusView::Request(v))
+        | R::InstanceSession(InstanceSessionView::Request(v))
+        | R::AcmeAttemptReport(AcmeAttemptReportView::Request(v))
+        | R::AcmeAttemptFailure(AcmeAttemptFailureView::Request(v)) => {
+            E::Node(NodeRequest::Write(operation(op, frame, v)?))
         }
         _ => return Err(Error::Unavailable),
     })

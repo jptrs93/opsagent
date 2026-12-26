@@ -1,7 +1,6 @@
 package reconciler
 
 import (
-	"slices"
 	"testing"
 
 	"github.com/jptrs93/opsagent/rust/reconciler/apigen"
@@ -13,31 +12,31 @@ func TestProxyOutcome(t *testing.T) {
 	}
 	failedImage := apigen.Some(apigen.PreparerStatus{Inputs: apigen.InputsStatus_INPUTS_STATUS_READY, Image: apigen.Some(apigen.ImageStatus_IMAGE_STATUS_FAILED)})
 	for _, tc := range []struct {
-		name     string
-		proxy    apigen.Maybe[apigen.ProxyStatus]
-		settled  bool
-		failures []apigen.ReconcilePart
+		name    string
+		proxy   apigen.Maybe[apigen.ProxyStatus]
+		settled bool
+		failure proxyCause
 	}{
-		{"no status of the proxy", apigen.Maybe[apigen.ProxyStatus]{}, false, nil},
-		{"the proxy of another release", apigen.Some(apigen.ProxyStatus{Version: "v1", Runner: runner(apigen.RunningStatus_RUNNING_STATUS_RUNNING)}), false, nil},
-		{"the proxy starting", apigen.Some(apigen.ProxyStatus{Version: "v2", Runner: runner(apigen.RunningStatus_RUNNING_STATUS_STARTING)}), false, nil},
-		{"proxy running", apigen.Some(apigen.ProxyStatus{Version: "v2", Runner: runner(apigen.RunningStatus_RUNNING_STATUS_RUNNING)}), true, nil},
-		{"the proxy crashed", apigen.Some(apigen.ProxyStatus{Version: "v2", Runner: runner(apigen.RunningStatus_RUNNING_STATUS_CRASHED)}), true, []apigen.ReconcilePart{apigen.ReconcilePart_RECONCILE_PART_PROXY}},
-		{"the image failed", apigen.Some(apigen.ProxyStatus{Version: "v2", Preparer: failedImage}), true, []apigen.ReconcilePart{apigen.ReconcilePart_RECONCILE_PART_PROXY}},
+		{"no status of the proxy", apigen.Maybe[apigen.ProxyStatus]{}, false, 0},
+		{"the proxy of another release", apigen.Some(apigen.ProxyStatus{Version: "v1", Runner: runner(apigen.RunningStatus_RUNNING_STATUS_RUNNING)}), false, 0},
+		{"the proxy starting", apigen.Some(apigen.ProxyStatus{Version: "v2", Runner: runner(apigen.RunningStatus_RUNNING_STATUS_STARTING)}), false, 0},
+		{"proxy running", apigen.Some(apigen.ProxyStatus{Version: "v2", Runner: runner(apigen.RunningStatus_RUNNING_STATUS_RUNNING)}), true, 0},
+		{"the proxy crashed", apigen.Some(apigen.ProxyStatus{Version: "v2", Runner: runner(apigen.RunningStatus_RUNNING_STATUS_CRASHED)}), true, proxyCrashed},
+		{"the image failed", apigen.Some(apigen.ProxyStatus{Version: "v2", Preparer: failedImage}), true, proxyImageFailed},
+		{"the inputs failed", apigen.Some(apigen.ProxyStatus{Version: "v2", Preparer: apigen.Some(apigen.PreparerStatus{Inputs: apigen.InputsStatus_INPUTS_STATUS_FAILED})}), true, proxyImageFailed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := &software{proxy: tc.proxy, wanted: "v2"}
-			status, failures, settled := s.outcome()
-			var parts []apigen.ReconcilePart
-			for _, f := range failures {
-				parts = append(parts, f.Part)
-			}
-			if settled != tc.settled || !slices.Equal(parts, tc.failures) || settled && !status.Present {
-				t.Fatalf("settled = %v with the failures %v and the proxy %+v, want settled = %v with the failures %v", settled, parts, status, tc.settled, tc.failures)
+			status, failure, settled := s.outcome()
+			if settled != tc.settled || failure != tc.failure || settled && !status.Present {
+				t.Fatalf("settled = %v with the failure %d and the proxy %+v, want settled = %v with the failure %d", settled, failure, status, tc.settled, tc.failure)
 			}
 		})
 	}
-	if _, failures, settled := (&software{}).outcome(); !settled || len(failures) != 0 {
+	if _, failure, settled := (&software{}).outcome(); !settled || failure != 0 {
 		t.Fatal("a node that is told no software has no outcome")
+	}
+	if proxyCrashed != 7 || proxyImageFailed != 6 {
+		t.Fatal("the values of the failures of the proxy moved")
 	}
 }

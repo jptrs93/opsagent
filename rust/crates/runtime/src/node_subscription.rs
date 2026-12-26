@@ -12,7 +12,7 @@ use datamodel::{
         self as p,
         SubscriptionMode::{self, *},
     },
-    wire::CoreStreamFrame,
+    wire::{ControlSequence, CoreStreamFrame},
 };
 use std::{
     collections::VecDeque,
@@ -96,6 +96,7 @@ impl Read {
         let mut through = self.after;
         let mut data = Vec::new();
         let mut bytes = 0;
+        let mut pending: Option<CoreStreamFrame> = None;
         // Never split a record. The last one may exceed the byte budget.
         while through < self.target && through - self.after < READ_BLOCKS && bytes < READ_BYTES {
             through += 1;
@@ -106,11 +107,26 @@ impl Read {
                 Full => codec::put_len_prefixed(&mut data, r.payload()),
                 Redacted | Entities => {
                     let b = Block::decode(r.payload()).map_err(|_| io::ErrorKind::InvalidData)?;
+                    // A control successor names the exact last block of its
+                    // previous epoch, even when that block only has reports.
+                    if let Some(previous) = pending.take()
+                        && previous.epoch != b.epoch
+                    {
+                        codec::put_len_prefixed(&mut data, &previous.encoded());
+                    }
                     let frame = CoreStreamFrame::from_block(&b);
-                    codec::put_len_prefixed(&mut data, &frame.encoded());
+                    if frame.events.is_empty() && through != 1 {
+                        pending = Some(frame);
+                    } else {
+                        codec::put_len_prefixed(&mut data, &frame.encoded());
+                    }
                 }
                 Projection => unreachable!(),
             }
+        }
+        // Every batch ends at a real seal the subscriber can resume from.
+        if let Some(last) = pending {
+            codec::put_len_prefixed(&mut data, &last.encoded());
         }
         Ok(p::ReplayBatch {
             first: self.after + 1,
@@ -137,9 +153,9 @@ pub(super) struct CheckCursor {
 impl CheckCursor {
     fn matches(&self, reader: &Reader) -> io::Result<bool> {
         let cursor = self.hello.full_through.as_ref().unwrap();
-        let record = reader.get(self.tenant, cursor.block_seq.0)?;
+        let record = reader.get(self.tenant, cursor.block_seq)?;
         let block = Block::decode(record.payload()).map_err(|_| io::ErrorKind::InvalidData)?;
-        Ok(engine::control::reference(block.epoch, block.block_seq, &block.seal) == *cursor)
+        Ok(engine::control::reference(block.block_seq.0, &block.seal) == *cursor)
     }
 }
 
@@ -222,8 +238,8 @@ impl<'a> Publication<'a> {
             .clone()
     }
 
-    // A buffered publication is still history until the handoff. Use the
-    // exact same list encoding as disk replay, including reported-only blocks.
+    // Each buffered publication is its own replay batch, so it always
+    // carries its final seal, including on reported-only blocks.
     fn tail(&self, mode: SubscriptionMode) -> Arc<p::ReplayBatch> {
         let slot = match mode {
             Redacted | Entities => &self.redacted_tail,
@@ -269,6 +285,8 @@ pub(super) struct Subscription {
     pub connection: ConnectionId,
     pub request: RequestId,
     pub mode: SubscriptionMode,
+    /// What the snapshot of a projection stream carries, from its welcome.
+    pub control: Option<ControlSequence>,
     through: u64,
     phase: Phase,
     reading: bool,
@@ -289,6 +307,7 @@ impl Subscription {
             connection,
             request,
             mode,
+            control: None,
             through,
             phase: Self::phase(through, head),
             reading: false,
@@ -353,7 +372,7 @@ impl Subscription {
         &mut self,
         tenant: TenantId,
         head: u64,
-        snapshot: impl FnOnce() -> Data,
+        snapshot: impl FnOnce(Option<ControlSequence>) -> Data,
         out: &mut VecDeque<Output>,
     ) -> Option<Read> {
         if self.reading || matches!(self.phase, Phase::Live) {
@@ -364,7 +383,7 @@ impl Subscription {
                 let data = if self.mode == Full {
                     Data::CaughtUp(head)
                 } else {
-                    snapshot()
+                    snapshot(self.control.take())
                 };
                 // One cutover frame per connection, independently bounded
                 // by SERVER_LIMIT. It uses a frame slot, no replay bytes.

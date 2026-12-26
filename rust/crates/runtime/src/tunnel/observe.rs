@@ -80,6 +80,7 @@ pub(super) fn query(v: NodeQuery) -> M {
     match v {
         NodeQuery::Transfer(v) => m::TransferCustody::Request(v).into(),
         NodeQuery::Contribute(v) => m::Contribute::Request(v).into(),
+        NodeQuery::Rewrap(v) => m::RewrapCustody::Request(*v).into(),
         NodeQuery::PrepareOutput(d) => m::ClusterPrepareOutput::Request(version(d)).into(),
         NodeQuery::QueryLogs(q) => m::QueryLogs::Request(p::LogQuery {
             scope: scope(q.scope),

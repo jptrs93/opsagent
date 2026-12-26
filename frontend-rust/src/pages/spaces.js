@@ -3,7 +3,9 @@ import {SPACE} from "../state/tree.js";
 import {create, remove, update, write} from "../state/write.js";
 import {inlineEditableInput} from "../components/inlineEditableInput.js";
 import {spinnerButton} from "../components/spinnerbutton.js";
-import {trashIcon} from "../lib/icons.js";
+import {keyRoundIcon, trashIcon} from "../lib/icons.js";
+import {canRotateCustody} from "../access/live.js";
+import {rotateCustodialKeys} from "../components/custodialKeyRotate.js";
 import {deploymentDeleted} from "../lib/deployment.js";
 import {
     assetMetasS,
@@ -206,6 +208,14 @@ function spacesTab() {
             countCell(countDistinct(assetMetasS.val, id, (item) => item.key)),
             td({class: "py-px pl-2 text-right whitespace-nowrap w-px"},
                 div({class: "flex items-center justify-end gap-1"},
+                    id && canRotateCustody(id) ? button({
+                        type: "button",
+                        title: "Rotate custodial keys",
+                        "aria-label": `Rotate custodial keys for ${space.name || id}`,
+                        class: "inline-flex h-6 w-6 items-center justify-center rounded text-gray-400 hover:bg-surface hover:text-gray-100 cursor-pointer",
+                        disabled: () => Boolean(mutatingID.val),
+                        onclick: () => rotateCustodialKeys(id, space.name),
+                    }, keyRoundIcon()) : "",
                     button({
                         type: "button",
                         title: deletable ? `Delete space ${space.name || id}` : "Built-in spaces cannot be deleted",

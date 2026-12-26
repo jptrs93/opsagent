@@ -1,8 +1,8 @@
 // @generated from datamodel/entities/core/node.dm. Do not edit.
 
 use super::{
-    DeviceKind, IPv4Address, IPv6Address, Label, NonEmptyBytes, NonEmptyString, PositiveU32,
-    PositiveU64, SshServer, Sudo,
+    DeviceId, DeviceKind, DeviceModel, IPv4Address, IPv6Address, Label, NonEmptyBytes,
+    NonEmptyString, PositiveU32, PositiveU64, SoftwareVersion, SshServer, Sudo,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -20,14 +20,22 @@ pub struct LogicalNode {
     pub invite: Option<u64>,
     pub release: Option<NodeRelease>,
     pub profile: Option<NodeProfileChoice>,
-    pub signing_public_key: NonEmptyBytes,
+    pub signing_key: NodeSigningKey,
     pub capabilities: NodeCapabilities,
+    pub enrollment_signature: Option<[u8; 64]>,
+    pub principal_id: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum NodeProfileChoice {
     NodeProfileReference(NodeProfileReference),
     InlineNodeProfile(InlineNodeProfile),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct NodeSigningKey {
+    pub scheme: NodeSignatureScheme,
+    pub public_key: NonEmptyBytes,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -56,8 +64,8 @@ pub enum CpuArchitecture {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct NodeDevice {
     pub kind: DeviceKind,
-    pub id: NonEmptyString,
-    pub model: NonEmptyString,
+    pub id: DeviceId,
+    pub model: DeviceModel,
     pub memory_bytes: Option<PositiveU64>,
 }
 
@@ -71,24 +79,24 @@ pub struct NodeCapacity {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RunningRelease {
-    pub version: NonEmptyString,
+    pub version: SoftwareVersion,
     pub sha256: [u8; 32],
     pub external_time: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct KeyMaterialStatus {
-    pub machine_slots: Vec<u64>,
+    pub guard_keys: Vec<u64>,
     pub private_keys: Vec<u64>,
-    pub primary_shares: Vec<u64>,
+    pub leader_shares: Vec<u64>,
     pub custodian_shares: Vec<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct NodeReported {
-    pub identifier: String,
+    pub tls_key_fingerprint: [u8; 32],
     pub underlay_address: NodeReportedUnderlayAddress,
-    pub wg_public_key: String,
+    pub wg_public_key: [u8; 32],
     pub host_addresses: Vec<NodeReportedHostAddresses>,
     pub architecture: Option<CpuArchitecture>,
     pub capacity: Option<NodeCapacity>,
@@ -142,4 +150,10 @@ pub struct ContainerCapability {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct NodeCapabilities {
     pub containers: Option<ContainerCapability>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u32)]
+pub enum NodeSignatureScheme {
+    Ed25519 = 1,
 }

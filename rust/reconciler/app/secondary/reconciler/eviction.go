@@ -12,23 +12,19 @@ import (
 	"github.com/jptrs93/opsagent/rust/reconciler/app/netproxy"
 	"github.com/jptrs93/opsagent/rust/reconciler/lib/acmenode"
 	"github.com/jptrs93/opsagent/rust/reconciler/lib/engine/ctrd"
-	"github.com/jptrs93/opsagent/rust/reconciler/lib/wgkey"
 )
 
 const evictionTeardownTimeout = 60 * time.Second
 
 // evict stops every workload of an evicted node, removes its containers and
-// wipes what the reconciler holds on the machine: the WireGuard and ACME
-// account keys and the files of opendeploy-net.
+// wipes what the reconciler holds on the machine: the ACME account key and
+// the files of opendeploy-net.
 func (r *Reconciler) evict(ctx context.Context) {
 	ctx = logu.AddTag(ctx, "Eviction")
 	slog.InfoContext(ctx, fmt.Sprintf("finalized held instances count=%d", r.instances.finalizeAll()))
 	waitForContainersStopped(ctx, evictionTeardownTimeout)
 	removeAllContainers(ctx)
-	files := []string{
-		filepath.Join(r.cfg.DataDir, wgkey.FileName),
-		filepath.Join(r.cfg.DataDir, acmenode.AccountKeyFileName),
-	}
+	files := []string{filepath.Join(r.cfg.DataDir, acmenode.AccountKeyFileName)}
 	if r.cfg.NetproxyStatePath != "" {
 		files = append(files, r.cfg.NetproxyStatePath, filepath.Join(filepath.Dir(r.cfg.NetproxyStatePath), netproxy.CertBundleFileName))
 	}

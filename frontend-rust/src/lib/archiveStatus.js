@@ -35,7 +35,7 @@ export function archiveRows(status, machines = []) {
         const kinds = KINDS.map(([key, label]) => ({key, label, ...kindSummary(node[key])}));
         return {
             id,
-            name: machine?.name || machine?.identifier || `node ${id}`,
+            name: machine?.name || `Node ${id}`,
             evicted: Boolean(machine?.evicted),
             kinds,
             pending: kinds.reduce((sum, k) => add(sum, k.pending), {chunks: 0, bytes: 0}),

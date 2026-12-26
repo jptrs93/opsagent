@@ -8,6 +8,9 @@
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="block-figure.css">
 <link rel="stylesheet" href="authority-figure.css">
+<link rel="stylesheet" href="proof-figure.css">
+<link rel="stylesheet" href="vendor/bunait-view.css">
+<script defer src="vendor/bunait-view.js"></script>
 </head>
 <body>
 <div class="topbar">
@@ -87,6 +90,106 @@
   }
   menu.addEventListener('click', () => setOpen(!document.body.classList.contains('toc-open')));
   sidebar.addEventListener('click', (e) => { if (e.target.closest('a')) setOpen(false); });
+
+  for (const index of document.querySelectorAll('.type-index')) {
+    const filters = index.querySelector('.index-filters');
+    const search = filters.querySelector('input');
+    const group = filters.querySelector('select');
+    const list = index.querySelector('.type-list');
+    const types = [...list.querySelectorAll('details')].map(row => ({
+      row,
+      text: [...row.querySelector('summary').children].map(el => el.textContent).join(' ').toLowerCase()
+        + ' ' + row.querySelector('pre').textContent.replace(/\/\/.*|".*"/g, '').toLowerCase(),
+    }));
+    function filterTypes() {
+      const terms = search.value.trim().toLowerCase().split(/\s+/);
+      let count = 0;
+      for (const { row, text } of types) {
+        row.hidden = (group?.value && group.value !== row.dataset.group)
+          || !terms.every(term => text.includes(term));
+        if (!row.hidden) count++;
+      }
+      filters.querySelector('output').textContent = count === 1 ? '1 type' : count + ' types';
+      list.scrollTop = 0;
+    }
+    filters.hidden = false;
+    filters.addEventListener('input', filterTypes);
+    filterTypes();
+  }
+
+  function revealType() {
+    const row = document.getElementById(location.hash.slice(1));
+    if (!row?.matches('.type-list details')) return;
+    if (row.hidden) {
+      const filters = row.closest('.type-index').querySelector('.index-filters');
+      for (const field of filters.querySelectorAll('input, select')) field.value = '';
+      filters.dispatchEvent(new Event('input'));
+    }
+    row.open = true;
+    row.scrollIntoView({ block: 'start', behavior: 'instant' });
+  }
+  addEventListener('hashchange', revealType);
+  addEventListener('load', revealType);
+
+  const operationFilters = document.querySelector('.operation-index .index-filters');
+  const operationList = document.querySelector('.operation-list');
+  const query = operationFilters.querySelector('input');
+  const [partition, rule] = operationFilters.querySelectorAll('select');
+  const rows = [...operationList.querySelectorAll('tbody tr')].map(row => ({
+    row,
+    text: [...row.cells].map(cell => cell.textContent).join(' ').toLowerCase(),
+    rules: row.dataset.rules.split(','),
+  }));
+  function filterOperations() {
+    const terms = query.value.trim().toLowerCase().split(/\s+/);
+    let count = 0;
+    for (const { row, text, rules } of rows) {
+      const matches = !rule.value || rules.includes(rule.value);
+      row.hidden = !matches || (partition.value && partition.value !== row.dataset.group)
+        || !terms.every(term => text.includes(term));
+      if (!row.hidden) count++;
+    }
+    operationFilters.querySelector('output').textContent = count === 1 ? '1 operation' : count + ' operations';
+    operationList.scrollTop = 0;
+  }
+  operationFilters.hidden = false;
+  operationFilters.addEventListener('input', filterOperations);
+  filterOperations();
+
+  const filters = document.querySelector('.law-index .index-filters');
+  const list = document.querySelector('.law-list');
+  const search = filters.querySelector('input');
+  const [kind, level] = filters.querySelectorAll('select');
+  const entries = [...list.querySelectorAll('details')].map(row => ({
+    row,
+    name: row.querySelector('code').textContent.toLowerCase(),
+    total: row.querySelector('b'),
+    laws: [...row.querySelectorAll('[data-level]')].map(law => ({
+      law, text: law.textContent.toLowerCase(),
+    })),
+  }));
+  function filterLaws() {
+    const query = search.value.trim().toLowerCase();
+    let count = 0;
+    for (const { row, name, total, laws } of entries) {
+      const include = !kind.value || row.dataset.kind === kind.value;
+      let matches = 0;
+      for (const { law, text } of laws) {
+        const show = include && (!level.value || law.dataset.level === level.value)
+          && (name.includes(query) || text.includes(query));
+        law.hidden = !show;
+        if (show) matches++;
+      }
+      row.hidden = matches === 0;
+      total.textContent = matches;
+      count += matches;
+    }
+    filters.querySelector('output').textContent = count === 1 ? '1 law' : count + ' laws';
+    list.scrollTop = 0;
+  }
+  filters.hidden = false;
+  filters.addEventListener('input', filterLaws);
+  filterLaws();
 })();
 </script>
 </body>

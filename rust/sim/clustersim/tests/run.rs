@@ -40,6 +40,145 @@ fn a_run_is_determined_by_its_config() {
 }
 
 #[test]
+fn each_account_starts_with_a_permanent_key() {
+    use datamodel::{
+        Record,
+        block::MutationKind,
+        entities::core::{UserKey, UserKeyMaterial, UserKeyStatus},
+        operation_id::client,
+    };
+    let mut config = Config::preset("tiny").unwrap();
+    config.leader.event_signature_bytes = 64;
+    let mut users = BTreeSet::new();
+    let mut credentials = BTreeSet::new();
+    for write in blocks(&config).iter().flat_map(|block| &block.writes) {
+        for mutation in &write.mutations {
+            let id = mutation.header.entity_id;
+            let Some(bytes) = &mutation.body.payload else {
+                continue;
+            };
+            match EntityType::of(mutation.header.entity_type) {
+                Some(EntityType::User) => {
+                    users.insert(id);
+                }
+                Some(EntityType::UserKey) => {
+                    assert!(write.touches_core());
+                    assert!(write.signature.is_some());
+                    assert!(matches!(
+                        write.header.operation_id,
+                        client::ADMIT_ADMIN | client::ACCEPT_INVITE
+                    ));
+                    assert_eq!(mutation.header.kind, MutationKind::Create);
+                    let key = UserKey::decode(bytes).unwrap();
+                    assert_eq!((key.id, key.user_id), (id, id));
+                    assert_eq!(key.status, UserKeyStatus::Active);
+                    assert!(matches!(key.material, UserKeyMaterial::WebAuthnKey(_)));
+                    assert!(credentials.insert(id));
+                }
+                _ => {}
+            }
+        }
+    }
+    assert!(!users.is_empty());
+    assert_eq!(users, credentials);
+}
+
+#[test]
+fn session_issuance_and_agent_authority_are_separate_writes() {
+    use datamodel::{
+        Record,
+        authority::MAX_USER_SESSION_LIFETIME,
+        entities::core::{AgentSigningKey, AgentSigningKeyStatus},
+        entities::reported::{AgentSession, AgentSessionStatus, UserSession},
+        operation_id::{client, system},
+    };
+    let mut config = Config::preset("tiny").unwrap();
+    config.people.session_days = 7.0;
+    config.people.agent_runs_per_day = 4.0;
+    config.leader.clock_skew_ms = 0;
+    config.leader.event_signature_bytes = 64;
+    let blocks = blocks(&config);
+    let writes: Vec<_> = blocks.iter().flat_map(|b| &b.writes).collect();
+    let mut expires = std::collections::BTreeMap::new();
+    let mut sessions = std::collections::BTreeMap::new();
+    let mut approvals = 0;
+    let mut revocations = 0;
+    for (i, write) in writes.iter().enumerate() {
+        let h = &write.header;
+        assert_eq!(
+            h.nonce,
+            h.requires_nonce().then(|| (i as u64 + 1).to_be_bytes())
+        );
+        if matches!(h.author_kind, AuthorKind::User | AuthorKind::Agent) {
+            assert_eq!(h.session, None);
+        }
+        if h.operation_id == client::PASSKEY_LOGIN {
+            assert_eq!(h.author_kind, AuthorKind::Node);
+            let login =
+                UserSession::decode(write.mutations[0].body.payload.as_ref().unwrap()).unwrap();
+            let session = login.unredacted;
+            assert_eq!(session.user_key_id, Some(session.user_id));
+            assert_eq!(session.lifetime, MAX_USER_SESSION_LIFETIME);
+            if let Some(deadline) =
+                expires.insert(session.user_id, h.author_time + session.lifetime)
+            {
+                assert!(h.author_time >= deadline);
+            }
+        }
+        if h.operation_id == client::REVOKE_AGENT_SESSION {
+            revocations += 1;
+            assert_eq!(h.author_kind, AuthorKind::Agent);
+            assert!(write.signature.is_none());
+            let [update] = write.mutations.as_slice() else {
+                panic!("one session revocation")
+            };
+            assert_eq!(update.header.kind, datamodel::block::MutationKind::Update);
+            assert_eq!(update.header.version, 4);
+            assert_eq!(update.header.entity_type, EntityType::AgentSession as u32);
+            let mut session: AgentSession = sessions.remove(&update.header.entity_id).unwrap();
+            session.unredacted.status = AgentSessionStatus::Revoked;
+            assert_eq!(update.body.payload.as_ref().unwrap(), &session.encoded());
+        }
+        if h.operation_id != client::APPROVE_AGENT_KEY {
+            continue;
+        }
+        approvals += 1;
+        let change = |at: usize, kind, operation, ty: EntityType| {
+            let event = writes[i + at];
+            assert_eq!(event.header.author_kind, kind);
+            assert_eq!(event.header.operation_id, operation);
+            let [mutation] = event.mutations.as_slice() else {
+                panic!("one mutation")
+            };
+            assert_eq!(mutation.header.entity_type, ty as u32);
+            mutation.body.payload.as_deref().unwrap()
+        };
+        use AuthorKind::{Agent, Node, User};
+        let signing = EntityType::AgentSigningKey;
+        let read = EntityType::AgentSession;
+        let pending = change(0, User, client::APPROVE_AGENT_KEY, signing);
+        let approved = change(1, Node, system::APPROVE_AGENT_SESSION, read);
+        let collected = change(2, Agent, client::COLLECT_AGENT_SESSION, signing);
+        let activated = change(3, Node, system::ACTIVATE_AGENT_SESSION, read);
+        let mut key = AgentSigningKey::decode(pending).unwrap();
+        assert_eq!(key.status, AgentSigningKeyStatus::AwaitingCollection);
+        key.status = AgentSigningKeyStatus::Active;
+        assert_eq!(collected, key.encoded());
+        let mut active = AgentSession::decode(approved).unwrap();
+        assert_eq!(active.unredacted.status, AgentSessionStatus::Approved);
+        active.unredacted.status = AgentSessionStatus::Active;
+        assert_eq!(activated, active.encoded());
+        assert_eq!(active.unredacted.signing_key_id, Some(key.id));
+        assert_eq!(
+            active.unredacted.requested_signing_key,
+            Some(key.public_key)
+        );
+        sessions.insert(active.unredacted.id, active);
+    }
+    assert!(!expires.is_empty() && approvals > 0 && revocations > 0);
+}
+
+#[test]
 fn a_small_cluster_over_two_weeks_keeps_the_rules_of_a_log_and_writes_each_kind_of_entity() {
     let config = Config {
         days: 14.0,
@@ -59,6 +198,7 @@ fn a_small_cluster_over_two_weeks_keeps_the_rules_of_a_log_and_writes_each_kind_
         EntityType::Asset,
         EntityType::AssetContent,
         EntityType::User,
+        EntityType::UserKey,
         EntityType::UserSession,
         EntityType::AgentSession,
         EntityType::InstanceStatus,
@@ -99,15 +239,22 @@ fn a_larger_cluster_with_failures_and_growth_keeps_the_rules_of_a_log() {
     let checker = checked(&blocks);
     let summary = &checker.summary;
     assert!(summary.types[&(EntityType::Node as u32)].creates > 6);
+    // This workload shares one registered copy per invitation.
+    for (parent, key) in [
+        (EntityType::UserInvite, EntityType::UserInviteKey),
+        (EntityType::NodeInvite, EntityType::NodeInviteKey),
+        (
+            EntityType::AgentSessionInvite,
+            EntityType::AgentSessionInviteKey,
+        ),
+    ] {
+        assert_eq!(
+            summary.types[&(parent as u32)].creates,
+            summary.types[&(key as u32)].creates,
+        );
+    }
     assert!(summary.core.max_mutations > 1);
-    assert!(blocks.iter().all(|block| {
-        [&block.core, &block.reported]
-            .into_iter()
-            .flatten()
-            .map(|stream| stream.events.len())
-            .sum::<usize>()
-            <= 2
-    }));
+    assert!(blocks.iter().all(|block| { block.writes.len() <= 2 }));
 }
 
 #[test]

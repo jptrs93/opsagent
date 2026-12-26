@@ -21,7 +21,8 @@
 /// an asset. For an agent session, in those spaces:
 /// the rules of an agent session of cluster_admin. A space admin holds no
 /// permission of a network policy. Both built-in templates reserve
-/// deployment.manage_ingress for a person.
+/// deployment.manage_ingress for a person. Only cluster_admin includes
+/// custody.rotate, without agent delegation and covering the ingress scope and the leader scope.
 ///
 /// An agent session adds a secret and a new value of one, and reads no
 /// value: it holds secret.write and not secret.delete or secret.reveal.

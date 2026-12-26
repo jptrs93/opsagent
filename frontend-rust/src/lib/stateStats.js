@@ -4,10 +4,11 @@
 // no DOM, so `node` can run it.
 import {
     ACME_ISSUANCE_ATTEMPT, AGENT_SESSION, AGENT_SESSION_INVITE, ASSET, ASSET_DIRECTORY, AUTHZ_GRANT, AUTHZ_GRANT_TEMPLATE, DEPLOYMENT,
-    CUSTODIAL_KEY, CUSTODIAL_KEY_RECOVERY, CUSTODY_ASSIGNMENT, CUSTODIAN_PAIR, INGRESS,
+    CUSTODIAL_KEY, CUSTODIAL_KEY_RECOVERY, CUSTODIAN_PAIR, CUSTODIAN_CONTRIBUTION, CONTROL_WRITE, INGRESS,
     DEPLOYMENT_METRICS_CHUNK, INSTANCE, INSTANCE_SESSION, INSTANCE_STATUS, LOG_CHUNK, NETWORK_POLICY, NIX_STORE_GENERATION, NODE, NODE_ACCESS_POLICY, NODE_INVITE, NODE_PROFILE,
-    NODE_METRICS_CHUNK, NODE_OBSERVED_STATUS, NODE_REPORTED_STATUS, PLAIN_VALUE, ROOT_KEY, SECRET, SECRET_KEYSLOT, SERVICE_ACCOUNT, SPACE, SPACE_DOMAIN_POLICY, SYSTEM_CONFIG, USER,
-    USER_INVITE, USER_RECOVERY, USER_SESSION, VAULT_DIRECTORY,
+    NODE_METRICS_CHUNK, NODE_OBSERVED_STATUS, NODE_REPORTED_STATUS, PLAIN_VALUE, GUARD_KEY, GUARD_KEY_RECOVERY, SECRET, SERVICE_ACCOUNT, SPACE, SPACE_DOMAIN_POLICY, SYSTEM_CONFIG, USER,
+    USER_INVITE, USER_RECOVERY, USER_SESSION, VAULT_DIRECTORY, USER_KEY, USER_SIGNING_KEY, AGENT_SIGNING_KEY,
+    USER_INVITE_KEY, USER_RECOVERY_KEY, NODE_INVITE_KEY, AGENT_SESSION_INVITE_KEY,
 } from "../state/tree.js";
 
 // How the page draws a state of a table. A tone is `main` the accent, `soft`
@@ -45,16 +46,21 @@ const TABLES = {
         ["grant_templates", AUTHZ_GRANT_TEMPLATE, "GrantTemplate", "cluster", "unused", "Reconciling: a grant that is not disabled applies it. Unused: no such grant does."],
         ["grants", AUTHZ_GRANT, "Grant", "cluster", "disabled", "Reconciling: in force. Disabled: switched off, and it gives nothing."],
         ["nix_store_generations", NIX_STORE_GENERATION, "NixStoreGeneration", "cluster", "held", "Reconciling whole: a node acts on a reset."],
-        ["keyslots", SECRET_KEYSLOT, "Keyslot", "cluster", "held", OUTSIDE],
-        ["custodial_keys", CUSTODIAL_KEY, "CustodialKey", "cluster", "held", "A public key for each retained space or system epoch."],
-        ["custodial_key_recoveries", CUSTODIAL_KEY_RECOVERY, "CustodialKeyRecovery", "cluster", "held", "The active root has one recovery record for each retained custodial key."],
-        ["custody_assignments", CUSTODY_ASSIGNMENT, "CustodyAssignment", "cluster", "held", "Each assignment names a custodian and the scopes it serves."],
+        ["guard_keys", GUARD_KEY, "GuardKey", "cluster", "held", `One record for each version of the guard key. No version is deleted. ${OUTSIDE}`],
+        ["guard_key_recoveries", GUARD_KEY_RECOVERY, "GuardKeyRecovery", "cluster", "held", "A copy of a guard key version for one version of the guard wrapping recipient."],
+        ["custodial_keys", CUSTODIAL_KEY, "CustodialKey", "cluster", "held", "A public key for each retained epoch of a space, of ingress or of the leader scope."],
+        ["custodial_key_recoveries", CUSTODIAL_KEY_RECOVERY, "CustodialKeyRecovery", "cluster", "held", "A copy of a retained custodial key for one version of the custody wrapping recipient."],
         ["custodian_pairs", CUSTODIAN_PAIR, "CustodianPair", "cluster", "held", "Each TDH2a pair records the public points of two matching shares."],
-        ["root_keys", ROOT_KEY, "RootKey", "cluster", "held", `A root key is never deleted: a rotation revokes the one before it, and a revoked root key is refused. ${OUTSIDE}`],
+        ["custodian_contributions", CUSTODIAN_CONTRIBUTION, "CustodianContribution", "cluster", "held", "A custodian’s public evidence for a new key."],
+        ["control_writes", CONTROL_WRITE, "ControlWrite", "cluster", "held", "The one ControlWrite. Each control decision is a version of it."],
         ["acme_issuance_attempts", ACME_ISSUANCE_ATTEMPT, "AcmeIssuanceAttempt", "cluster", "held", OUTSIDE],
         ["user_invites", USER_INVITE, "UserInvite", "cluster", "held", OUTSIDE],
+        ["user_invite_keys", USER_INVITE_KEY, "UserInviteKey", "cluster", "held", "A registered public key for a copy of a user invite."],
         ["user_recoveries", USER_RECOVERY, "UserRecovery", "cluster", "held", OUTSIDE],
+        ["user_recovery_keys", USER_RECOVERY_KEY, "UserRecoveryKey", "cluster", "held", "A registered public key for a copy of a recovery link."],
         ["node_invites", NODE_INVITE, "NodeInvite", "cluster", "held", OUTSIDE],
+        ["node_invite_keys", NODE_INVITE_KEY, "NodeInviteKey", "cluster", "held", "A registered public key for a copy of a node invite."],
+        ["agent_session_invite_keys", AGENT_SESSION_INVITE_KEY, "AgentSessionInviteKey", "cluster", "held", "A registered public key for a copy of an agent invitation."],
         ["node_profiles", NODE_PROFILE, "NodeProfile", "cluster", "held", "The configuration of the machines of the nodes that reference a profile."],
         ["service_accounts", SERVICE_ACCOUNT, "ServiceAccount", "cluster", "held", "An identity a deployment runs as. Not reconciling: a node reads the account of an instance from the version of its deployment."],
         ["instance_sessions", INSTANCE_SESSION, "InstanceSession", "cluster", "held", `A session a node stated for an instance that runs as a service account. Sessions are never deleted, and one is valid for 12 hours while its instance runs. ${OUTSIDE}`],
@@ -74,9 +80,12 @@ const TABLES = {
         ["asset_versions", ASSET, "AssetVersion", "spaces", "unreferenced", VERSION_NOTE, "assets"],
         ["asset_directories", ASSET_DIRECTORY, "AssetDirectory", "spaces", "held", OUTSIDE],
         ["users", USER, "User", "users", "held", OUTSIDE],
+        ["user_keys", USER_KEY, "UserKey", "users", "held", "Long-lived credentials held by users."],
+        ["user_signing_keys", USER_SIGNING_KEY, "UserSigningKey", "users", "held", "Temporary signing keys delegated by a user credential."],
+        ["agent_signing_keys", AGENT_SIGNING_KEY, "AgentSigningKey", "users", "held", "Temporary signing keys approved for agents."],
         ["user_sessions", USER_SESSION, "UserSession", "sessions", "held", `Sessions are never deleted. ${OUTSIDE}`],
         ["agent_sessions", AGENT_SESSION, "AgentSession", "sessions", "held", `Sessions are never deleted. ${OUTSIDE}`],
-        ["agent_session_invites", AGENT_SESSION_INVITE, "AgentSessionInvite", "sessions", "held", `A link an agent follows to request a session of its user. It is deleted only with its user. ${OUTSIDE}`],
+        ["agent_session_invites", AGENT_SESSION_INVITE, "AgentSessionInvite", "sessions", "held", `The owner, request limit and expiry shared by all copies of an agent link. ${OUTSIDE}`],
     ],
     reported: [
         ["node_observed_status", NODE_OBSERVED_STATUS, "NodeObservedStatus", "node_observed_statuses", "history", "Latest: the last status the primary observed of each node, which the scheduler reads. History: what is left, every status before it."],
@@ -121,7 +130,7 @@ export function stateStats(tree) {
     const tables = Object.fromEntries(Object.entries(TABLES).map(([stream, defs]) => [stream, defs.map(def => tableOf(tree, stream, def))]));
     const head = tree.head;
     return {
-        head: {blockSeq: head.blockSeq, writeSeq: {core: head.core, reported: head.reported}, lastBlockTime: head.time, logBytes: head.logBytes},
+        head: {blockSeq: head.blockSeq, writeSeq: head.writeSeq, lastBlockTime: head.time, logBytes: head.logBytes},
         tables,
         changedTables: Object.values(tables).flat().filter(t => t.lastBlock === head.blockSeq).map(t => `${t.stream}/${t.key}`),
     };

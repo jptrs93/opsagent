@@ -1,29 +1,38 @@
 //! State laws for redacted core history. The subscriber supplies the
-//! history in order. Authenticated replay also checks control and the
-//! authority of signed operations. It never reruns the scheduler.
+//! history in order. Replay checks every decision of the control sequence
+//! and its effects. Authenticated replay also pins the cluster ID and checks
+//! the authority of signed operations. It never reruns the scheduler.
 use crate::Form;
 use crate::{
     Entity, Error, Result, deployments, operations::system, references, series::*, validation,
 };
 use datamodel::{
     block::{MutationKind, StreamHead},
+    control::{BlockReference, WriteTrust},
     entities::core::*,
     operation_id::{client, cluster},
     operations::CoreValue as Value,
     partitions::unredacted as public,
     wire::{CoreEvent, CoreMutation, CoreStreamFrame},
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+};
 
 mod access;
 pub(crate) mod admission;
+mod agent;
 mod authority;
+pub(crate) use authority::recovery_user;
 mod chain;
 mod change;
+pub(crate) use change::node_laws;
 pub(crate) mod proof;
 mod submit;
 pub use proof::AuthorityPolicy;
 mod operation;
+mod origin;
 mod proposal;
 mod sessions;
 
@@ -32,8 +41,8 @@ type Key = (u32, u64);
 #[derive(Debug)]
 struct Row {
     version: u32,
-    created_at: i64,
-    // Tombstones retain the last version and prevent ID reuse.
+    accepted_at: i64,
+    // Tombstones retain the last version.
     value: Option<Value>,
     // Preserve CoreMutation.commitments in order for comparisons across versions.
     parts: Vec<[u8; 32]>,
@@ -47,12 +56,17 @@ struct Row {
 #[derive(Debug, Default)]
 pub struct CoreVerifier {
     through: u64,
+    write_seq: u64,
     replay: admission::ReplayWindow,
     policy: Option<AuthorityPolicy>,
+    control: Option<::control::Verified>,
+    epoch: u64,
     anchor: Option<BlockReference>,
     last_write_time: i64,
     head: Option<StreamHead>,
     rows: BTreeMap<Key, Row>,
+    // Pinned workloads and reveals can refer to older secret versions.
+    secret_parts: BTreeMap<(u64, u32), [[u8; 32]; 3]>,
     incoming: BTreeSet<(Key, Key)>,
     claims: BTreeSet<(proposal::Claim, Key)>,
 }
@@ -64,82 +78,145 @@ impl CoreVerifier {
     /// visible together for reference and uniqueness checks. On failure
     /// restore only the rows touched since the start of the frame.
     pub fn apply(&mut self, frame: &CoreStreamFrame) -> Result<()> {
-        if self.through.checked_add(1) != Some(frame.block_seq) {
-            return Err(Error::Chain("non-contiguous core history"));
-        }
-        let writes = self.head.as_ref().map_or(0, |h| h.write_seq);
-        if writes.checked_add(frame.events.len() as u64) != Some(frame.core_head.write_seq)
-            || frame.events.is_empty() && self.head.as_ref().is_some_and(|h| h != &frame.core_head)
-        {
-            return Err(Error::Chain("inconsistent core head"));
-        }
-        if let Some(p) = &self.policy {
-            self.verify_frame(p, frame)?;
-        }
-        let proofs = if self.policy.is_some() {
-            self.fresh_proofs(frame)?
-        } else {
-            BTreeMap::new()
-        };
+        let next = self.verify_frame(frame)?;
+        let proofs = self.fresh_proofs(frame)?;
         let mut undo = vec![];
-        if let Err(error) = self.apply_events(frame, &mut undo, false) {
+        if let Err(error) = self.apply_events(frame, &mut undo, false, next.as_ref()) {
             for (key, old) in undo.into_iter().rev() {
                 self.replace(key, old);
             }
             return Err(error);
         }
-        if self.policy.is_some() {
-            // A reported-only frame has no authenticated core timestamp.
-            if !frame.events.is_empty() {
-                self.replay.advance(frame.time, proofs);
+        if !frame.events.is_empty() {
+            self.last_write_time = frame.time;
+            self.replay.advance(frame.time, proofs);
+        }
+        self.finish_frame(frame);
+        // Record only accepted frames, after the last fallible check.
+        for m in frame.events.iter().flat_map(|e| &e.mutations) {
+            if m.header.entity_type == SECRET
+                && let [_, key, value, wrap] = m.commitments.as_slice()
+            {
+                self.secret_parts.insert(
+                    (m.header.entity_id, m.header.version),
+                    [*key, *value, *wrap],
+                );
             }
-            self.finish_frame(frame);
+        }
+        if next.is_some() {
+            self.control = next;
         }
         self.through = frame.block_seq;
+        self.write_seq = frame.write_seq;
         self.head = Some(frame.core_head.clone());
         Ok(())
+    }
+
+    pub fn control(&self) -> Option<&::control::Verified> {
+        self.control.as_ref()
+    }
+
+    fn in_force<'a>(&'a self, next: Option<&'a ::control::Verified>) -> &'a ::control::Verified {
+        next.or(self.control.as_ref())
+            .expect("a verified frame has a control state")
     }
 
     fn apply_events(
         &mut self,
         frame: &CoreStreamFrame,
         undo: &mut Undo,
-        primary: bool,
+        admission: bool,
+        next: Option<&::control::Verified>,
     ) -> Result<()> {
-        let strict = self
-            .policy
-            .as_ref()
-            .filter(|p| primary && !p.verify_invites)
-            .map(|p| AuthorityPolicy {
-                verify_invites: true,
-                ..p.clone()
-            });
-        for (i, event) in frame.events.iter().enumerate() {
-            operation::shape(event)?;
-            if let Some(p) = strict.as_ref().or(self.policy.as_ref())
-                && (matches!(
-                    event.header.operation_id,
-                    crate::control::APPLY_CONTROL | cluster::ACQUIRE_CUSTODY
-                ) || self.control(frame.epoch)?.policy.write_trust
-                    == WriteTrust::VerifiedWrites)
-            {
-                self.authenticate(p, frame, i)?;
-            }
-            self.event(event, frame.time, undo)?;
+        let mut policy = self.policy.clone();
+        if let Some(p) = &mut policy {
+            p.set_public_origin(self.public_origin()?)?;
         }
-        if self.policy.is_some() {
-            self.check_control_members(frame.epoch)?;
-            if frame.block_seq == 1
-                && (self.control(1)?.policy.write_trust == WriteTrust::VerifiedWrites
-                    || self.rows.contains_key(&(ROOT_KEY, 1)))
+        let verified =
+            self.in_force(next).state.verification.value.write_trust == WriteTrust::VerifiedWrites;
+        let mut revoking = false;
+        for (i, event) in frame.events.iter().enumerate() {
+            for m in &event.mutations {
+                if reported(m.header.entity_type) {
+                    change::check_reported(m)?;
+                }
+            }
+            operation::proposal_shape(event)?;
+            crate::custody::check_key_event(
+                frame.block_seq,
+                event.header.operation_id,
+                event.mutations.iter().map(|m| &m.header),
+            )?;
+            let event = core_only(event);
+            operation::shape(&event)?;
+            let control_head = self.in_force(next).control_head;
+            self.check_custodial_epochs(control_head, frame, i, &event)?;
+            self.check_guard_keys(&event)?;
+            let op = event.header.operation_id;
+            if op == crate::control::APPLY_CONTROL {
+                self.check_effects(self.in_force(next), &frame.events[i])?;
+            }
+            proof::require(revoking == (op == system::REVOKE_PASSKEYS))?;
+            if let Some(p) = &policy
+                && (admission
+                    || verified
+                    || matches!(
+                        op,
+                        cluster::ACQUIRE_CUSTODY
+                            | cluster::REWRAP_CUSTODY
+                            | client::ROTATE_CUSTODIAL_KEYS
+                            | client::ROTATE_GUARD_KEY
+                            | client::ADMIT_ADMIN
+                            | client::RECOVER_ROOT_ADMIN
+                            | client::REWRAP_RECOVERY
+                            | client::RETIRE_RECOVERY_COPIES
+                    ))
             {
-                self.check_root()?;
+                self.authenticate(p, self.in_force(next), frame, i, &event)?;
+            }
+            if matches!(
+                op,
+                client::REVOKE_USER_KEY
+                    | client::REDEEM_RECOVERY
+                    | client::RECOVER_ROOT_ADMIN
+                    | system::END_SESSIONS
+            ) && verified
+            {
+                if op == client::REVOKE_USER_KEY {
+                    self.retain_signing_key(event.mutations[0].header.entity_id)?;
+                } else {
+                    self.check_recovery_cleanup(frame, i)?;
+                }
+            }
+            let start = undo.len();
+            self.event(&event, frame.time, undo, next)?;
+            revoking = false;
+            for (key, prior) in &undo[start..] {
+                if *key != (SYSTEM_CONFIG, 1) {
+                    continue;
+                }
+                let origin = self.public_origin()?;
+                if let Some(p) = &mut policy {
+                    p.set_public_origin(origin)?;
+                }
+                if let Some(Value::SystemConfig(old)) =
+                    prior.as_ref().and_then(|r| r.value.as_ref())
+                    && old.settings.auth.public_origin.as_deref() != origin
+                {
+                    revoking = self.check_passkey_revocations(next_event(frame, i).as_deref())?;
+                }
             }
         }
         Ok(())
     }
 
-    fn event(&mut self, event: &CoreEvent, time: i64, undo: &mut Undo) -> Result<()> {
+    fn event(
+        &mut self,
+        event: &CoreEvent,
+        time: i64,
+        undo: &mut Undo,
+        next: Option<&::control::Verified>,
+    ) -> Result<()> {
         let op = event.header.operation_id;
         let first = undo.len();
         let mut changed = BTreeSet::new();
@@ -150,10 +227,19 @@ impl CoreVerifier {
             if !changed.insert(key) && op != system::SCHEDULE_INSTANCES {
                 return Err(Error::Form(Form::EntityTwice));
             }
-            let row = self.change(event, m, &undo[first..], time)?;
+            let row = self.change(self.in_force(next), event, m, &undo[first..], time)?;
             undo.push((key, self.replace(key, Some(row))));
             if op == system::SCHEDULE_INSTANCES {
-                self.check_row(key, None, &BTreeSet::new())?;
+                let control = self.in_force(next);
+                self.check_row(control, control.control_head, key, None, &BTreeSet::new())?;
+            }
+        }
+        let control = self.in_force(next);
+        let mut proof_head = control.control_head;
+        if op == crate::control::APPLY_CONTROL {
+            self.check_decided(control)?;
+            if let Some(before) = &self.control {
+                proof_head = before.control_head;
             }
         }
         if op != system::SCHEDULE_INSTANCES {
@@ -165,7 +251,13 @@ impl CoreVerifier {
                 .filter_map(|(k, old)| (old.is_none() && op == client::ENTITY_WRITES).then_some(*k))
                 .collect();
             for (key, old) in &undo[first..] {
-                self.check_row(*key, old.as_ref().and_then(|r| r.value.as_ref()), &creates)?;
+                self.check_row(
+                    control,
+                    proof_head,
+                    *key,
+                    old.as_ref().and_then(|r| r.value.as_ref()),
+                    &creates,
+                )?;
             }
         }
         Ok(())
@@ -209,7 +301,37 @@ impl CoreVerifier {
     }
 }
 
-/// Whether an event holds the mutations its operation makes.
+// The seal covers every mutation in a mixed write. Only its core
+// mutations participate in core state and authorisation checks.
+fn core_only(event: &CoreEvent) -> Cow<'_, CoreEvent> {
+    let mut event = Cow::Borrowed(event);
+    if event
+        .mutations
+        .iter()
+        .any(|m| reported(m.header.entity_type))
+    {
+        event
+            .to_mut()
+            .mutations
+            .retain(|m| !reported(m.header.entity_type));
+    }
+    event
+}
+
+// Adjacent entries in a frame can have reported-only writes between them.
+fn next_event(frame: &CoreStreamFrame, index: usize) -> Option<Cow<'_, CoreEvent>> {
+    let next = frame.events.get(index + 1)?;
+    (frame.events[index].write_seq.checked_add(1) == Some(next.write_seq)).then(|| core_only(next))
+}
+
+fn previous_event(frame: &CoreStreamFrame, index: usize) -> Option<Cow<'_, CoreEvent>> {
+    let previous = frame.events.get(index.checked_sub(1)?)?;
+    (previous.write_seq.checked_add(1) == Some(frame.events[index].write_seq))
+        .then(|| core_only(previous))
+}
+
+/// Whether a write holds the core mutations its operation makes.
 pub fn shape(event: &CoreEvent) -> Result<()> {
-    operation::shape(event)
+    operation::proposal_shape(event)?;
+    operation::shape(&core_only(event))
 }

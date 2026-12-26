@@ -3,17 +3,12 @@ import {spinnerButton} from "./spinnerbutton.js";
 import {inlineEditableInput} from "./inlineEditableInput.js";
 import {grantsHeldBy} from "../lib/authz.js";
 import {formatDate} from "../lib/date.js";
-import {loginS} from "../state/login.js";
-import {browserSupportsPasskeys} from "../util/webauthn.js";
-import {closeIcon, eyeOffIcon, eyeOpenIcon, fingerprintIcon, keyRoundIcon, plusIcon} from "../lib/icons.js";
+import {canRemoveKey, keyName} from "../lib/accountCredentials.js";
+import {authMethodsS, loadAuthMethods} from "../state/authMethods.js";
+import {offersPasskey} from "./credentialSteps.js";
+import {fingerprintIcon, keyRoundIcon, plusIcon} from "../lib/icons.js";
 
-const {button, div, h2, input, p, span} = van.tags;
-
-const generatePassword = () => {
-    const bytes = new Uint8Array(18);
-    crypto.getRandomValues(bytes);
-    return btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
-};
+const {div, h2, p, span} = van.tags;
 
 const caption = (text) => span({class: "pt-1.5 text-[10px] font-semibold uppercase tracking-wider text-gray-500 slate:text-[11px] slate:font-medium slate:normal-case slate:tracking-normal slate:text-gray-400"}, text);
 const heading = (title, hint) => div({class: "access-section-head"},
@@ -37,37 +32,12 @@ const actionButton = (text, onClick, {primary = false, disabledWhen, title, test
     return b;
 };
 
-const passwordField = (state, placeholder, testid, autocomplete) => {
-    const shown = van.state(false);
-    return div({class: "relative"},
-        input({
-            class: "text-input text-sm",
-            style: "padding-right: 2.25rem",
-            type: () => shown.val ? "text" : "password",
-            placeholder,
-            autocomplete,
-            "data-testid": testid,
-            value: state,
-            oninput: (e) => { state.val = e.target.value; },
-        }),
-        button({
-            type: "button",
-            tabindex: -1,
-            title: () => shown.val ? "Hide" : "Show",
-            class: "absolute right-2.5 top-1/2 -translate-y-1/2 cursor-pointer text-gray-500 hover:text-gray-200",
-            onclick: () => { shown.val = !shown.val; },
-        }, () => shown.val ? eyeOffIcon({class: "h-4 w-4"}) : eyeOpenIcon({class: "h-4 w-4"})));
-};
-
-// self() is the signed-in user with hasPassword and passkeys; actions:
-// rename({name}), changePassword({current, next}), addPasskey() → passkey,
-// removePasskey({id}).
 export function accountPanel({self, users, grants, actions, onManageSessions, access}) {
+    loadAuthMethods({refresh: true});
     const error = van.state("");
     const done = van.state("");
-    const dialog = van.state(null);
 
-    const me = () => self() || {id: 0, name: "", passkeys: []};
+    const me = () => self() || {id: 0, name: "", keys: []};
     const displayName = (user) => user?.name || `user ${user?.id}`;
 
     const run = async (work, success) => {
@@ -113,62 +83,52 @@ export function accountPanel({self, users, grants, actions, onManageSessions, ac
                 }),
                 () => nameTaken()
                     ? p({class: "text-[11px] text-amber-300", "data-testid": "account-name-taken"}, `A user named ${draftName()} already exists.`)
-                    : nameDirty() ? hint("Enter saves, Escape discards. Sign-in links and passkeys stay valid.") : hint("Shown wherever you are the author of a change.")),
+                    : nameDirty() ? hint("Enter saves, Escape discards. Use your new username with your signing phrase.") : hint("Shown wherever you are the author of a change.")),
             row("User id", value(() => String(me().id))),
             row("Joined", value(() => formatDate(new Date(Number(me().createdAt || 0)), "—"))),
         ));
 
     // --- sign in -------------------------------------------------------------------
 
-    const passkeyRow = (passkey) => {
-        const last = me().passkeys.length === 1 && !me().hasPassword;
-        return div({class: "access-inset flex items-center gap-3 rounded-md border px-3 py-2", "data-testid": `account-passkey-${passkey.id}`},
-            fingerprintIcon({class: "h-4 w-4 flex-none text-gray-400"}),
+    const keyRow = key => {
+        const passkey = key.kind === "passkey";
+        const description = passkey ? "Passkey" : key.kind === "ed25519" ? "Signing phrase or Ed25519 key" : "Native P-256 key";
+        const remove = () => {
+            if (window.confirm(`Revoke ${keyName(key)}? You won’t be able to sign in or approve changes with it again.`)) {
+                return run(() => actions.removeKey(key.id), "Key revoked.");
+            }
+        };
+        return div({class: "access-inset flex items-center gap-3 rounded-md border px-3 py-2", "data-testid": `account-key-${key.id}`},
+            (passkey ? fingerprintIcon : keyRoundIcon)({class: "h-4 w-4 flex-none text-gray-400"}),
             div({class: "min-w-0 flex-1"},
-                div({class: "truncate text-sm text-gray-200"}, passkey.label || "Passkey"),
-                !passkey.createdAt ? null : div({class: "text-[11px] text-gray-500"},
-                    `Added ${formatDate(new Date(Number(passkey.createdAt || 0)), "—")}`,
-                    passkey.lastUsedAt ? ` · last used ${formatDate(new Date(Number(passkey.lastUsedAt)), "—")}` : " · never used")),
-            last
-                ? span({class: "inline-flex h-6 w-6 items-center justify-center rounded text-gray-600 cursor-not-allowed", title: "Your only way to sign in. Add another passkey first."}, closeIcon({class: "h-3.5 w-3.5"}))
-                : button({
-                    type: "button",
-                    title: "Remove passkey",
-                    "aria-label": `Remove ${passkey.label || "passkey"}`,
-                    class: "inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded text-gray-500 hover:bg-surface slate:hover:bg-white/[0.06] graphite:hover:bg-white/[0.06] hover:text-red-400",
-                    onclick: () => run(() => actions.removePasskey({id: passkey.id}), "Passkey removed."),
-                }, closeIcon({class: "h-3.5 w-3.5"})));
+                div({class: "truncate text-sm text-gray-200"}, keyName(key)),
+                div({class: "text-[11px] text-gray-500"}, description,
+                    key.createdAt ? ` · Added ${formatDate(key.createdAt, "—")}` : "",
+                    key.lastUsedAt ? ` · Last used ${formatDate(key.lastUsedAt, "—")}` : "")),
+            canRemoveKey(me().keys, key.id)
+                ? actionButton("Revoke", remove, {testid: `account-key-revoke-${key.id}`})
+                : span({class: "text-xs text-gray-500", title: "Add another key before revoking this one."}, "Only key"));
     };
 
+    const addKey = (kind, text) => actionButton(
+        span({class: "inline-flex items-center gap-1.5"}, plusIcon({class: "h-3.5 w-3.5"}), text),
+        () => run(() => actions.addKey(kind), "Key added."),
+        {testid: `account-${kind}-add`});
+
     const signInSection = () => div({class: "flex flex-col gap-2"},
-        heading("Sign in"),
+        heading("Sign in and approve changes"),
         block(
-            () => loginS.val?.signedWrites ? null : row("Password",
+            row("Permanent keys",
+                () => div({class: "flex flex-col gap-1.5"}, ...me().keys.map(keyRow)),
                 div({class: "flex flex-wrap items-center gap-3"},
-                    () => me().hasPassword
-                        ? value("Set")
-                        : span({class: "text-sm text-gray-400"}, "Not set"),
-                    () => actionButton(me().hasPassword ? "Change password" : "Set a password", () => { dialog.val = "password"; }, {testid: "account-password-open"})),
-                () => me().hasPassword
-                    ? hint("Used with your username on the sign-in page.")
-                    : hint("Without one you sign in with a passkey only. A password also works where passkeys do not, such as plain HTTP away from localhost.")),
-            row("Passkeys",
-                () => {
-                    const list = me().passkeys || [];
-                    return list.length
-                        ? div({class: "flex flex-col gap-1.5"}, ...list.map(passkeyRow))
-                        : p({class: "text-sm text-gray-400"}, "None registered.");
-                },
-                div({class: "flex flex-wrap items-center gap-3"},
-                    browserSupportsPasskeys()
-                        ? actionButton(span({class: "inline-flex items-center gap-1.5"}, plusIcon({class: "h-3.5 w-3.5"}), "Add passkey"), () => run(() => actions.addPasskey(), "Passkey added."), {testid: "account-passkey-add"})
-                        : span({class: "text-xs text-gray-500"}, "This browser cannot register passkeys here. Passkeys need HTTPS with a trusted certificate, or localhost."),
-                    hint("A passkey is stored by your browser or password manager and unlocked with Touch ID, Windows Hello, or a security key."))),
+                    () => offersPasskey(authMethodsS.val) ? addKey("passkey", "Add passkey") : "",
+                    addKey("phrase", "Add signing phrase")),
+                hint("Approve a new key with an existing one. Keep a second key somewhere safe in case you lose access to this device.")),
             row("Sessions",
                 div({class: "flex flex-wrap items-center gap-3"},
                     value("Everywhere you are signed in"),
                     actionButton("Manage sessions", () => onManageSessions?.(), {testid: "account-sessions"})),
-                hint("Sign out a lost device, or everything but this browser.")),
+                hint("Manage read sessions and temporary signing keys separately.")),
         ));
 
     // --- access --------------------------------------------------------------------
@@ -188,56 +148,6 @@ export function accountPanel({self, users, grants, actions, onManageSessions, ac
             },
             hint("Only someone who manages access can change these."))));
 
-    // --- password dialog -----------------------------------------------------------
-
-    const passwordDialog = () => {
-        const current = van.state("");
-        const next = van.state("");
-        const saving = van.state(false);
-        const err = van.state("");
-        const needsCurrent = me().hasPassword;
-        const close = () => { dialog.val = null; };
-        const save = async () => {
-            if (saving.val) return;
-            saving.val = true;
-            err.val = "";
-            try {
-                await actions.changePassword({current: current.val, next: next.val});
-                close();
-                done.val = needsCurrent ? "Password changed." : "Password set.";
-            } catch (e) {
-                err.val = e?.message || "Something went wrong.";
-            } finally {
-                saving.val = false;
-            }
-        };
-        return div(
-            {class: "fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4", onkeydown: (e) => { if (e.key === "Escape") { e.preventDefault(); close(); } }},
-            div({class: "dialog access-dialog flex w-full max-w-md flex-col gap-4 p-4", role: "dialog", "aria-modal": "true", "aria-label": needsCurrent ? "Change password" : "Set a password", "data-testid": "account-password-dialog"},
-                div({class: "flex items-center justify-between gap-4"},
-                    h2({class: "text-base font-semibold"}, needsCurrent ? "Change password" : "Set a password"),
-                    button({type: "button", title: "Close", "aria-label": "Close", class: "inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded text-gray-500 hover:bg-surface-hover hover:text-gray-100", onclick: close}, closeIcon({class: "h-3.5 w-3.5"}))),
-                needsCurrent ? div({class: "flex flex-col gap-1"}, caption("Current password"), passwordField(current, "Current password", "account-password-current", "current-password")) : "",
-                div({class: "flex flex-col gap-1"},
-                    caption("New password"),
-                    div({class: "flex items-center gap-2"},
-                        div({class: "min-w-0 flex-1"}, passwordField(next, "New password", "account-password-next", "new-password")),
-                        button({
-                            type: "button",
-                            class: "inline-flex h-[38px] flex-none cursor-pointer items-center rounded-lg border border-gray-600 px-3 text-xs text-gray-200 hover:bg-surface-hover",
-                            onclick: () => { next.val = generatePassword(); },
-                        }, "Generate")),
-                    hint("Other sessions stay signed in. Sign them out under Manage sessions if the old password may be known.")),
-                () => err.val ? p({class: "text-sm text-red-400"}, err.val) : "",
-                div({class: "flex items-center justify-end gap-2"},
-                    button({type: "button", class: "cursor-pointer text-xs text-gray-400 hover:text-gray-200", onclick: close}, "Cancel"),
-                    actionButton(needsCurrent ? "Change password" : "Set password", save, {
-                        primary: true,
-                        disabledWhen: () => saving.val || !next.val || (needsCurrent && !current.val),
-                        testid: "account-password-save",
-                    }))));
-    };
-
     // --- page ----------------------------------------------------------------------
 
     return div({class: "app-scroll flex h-full min-h-0 flex-col overflow-y-auto", "data-testid": "account-panel"},
@@ -252,6 +162,5 @@ export function accountPanel({self, users, grants, actions, onManageSessions, ac
             () => done.val ? p({class: "rounded-md border border-emerald-900/60 bg-emerald-950/30 px-3 py-1.5 text-xs text-emerald-200/90"}, done.val) : "",
             identitySection(),
             signInSection(),
-            accessSection()),
-        () => dialog.val === "password" ? passwordDialog() : "");
+            accessSection()));
 }

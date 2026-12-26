@@ -14,6 +14,7 @@ pub use viewer::Scope;
 use datamodel::{
     entities::core::*,
     projections::Wrapper,
+    views::ViewRecord,
     wire::{CoreStateLeafValue as C, ReportedStateLeafValue as R},
 };
 use engine::{Engine, EntityChanges, EntityRecord, Result, series::*};
@@ -97,6 +98,11 @@ fn current<T: EntityRecord>(e: &Engine, id: u64) -> Result<Wrapper<T>> {
     })
 }
 
+// For a live entity consulted only to compute another leaf or count.
+fn current_view<T: EntityRecord + ViewRecord>(e: &Engine, id: u64) -> Result<T::View> {
+    Ok(e.latest_view::<T>(id)?.unwrap().value.unwrap())
+}
+
 impl Forest {
     pub fn build(engine: &Engine) -> Result<Self> {
         let mut forest = Self::default();
@@ -129,7 +135,7 @@ impl Forest {
                     | GRANT_TEMPLATE
                     | SPACE
                     | NODE
-                    | CONTROL_RECORD
+                    | CONTROL_WRITE
                     | NODE_ACCESS_POLICY
                     | DEPLOYMENT
                     | INGRESS
@@ -142,8 +148,9 @@ impl Forest {
                 }
                 INSTANCE => {
                     if index.live(INSTANCE, id) {
-                        let i = current::<Instance>(e, id)?.value;
-                        let dep = i.deployment.deployment_id;
+                        let dep = current_view::<Instance>(e, id)?
+                            .deployment()
+                            .deployment_id();
                         subjects.insert((DEPLOYMENT, dep));
                         if index.live(INSTANCE_STATUS, id) {
                             subjects.insert((INSTANCE_STATUS, id));

@@ -1,5 +1,5 @@
 //! Typed, in-process messages. Writes carry their operation ID into the log.
-use crate::{Credential, Identity};
+use crate::{Credential, Identity, secrets::Purpose};
 use crate::{assets, git, github, passkey};
 use blocklog::TenantId;
 use datamodel::entities::core::{AssetContent, AssetRef, ContainerSource, SecretRef};
@@ -61,6 +61,25 @@ pub enum Incoming {
     NodeDisconnected {
         node: u64,
     },
+    /// The answer of a holder to a transfer the engine asked for.
+    Transferred {
+        node: u64,
+        key: u64,
+        transfer: p::CustodyTransfer,
+    },
+    /// The write of a member for a share the reconciler asked it to seal.
+    /// Its exchange stays open for the receipt.
+    Rewrapped {
+        node: u64,
+        key: u64,
+        exchange: crate::ExchangeId,
+        write: p::ProposedWrite,
+    },
+    /// A member answered a request of the engine with nothing.
+    Declined {
+        node: u64,
+        purpose: Purpose,
+    },
     Request {
         id: RequestId,
         request: Request,
@@ -78,6 +97,14 @@ impl Incoming {
             | Self::Drained(_) => None,
             Self::NodeConnected { .. } => Some(INTERNAL | 23),
             Self::NodeDisconnected { .. } => Some(INTERNAL | 24),
+            Self::Rewrapped { .. }
+            | Self::Declined {
+                purpose: Purpose::Copy(_),
+                ..
+            } => Some(datamodel::operation_id::cluster::REWRAP_CUSTODY),
+            Self::Transferred { .. } | Self::Declined { .. } => {
+                Some(datamodel::operation_id::cluster::TRANSFER_CUSTODY)
+            }
             Self::Request { request, .. } => Some(request.operation_id()),
         }
     }
@@ -109,18 +136,17 @@ pub enum Request {
     Access(crate::access::Access),
     ResumeSession(Credential),
     AuthMethods,
-    PasswordRecord(String),
+    KeyRecord(String, Vec<u8>),
     PasskeyRecord(Vec<u8>),
-    StartPasskeyLogin,
-    OwnRecord,
+    StartLogin,
     Issue {
         revision: account::Revision,
         handle: String,
         hash: [u8; 32],
-        key: Option<u64>,
+        key: u64,
+        operation: u32,
     },
     Account,
-    Change(account::Change),
     DeploymentHistory(u64),
     RecentlyDeleted(engine::DeletedFilter),
     ResetNixStore(String),
@@ -131,11 +157,10 @@ pub enum Request {
     PrepareUpload,
     RegisterAsset(engine::assets::Upload, assets::Stored),
     Download(AssetRef),
-    CustodialKey(u64),
-    PrepareReveal(SecretRef),
+    CustodialKey(datamodel::custody::Scope),
     Reveal(
         Box<p::ReleaseRequest>,
-        Option<(u64, p::EncryptedContribution)>,
+        Option<(u64, p::ReleaseContribution)>,
     ),
     Protected(Operation, Box<p::CustodialWriteParts>),
     CertificateData(SecretRef),
@@ -170,19 +195,11 @@ impl Request {
             Self::Query(query) => *query as u32,
             Self::ResumeSession(_) => client::RESUME_SESSION,
             Self::AuthMethods => client::AUTH_METHODS,
-            Self::PasswordRecord(_) => INTERNAL | 3,
+            Self::KeyRecord(..) => INTERNAL | 3,
             Self::PasskeyRecord(_) => INTERNAL | 4,
-            Self::StartPasskeyLogin => INTERNAL | 5,
-            Self::OwnRecord => INTERNAL | 6,
-            Self::Issue { key, .. } => {
-                if key.is_some() {
-                    client::PASSKEY_LOGIN
-                } else {
-                    client::PASSWORD_LOGIN
-                }
-            }
+            Self::StartLogin => INTERNAL | 5,
+            Self::Issue { operation, .. } => *operation,
             Self::Account => client::ACCOUNT,
-            Self::Change(change) => change.operation_id(),
             Self::DeploymentHistory(_) => client::DEPLOYMENT_HISTORY,
             Self::RecentlyDeleted(_) => client::RECENTLY_DELETED,
             Self::ResetNixStore(_) => client::RESET_NIX_STORE,
@@ -196,7 +213,6 @@ impl Request {
             Self::CertificateData(_) => INTERNAL | 15,
             Self::Reveal(..) => client::REVEAL_SECRET,
             Self::CustodialKey(_) => client::CUSTODIAL_KEY,
-            Self::PrepareReveal(_) => client::PREPARE_REVEAL,
             Self::Protected(op, _) => op.header.operation_id,
             Self::Logout => client::LOGOUT,
             Self::StateSnapshot => client::STATE_SNAPSHOT,
@@ -219,15 +235,15 @@ pub enum Message<I = RequestId> {
 #[derive(Debug)]
 pub enum Reply {
     Welcome(Box<datamodel::protocols::NodeWelcome>),
-    Rebase(Vec<datamodel::entities::core::ControlRecord>),
+    Rebase(Box<datamodel::wire::ControlSequence>),
     Resets(Vec<datamodel::protocols::StoreReset>),
     Evicted,
     NodeData(Box<crate::node_subscription::Delivery>),
     Plan(Box<crate::observability::Plan>),
-    DeploymentLogs(Box<crate::observability::LogResults>),
-    CompressedDeploymentLogs(p::CompressedPayload),
+    DeploymentLogs(crate::observability::LogResultsView),
+    CompressedDeploymentLogs(crate::observability::CompressedPayloadView),
     RunReport(Box<crate::observability::Report>),
-    Metrics(Box<crate::observability::MetricResults>),
+    Metrics(crate::observability::MetricResultsView),
     ArchiveStatus(crate::archive::Summary),
     ChunksSync(crate::archive::SyncCounts),
     ChunksUploadWork(crate::archive::UploadWork),
@@ -242,7 +258,6 @@ pub enum Reply {
     NodeReceipt(Vec<u64>),
     RuntimeInputs(p::InputReleases),
     GithubCredentials(Option<crate::RepositoryCredential>),
-    ClusterCaFingerprint([u8; 32]),
     EnrollmentStatus(crate::enrollment::Status),
     RenewedCertificate(crate::pki::Certificate),
     // Private enrollment steps, consumed before reaching an external peer.
@@ -250,34 +265,25 @@ pub enum Reply {
     ClusterSigner(crate::pki::Authority, i64),
     NodeInvite(u64),
     NodeSubmitted(Vec<MutationHeader>),
-    RootRecords(Vec<datamodel::entities::core::RootKey>),
-    Rotation(crate::root::Rotation),
-    RootAdmins(Vec<engine::root::Admin>),
-    Unlocked {
-        rotation_due: bool,
-    },
-    RootKey(Credential),
-    LinkInfo(Option<String>),
-    CreatedLink {
-        id: u64,
-        expires_at: i64,
-        token: Credential,
-    },
-    PendingApproval(u64),
+    RecoveryInventory(Box<p::RecoveryInventory>),
+    RootAdmins(Vec<p::RootAdmin>),
+    CaStarted(Box<p::ClusterCaOffer>),
+    CaOffer(p::ClusterCaOffer),
+    ControlStatus(Box<p::ControlStatusReport>),
+    RecoveryCopies(Box<p::RecoveryCopyList>),
     AgentRequest {
         status: datamodel::entities::reported::AgentSessionStatus,
         pickup_secret: Credential,
+        credential: Credential,
         approval_code: String,
         expires_at: i64,
     },
-    Agent(crate::access::AgentCredential),
     AgentPickup {
         status: datamodel::entities::reported::AgentSessionStatus,
-        issued: Option<crate::access::AgentCredential>,
+        cluster: [u8; 32],
         pending_key: Option<datamodel::entities::core::AgentSigningKey>,
         issued_at: i64,
     },
-    Enrollment(Box<crate::access::Enrollment>),
     Authenticated(Identity),
     SignedIn {
         identity: Identity,
@@ -286,14 +292,13 @@ pub enum Reply {
     Methods {
         admin: Option<datamodel::protocols::AdminContext>,
         local_ca_available: bool,
-        passkey_required: bool,
         passkey_enabled: bool,
     },
     LoginChallenge(Box<passkey::RequestChallengeResponse>),
-    RegistrationChallenge(Box<passkey::CreationChallengeResponse>),
+    KeyChallenge(p::KeyChallenge),
     Account(account::Account),
     /// Flush confirmation before closing a self-revoked tunnel.
-    SelfRevoked,
+    SelfRevoked(Box<BlockFrame>),
     RedemptionContext(Box<datamodel::protocols::RedemptionContext>),
     SignedParent(u64),
     LinkKey(u64),
@@ -305,22 +310,24 @@ pub enum Reply {
     Versions(Versions),
     Ready,
     Transfer(datamodel::protocols::TransferTicket),
-    Chunk(Vec<u8>),
+    Chunk(datamodel::views::Buffer),
     UploadTarget(Box<(engine::assets::Upload, Option<assets::Bucket>)>),
     Stored(datamodel::protocols::StoredContent),
     CustodialKey(p::CustodyKeyContext),
-    PreparedRelease(p::ReleaseContext),
     IngressKey(p::CustodyKeyContext),
     PrimaryMaterial(Box<p::messages::AcquirePrimaryMaterial>),
     MintOffer(Box<datamodel::entities::core::MintOffer>),
     JoinOffer(Box<p::JoinOffer>),
     RetryCustody(u32),
+    /// Nothing is sent yet. The request waits for an answer of the root.
+    Parked(Box<p::TransferRequest>),
+    CustodyRestore(Box<p::CustodyRestoreStatus>),
     ConfirmedCustody(p::CustodySource),
     Secret(p::ReleasedValue),
     CertificateData(Credential, i64),
     Certificate(::application::certificate::Check),
     // Private replies consumed by the exchange owner.
-    Record(Option<account::Record>),
+    LoginRecord(account::LoginRecord),
     Source(ContainerSource, Option<Credential>),
     Asset(Box<(AssetContent, Option<assets::Bucket>)>),
     LoggedOut,

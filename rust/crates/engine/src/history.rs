@@ -42,8 +42,7 @@ pub struct DeletedDeployment {
     pub deleted: WriteMetadata,
 }
 
-// Core and reported writes have independent sequences. Within a block
-// display configuration first, then reports. A single report can include
+// Preserve acceptance order across configuration and reports. A report can include
 // several versions of the same instance, even with identical node clocks.
 impl DeploymentChange {
     fn order(&self) -> impl Ord + use<> {
@@ -53,7 +52,6 @@ impl DeploymentChange {
         };
         (
             Reverse(m.acceptance.block_seq),
-            instance.is_some(),
             Reverse(m.acceptance.write_seq),
             instance,
             Reverse(m.authorship.version),
@@ -64,15 +62,26 @@ impl DeploymentChange {
 impl Engine {
     // A deletion advances the version once and carries no body. Deployment
     // space is immutable, so the last body authorizes its entire history.
-    pub(crate) fn last_deployment(&self, id: u64) -> Result<Wrapper<Deployment>> {
+    pub(crate) fn last_deployment_view(
+        &self,
+        id: u64,
+    ) -> Result<Wrapper<datamodel::views::core::DeploymentView>> {
         let index = &self.indexes().entities;
         let key = (DEPLOYMENT, id);
         let version = index.versions.get(&key).ok_or(Error::Denied)?
             - u32::from(index.deleted.contains(&key));
-        let row = self.version::<Deployment>(id, version)?.unwrap();
+        let row = self.version_view::<Deployment>(id, version)?.unwrap();
         Ok(Wrapper {
             metadata: row.metadata,
             value: row.value.unwrap(),
+        })
+    }
+
+    pub(crate) fn last_deployment(&self, id: u64) -> Result<Wrapper<Deployment>> {
+        let row = self.last_deployment_view(id)?;
+        Ok(Wrapper {
+            metadata: row.metadata,
+            value: row.value.to_owned_record()?,
         })
     }
 
@@ -83,7 +92,7 @@ impl Engine {
         id: u64,
     ) -> Result<DeploymentChanges> {
         let permissions = self.permissions(caller, now)?;
-        let space = self.last_deployment(id)?.value.unredacted.space_id;
+        let space = self.last_deployment_view(id)?.value.unredacted().space_id();
         if !permissions.deployment(AuthzDeploymentPermission::View, space.0, Some(id)) {
             return Err(Error::Denied);
         }
@@ -135,7 +144,7 @@ impl Engine {
             }
             items.push(DeletedDeployment {
                 last: self.last_deployment(id)?,
-                deleted: self.latest::<Deployment>(id)?.unwrap().metadata,
+                deleted: self.latest_view::<Deployment>(id)?.unwrap().metadata,
             });
         }
         Ok(DeletedPage { total, items })

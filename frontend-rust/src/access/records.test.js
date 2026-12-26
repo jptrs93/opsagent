@@ -2,7 +2,7 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import {initial} from "./testdata/data.js";
 import {readGrant, readTemplate, writeGrant, writeTemplate} from "./records.js";
-import {all, exact, inputRef, rule, subjects} from "./model.js";
+import {all, clusterScope, exact, inputRef, rule, subjects} from "./model.js";
 
 test("the editor round trips all grant scopes and template bindings through the WASM presentation shapes", () => {
     const templates = [...initial.templates, {id: 6, name: "runner", inputs: [{id: 3, field: "accounts", name: "identities"}],
@@ -45,4 +45,16 @@ test("a scope and the users of a grant are written as one case of a selection", 
     assert.deepEqual(writeGrant({subject: subjects("accounts", 6), rules: []}, []).users, {value: {exactServiceAccounts: {serviceAccounts: [6]}}});
     const template = writeTemplate({id: 7, name: "t", inputs: [{id: 1, field: "accounts", name: "who"}], rules: [rule("serviceAccount", ["RunAs"], {accounts: inputRef(1)})]});
     assert.deepEqual(body(template.spec.rules[0]), {permissions: [3], serviceAccounts: {value: {argument: {argumentId: 1}}}});
+});
+
+test("custody rotation round trips direct, cluster and parameterised space scopes", () => {
+    const grant = {subject: subjects("accounts", 1),
+        rules: [all(), clusterScope(), exact(2)].map(spaces => rule("custody", ["Rotate"], {spaces}))};
+    const wire = writeGrant(grant, []);
+    assert.deepEqual(wire.grant.value.rules.rules.map(r => r.kind.value.custody.spaces.value),
+        [{allSpaces: {}}, {clusterScope: {}}, {spaces: {values: [2]}}]);
+    assert.deepEqual(readGrant(wire).rules, grant.rules);
+    const template = {inputs: [{id: 1, field: "spaces", name: "scope"}],
+        rules: [rule("custody", ["Rotate"], {spaces: inputRef(1), delegated: true})]};
+    assert.deepEqual(readTemplate(writeTemplate(template)).rules, template.rules);
 });

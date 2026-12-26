@@ -17,6 +17,17 @@ connected() {
   journalctl --no-pager -u "$worker" -n 20 >&2
   return 1
 }
+# The installer prints the root phrase once. The phrase goes to a file of
+# its own with mode 0600, and the rest of the output to the log.
+install_primary() {
+  local phrase=$1 log=$2
+  shift 2
+  install -m 0600 /dev/null "$phrase"
+  /opt/stage/opendeploy-node install primary "$@" |
+    awk -v phrase="$phrase" '/^Root phrase: /{sub(/^Root phrase: /, ""); print >phrase; next} {print}' >"$log"
+  [[ $(wc -w <"$phrase") -eq 24 ]]
+  grep -Eq '^Cluster ID: [0-9a-f]{64}$' "$log"
+}
 
 if [[ $1 == install ]]; then
   install -d -m 0755 /opt/stage
@@ -26,11 +37,10 @@ if [[ $1 == install ]]; then
   # Verify a fresh primary-only install before installing the combined node
   # in its own data directory on this disposable guest.
   # The client of this test and the agent of the node sign no write, which
-  # a cluster takes under the trusted-primary policy alone.
-  /opt/stage/opendeploy-node install primary --no-local-worker --write-trust trusted-primary --data /srv/primary-only \
-    --http 127.0.0.1:8081 --cluster 127.0.0.1:9444 >/root/primary-only.log
+  # a cluster takes under the trusted-leader policy alone.
+  install_primary /root/primary-only.phrase /root/primary-only.log --no-local-worker --write-trust trusted-leader \
+    --data /srv/primary-only --http 127.0.0.1:8081 --cluster 127.0.0.1:9444
   curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8081/health
-  grep -q '^Root key: ' /root/primary-only.log
   # A node with no containers capability runs the agent and the host half
   # of the reconciler, and installs no container runtime.
   test -f /srv/primary-only/member/node.id
@@ -44,9 +54,9 @@ if [[ $1 == install ]]; then
   test ! -e /etc/systemd/system/opendeploy-containerd.service
   systemctl stop "$worker"
   echo 'Primary-only installation passed'
-  /opt/stage/opendeploy-node install primary --write-trust trusted-primary --origin http://localhost:8080 \
+  install_primary /root/root-phrase /root/installation.log --write-trust trusted-leader --origin http://localhost:8080 \
     --http 127.0.0.1:8080 --cluster 127.0.0.1:9443 \
-    --underlay-address 127.0.0.1 >/root/installation.log
+    --underlay-address 127.0.0.1
   curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8080/health
   # The node installs the container runtime once it is told that it holds
   # the containers capability.
@@ -64,8 +74,8 @@ if [[ $1 == install ]]; then
   test ! -s /root/reopen.log
   systemctl start "$worker"
   connected "$main"
-  if journalctl --no-pager -u "$worker" | grep 'Root key: ' >/dev/null; then
-    echo 'Root key leaked into the service journal' >&2
+  if journalctl --no-pager -u "$worker" | grep -F -e 'Root phrase: ' -f /root/primary-only.phrase -f /root/root-phrase >/dev/null; then
+    echo 'Root phrase leaked into the service journal' >&2
     exit 1
   fi
 elif [[ $1 == session ]]; then

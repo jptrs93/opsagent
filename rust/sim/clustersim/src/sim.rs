@@ -1,11 +1,15 @@
 use std::io;
 
-use datamodel::block::{AuthorKind, Block, EventHeaderSession};
+use datamodel::{
+    Record,
+    block::{AuthorKind, Block, EventHeaderSession, MutationKind},
+    operation_id::client,
+};
 
 use crate::agenda::Agenda;
 use crate::bodies::{
     self, AuthzGrant, Backup, Node, NodeObservedStatus, NodeProfile, NodeReportedStatus,
-    ProfileUser, Put, RootKey, SystemConfig,
+    ProfileUser, Put, SystemConfig,
 };
 use crate::config::Config;
 use crate::leader::Leader;
@@ -222,7 +226,6 @@ impl Sim<'_> {
             dns_servers: vec!["1.1.1.1".into(), "9.9.9.9".into()],
             log_retention_days: config.chunks.log_retention_days as u64,
             metrics_retention_days: 30,
-            require_passkey: false,
             backup: Backup {
                 endpoint: format!("https://{}:8333", names::private_address(rng)),
                 bucket: "opendeploy-blocks".into(),
@@ -233,11 +236,10 @@ impl Sim<'_> {
             ntp_servers: vec!["time.cloudflare.com".into()],
             banner: String::new(),
         };
-        let root_key = RootKey {
+        let guard_key = bodies::GuardKey {
             id: 1,
-            created_at: self.now,
-            wrap: rng.bytes(60),
-            fingerprint: rng.bytes(16),
+            version: 1,
+            commitment: rng.bytes(32),
         };
         let profile = NodeProfile {
             id: self.world.id(EntityType::NodeProfile),
@@ -256,9 +258,9 @@ impl Sim<'_> {
         let node_id = self.world.id(EntityType::Node);
         assert_eq!(node_id, PRIMARY, "the primary is the first node");
         let node = self.new_node_body(node_id, 0, bodies::NODE_ACCEPTED);
-        let mut write = Write::by(AuthorKind::RootKey, 0);
+        let mut write = Write::by(AuthorKind::Root, 0);
         write.create(&system);
-        write.create(&root_key);
+        write.create(&guard_key);
         write.create(&profile);
         write.create(&node);
         self.submit(write);
@@ -397,8 +399,8 @@ impl Sim<'_> {
     }
 
     fn first_admin(&mut self) {
-        let person = self.new_person_state(true, 0);
-        let mut write = Write::by(AuthorKind::RootKey, 0);
+        let (person, key) = self.new_person_state(true, 0);
+        let mut write = Write::by(AuthorKind::Root, 0).operation(client::ADMIT_ADMIN);
         write.create(&self.world.people[person].user);
         let grant = AuthzGrant {
             id: self.world.id(EntityType::AuthzGrant),
@@ -409,8 +411,12 @@ impl Sim<'_> {
         };
         write.create(&grant);
         self.world.grants.push(grant);
-        self.submit(write);
-        self.world.people[person].approved = true;
+        self.submit(write.change(
+            EntityType::UserKey,
+            MutationKind::Create,
+            key.id,
+            key.encoded(),
+        ));
         self.make_spaces();
         self.at(0, Event::PersonDay(person));
     }

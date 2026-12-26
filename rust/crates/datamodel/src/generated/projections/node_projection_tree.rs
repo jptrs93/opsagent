@@ -5,7 +5,7 @@ use crate::generated::entities::core;
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PeerNode {
     pub underlay_address: Option<PeerNodeUnderlayAddress>,
-    pub wg_public_key: String,
+    pub wg_public_key: [u8; 32],
     pub wg_listen_port: core::Port,
 }
 

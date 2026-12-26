@@ -14,20 +14,22 @@ use std::path::PathBuf;
 
 fn node() -> Node {
     Node::from(LogicalNode {
-        signing_public_key: NonEmptyBytes(vec![1; 32]),
+        signing_key: NodeSigningKey::ed25519(&[1; 32]),
+        enrollment_signature: None,
         id: 1,
         status: NodeLifecycleStatus::MemberActive,
+        principal_id: None,
         operator: NodeOperator {
             name: Label("primary".into()),
             enrolled_time: Some(0),
         },
         reported: NodeReported {
             key_material: None,
-            identifier: "one".into(),
+            tls_key_fingerprint: [1; 32],
             underlay_address: NodeReportedUnderlayAddress::IPv4Address(IPv4Address {
                 octets: [127, 0, 0, 1],
             }),
-            wg_public_key: "public".into(),
+            wg_public_key: [7; 32],
             host_addresses: vec![],
             architecture: None,
             capacity: None,
@@ -163,6 +165,73 @@ impl Fixture {
     }
 }
 
+fn sealed() -> CustodialSealed {
+    CustodialSealed {
+        key_id: 1,
+        encrypted_value: NonEmptyBytes(vec![9; 512]),
+        wrap_hash: [1; 32],
+        sealed_dek_wrap: GuardSeal {
+            guard_key_version: PositiveU32(1),
+            ciphertext: NonEmptyBytes(vec![2]),
+            nonce: NonEmptyBytes(vec![7; 24]),
+        },
+    }
+}
+
+#[test]
+fn value_leaves_keep_public_metadata_and_omit_private_storage_and_secret_fields() -> Result<()> {
+    let file =
+        Fixture(std::env::temp_dir().join(format!("projection-values-{}.mat", std::process::id())));
+    Engine::create(&file.0, PageSize::new(16384).unwrap())?.close()?;
+    let mut forest = Forest::default();
+    let secret = Secret::from(LogicalSecret {
+        id: 1,
+        key: FileName("api-token".into()),
+        space_id: None,
+        sealed: Some(sealed()),
+        directory_id: None,
+    });
+    let asset = Asset::from(LogicalAsset {
+        id: 2,
+        key: FileName("logo.png".into()),
+        space_id: SpaceNumber(3),
+        directory_id: None,
+        content_id: 4,
+    });
+    let content = AssetContent::from(LogicalAssetContent {
+        id: 4,
+        storage_key: NonEmptyString("private-key".into()),
+        archive: None,
+        state: AssetContentState::Attached(Attached {}),
+        sha256: [3; 32],
+        size_bytes: 2048,
+    });
+    file.publish(
+        &mut forest,
+        vec![
+            (1, secret.clone().into()),
+            (1, asset.clone().into()),
+            (1, content.into()),
+        ],
+    )?;
+    let C::SecretWrapper(s) = forest.branches[&(SECRET, 1)].core[&vec![1, 15, 1, 2, 1]].as_ref()
+    else {
+        panic!("missing system secret");
+    };
+    assert_eq!(s.value.unredacted, secret.unredacted);
+    assert!(s.value.redacted.sealed.is_none());
+    let C::AssetViewWrapper(a) =
+        forest.branches[&(ASSET, 2)].core[&vec![2, 3, 6, 2, 2, 1]].as_ref()
+    else {
+        panic!("missing asset");
+    };
+    assert_eq!(a.value.asset, asset);
+    assert_eq!(a.value.sha256, [3; 32]);
+    assert_eq!(a.value.size_bytes, 2048);
+    assert!(!forest.branches.contains_key(&(ASSET_CONTENT, 4)));
+    Ok(())
+}
+
 #[test]
 fn rebuilding_matches_incremental_pins_statuses_and_membership() -> Result<()> {
     let file = Fixture(std::env::temp_dir().join(format!("projection-{}.mat", std::process::id())));
@@ -173,7 +242,8 @@ fn rebuilding_matches_incremental_pins_statuses_and_membership() -> Result<()> {
     let mut peer = node();
     peer.unredacted.id = 2;
     peer.unredacted.operator.name = Label("other".into());
-    peer.unredacted.reported.identifier = "two".into();
+    peer.unredacted.reported.tls_key_fingerprint = [2; 32];
+    peer.unredacted.reported.wg_public_key = [2; 32];
     let mut d = deployment(3, 2, 1);
     d.unredacted.dependencies.plain_values.push(PlainValueRef {
         plain_value_id: 4,
@@ -225,6 +295,19 @@ fn rebuilding_matches_incremental_pins_statuses_and_membership() -> Result<()> {
     let mut nodes = NodeForest::build(&forest);
     let mut held = nodes.snapshot(1, 1).unwrap().entries;
     assert!(held.contains_key(&vec![2, 1, 2, 5]));
+    let keys = |entries: &BTreeMap<_, Option<std::sync::Arc<NodeLeaf>>>| {
+        let mut keys: Vec<_> = entries
+            .values()
+            .filter_map(|leaf| match leaf.as_deref()? {
+                NodeLeaf::Local(v) => Some((0, v.peer_node.wg_public_key)),
+                NodeLeaf::Peer(v) => Some((v.node_id, v.peer_node.wg_public_key)),
+                _ => None,
+            })
+            .collect();
+        keys.sort();
+        keys
+    };
+    assert_eq!(keys(&held), [(0, [7; 32]), (1, [7; 32])]);
     assert!(held.contains_key(&vec![4, 2, 3, 3, 0, 1]));
     assert!(
         !nodes
@@ -330,8 +413,8 @@ fn topology_tracks_scope_changes_shared_edges_and_independent_publishers() -> Re
         let mut n = node();
         n.unredacted.id = id;
         n.unredacted.operator.name = Label(format!("host-{id}"));
-        n.unredacted.reported.identifier = format!("node-{id}");
-        n.unredacted.reported.wg_public_key = format!("key-{id}");
+        n.unredacted.reported.tls_key_fingerprint = [id as u8; 32];
+        n.unredacted.reported.wg_public_key = [id as u8; 32];
         n
     };
     let instance = |id, node_id, deployment_id| Instance {
@@ -437,7 +520,7 @@ fn topology_tracks_scope_changes_shared_edges_and_independent_publishers() -> Re
     // An updated host and policy redirection in one block must not send leaves
     // that are no longer visible. Check all frames against independent snapshots.
     let mut second = host(2);
-    second.unredacted.reported.wg_public_key = "changed".into();
+    second.unredacted.reported.wg_public_key = [9; 32];
     let mut redirected = policy(2);
     redirected.destination.target = NetworkPolicyPeerTarget::SpacePeer(SpacePeer {
         space_id: SpaceNumber(1),
@@ -596,7 +679,8 @@ fn members_receive_reset_versions_on_change_and_reconnect() -> Result<()> {
     let mut peer = node();
     peer.unredacted.id = 2;
     peer.unredacted.operator.name = Label("other".into());
-    peer.unredacted.reported.identifier = "other".into();
+    peer.unredacted.reported.tls_key_fingerprint = [3; 32];
+    peer.unredacted.reported.wg_public_key = [2; 32];
     file.publish(&mut forest, vec![(1, node().into()), (1, peer.into())])?;
     let mut nodes = NodeForest::build(&forest);
     assert!(nodes.snapshot(1, 1).unwrap().resets.unwrap().is_empty());
@@ -657,9 +741,9 @@ fn a_promotion_waits_for_former_viewers_only_when_the_target_disappears() -> Res
         };
         let mut other = node();
         other.unredacted.id = 2;
-        other.unredacted.reported.identifier = "two".into();
+        other.unredacted.reported.tls_key_fingerprint = [2; 32];
         other.unredacted.operator.name = Label("other".into());
-        other.unredacted.reported.wg_public_key = "key-two".into();
+        other.unredacted.reported.wg_public_key = [2; 32];
         let mut policy = NetworkPolicy {
             id: 1,
             action: NetworkPolicyAction::Allow,
@@ -775,7 +859,8 @@ fn only_assigned_members_receive_profile_edits() -> Result<()> {
     let mut other = node();
     other.unredacted.id = 2;
     other.unredacted.operator.name = Label("other".into());
-    other.unredacted.reported.identifier = "other".into();
+    other.unredacted.reported.tls_key_fingerprint = [3; 32];
+    other.unredacted.reported.wg_public_key = [2; 32];
     let mut profile = NodeProfile::from(LogicalNodeProfile {
         id: 5,
         name: Label("operators".into()),
@@ -813,5 +898,157 @@ fn only_assigned_members_receive_profile_edits() -> Result<()> {
     let delta = file.publish(&mut forest, vec![(3, one.into())])?;
     apply_and_check(&forest, &mut nodes, &delta, 3);
     assert!(!nodes.snapshot(1, 3).unwrap().entries.contains_key(&path));
+    Ok(())
+}
+
+#[test]
+fn a_node_is_marked_leader_or_standby_by_its_principal() -> Result<()> {
+    use datamodel::control::{
+        ControlPrincipal, SignatureScheme, SigningKey, VerificationLevel, VerificationPolicy,
+        WrappingKey, WrappingRecipient, WrappingScheme, WriteTrust,
+    };
+    let file = Fixture(
+        std::env::temp_dir().join(format!("projection-control-{}.mat", std::process::id())),
+    );
+    let page = PageSize::new(16384).unwrap();
+    Engine::create(&file.0, page)?.close()?;
+    let mut forest = Forest::default();
+    let key = |seed: u8| SigningKey {
+        scheme: SignatureScheme::Ed25519,
+        public_key: vec![seed; 32],
+    };
+    let recipient = |id, scheme, public_key| WrappingRecipient {
+        id,
+        wrapping_key: WrappingKey { scheme, public_key },
+    };
+    let founding = control::Founding {
+        bundle: RootBundle {
+            signers: vec![ControlPrincipal {
+                id: 1,
+                signing_key: key(9),
+            }],
+            threshold: 1,
+            custody: recipient(1, WrappingScheme::HpkeX25519, vec![7; 32]),
+            guard: recipient(2, WrappingScheme::MlKem768X25519, vec![8; 1216]),
+        },
+        leader: key(1),
+        standbys: vec![key(2)],
+        leader_entitlement: None,
+        verification: VerificationPolicy {
+            write_trust: WriteTrust::VerifiedWrites,
+            worker_minimum: VerificationLevel::Projection,
+            custodian_minimum: VerificationLevel::Redacted,
+        },
+        cluster_ca_fingerprint: [9; 32],
+        nonce: [3; 32],
+    };
+    let write = ControlWrite {
+        changes: founding.changes(),
+        signatures: vec![],
+    };
+    let founded = control::genesis(&write.changes, &[])?;
+    let leader = control::leader(&founded.state).id;
+    let standby = control::standbys(&founded.state).next().unwrap().id;
+    let member = |id: u64, principal: Option<u32>| {
+        let mut n = node();
+        n.unredacted.id = id;
+        n.unredacted.principal_id = principal;
+        n.unredacted.signing_key = NodeSigningKey::ed25519(&[id as u8; 32]);
+        n.unredacted.operator.name = Label(format!("node-{id}"));
+        n.unredacted.reported.tls_key_fingerprint = [id as u8; 32];
+        n.unredacted.reported.wg_public_key = [id as u8 + 100; 32];
+        n
+    };
+    let user = User::from(LogicalUser {
+        id: 1,
+        name: None,
+        web_authn_id: vec![1],
+        email: None,
+        status: UserStatus::Active,
+        invite: None,
+    });
+    let session = datamodel::entities::reported::UserSession::from(
+        datamodel::entities::reported::LogicalUserSession {
+            user_key_id: None,
+            id: 1,
+            session_id: NonEmptyString("session".into()),
+            user_id: 1,
+            lifetime: 100,
+            status: datamodel::entities::reported::UserSessionStatus::Active,
+            requesting_address: String::new(),
+            user_agent: String::new(),
+            token_hash: None,
+        },
+    );
+    let grant = AuthzGrant {
+        id: 1,
+        name: None,
+        disabled: false,
+        builtin: AuthzGrantBuiltin::None,
+        users: AuthzGrantUsers::AuthzExactUsers(AuthzExactUsers { users: vec![1] }),
+        grant: AuthzGrantGrant::AuthzRules(AuthzRules {
+            rules: vec![AuthzRule {
+                effect: AuthzRuleEffect::AuthzAllow(AuthzAllow {
+                    delegation_allowed: false,
+                }),
+                kind: AuthzRuleKind::AuthzNodeRule(AuthzNodeRule {
+                    permissions: vec![AuthzNodePermission::View],
+                }),
+            }],
+        }),
+    };
+    file.publish(
+        &mut forest,
+        vec![
+            (1, write.into()),
+            (1, user.into()),
+            (1, session.into()),
+            (1, grant.into()),
+            (1, member(1, Some(leader)).into()),
+            (1, member(2, Some(standby)).into()),
+            (1, member(3, None).into()),
+        ],
+    )?;
+    let e = Engine::open(&file.0, page)?;
+    let scope = forest.scope(
+        &e,
+        engine::Identity {
+            cluster: founded.cluster_id,
+            write_trust: WriteTrust::VerifiedWrites,
+            observed_block: 0,
+            caller: engine::Caller::UserSession(1),
+            principal_id: 1,
+            expires_at: 100,
+        },
+        1,
+    )?;
+    e.close()?;
+    let head = datamodel::materialised::BlockMeta {
+        block_seq: PositiveU64(1),
+        epoch: 1,
+        time: 1,
+        seal: datamodel::block::BlockSeal {
+            write_seq: 1,
+            core: datamodel::block::StreamHead {
+                hash: [0; 32],
+                state_root: [0; 32],
+            },
+            reported: datamodel::block::StreamHead {
+                hash: [0; 32],
+                state_root: [0; 32],
+            },
+            signature: vec![1],
+        },
+    };
+    let access = forest.snapshot(&head, &scope, 0).node_access.unwrap();
+    let marks: Vec<_> = access
+        .items
+        .iter()
+        .map(|n| (n.node_id, n.leader, n.standby))
+        .collect();
+    assert_eq!(
+        marks,
+        [(1, true, false), (2, false, true), (3, false, false)]
+    );
     Ok(())
 }

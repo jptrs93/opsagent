@@ -1,7 +1,7 @@
 //! Only member discovery needs a shared lock. Each application owns both
 //! halves of its local exchanges. Replies travel through the normal inbox.
 use super::*;
-use crate::{NodeQuery, NodeReply, ServerRequest, observability::Plan};
+use crate::{NodeQuery, NodeReply, ServerRequest, observability::Plan, secrets::Purpose};
 use std::{
     collections::{BTreeMap, BTreeSet},
     time::{Duration, Instant},
@@ -46,6 +46,8 @@ pub(super) struct Reverse {
     pending: HashMap<RequestId, Pending>,
     deadlines: BTreeSet<(Instant, RequestId)>,
     serving: BTreeMap<(ConnectionId, ExchangeId), (Link, bool)>,
+    /// What the engine asked of a member.
+    asked: BTreeMap<(ConnectionId, ExchangeId), Purpose>,
 }
 
 fn complete(plan: Plan, mut replies: BTreeMap<u64, NodeReply>) -> Result<Step> {
@@ -54,7 +56,8 @@ fn complete(plan: Plan, mut replies: BTreeMap<u64, NodeReply>) -> Result<Step> {
             unreachable!()
         };
         let Some((donor, NodeReply::Transfer(result))) = replies.pop_first() else {
-            return Ok(Step::Reply(Reply::RetryCustody(2000)));
+            let call = crate::node::Call::not_transferred(plan.nodes[0], transfer.join_id);
+            return Ok(Step::Call(call, None));
         };
         let reply = crate::secrets::TransferReply {
             donor,
@@ -106,6 +109,11 @@ impl ApplicationThread {
     ) -> io::Result<()> {
         let (tenant, engine, source) = self.connections[&connection];
         self.exchanges.members.insert(connection, node);
+        // The engine counts the tunnel against the rate of its node.
+        let Some(charge) = self.admission.reserve(tenant, Class::Member, 0, source) else {
+            self.failed.push(connection);
+            return Ok(());
+        };
         // Serialize the engine's registration order with directory replacement,
         // including concurrent reconnects on different application threads.
         let old = {
@@ -115,7 +123,7 @@ impl ApplicationThread {
                 tenant,
                 engine,
                 Incoming::NodeConnected { node, source },
-                None,
+                Some(charge),
             )?;
             directory.members.insert((tenant, node), connection)
         };
@@ -123,6 +131,48 @@ impl ApplicationThread {
             self.route(old, Route::Replaced(old));
         }
         Ok(())
+    }
+
+    // An ask that cannot start is dropped. The custodian of the leader
+    // and its reconciler ask again after their deadline.
+    pub(super) fn ask(&mut self, ask: crate::secrets::Ask) {
+        let crate::secrets::Ask {
+            member,
+            node,
+            purpose,
+            query,
+        } = ask;
+        let id = {
+            let mut routes = self.directory.lock().unwrap();
+            routes.next += 2;
+            ExchangeId(routes.next)
+        };
+        if self.exchanges.members.get(&member) == Some(&node)
+            && self.server_request(ServerRequest::Open {
+                connection: member,
+                id,
+                query,
+            })
+        {
+            self.reverse.asked.insert((member, id), purpose);
+        }
+    }
+
+    /// The end of a rewrap, whose exchange stayed open for the receipt of
+    /// its write.
+    pub(super) fn answer(&mut self, answer: crate::secrets::Answer) {
+        let crate::secrets::Answer {
+            member,
+            exchange,
+            result,
+        } = answer;
+        if self.reverse.asked.remove(&(member, exchange)).is_some() {
+            self.server_request(ServerRequest::Answer {
+                connection: member,
+                id: exchange,
+                result,
+            });
+        }
     }
 
     pub(super) fn observe(
@@ -203,6 +253,7 @@ impl ApplicationThread {
                 }
             }
             let range = (connection, ExchangeId(0))..=(connection, ExchangeId(u64::MAX));
+            self.reverse.asked.retain(|(c, _), _| *c != connection);
             let links: Vec<_> = self
                 .reverse
                 .serving
@@ -253,6 +304,30 @@ impl ApplicationThread {
                 }
             }
             Route::Respond(c, id, result) => {
+                if let Some(&purpose) = self.reverse.asked.get(&(c, id)) {
+                    let node = self.exchanges.members[&c];
+                    let message = match (result, purpose) {
+                        (NodeReply::Transfer(transfer), Purpose::Transfer(key)) => {
+                            Incoming::Transferred {
+                                node,
+                                key,
+                                transfer,
+                            }
+                        }
+                        (NodeReply::Rewrap(write), Purpose::Copy(key)) => Incoming::Rewrapped {
+                            node,
+                            key,
+                            exchange: id,
+                            write: *write,
+                        },
+                        _ => Incoming::Declined { node, purpose },
+                    };
+                    if !matches!(message, Incoming::Rewrapped { .. }) {
+                        self.reverse.asked.remove(&(c, id));
+                    }
+                    let (tenant, engine, _) = self.connections[&c];
+                    return self.send(c, tenant, engine, message, None);
+                }
                 let Some(&(link, stream)) = self.reverse.serving.get(&(c, id)) else {
                     return Ok(());
                 };
@@ -315,12 +390,15 @@ impl ApplicationThread {
         use mpsc::RecvTimeoutError;
         loop {
             self.expire_transfers()?;
+            self.expire_guests();
             if let Some(connection) = self.failed.pop() {
                 return Ok(Some(Event::Disconnect(connection)));
             }
             let next = self.reverse.deadlines.first().copied();
             let transfer = self.transfers.deadline();
-            let Some(deadline) = next.map(|p| p.0).into_iter().chain(transfer).min() else {
+            let guest = self.guests.first().map(|g| g.0);
+            let wakes = next.map(|p| p.0).into_iter().chain(transfer).chain(guest);
+            let Some(deadline) = wakes.min() else {
                 return Ok(self.inbox.recv().ok());
             };
             let now = Instant::now();

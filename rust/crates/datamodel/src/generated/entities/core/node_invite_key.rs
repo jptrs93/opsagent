@@ -6,5 +6,4 @@ pub struct NodeInviteKey {
     pub invite_id: u64,
     pub issuer_signing_key_id: u64,
     pub public_key: [u8; 32],
-    pub ca_fingerprint: [u8; 32],
 }

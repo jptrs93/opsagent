@@ -1,67 +1,59 @@
-//! Author checks on the primary use the same proof bytes as the independent
+//! Author checks on the leader use the same proof bytes as the independent
 //! reader. The writer already has authenticated predecessors and staged
 //! reverse references. It does not maintain a second copy of the history.
 use super::proof::{ed, require, valid_public};
 use super::*;
-use crate::{WriteContext, delta::Delta};
+use crate::{
+    WriteContext,
+    delta::Delta,
+    permissions::{State, Subject},
+};
 use datamodel::{
     Record,
-    authority::{WriteProof, admission},
+    authority::{ProofScheme, WriteProof, admission},
     block::{
         AuthorKind, EventHeader, EventHeaderSession as Session, Mutation, MutationBody, WriteEvent,
     },
 };
-use sha2::{Digest, Sha256};
 
-pub(crate) type Marker = [u8; 32];
-
-/// Scope by the signing namespace. Two sessions can have identical numeric
-/// key IDs. A link copy has its own key even when the parent is shared.
-pub(crate) fn marker(h: &EventHeader, raw: Option<&[u8]>) -> Option<Marker> {
-    let p = WriteProof::decode(raw?).ok()?;
-    let kind = match (&h.session, h.operation_id) {
-        _ if p.assertion.is_some() => 1,
-        (
-            _,
-            client::ENABLE_WRITES
-            | client::REVOKE_USER_KEY
-            | client::REGISTER_USER_KEY
-            | client::PASSKEY_LOGIN
-            | client::PASSKEY_REGISTER
-            | client::DELETE_PASSKEY,
-        ) => 1,
-        (Some(Session::UserSessionId(_)), _) => 2,
-        (Some(Session::AgentSessionId(_)), _) => 3,
-        (Some(Session::InstanceSessionId(_)), _) => 4,
-        _ => 0,
-    };
-    let digest = Sha256::new()
-        .chain_update([h.author_kind as u8, kind])
-        .chain_update(p.key_id.to_be_bytes())
-        .chain_update(p.nonce);
-    Some(digest.finalize().into())
+/// Request identity is cluster-wide. Ordering by author time first lets
+/// us expire requests and check membership using a single index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Marker {
+    authored: i64,
+    kind: u8,
+    author: u64,
+    nonce: [u8; 8],
 }
 
-/// Permanent copy key uniqueness replaces the replay window on deferred creates.
-pub(crate) fn committed_marker(e: &WriteEvent) -> Option<(Marker, i64)> {
-    if e.header.operation_id == client::ENTITY_WRITES
-        && matches!(e.mutations.as_slice(),
-            [m] if matches!(m.header.entity_type, USER_INVITE_KEY | NODE_INVITE_KEY | USER_RECOVERY_KEY)
-        )
-    {
-        return None;
-    }
-    marker(&e.header, e.signature.as_ref().map(|s| s.0.as_slice()))
-        .map(|m| (m, e.header.author_time))
+pub(crate) fn marker(h: &EventHeader) -> Option<Marker> {
+    Some(Marker {
+        authored: h.author_time,
+        kind: h.author_kind as u8,
+        author: h.author,
+        nonce: h.nonce?,
+    })
 }
+
+pub(crate) fn committed_marker(e: &WriteEvent) -> Option<Marker> {
+    marker(&e.header)
+}
+
+pub(crate) const REQUEST_WINDOW: i64 = 300_000;
+
+/// The signers of the root sign at different times.
+pub(crate) const ROOT_WINDOW: i64 = 7 * 24 * 3_600_000;
 
 #[derive(Default, Debug)]
 pub(crate) struct ReplayWindow {
-    // A materialised head has no historical signatures. A fresh proposal
-    // must postdate that checkpoint. Replaying a log reconstructs the rest.
-    pub(crate) checkpoint: Option<i64>,
-    entries: BTreeMap<Marker, i64>,
-    by_time: BTreeSet<(i64, Marker)>,
+    // A bare MatDB snapshot lacks recent request identities. Until log
+    // recovery fills them in, only accept proposals newer than the snapshot.
+    checkpoint: Option<i64>,
+    // Log recovery reads back one request window. A write of the root that
+    // is older than the oldest block it read may have been accepted before.
+    root_checkpoint: Option<i64>,
+    entries: BTreeSet<Marker>,
+    root: BTreeSet<Marker>,
 }
 
 impl ReplayWindow {
@@ -71,61 +63,101 @@ impl ReplayWindow {
             ..Default::default()
         }
     }
-    pub(crate) fn check(&self, key: &Marker, authored: i64, at: i64) -> Result<()> {
+
+    /// The oldest block that log recovery read was not the first block.
+    pub(crate) fn recovered_from(&mut self, time: i64) {
+        self.root_checkpoint = Some(time);
+    }
+
+    pub(crate) fn check(&self, key: &Marker, at: i64) -> Result<()> {
+        let root = key.kind == AuthorKind::Root as u8;
+        let (window, entries, checkpoint) = if root {
+            (
+                ROOT_WINDOW,
+                &self.root,
+                self.checkpoint.or(self.root_checkpoint),
+            )
+        } else {
+            (REQUEST_WINDOW, &self.entries, self.checkpoint)
+        };
         require(
-            self.checkpoint.is_none_or(|t| authored > t)
-                && self
-                    .entries
-                    .get(key)
-                    .is_none_or(|t| at.saturating_sub(*t) > 300_000),
+            (0..=window).contains(&at.saturating_sub(key.authored))
+                && checkpoint.is_none_or(|t| key.authored > t)
+                && !entries.contains(key),
         )
     }
 
-    pub(crate) fn advance(&mut self, at: i64, additions: impl IntoIterator<Item = (Marker, i64)>) {
-        while let Some(&(t, k)) = self.by_time.first() {
-            if at.saturating_sub(t) <= 300_000 {
-                break;
+    pub(crate) fn check_block(&self, block: &datamodel::block::Block) -> Result<()> {
+        self.check_headers(block.time, block.writes.iter().map(|e| &e.header))?;
+        Ok(())
+    }
+
+    fn check_headers<'a>(
+        &self,
+        at: i64,
+        headers: impl Iterator<Item = &'a EventHeader>,
+    ) -> Result<BTreeSet<Marker>> {
+        let mut batch = BTreeSet::new();
+        for header in headers {
+            require(!header.requires_nonce() || header.nonce.is_some())?;
+            if let Some(key) = marker(header) {
+                self.check(&key, at)?;
+                require(batch.insert(key))?;
             }
-            self.by_time.pop_first();
-            self.entries.remove(&k);
         }
-        for (k, t) in additions {
-            if let Some(old) = self.entries.insert(k, t) {
-                self.by_time.remove(&(old, k));
+        Ok(batch)
+    }
+
+    pub(crate) fn advance(&mut self, at: i64, additions: impl IntoIterator<Item = Marker>) {
+        for key in additions {
+            if key.kind == AuthorKind::Root as u8 {
+                self.root.insert(key);
+            } else {
+                self.entries.insert(key);
             }
-            self.by_time.insert((t, k));
+        }
+        for (entries, window) in [
+            (&mut self.entries, REQUEST_WINDOW),
+            (&mut self.root, ROOT_WINDOW),
+        ] {
+            while entries
+                .first()
+                .is_some_and(|k| at.saturating_sub(k.authored) > window)
+            {
+                entries.pop_first();
+            }
         }
     }
 }
 
 impl CoreVerifier {
-    pub(super) fn fresh_proofs(&self, f: &CoreStreamFrame) -> Result<BTreeMap<Marker, i64>> {
-        let mut batch = BTreeMap::new();
-        for e in &f.events {
-            if operation::copy_create(e) {
-                continue;
-            }
-            if let Some(k) = marker(&e.header, e.signature.as_deref()) {
-                self.replay.check(&k, e.header.author_time, f.time)?;
-                require(batch.insert(k, e.header.author_time).is_none())?;
-            }
-        }
-        Ok(batch)
+    pub(super) fn fresh_proofs(&self, f: &CoreStreamFrame) -> Result<BTreeSet<Marker>> {
+        self.replay
+            .check_headers(f.time, f.events.iter().map(|e| &e.header))
     }
 }
 
 impl WriteContext<'_> {
-    fn live_credential(&self, owner: u64, parent: u64) -> Result<UserKey> {
-        let key = self.view().require::<UserKey>(parent)?;
+    fn live_credential(
+        &self,
+        owner: u64,
+        parent: u64,
+    ) -> Result<datamodel::views::core::UserKeyView> {
+        let key = self.view().require_view::<UserKey>(parent)?;
         require(
-            key.user_id == owner
-                && key.revoked_at.is_none()
-                && self.view().require::<User>(owner)?.unredacted.status == UserStatus::Active,
+            key.user_id() == owner
+                && key.status() == UserKeyStatus::Active
+                && self
+                    .view()
+                    .require_view::<User>(owner)?
+                    .unredacted()
+                    .status()
+                    == UserStatus::Active,
         )?;
         Ok(key)
     }
 
-    pub(crate) fn check_session_signature(
+    pub(crate) fn check_write_signature(
         &self,
         h: &EventHeader,
         sig: Option<&NonEmptyBytes>,
@@ -136,37 +168,53 @@ impl WriteContext<'_> {
         if h.author_kind == AuthorKind::Node && h.operation_id == cluster::ACQUIRE_CUSTODY {
             return Ok(());
         }
+        // Members sign even reported-only proposals. Leader statements
+        // outside the cluster API use the block seal.
+        let member_write =
+            h.author_kind == AuthorKind::Node && h.operation_id >> 16 == cluster::NODE_REPORT >> 16;
+        #[cfg(any(test, feature = "runtime-fixtures"))]
+        let fixture = self.engine.fixture_unsigned;
+        #[cfg(not(any(test, feature = "runtime-fixtures")))]
+        let fixture = false;
+        if sig.is_none() && (member_write || h.author_kind == AuthorKind::ServiceAccount) {
+            return require(fixture && member_write);
+        }
+        // Whether a write needs a proof depends on what it touches. The
+        // proof itself binds the entire proposal, including reported fields.
+        let first_core = delta.items.iter().find(|i| !reported(i.header.entity_type));
+        if matches!(h.author_kind, AuthorKind::User | AuthorKind::Agent) {
+            require(h.session.is_none())?;
+        }
         if sig.is_none()
+            && !fixture
             && h.operation_id >> 16 != datamodel::operation_id::SYSTEM >> 16
-            && delta.items.iter().any(|i| !reported(i.header.entity_type))
-            && let Some(c) = self.view().latest::<ControlRecord>(self.epoch)?
+            && first_core.is_some()
         {
-            return require(c.statement.policy.write_trust == WriteTrust::TrustedPrimary);
+            let trust = self.verified().state.verification.value.write_trust;
+            require(trust == WriteTrust::TrustedLeader)?;
+            // The trusted leader constructs resets. Human clients sign all
+            // ordinary core proposals even when history is not verified.
+            return require(match h.author_kind {
+                AuthorKind::User => h.operation_id == client::RESET_NIX_STORE,
+                AuthorKind::Agent
+                | AuthorKind::Root
+                | AuthorKind::UserInvite
+                | AuthorKind::UserRecovery => false,
+                _ => true,
+            });
         }
         let machine = matches!(h.author_kind, AuthorKind::Node | AuthorKind::ServiceAccount);
-        if h.author_kind != AuthorKind::User && !machine {
+        if !matches!(h.author_kind, AuthorKind::User | AuthorKind::Agent) && !machine {
             return Ok(());
         }
         if machine && sig.is_none() {
-            if let Some(Session::InstanceSessionId(id)) = h.session {
-                require(
-                    self.view()
-                        .require::<InstanceSession>(id)?
-                        .unredacted
-                        .signing_public_key
-                        .is_none(),
-                )?;
-            }
             return Ok(());
         }
         let view = self.view();
         let op = h.operation_id;
-        let mut core = delta
-            .items
-            .iter()
-            .filter(|i| !reported(i.header.entity_type))
-            .peekable();
-        if core.peek().is_none() {
+        // Read-session revocation can omit a proof. If supplied, the proof
+        // must still authenticate the proposal.
+        if first_core.is_none() && sig.is_none() {
             return Ok(());
         }
         if sig.is_some() {
@@ -177,23 +225,19 @@ impl WriteContext<'_> {
             )?;
         }
         // Credential proofs are checked by the ceremony handler, which
-        // also owns the relying-party pins for WebAuthn.
+        // also checks WebAuthn against the pre-write settings.
         if matches!(
             op,
-            client::ENABLE_WRITES
-                | client::REVOKE_USER_KEY
-                | client::REGISTER_USER_KEY
-                | client::PASSKEY_LOGIN
-                | client::DELETE_PASSKEY
-                | client::PASSKEY_REGISTER
+            client::ENABLE_WRITES | client::REVOKE_USER_KEY | client::REGISTER_USER_KEY
         ) && delta.affects(&[USER_KEY, USER_SIGNING_KEY])
         {
             return Ok(());
         }
         if sig.is_none() {
-            // Fixtures without a control chain still enforce credential bindings.
+            // A fixture that leaves its writes unsigned still enforces
+            // credential bindings.
             if op == client::USER_APPROVAL {
-                let candidate = core.peek().unwrap().header.entity_id;
+                let candidate = first_core.ok_or(Error::Denied)?.header.entity_id;
                 require(
                     !view
                         .referring_to(USER, candidate)
@@ -206,32 +250,47 @@ impl WriteContext<'_> {
                     .any(|(ty, _)| ty == USER_KEY),
             );
         }
-        let tenant = view.require::<ControlRecord>(1)?.statement.digest();
+        let tenant = self.verified().cluster_id;
+        let mut mutations = Vec::with_capacity(delta.items.len());
+        for i in &delta.items {
+            let mut payload = i.value.as_ref().map(|v| v.as_bytes().to_vec());
+            // The leader sets the principal of a node. The author signed
+            // the one of the version before.
+            if (i.header.entity_type, i.header.kind) == (NODE, MutationKind::Update)
+                && let Some(bytes) = &mut payload
+            {
+                let before = view.require_view::<Node>(i.header.entity_id)?;
+                let mut node = Node::decode(bytes)?;
+                node.unredacted.principal_id = before.unredacted().principal_id();
+                *bytes = node.encoded();
+            }
+            mutations.push(Mutation {
+                header: i.header.clone(),
+                body: MutationBody { payload },
+            });
+        }
         let event = CoreEvent::from_full(&WriteEvent {
             header: h.clone(),
             signature: sig.cloned(),
-            mutations: core
-                .map(|i| Mutation {
-                    header: i.header.clone(),
-                    body: MutationBody {
-                        payload: i.value.as_ref().map(Entity::encoded),
-                    },
-                })
-                .collect(),
+            mutations,
         });
         let proof = proof::decode_proof(&event, self.time())?;
-        let permanent = event
-            .requires_user_key::<Error>(|id| Ok(view.require::<Node>(id)?.unredacted.status))?
-            && view
-                .require::<ControlRecord>(self.epoch)?
-                .statement
-                .policy
-                .write_trust
-                == WriteTrust::VerifiedWrites;
+        let permanent = event.requires_user_key::<Error>(
+            |id| Ok(view.require_view::<Node>(id)?.unredacted().status()),
+            || {
+                Ok(view
+                    .require_view::<SystemConfig>(1)?
+                    .unredacted()
+                    .settings()
+                    .auth()
+                    .public_origin()
+                    .map(str::to_owned))
+            },
+        )?;
         if permanent {
             require(h.author_kind == AuthorKind::User)?;
         } else {
-            require(proof.assertion.is_none())?;
+            require(proof.scheme == ProofScheme::Ed25519)?;
         }
         if machine {
             let digest = proof
@@ -239,21 +298,21 @@ impl WriteContext<'_> {
                 .map_err(|_| Error::Denied)?;
             return match (h.author_kind, &h.session) {
                 (AuthorKind::Node, None) if proof.key_id == h.author => ed(
-                    &view
-                        .require::<Node>(h.author)?
-                        .unredacted
-                        .signing_public_key
-                        .0,
+                    view.require_view::<Node>(h.author)?
+                        .unredacted()
+                        .signing_key()
+                        .public_key(),
                     &digest,
                     &proof.signature,
                 ),
                 (AuthorKind::ServiceAccount, Some(Session::InstanceSessionId(id)))
                     if proof.key_id == *id =>
                 {
-                    let k = view.require::<InstanceSession>(*id)?.unredacted;
-                    require(k.service_account_id == h.author)?;
+                    let session = view.require_view::<InstanceSession>(*id)?;
+                    let k = session.unredacted();
+                    require(k.service_account_id() == h.author)?;
                     ed(
-                        &k.signing_public_key.ok_or(Error::Denied)?,
+                        &k.signing_public_key().ok_or(Error::Denied)?,
                         &digest,
                         &proof.signature,
                     )
@@ -262,11 +321,11 @@ impl WriteContext<'_> {
             };
         }
         let admitted = if op == client::USER_APPROVAL {
-            let id = event.mutations[0].header.entity_id;
+            let id = first_core.ok_or(Error::Denied)?.header.entity_id;
             let mut keys = vec![];
             for (_, id) in view.referring_to(USER, id).filter(|(s, _)| *s == USER_KEY) {
                 let k = view.require::<UserKey>(id)?;
-                if k.revoked_at.is_none() {
+                if k.status == UserKeyStatus::Active {
                     keys.push(k);
                 }
             }
@@ -276,97 +335,121 @@ impl WriteContext<'_> {
         } else {
             None
         };
-        let digest = proof
-            .challenge(&tenant, &event, admitted)
-            .map_err(|_| Error::Denied)?;
         if permanent {
-            let Some(Session::UserSessionId(id)) = h.session else {
-                return Err(Error::Denied);
-            };
-            let s = view.require::<UserSession>(id)?.unredacted;
-            require(s.user_id == h.author && s.revoked_at.is_none() && self.time() < s.expires_at)?;
             let key = self.live_credential(h.author, proof.key_id)?;
             let policy = self.user_key_policy.as_ref().ok_or(Error::Denied)?;
             require(policy.tenant == tenant)?;
-            return policy.user_key(&key, &proof, &digest);
+            return policy.user_key(
+                key.as_ref(),
+                &proof,
+                &event,
+                admitted,
+                self.passkey_prefix.as_ref(),
+            );
         }
-        let (pk, parent) = match h.session {
-            Some(Session::UserSessionId(id)) => {
-                let s = view
-                    .require::<datamodel::entities::reported::UserSession>(id)?
-                    .unredacted;
-                let k = view.require::<UserSigningKey>(proof.key_id)?;
+        let digest = proof
+            .challenge(&tenant, &event, admitted)
+            .map_err(|_| Error::Denied)?;
+        let at = self.now.max(self.time());
+        let pk = match h.author_kind {
+            AuthorKind::User => {
+                let row = self
+                    .latest_view::<UserSigningKey>(proof.key_id)?
+                    .ok_or(Error::Denied)?;
+                let k = row.value.ok_or(Error::Denied)?;
                 require(
-                    k.session_id == id
-                        && k.user_id == h.author
-                        && k.revoked_at.is_none()
-                        && s.user_id == h.author
-                        && s.revoked_at.is_none()
-                        && k.expires_at <= s.expires_at
-                        && self.time() < k.expires_at,
+                    k.user_id() == h.author
+                        && user_signer_active(
+                            k.status(),
+                            k.lifetime(),
+                            row.metadata.acceptance.time,
+                            at,
+                        ),
                 )?;
-                (k.public_key, k.user_key_id)
+                self.live_credential(h.author, k.user_key_id())?;
+                if op == client::APPROVE_AGENT_KEY {
+                    let Some(EntityView::AgentSigningKey(delegated)) = &delta.items[0].value else {
+                        return Err(Error::Denied);
+                    };
+                    require(delegated.user_key_id() == Some(k.user_key_id()))?;
+                }
+                k.public_key()
             }
-            Some(Session::AgentSessionId(id)) => {
-                let k = view.require::<AgentSigningKey>(proof.key_id)?;
-                let s = view
-                    .require::<datamodel::entities::reported::AgentSession>(id)?
-                    .unredacted;
-                require(
-                    k.user_id == h.author
-                        && k.agent_session_id == id
-                        && k.revoked_at.is_none()
-                        && s.user_id == h.author
-                        && s.status == datamodel::entities::reported::AgentSessionStatus::Approved
-                        && self.time() < k.expires_at,
-                )?;
+            AuthorKind::Agent => {
+                let row = self
+                    .latest_view::<AgentSigningKey>(proof.key_id)?
+                    .ok_or(Error::Denied)?;
+                let k = row.value.ok_or(Error::Denied)?;
+                require(k.user_id() == h.author)?;
+                if matches!(
+                    op,
+                    client::COLLECT_AGENT_SESSION | client::REVOKE_AGENT_SIGNING_KEY
+                ) {
+                    require(k.id() == delta.items[0].header.entity_id)?;
+                }
                 if op == client::COLLECT_AGENT_SESSION {
                     require(
-                        k.activated_at.is_none()
-                            && s.token.is_none()
-                            && s.approved_at.is_some_and(|t| {
-                                (0..900_000).contains(&self.time().saturating_sub(t))
-                            }),
+                        k.status() == AgentSigningKeyStatus::AwaitingCollection
+                            && datamodel::authority::agent_collection_open(
+                                row.metadata.acceptance.time,
+                                at,
+                            ),
                     )?;
                 } else {
-                    require(
-                        k.activated_at.is_some()
-                            && s.token.is_some_and(|t| k.expires_at <= t.expires_at),
-                    )?;
+                    require(agent::active(
+                        k.status(),
+                        k.lifetime(),
+                        row.metadata.acceptance.time,
+                        at,
+                    ))?;
                 }
-                (k.public_key, k.user_key_id)
+                self.live_credential(h.author, k.user_key_id().ok_or(Error::Denied)?)?;
+                k.public_key()
             }
             _ => return Err(Error::Denied),
         };
-        self.live_credential(h.author, parent)?;
         ed(&pk, &digest, &proof.signature)
     }
 }
 
-use crate::{Caller, Engine, Mutation as Change, Operation};
-use datamodel::{
-    block::MutationHeader, entities::reported::UserSession, protocols::SigningContext,
-};
+use crate::{Caller, Change, Engine, EntityView, Operation};
+use datamodel::{block::MutationHeader, protocols::SigningContext};
+
+pub(super) fn user_signer_active(
+    status: UserSigningKeyStatus,
+    lifetime: i64,
+    accepted: i64,
+    at: i64,
+) -> bool {
+    status == UserSigningKeyStatus::Active
+        && (accepted..accepted.saturating_add(lifetime)).contains(&at)
+}
 
 impl Operation {
-    fn supports_user_key(&self) -> bool {
+    fn ordinary_user_write(&self) -> bool {
         matches!(
             self.header.operation_id,
             client::USER_APPROVAL | client::ENTITY_WRITES | client::DEPLOYMENT_MOVE
         )
     }
 
-    /// Route passkey assertions to the connection's challenge. The writer
-    /// determines which key is required from the accepted mutations.
+    /// The permanent-key requirement for ordinary writes depends on the
+    /// target state. The writer checks that after assigning entity IDs.
+    pub fn supports_user_key(&self) -> bool {
+        self.header.author_kind == AuthorKind::User
+            && (self.ordinary_user_write()
+                || matches!(
+                    self.header.operation_id,
+                    client::ENABLE_WRITES | client::REGISTER_USER_KEY | client::REVOKE_USER_KEY
+                ))
+    }
+
     pub fn needs_challenge(&self) -> bool {
-        matches!(
-            self.header.operation_id,
-            client::ENABLE_WRITES | client::REGISTER_USER_KEY | client::REVOKE_USER_KEY
-        ) || (self.supports_user_key()
+        self.supports_user_key()
             && self
                 .signature
                 .as_ref()
-                .is_some_and(|s| WriteProof::decode(&s.0).is_ok_and(|p| p.assertion.is_some())))
+                .is_some_and(|s| WriteProof::uses_passkey(&s.0))
     }
 }
 
@@ -377,12 +460,21 @@ impl Engine {
         owner: u64,
         at: i64,
         rp_id: &str,
-        nonce: [u8; 32],
+        nonce: [u8; 16],
     ) -> Result<Option<SigningContext>> {
+        let Some(control) = self.control() else {
+            return Ok(None);
+        };
+        let write_trust = control.state.verification.value.write_trust;
         let mut credentials = Vec::new();
         let mut signing_keys = Vec::new();
         let mut agent_keys = Vec::new();
-        for (s, id) in self.indexes().laws.referring_to(USER, owner) {
+        for (s, id) in self
+            .indexes()
+            .laws
+            .references
+            .committed_referring_to(USER, owner)
+        {
             match s {
                 USER_KEY => credentials.push(
                     self.latest::<UserKey>(id)?
@@ -390,21 +482,31 @@ impl Engine {
                         .ok_or(Error::Denied)?,
                 ),
                 AGENT_SIGNING_KEY => {
-                    let k = self
-                        .latest::<AgentSigningKey>(id)?
-                        .and_then(|r| r.value)
+                    let record = self
+                        .latest_view::<AgentSigningKey>(id)?
                         .ok_or(Error::Denied)?;
-                    if k.revoked_at.is_none() && k.expires_at > at {
-                        agent_keys.push(k);
+                    let k = record.value.ok_or(Error::Denied)?;
+                    if agent::revocable(
+                        k.status(),
+                        k.lifetime(),
+                        record.metadata.acceptance.time,
+                        at,
+                    ) {
+                        agent_keys.push((k.to_owned_record()?, record.metadata.acceptance.time));
                     }
                 }
                 USER_SIGNING_KEY => {
-                    let k = self
-                        .latest::<UserSigningKey>(id)?
-                        .and_then(|r| r.value)
+                    let row = self
+                        .latest_view::<UserSigningKey>(id)?
                         .ok_or(Error::Denied)?;
-                    if k.revoked_at.is_none() && k.expires_at > at {
-                        signing_keys.push(k);
+                    let k = row.value.ok_or(Error::Denied)?;
+                    if user_signer_active(
+                        k.status(),
+                        k.lifetime(),
+                        row.metadata.acceptance.time,
+                        at,
+                    ) {
+                        signing_keys.push((k.to_owned_record()?, row.metadata.acceptance.time));
                     }
                 }
                 _ => {}
@@ -414,39 +516,26 @@ impl Engine {
             return Ok(None);
         }
         credentials.sort_by_key(|k| k.id);
-        signing_keys.retain(|k| {
+        let active = |id| {
             credentials
                 .iter()
-                .any(|c| c.id == k.user_key_id && c.revoked_at.is_none())
-        });
-        agent_keys.retain(|k| {
-            credentials
-                .iter()
-                .any(|c| c.id == k.user_key_id && c.revoked_at.is_none())
-        });
-        agent_keys.sort_by_key(|k| k.id);
-        signing_keys.sort_by_key(|k| k.id);
-        let tenant = self
-            .latest::<ControlRecord>(1)?
-            .and_then(|r| r.value)
-            .ok_or(Error::Denied)?
-            .statement
-            .digest();
-        let row = self.latest::<User>(owner)?.ok_or(Error::Denied)?;
-        let user_version = row.metadata.authorship.version.0;
+                .any(|c| c.id == id && c.status == UserKeyStatus::Active)
+        };
+        signing_keys.retain(|(k, _)| active(k.user_key_id));
+        agent_keys.retain(|(k, _)| k.user_key_id.is_some_and(active));
+        agent_keys.sort_by_key(|(k, _)| k.id);
+        signing_keys.sort_by_key(|(k, _)| k.id);
+        let (signing_keys, signing_key_times) = signing_keys.into_iter().unzip();
+        let (agent_keys, agent_key_times) = agent_keys.into_iter().unzip();
+        let row = self.latest_view::<User>(owner)?.ok_or(Error::Denied)?;
         let user = row.value.ok_or(Error::Denied)?;
         Ok(Some(SigningContext {
-            write_trust: self
-                .control()?
-                .ok_or(Error::Denied)?
-                .statement
-                .policy
-                .write_trust,
-            tenant,
+            write_trust,
+            signing_key_times,
+            agent_key_times,
+            tenant: control.cluster_id,
             nonce,
-            user_version,
-            invite: user.unredacted.invite,
-            user_handle: user.redacted.web_authn_id,
+            user_handle: user.redacted().web_authn_id().to_vec(),
             credentials,
             signing_keys,
             agent_keys,
@@ -462,21 +551,9 @@ impl Engine {
                 && self.permissions(caller, now)?.is_cluster_admin(),
         )?;
         let mut keys = vec![];
+        let state = State::Committed(self);
         for &user in &self.indexes().laws.access.pending_users {
-            for (_, id) in self
-                .indexes()
-                .laws
-                .referring_to(USER, user)
-                .filter(|(s, _)| *s == USER_KEY)
-            {
-                let k = self
-                    .latest::<UserKey>(id)?
-                    .and_then(|r| r.value)
-                    .ok_or(Error::Denied)?;
-                if k.revoked_at.is_none() {
-                    keys.push(k);
-                }
-            }
+            keys.extend(state.live_keys(user)?);
         }
         keys.sort_by_key(|k| k.id);
         Ok(keys)
@@ -489,76 +566,61 @@ impl Engine {
         now: i64,
         caller: Caller,
         policy: &AuthorityPolicy,
-        nonce: [u8; 32],
+        nonce: impl Into<Option<[u8; 16]>>,
         op: Operation,
     ) -> Result<Vec<MutationHeader>> {
+        let nonce = nonce.into();
+        require(
+            op.supports_user_key()
+                && op.signature.is_some()
+                && (!op.needs_challenge() || nonce.is_some()),
+        )?;
         self.write(now, |w| {
-            let Caller::UserSession(id) = caller else {
-                return Err(Error::Denied);
-            };
             let h = &op.header;
             let view = w.view();
-            let s = view.require::<UserSession>(id)?.unredacted;
-            require(
-                h.author_kind == AuthorKind::User
-                    && h.author == s.user_id
-                    && h.session == Some(Session::UserSessionId(id))
-                    && s.revoked_at.is_none()
-                    && s.expires_at > now.max(w.time())
-                    && view.require::<ControlRecord>(1)?.statement.digest() == policy.tenant,
-            )?;
+            w.check_user_caller(caller, h)?;
+            require(h.author_kind == AuthorKind::User && w.verified().cluster_id == policy.tenant)?;
+            let mut policy = policy.clone();
+            if let Some(config) = view.latest_view::<SystemConfig>(1)? {
+                policy.set_public_origin(config.unredacted().settings().auth().public_origin())?;
+            } else {
+                policy.set_public_origin(None)?;
+            }
             // These writes still go through ordinary authorisation, ID assignment
-            // and law checks. Verify the proof against the resulting core event.
-            if op.supports_user_key() {
-                let raw = op.signature.as_ref().ok_or(Error::Denied)?;
-                require(WriteProof::decode(&raw.0)?.nonce == nonce)?;
-                w.user_key_policy = Some(policy.clone());
-                return w.submit(op, |w, op| w.authorize(caller, op));
+            // and law checks. Verify the proof against the accepted write.
+            if op.ordinary_user_write() {
+                w.passkey_prefix = nonce;
+                w.user_key_policy = Some(policy);
+                return w.submit_as(caller, op);
             }
             let event = CoreEvent::from_full(&WriteEvent {
                 header: h.clone(),
                 signature: op.signature.clone(),
-                mutations: op.changes.iter().cloned().map(Into::into).collect(),
+                mutations: op.changes.iter().map(Into::into).collect(),
             });
             let p = proof::decode_proof(&event, w.time())?;
-            require(p.nonce == nonce && w.engine.head().is_none_or(|head| w.time() >= head.time))?;
+            require(w.engine.head().is_none_or(|head| w.time() >= head.time))?;
             let parent = w.live_credential(h.author, p.key_id)?;
-            let digest = p
-                .challenge(&policy.tenant, &event, None)
-                .map_err(|_| Error::Denied)?;
-            policy.user_key(&parent, &p, &digest)?;
+            policy.user_key(parent.as_ref(), &p, &event, None, nonce.as_ref())?;
 
+            if h.operation_id == client::REVOKE_USER_KEY {
+                return w.revoke(op, |w, op| w.authorize(caller, op));
+            }
             let mut changes = op.changes;
             match (h.operation_id, changes.as_mut_slice()) {
-                (client::ENABLE_WRITES, [Change::Create(Entity::UserSigningKey(k))]) => {
+                (client::ENABLE_WRITES, [Change::Create(EntityView::UserSigningKey(k))]) => {
                     require(
-                        k.id == 0
-                            && k.user_key_id == parent.id
-                            && k.session_id == id
-                            && k.user_id == s.user_id
-                            && k.expires_at <= s.expires_at
-                            && k.expires_at > now.max(w.time())
-                            && valid_public(&k.public_key),
+                        k.id() == 0
+                            && k.user_key_id() == parent.id()
+                            && k.user_id() == h.author
+                            && valid_public(&k.public_key()),
                     )?;
-                    k.id = w.next_id(USER_SIGNING_KEY);
+                    *k = k.with(|e| e.id(w.next_id(USER_SIGNING_KEY)))?;
                 }
-                (client::REGISTER_USER_KEY, [Change::Create(Entity::UserKey(k))]) => {
-                    require(k.id == 0 && k.user_id == s.user_id)?;
-                    if let UserKeyMaterial::ExternalSigningKey(v) = &k.material {
-                        require(policy.allow_external_keys && valid_public(&v.public_key))?;
-                    }
-                    k.id = w.next_id(USER_KEY);
-                }
-                (
-                    client::REVOKE_USER_KEY,
-                    [
-                        Change::Update {
-                            entity: Entity::UserKey(k),
-                            ..
-                        },
-                    ],
-                ) => {
-                    require(k.user_id == s.user_id && k.revoked_at.is_some())?;
+                (client::REGISTER_USER_KEY, [Change::Create(EntityView::UserKey(k))]) => {
+                    require(k.id() == 0 && k.user_id() == h.author)?;
+                    proof::validate_credential_view(k.material())?;
+                    *k = k.with(|e| e.id(w.next_id(USER_KEY)))?;
                 }
                 _ => return Err(Error::Denied),
             }
@@ -569,224 +631,117 @@ impl Engine {
 }
 
 impl WriteContext<'_> {
-    pub(crate) fn active_signers(&self, user: u64, session: u64) -> Result<BTreeSet<u64>> {
-        let view = self.view();
-        let mut ids = BTreeSet::new();
-        for (_, id) in view
-            .referring_to(USER, user)
-            .filter(|(s, _)| *s == USER_SIGNING_KEY)
-        {
-            let k = view.require::<UserSigningKey>(id)?;
-            if k.session_id == session
-                && k.expires_at > self.time()
-                && k.revoked_at.is_none()
-                && view.require::<UserKey>(k.user_key_id)?.revoked_at.is_none()
-            {
-                ids.insert(id);
-            }
-        }
-        Ok(ids)
+    /// The transport identifies the user and the class of caller. Its
+    /// bearer neither grants signing authority nor enters the signed bytes.
+    pub(super) fn check_user_caller(&self, caller: Caller, h: &EventHeader) -> Result<()> {
+        let kind = match caller {
+            Caller::UserSession(_) => AuthorKind::User,
+            Caller::AgentSession(_) => AuthorKind::Agent,
+            _ => return Err(Error::Denied),
+        };
+        let (subject, _) = State::Writer(self).session(caller, self.now.max(self.time()))?;
+        require(h.session.is_none() && h.author_kind == kind && subject == Subject::User(h.author))
     }
 
-    pub(crate) fn revoke_signing_session(
+    pub(crate) fn revoke_user_signing_key(
         &mut self,
         caller: Caller,
-        mut op: Operation,
+        op: Operation,
     ) -> Result<Vec<MutationHeader>> {
-        let Some(Change::Update {
-            entity: Entity::UserSigningKey(k),
-            ..
-        }) = op.changes.first()
+        self.check_user_caller(caller, &op.header)?;
+        let [
+            Change::Update {
+                entity: EntityView::UserSigningKey(k),
+                ..
+            },
+        ] = op.changes.as_slice()
         else {
-            return Err(Error::Denied);
-        };
-        let id = k.session_id;
-        let owner = op.header.author;
-        let Caller::UserSession(current) = caller else {
             return Err(Error::Denied);
         };
         require(
             op.header.author_kind == AuthorKind::User
-                && op.header.session == Some(Session::UserSessionId(current))
-                && op.signature.is_some(),
+                && k.user_id() == op.header.author
+                && k.status() == UserSigningKeyStatus::Revoked,
         )?;
-        let mut target = self.view().require::<UserSession>(id)?;
-        require(target.unredacted.user_id == owner && target.unredacted.revoked_at.is_none())?;
-        let mut remaining = self.active_signers(owner, id)?;
-        for change in &op.changes {
-            let Change::Update {
-                entity: Entity::UserSigningKey(k),
-                ..
-            } = change
-            else {
-                return Err(Error::Denied);
-            };
-            require(
-                k.user_id == owner
-                    && k.session_id == id
-                    && k.revoked_at.is_some()
-                    && remaining.remove(&k.id),
-            )?;
-        }
-        require(remaining.is_empty())?;
-        target.unredacted.revoked_at = Some(self.time());
-        op.changes.push(self.put(target)?);
         let delta = self.prepare_changes(op.changes)?;
         self.apply(op.header, op.signature, delta)
     }
 }
 
-use datamodel::entities::reported::{AgentSession, AgentSessionStatus};
-
 impl WriteContext<'_> {
-    pub(crate) fn live_agent_key(&self, user: u64, session: u64) -> Result<bool> {
-        let view = self.view();
-        for (_, id) in view
-            .referring_to(USER, user)
-            .filter(|(s, _)| *s == AGENT_SIGNING_KEY)
-        {
-            let k = view.require::<AgentSigningKey>(id)?;
-            if k.agent_session_id == session
-                && k.expires_at > self.time()
-                && k.revoked_at.is_none()
-                && view.require::<UserKey>(k.user_key_id)?.revoked_at.is_none()
-            {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+    pub(crate) fn verify_root_proposal(
+        &self,
+        op: &Operation,
+        proposal: datamodel::protocols::ProposedWrite,
+    ) -> Result<()> {
+        require(
+            self.engine
+                .head()
+                .is_none_or(|head| self.time() >= head.time),
+        )?;
+        let mut event = proposal.signing_event(None)?;
+        require(
+            op.header == event.header
+                && op.changes.iter().map(Mutation::from).eq(proposal.mutations),
+        )?;
+        event.signature = op.signature.as_ref().map(|b| b.0.clone());
+        proof::verify_root_write(self.verified(), &event, self.time())
     }
 
-    /// The approver signs the exact public key requested. A pickup secret
-    /// alone cannot activate a delegation or choose a different key.
-    pub(crate) fn agent_key_decision(
-        &mut self,
-        caller: Caller,
-        mut op: Operation,
-    ) -> Result<Vec<MutationHeader>> {
-        let h = &op.header;
-        let owner = h.author;
-        let Caller::UserSession(id) = caller else {
-            return Err(Error::Denied);
-        };
-        require(
-            h.author_kind == AuthorKind::User && h.session == Some(Session::UserSessionId(id)),
-        )?;
-        let signer = WriteProof::decode(&op.signature.as_ref().ok_or(Error::Denied)?.0)
-            .map_err(|_| Error::Denied)?;
-        let key = self.view().require::<UserSigningKey>(signer.key_id)?;
-        let (agent, approve) = match op.changes.as_mut_slice() {
-            [Change::Create(Entity::AgentSigningKey(k))] => {
-                require(
-                    k.id == 0
-                        && k.user_id == owner
-                        && k.user_key_id == key.user_key_id
-                        && valid_public(&k.public_key)
-                        && k.expires_at > self.time()
-                        && k.expires_at <= self.time().saturating_add(21_600_000),
-                )?;
-                k.id = self.next_id(AGENT_SIGNING_KEY);
-                (k.agent_session_id, Some(k.public_key))
-            }
-            [
-                Change::Update {
-                    entity: Entity::AgentSigningKey(k),
-                    ..
-                },
-            ] => {
-                require(k.user_id == owner && k.revoked_at.is_some())?;
-                (k.agent_session_id, None)
-            }
-            _ => return Err(Error::Denied),
-        };
-        let mut row = self.view().require::<AgentSession>(agent)?;
-        let s = &mut row.unredacted;
-        require(s.user_id == owner)?;
-        if let Some(pk) = approve {
-            require(
-                s.status == AgentSessionStatus::Pending
-                    && s.requested_signing_key == Some(pk)
-                    && !self.request_expired(agent)?,
-            )?;
-            s.status = AgentSessionStatus::Approved;
-            s.approved_at = Some(self.time());
-        } else {
-            require(s.status == AgentSessionStatus::Approved)?;
-            s.status = AgentSessionStatus::Revoked;
+    pub(crate) fn replay_root_write(&self, event: &WriteEvent) -> Result<()> {
+        if !matches!(
+            event.header.operation_id,
+            client::ADMIT_ADMIN
+                | client::RECOVER_ROOT_ADMIN
+                | client::REWRAP_RECOVERY
+                | client::RETIRE_RECOVERY_COPIES
+        ) {
+            return Ok(());
         }
-        op.changes.push(self.put(row)?);
-        let delta = self.prepare_changes(op.changes)?;
-        self.apply(op.header, op.signature, delta)
+        proof::verify_root_write(self.verified(), &CoreEvent::from_full(event), self.time())
     }
 }
 
 impl Engine {
-    /// This unauthenticated exchange grants no bearer. A successful client
-    /// signs in separately with its new discoverable credential.
-    pub fn admit_admin(&mut self, now: i64, tenant: [u8; 32], mut op: Operation) -> Result<()> {
+    /// Both root operations install a permanent key. The new owner signs
+    /// in separately to obtain a read bearer.
+    pub fn admit_admin(&mut self, now: i64, mut op: Operation) -> Result<()> {
         self.write(now, |w| {
             let h = &op.header;
-            let view = w.view();
-            let root = view.require::<RootKey>(1)?;
-            let template = view.require::<AuthzGrantTemplate>(1)?;
-            require(w.engine.head().is_none_or(|head| w.time() >= head.time))?;
-            require(
-                root.revoked_at.is_none()
-                    && template.builtin
-                    && template.name.0 == "cluster_admin"
-                    && h.operation_id == client::ADMIT_ADMIN
-                    && h.author_kind == AuthorKind::RootKey
-                    && h.author == 1
-                    && h.session.is_none()
-                    && view.require::<ControlRecord>(1)?.statement.digest() == tenant,
-            )?;
+            let template = w.view().require_view::<AuthzGrantTemplate>(1)?;
+            require(template.builtin() && template.name() == "cluster_admin")?;
             let [
-                Change::Create(Entity::User(u)),
+                Change::Create(EntityView::User(u)),
                 _,
-                Change::Create(Entity::UserKey(k)),
+                Change::Create(EntityView::UserKey(k)),
             ] = op.changes.as_slice()
             else {
                 return Err(Error::Denied);
             };
-            let name = &u.redacted.name.as_ref().ok_or(Error::Denied)?.0;
-            let UserKeyMaterial::WebAuthnKey(material) = &k.material else {
-                return Err(Error::Denied);
-            };
-            let handle = &u.redacted.web_authn_id;
+            let name = u.redacted().name().ok_or(Error::Denied)?;
+            let handle = u.redacted().web_authn_id();
             require(!name.is_empty() && name.trim() == name && (1..=64).contains(&handle.len()))?;
+            proof::validate_credential_view(k.material())?;
             let proposal = datamodel::authority::admin_proposal(
+                h.author,
                 h.author_time,
-                name.clone(),
-                handle.clone(),
-                material.clone(),
+                h.nonce.ok_or(Error::Denied)?,
+                name.to_owned(),
+                handle.to_vec(),
+                k.owned().material,
             );
-            require(
-                op.changes
-                    .iter()
-                    .cloned()
-                    .map(Mutation::from)
-                    .eq(proposal.mutations.iter().cloned()),
-            )?;
-            let mut event = proposal.signing_event(client::ADMIT_ADMIN, None)?;
-            event.signature = op.signature.as_ref().map(|b| b.0.clone());
-            let p = proof::decode_proof(&event, w.time())?;
-            require(p.key_id == 1 && p.assertion.is_none())?;
-            ed(
-                &root.signing_public_key,
-                &p.challenge(&tenant, &event, None)
-                    .map_err(|_| Error::Denied)?,
-                &p.signature,
-            )?;
+            w.verify_root_proposal(&op, proposal)?;
             let user = w.next_id(USER);
             for m in &mut op.changes {
                 let Change::Create(e) = m else { unreachable!() };
                 e.assign(w.next_id(e.series()))?;
                 match e {
-                    Entity::AuthzGrant(g) => {
-                        g.users =
-                            AuthzGrantUsers::AuthzExactUsers(AuthzExactUsers { users: vec![user] })
+                    EntityView::AuthzGrant(g) => {
+                        let users =
+                            AuthzGrantUsers::AuthzExactUsers(AuthzExactUsers { users: vec![user] });
+                        *g = g.with(|e| e.users(users))?;
                     }
-                    Entity::UserKey(k) => k.user_id = user,
+                    EntityView::UserKey(k) => *k = k.with(|e| e.user_id(user))?,
                     _ => {}
                 }
             }
@@ -794,5 +749,87 @@ impl Engine {
             w.apply(op.header, op.signature, delta)?;
             Ok(())
         })
+    }
+
+    pub fn recover_admin(&mut self, now: i64, mut op: Operation) -> Result<()> {
+        self.write(now, |w| {
+            let Some(Change::Create(EntityView::UserKey(new))) = op.changes.last() else {
+                return Err(Error::Denied);
+            };
+            let admin = State::Writer(w)
+                .root_admin(new.user_id())?
+                .ok_or(Error::Denied)?;
+            proof::validate_credential_view(new.material())?;
+            let expected = datamodel::authority::root_recovery(
+                op.header.author,
+                op.header.author_time,
+                op.header.nonce.ok_or(Error::Denied)?,
+                &admin,
+                new.owned().material,
+            )?;
+            w.verify_root_proposal(&op, expected)?;
+            let Some(Change::Create(EntityView::UserKey(new))) = op.changes.last_mut() else {
+                unreachable!()
+            };
+            *new = new.with(|e| e.id(w.next_id(USER_KEY)))?;
+            let delta = w.prepare_changes(op.changes)?;
+            w.apply(op.header, op.signature, delta)?;
+            w.end_sessions(admin.user_id)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn marker(kind: AuthorKind, authored: i64) -> Marker {
+        Marker {
+            authored,
+            kind: kind as u8,
+            author: 1,
+            nonce: [1; 8],
+        }
+    }
+
+    #[test]
+    fn a_write_of_the_root_is_accepted_once_within_seven_days() {
+        const DAY: i64 = 24 * 3_600_000;
+        let root = marker(AuthorKind::Root, 0);
+        let user = marker(AuthorKind::User, 0);
+        let mut window = ReplayWindow::default();
+        assert!(window.check(&root, 6 * DAY).is_ok());
+        assert!(window.check(&root, 7 * DAY + 1).is_err());
+        assert!(window.check(&user, REQUEST_WINDOW).is_ok());
+        assert!(window.check(&user, REQUEST_WINDOW + 1).is_err());
+
+        // A later write does not expire the marker of the root with the
+        // markers of other authors.
+        window.advance(1, [root, user]);
+        window.advance(DAY, [marker(AuthorKind::User, DAY)]);
+        assert!(window.check(&root, 2 * DAY).is_err());
+        assert_eq!((window.root.len(), window.entries.len()), (1, 1));
+        window.advance(7 * DAY + 1, []);
+        assert!(window.root.is_empty());
+
+        // Log recovery read back to a block of this time. An older write
+        // of the root may have been accepted before it.
+        let mut recovered = ReplayWindow::default();
+        recovered.recovered_from(3 * DAY);
+        assert!(
+            recovered
+                .check(&marker(AuthorKind::Root, 3 * DAY), 4 * DAY)
+                .is_err()
+        );
+        assert!(
+            recovered
+                .check(&marker(AuthorKind::Root, 3 * DAY + 1), 4 * DAY)
+                .is_ok()
+        );
+        assert!(
+            recovered
+                .check(&marker(AuthorKind::User, 4 * DAY), 4 * DAY)
+                .is_ok()
+        );
     }
 }

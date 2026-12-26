@@ -6,6 +6,11 @@ specifies the information needed to recompute the roots. A forest can be
 discarded at any time. It has no persistence format and contributes no
 bytes to a root.
 
+The renderer uses [typed views](../../../datamodel/README.md#rust-entity-records)
+for lookups such as the space of a pinned deployment or the size and
+digest of an asset. A secret leaf copies only its unredacted record.
+The ciphertext and value remain outside the forest.
+
 ## Publication
 
 1. After catch-up, `Forest::build` reads committed records through the
@@ -20,15 +25,17 @@ bytes to a root.
    that stayed the same inspect just those changes. When a scope changes,
    compare visibility across unchanged branches as well. Losing access
    produces removals even when the corresponding record still exists.
-4. Drop the delta. The runtime retains a scope per principal and delegation
-   class, with registrations for the individual sessions. It checks expiry
+4. Drop the delta. The runtime retains a scope per user or service
+   account and delegation class, with registrations for the individual
+   sessions. It checks expiry
    and revocation before distributing the next update.
 
 [Viewer paths](../../../datamodel/projections/viewer_core.dm) use field
 tags and entity IDs. The renderer excludes private key bytes, instance session
-records and chunk bodies. It clears secret content, password and token
-hashes, WebAuthn material and invitation and recovery link keys before
-a viewer leaf enters the forest. The same leaves supply one-shot reads,
+records and chunk bodies. Secret content and raw bearer tokens are never
+part of a viewer leaf. Authorised viewers receive session token hashes
+for complete revocation proposals. Only the owner and administrators
+acting in person receive the user's WebAuthn handle. The same leaves supply one-shot reads,
 streamed updates and scoped write receipts. The [node inventory](../../../datamodel/entities/core/node.dm)
 lists IDs only and requires cluster view in addition to node visibility.
 
@@ -43,8 +50,8 @@ of workload assignments. Secret content stays outside the viewer.
 The first cluster receiver builds a separate `NodeForest` from shared
 committed deployment, instance, membership, network and ACME facts.
 Node selection is independent of viewer permissions. It uses membership
-and path prefixes. An assignment carries the version pinned by the
-instance, and a pending instance has no node assignment. A member with
+and path prefixes. An instance assignment carries the version pinned by
+the instance, and a pending instance has no node assignment. A member with
 a profile receives that profile and its current version under its own
 branch. The reverse profile index refreshes the affected member leaves
 when an administrator edits a profile. The runtime
@@ -78,15 +85,18 @@ prefixes changed. A member receives the changed leaves under its scope
 plus any unchanged leaves it gained or lost. Delivery still checks the
 changed paths against each connected node. Startup builds all branches
 from the committed facts with the same rules.
-The in-process frames use typed leaves. Cluster transport encoding and
+The in-process frames use typed leaves. A `NodeFrame` has a place for
+the control sequence, which the runtime fills for a Projection worker.
+Cluster transport encoding and
 external reconciliation services are separate.
 
 ## Local worker projection
 
 In Entities mode the [selector](src/entities.rs) tracks an exact set of
-(type, ID, version) keys per member. An assignment index limits selection
-to that worker. A newly relevant version is sent in full once. Losing its
-last assignment withdraws the version even if it remains live elsewhere.
+(type, ID, version) keys per member. An index of instance assignments
+limits selection to that worker. A newly relevant version is sent in full
+once. Losing its last instance assignment withdraws the version even if
+it remains live elsewhere.
 Pending and finalised instances have no assignment. Terminating ones
 continue to pin their version. The node and its assigned profile are
 included at their current versions.
@@ -96,7 +106,9 @@ its own publications without requesting the full deployment of an
 unassigned target.
 
 The [worker builder](src/node/topology/local.rs) replays common facts
-in block order. It uses the full versions at the handoff head, checks
+in block order. Historical frames can skip reported-only blocks. After
+the snapshot, each update must advance exactly one block.
+It uses the full versions at the handoff head, checks
 that the expected versions are present, and derives its own assignments,
 peers, routes, DNS, ingress, ACME and policy leaves. It shares policy,
 publisher and scope rules with the primary. An unrelated block advances

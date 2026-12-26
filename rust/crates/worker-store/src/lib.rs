@@ -21,6 +21,7 @@ pub mod series {
     pub const INPUTS: u32 = 6;
     pub const SNAPSHOT: u32 = 7;
     pub const REPORTS: u32 = 8;
+    pub const MEMBERSHIP: u32 = 9;
 
     pub const INSTANCES: u32 = 20;
     pub const LOG_FILES: u32 = 27;
@@ -40,6 +41,7 @@ const SCHEMA: &[(u32, u32)] = &[
     (INPUTS, 24),
     (SNAPSHOT, 1),
     (REPORTS, 12),
+    (MEMBERSHIP, 1),
     (INSTANCES, 8),
     (LOG_FILES, 20),
     (LOG_FILE_KEYS, 20),
@@ -250,12 +252,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn existing_log_catalog_accepts_the_new_summary_series() -> io::Result<()> {
+    fn existing_worker_accepts_the_summary_and_membership_series() -> io::Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("worker-2.matdb");
         let old = SCHEMA
             .iter()
-            .filter(|&&(id, _)| id != LOG_FILE_AGGREGATES)
+            .filter(|&&(id, _)| id != LOG_FILE_AGGREGATES && id != MEMBERSHIP)
             .map(|&(id, key_length)| SeriesSpec { id, key_length })
             .collect::<Vec<_>>();
         let mut db = Database::create(&path, PageSize::new(4096).unwrap(), &old)
@@ -269,10 +271,13 @@ mod tests {
         let db = Shared::open(dir.path(), 2)?;
         assert_eq!(db.get(LOG_FILE_AGGREGATES, &key)?, None);
         db.put(LOG_FILE_AGGREGATES, key, vec![2])?;
+        assert_eq!(db.get(MEMBERSHIP, &[0])?, None);
+        db.put(MEMBERSHIP, [0], vec![3])?;
         drop(db);
         let db = Shared::open(dir.path(), 2)?;
         assert_eq!(db.get(LOG_FILES, &key)?, Some(vec![1]));
         assert_eq!(db.get(LOG_FILE_AGGREGATES, &key)?, Some(vec![2]));
+        assert_eq!(db.get(MEMBERSHIP, &[0])?, Some(vec![3]));
         Ok(())
     }
 

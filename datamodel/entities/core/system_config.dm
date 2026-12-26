@@ -1,5 +1,7 @@
-type SystemConfig@R14 {
-    id@1: SingletonId [key]
+type SystemConfig@R14 [singleton] {
+    /// Always 1. The singleton needs no key. The field stays so that the
+    /// stored bytes of a SystemConfig do not change.
+    id@1: SingletonId
     settings@2: type ClusterSettings {
         repo@1: type RepoSettings {
             github_token@1: ?SecretRef
@@ -8,9 +10,11 @@ type SystemConfig@R14 {
         /// of the settings that locates its copy.
         assets@2: oneof { HostStore@1 | S3Target@2 } [redact]
         auth@3: type AuthSettings {
-            /// on: a user signs in with a passkey alone, and an invite or a
-            /// recovery sets one
-            require_passkey@1: BoolSetting
+            /// Canonical browser origin, independent of proxy and listener
+            /// addresses. Its DNS hostname is the passkey relying party ID.
+            /// A change requires a permanent signing key in both modes
+            /// and revokes every live passkey. Absent disables passkeys.
+            public_origin@2: ?string
         }
         /// Logs and metrics stay on the producing node. With ArchiveOn a
         /// node also sends sealed chunks to the selected store when it
@@ -38,9 +42,7 @@ type SystemConfig@R14 {
                 /// instance sessions, node enrolment and file transfers.
                 public@1: type PublicListener {
                     listen@1: ListenAddress
-                    /// The names by which clients reach the cluster: the
-                    /// names of the certificate of LocalCa and of Acme, and
-                    /// the origins of passkeys.
+                    /// Names on the LocalCa or Acme certificate.
                     hostnames@2: StringSetting
                     /// PlainHttp: no TLS, for a local or an evaluation install;
                     /// passkeys use localhost. LocalCa: a certificate issued
@@ -91,7 +93,7 @@ type SystemConfig@R14 {
         retention@6: RetentionPolicy
     }
     network_ula_prefix@3: [6]u8
-    /// Selected at genesis for every space and the system scope.
+    /// Selected at genesis for every scope.
     custody_suite@4: CustodySuite
     laws value {
         listeners_disjoint@1 where settings.host is SelfHosted h {
@@ -113,8 +115,8 @@ type SystemConfig@R14 {
         }
     }
     laws global {
-        primary_credentials@6 {
-            prose "SystemConfig may pin only administrator-managed system secrets. A primary must be able to open them without a release through a custodian."
+        system_credentials@6 {
+            prose "SystemConfig may pin only administrator-managed system secrets. They are sealed to the leader scope, which the leader opens itself."
         }
     }
     laws access {

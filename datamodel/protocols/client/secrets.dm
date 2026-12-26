@@ -1,3 +1,4 @@
+import "control"
 import "entities/core"
 
 /// The exchange carries one established epoch with its cluster and suite.
@@ -11,7 +12,7 @@ type CustodyKeyContext {
 }
 
 /// The writer creates this inner wrap using the scope's public key.
-/// Its ciphertext holds the encrypted DEK. The keeper seals the whole
+/// Its ciphertext holds the encrypted DEK. The secret guard seals the whole
 /// encoded record before storage and opens that seal for a release.
 type DataKeyWrap {
     point@1: [32]u8
@@ -27,11 +28,12 @@ type DataKeyWrap {
 /// Once the scope has a public key, writing needs no custodian online.
 /// The custodial digest is SHA-256 of "OpenDeploy/custodial-write/v1",
 /// the event header hash and the ordered authored mutation hashes.
-/// For the first Secret, omit value and sealed from the proposal and
+/// For the first Secret, omit sealed from the proposal and
 /// commit to H(varint(key_id)), H(encrypted_value) and H(canonical DataKeyWrap).
-/// Acceptance prepends the digest of the redacted partition to these
-/// three commitments.
-/// The keeper seals the wrap against the resolved ID and content hash.
+/// For the accepted mutation, derive the body commitment using the
+/// digest of the redacted partition followed by these three digests.
+/// Only the redacted core frame carries this list.
+/// The secret guard seals the wrap against the resolved ID and content hash.
 type CustodialWriteParts {
     custody@1: CustodyKeyContext
     encrypted_value@2: core.NonEmptyBytes
@@ -39,68 +41,68 @@ type CustodialWriteParts {
 }
 
 type SecretWrite {
-    write@1: AuthoredWrite
-    parts@2: ?CustodialWriteParts
+    write@1: ProposedWrite
+    parts@2: CustodialWriteParts
 }
 
 type ReleaseContext {
     cluster@1: [32]u8
     requester@2: enum Requester {
-        UserSession@1
-        AgentSession@2
         InstanceSession@3
         Node@4
+        UserSigningKey@5
+        AgentSigningKey@6
     }
     requester_id@3: u64
     reference@4: core.SecretRef
-    content_hash@5: [32]u8
     expires_at@6: i64
-    observed_core_head@7: [32]u8
-    purpose@8: enum ReleasePurpose {
-        SessionReveal@1
-        RuntimeInput@2
-        IngressCertificate@3
-    }
-    custodial@9: bool
-    issued_at@10: i64
+    observed_block@7: u64
+    purpose@8: enum ReleasePurpose { SessionReveal@1 | RuntimeInput@2 }
 }
 
 type ReleaseRecipient {
     public_key@1: [32]u8
-    request_id@2: [32]u8
 }
 
 type ReleaseRequest {
     context@1: ReleaseContext
     recipient@2: ReleaseRecipient
-    signature@3: ?bytes
+    signature@3: [64]u8
 }
 
-type EncryptedContribution {
+/// One side's part of a release, sealed to the recipient key of the
+/// request. The author is the principal that contributes, and the source
+/// says which key or pair it serves. The author signs the contribution with
+/// its Ed25519 key: the signature covers the request hash, the source, the
+/// role, the author and the sealed result. The requester checks these
+/// bindings before it decrypts.
+type ReleaseContribution@C8 {
     request_hash@1: [32]u8
-    /// Standard identifies the holder's assignment. Both threshold
-    /// contributions name the same committed pair.
-    source@2: oneof { core.CustodyAssignment.id@1 | core.CustodianPair.id@2 }
-    role@3: enum ShareRole { Primary@1 | Custodian@2 }
+    /// Standard identifies the holder's entitlement, or the leader and the
+    /// standbys for a key of the leader scope. Both threshold contributions
+    /// name the same committed pair.
+    source@2: CustodySource
+    role@3: enum ShareRole { Leader@1 | Custodian@2 }
     ephemeral@4: [32]u8
     ciphertext@5: bytes
-    signature@6: ?bytes
     /// The public verification point for this holder.
-    verification@7: [32]u8
+    verification@6: [32]u8
+    author@7: control.ControlPrincipal.id
+    signature@8: [64]u8
+    laws value {
+        authority@1 {
+            prose "The signature verifies under the Ed25519 key of author. A Leader contribution is by the principal of the LeaderAssignment. A Custodian contribution is by the principal of the entitlement that the source names, directly or as the holder of its pair, and by the principal of the LeaderAssignment for a key of the leader scope."
+        }
+    }
 }
 
 type ReleasedValue {
-    content@1: oneof {
-        type PrimaryValue {
-            data@1: bytes
-        }@1
-        type CustodialRelease {
-            parts@1: CustodialWriteParts
-            /// Standard custody returns only a recipient-encrypted value.
-            /// TDH2a returns two proof-bearing partials.
-            primary@2: ?EncryptedContribution
-            custodian@3: EncryptedContribution
-        }@2
+    content@1: type CustodialRelease {
+        parts@1: CustodialWriteParts
+        /// Standard custody returns only a recipient-encrypted value.
+        /// TDH2a returns two proof-bearing partials.
+        leader@2: ?ReleaseContribution
+        custodian@3: ReleaseContribution
     }
 }
 
@@ -134,18 +136,16 @@ type CertificateCheck {
     not_after@2: ?i64
 }
 
-type SecretsStatus {
-    unlocked@1: bool
-    root_key_configured@2: bool
-    root_key_rotation_due@3: bool
+type CustodialKeyRequest {
+    scope@1: control.CustodyScopeId
 }
 
 protocol Client@1 {
-    /// Return the established write key. A pending latest epoch returns
-    /// Unavailable until the custodian completes its exchange.
+    /// Return the established write key of a scope. A pending latest epoch
+    /// returns Unavailable until the custodian completes its exchange.
     operation CustodialKey@58 {
         messages {
-            Request@1: u64
+            Request@1: CustodialKeyRequest
             Result@2: CustodyKeyContext
             Refused@3: Failure
         }
@@ -158,34 +158,14 @@ protocol Client@1 {
 
         laws access {
             session@1 {
-                prose "An authenticated session can request a public space encryption key. The write checks access."
+                prose "An authenticated session can request the public encryption key of any scope. The write checks access."
             }
         }
     }
 
-    /// Return the release context of a reveal of this version, which the
-    /// requester binds its ReleaseRequest to.
-    operation PrepareReveal@59 {
-        messages {
-            Request@1: core.SecretRef
-            Result@2: ReleaseContext
-            Refused@3: Failure
-        }
-
-        transitions {
-            start on client.Request -> Processing
-            Processing on server.Result -> end
-            Processing on server.Refused -> end
-        }
-
-        laws access {
-            session@1 {
-                prose "Preparing a release requires the same authority as revealing the exact version."
-            }
-        }
-    }
-
-    /// Recheck the binding and reveal authorization for this exact version.
+    /// Transient. Verify the exact version, requester, single-use recipient
+    /// key, observed block and expiry before forwarding the same request.
+    /// The end requester signs the release digest in both trust modes.
     operation RevealSecret@44 {
         messages {
             Request@1: ReleaseRequest
@@ -224,28 +204,6 @@ protocol Client@1 {
         laws access {
             reveal@1 {
                 prose "Checking the certificate in a Secret requires secret.reveal on it. Checking that of a system secret that is not internal requires cluster.configure. An internal secret is read for no author."
-            }
-        }
-    }
-
-    /// A root proof authorizes opening the local machine slots. If the
-    /// machine key is lost, the customer must restore the slots offline.
-    operation UnlockSecrets@46 {
-        messages {
-            Request@1: RootProof
-            Result@2: SecretsStatus
-            Refused@3: Failure
-        }
-
-        transitions {
-            start on client.Request -> Processing
-            Processing on server.Result -> end
-            Processing on server.Refused -> end
-        }
-
-        laws access {
-            root_key@1 {
-                prose "The author is a root key that is not revoked."
             }
         }
     }

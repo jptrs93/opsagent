@@ -120,6 +120,9 @@ pub(super) fn inventory(store: &Store) -> io::Result<Listing> {
     Ok(out)
 }
 type Days = BTreeMap<u32, ChunkInventory>;
+// How long the node waits before it reports again a day that the primary
+// was too busy for.
+const BUSY_RETRY: std::time::Duration = std::time::Duration::from_secs(10);
 impl Listing {
     pub(super) fn changes(&self, previous: Option<&Days>) -> Vec<ChunkInventory> {
         if let Some(old) = previous {
@@ -219,7 +222,15 @@ pub(super) async fn sync(
 ) -> io::Result<()> {
     let listing = store.run(inventory).await?;
     for day in listing.changes(previous.as_ref()) {
-        let result = client.chunks_sync(day).await.map_err(error)?;
+        let result = loop {
+            match client.chunks_sync(day.clone()).await {
+                // The primary took nothing of the day and holds the days before it.
+                Err(client::Error::Refused(e)) if e.reason == client::payload::Reason::Busy => {
+                    tokio::time::sleep(BUSY_RETRY).await
+                }
+                result => break result.map_err(error)?,
+            }
+        };
         if result.conflicts != 0 {
             return Err(io::Error::other("archive conflicts with local history"));
         }

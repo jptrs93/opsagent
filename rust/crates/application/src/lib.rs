@@ -1,5 +1,5 @@
 #![doc = include_str!("../README.md")]
-pub use auth::{credentials::Credential, passkey, password};
+pub use auth::{credentials::Credential, passkey};
 pub use backup;
 pub use sources::git;
 pub use sources::{github, registry, remote};

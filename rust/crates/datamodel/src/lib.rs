@@ -1,15 +1,16 @@
 /// Version of the cluster protocol shared by workers and primaries.
-pub const CLUSTER_PROTOCOL_VERSION: u32 = 29;
+pub const CLUSTER_PROTOCOL_VERSION: u32 = 30;
 
 pub mod authority;
 pub mod block_codec;
-pub mod control;
+pub mod custody;
+pub mod node;
 mod records;
 pub mod redacted;
 mod replay;
 pub mod signing;
 pub use codec;
-pub use records::{Record, partitions};
+pub use records::{Record, partitions, views};
 mod generated;
 
 pub use generated::*;
@@ -17,6 +18,7 @@ mod authored;
 mod dependencies;
 pub mod operation_id;
 pub mod operations;
+pub mod patch;
 pub mod protocols;
 
 impl entities::core::DeploymentSpec {
@@ -177,16 +179,17 @@ impl partitions::unredacted::Node {
     }
 }
 
-impl entities::core::CustodyAssignment {
-    pub fn covers(&self, space: Option<entities::core::SpaceNumber>) -> bool {
-        use entities::core::CustodyAssignmentSpaces::*;
-        match space {
-            None => self.system,
-            Some(s) => match &self.spaces {
-                AllSpaces(_) => true,
-                ExactSpaces(v) => v.ids.contains(&s),
-            },
-        }
+impl protocols::CustodyKeyContext {
+    /// Reserve the immediate successor of an established custody key.
+    pub fn next_epoch(&self) -> Option<entities::core::CustodialKey> {
+        use entities::core::*;
+        self.key.public_key()?;
+        Some(CustodialKey {
+            id: 0,
+            scope: self.key.scope.clone(),
+            epoch: PositiveU64(self.key.epoch.0.checked_add(1)?),
+            state: CustodialKeyState::Pending(Pending {}),
+        })
     }
 }
 

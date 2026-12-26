@@ -1,7 +1,7 @@
 //! Fields are written in tag order. Ordinary fields omit the zero value.
 //! Presence is significant for options and for the selected arm of a union.
 use crate::{
-    block,
+    block, control,
     entities::{core, reported},
     materialised,
 };
@@ -19,7 +19,7 @@ pub trait Record: Sized {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 enum Position {
     Field(u32),
     Present(u32),
@@ -267,6 +267,12 @@ macro_rules! scalar {
                 Ok(Self(Value::get(pos, r)?))
             }
         }
+        #[cfg(test)]
+        impl sample::Sample for $ty {
+            fn sample(s: &mut sample::Source) -> Self {
+                Self(sample::Sample::sample(s))
+            }
+        }
     };
 }
 
@@ -278,6 +284,13 @@ macro_rules! enumeration {
                 let n = pos.number(r)?;
                 $(if n == Self::$name as u64 { return Ok(Self::$name); })+
                 Err(Malformed)
+            }
+        }
+        #[cfg(test)]
+        impl sample::Sample for $ty {
+            fn sample(s: &mut sample::Source) -> Self {
+                let all = [$(Self::$name),+];
+                all[s.below(all.len())]
             }
         }
     }
@@ -295,6 +308,12 @@ macro_rules! record {
                 let value = Self { $($field: Value::get(Field($tag), &mut r)?),* };
                 r.finish()?;
                 Ok(value)
+            }
+        }
+        #[cfg(test)]
+        impl sample::Sample for $ty {
+            fn sample(_s: &mut sample::Source) -> Self {
+                Self { $($field: sample::Sample::sample(_s)),* }
             }
         }
     }
@@ -316,17 +335,26 @@ macro_rules! union {
                 Ok(value)
             }
         }
+        #[cfg(test)]
+        impl sample::Sample for $ty {
+            fn sample(s: &mut sample::Source) -> Self {
+                let arms: &[fn(&mut sample::Source) -> Self] =
+                    &[$(|s| Self::$variant(sample::Sample::sample(s))),+];
+                arms[s.below(arms.len())](s)
+            }
+        }
     }
 }
 
 mod authority;
-mod cached;
 mod entities;
 mod external;
 mod fields;
 mod frames;
 #[path = "partitions.rs"]
 pub mod partitions;
+#[cfg(test)]
+pub(crate) mod sample;
 
 #[cfg(test)]
 mod tests {
@@ -377,3 +405,6 @@ mod tests {
         }
     }
 }
+
+#[path = "views.rs"]
+pub mod views;

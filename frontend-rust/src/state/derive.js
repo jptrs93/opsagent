@@ -101,17 +101,21 @@ export const expandValueVersionRefs = metas => (metas || []).flatMap(meta => (me
 })));
 
 const memberStatus = status => status === 3 || status === 4;
-export const nodeViewModel = (event, access, reported) => ({
+const base64 = bytes => btoa(String.fromCharCode(...bytes));
+const hex = bytes => Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+export const nodeViewModel = (event, access, reported, keys) => ({
     id: event.nodeId, blockSeq: event.blockSeq,
-    name: event.value.operator?.name || '', identifier: event.value.reported?.identifier || '',
-    isPrimary: !!access?.leader, isStandby: !!access?.standby,
+    name: event.value.operator?.name || '', fingerprint: keys.fingerprint(event.value.signingKey),
+    tlsKey: event.value.reported?.tlsKeyFingerprint ? hex(event.value.reported.tlsKeyFingerprint) : '',
+    signingKey: hex(event.value.signingKey.publicKey), principalId: Number(event.value.principalId || 0),
+    isLeader: !!access?.leader, isStandby: !!access?.standby,
     allowedSpaces: (access?.runDeploymentSpaces || []).map(Number),
     enrolledAt: new Date(event.value.operator?.enrolledTime || 0),
     status: event.value.status, invite: Number(event.value.invite || 0),
     draining: event.value.status === 4, evicted: event.value.status === 5, eventTime: event.eventTime || 0,
     addresses: event.value.reported?.underlayAddress ? [formatIpAddress(event.value.reported.underlayAddress)] : [],
     hostAddresses: (event.value.reported?.hostAddresses || []).map(formatIpAddress),
-    wgPublicKey: event.value.reported?.wgPublicKey || '',
+    wgPublicKey: event.value.reported?.wgPublicKey ? base64(event.value.reported.wgPublicKey) : '',
     capacity: event.value.reported?.capacity,
     capacitySummary: machineSummary(event.value.reported), gpus: machineDevices(event.value.reported),
     architecture: Number(event.value.reported?.architecture || 0),
@@ -129,18 +133,17 @@ const profileView = profile => {
     };
 };
 
-const FAILED_RELEASE = 1, FAILED_PROXY = 2, FAILED_PROFILE_SSH = 3, FAILED_PROFILE_SUDO = 4, FAILED_DEPENDENCIES = 5;
-
 // softwareView is what a node is to run and how the node stands against
 // it. reported is the latest status the node stated of its reconciliation,
 // which names the version of the node it is of: settled says that it is of
 // the version the tree holds, and every failure is read from a settled
-// status alone. The node states externalTime while it runs an install made
-// on the machine, and held says that it keeps that install over the release
-// the cluster states, whose time is not later.
+// status alone. A failure is the cause the node states of a part, and null
+// for a part that did not fail. The node states externalTime while it runs
+// an install made on the machine, and held says that it keeps that install
+// over the release the cluster states, whose time is not later.
 export const softwareView = (node, version, reported) => {
     const settled = !!reported && Number(reported.nodeVersion) === version;
-    const failure = part => settled ? (reported.failures || []).find(f => Number(f.part) === part)?.reason ?? null : null;
+    const failure = part => (settled && Number(reported.failures?.[part] || 0)) || null;
     const containers = node.capabilities?.containers;
     const externalTime = node.reported?.release?.externalTime;
     return {
@@ -149,10 +152,10 @@ export const softwareView = (node, version, reported) => {
         release: node.release, proxy: containers?.proxy, containers: !!containers,
         externalTime, held: externalTime != null && !!node.release && Number(node.release.time) <= Number(externalTime),
         settled,
-        agentFailure: failure(FAILED_RELEASE), proxyFailure: failure(FAILED_PROXY),
-        sshFailure: failure(FAILED_PROFILE_SSH), sudoFailure: failure(FAILED_PROFILE_SUDO), dependenciesFailure: failure(FAILED_DEPENDENCIES),
+        agentFailure: failure('release'), proxyFailure: failure('proxy'),
+        sshFailure: failure('profileSsh'), sudoFailure: failure('profileSudo'), dependenciesFailure: failure('dependencies'),
         missingAccounts: settled ? reported.missingAccounts || [] : [],
-        runtimeVersions: reported?.runtimeVersions || '',
+        runtimeVersions: reported?.runtimeVersions || {},
         nvidiaDriverVersion: reported?.nvidiaDriverVersion || '',
         nvidiaToolkitVersion: reported?.nvidiaContainerToolkitVersion || '',
     };
@@ -165,13 +168,14 @@ export const authzGrantViewModel = event => ({
 // A node is not a member until a user accepts its request for enrolment.
 // The rows are the nodes that are not members and not evicted: a request
 // that is open (status 1), and one that a user rejected.
-export function deriveEnrollments(tree) {
+export function deriveEnrollments(tree, keys) {
     return [...tree.nodes.values()].filter(event => event.value.status !== 5 && !memberStatus(event.value.status)).map(event => {
         const observed = tree.nodeObservedStatuses.get(event.nodeId) || {};
         return {
             id: event.nodeId, blockSeq: event.blockSeq,
             createdAt: new Date(event.createdTime), invite: Number(event.value.invite || 0),
-            requestingMachineId: event.value.reported?.identifier || '', requestingIpAddress: observed.remoteAddress || '',
+            fingerprint: keys.fingerprint(event.value.signingKey), signed: keys.signed(event.value),
+            requestingIpAddress: observed.remoteAddress || '',
             underlayAddress: event.value.reported?.underlayAddress ? formatIpAddress(event.value.reported.underlayAddress) : '',
             hostAddresses: (event.value.reported?.hostAddresses || []).map(formatIpAddress),
             agentVersion: event.value.reported?.release?.version || '', isConnected: observed.isConnected === true,
@@ -182,7 +186,7 @@ export function deriveEnrollments(tree) {
 
 // Called once after an entire transaction has reduced. VanJS batches these
 // assignments into one render; unaffected collection states retain identity.
-export function publishDerived(tree, changed) {
+export function publishDerived(tree, changed, keys) {
     const any = (...names) => names.some(name => changed.has(name));
     blockSeqS.val = tree.blockSeq;
     if (any('ingresses')) ingressesS.val = [...tree.ingresses.values()].sort((a,b) => a.hostname.localeCompare(b.hostname));
@@ -190,10 +194,10 @@ export function publishDerived(tree, changed) {
     if (any('nodes', 'nodeObservedStatuses', 'nodeReportedStatuses', 'nodeAccess')) {
         const events = [...tree.nodes.values()];
         const access = new Map((tree.nodeAccess?.items || []).map(item => [Number(item.nodeId), item]));
-        const withAccess = event => nodeViewModel(event, access.get(event.nodeId), tree.nodeReportedStatuses.get(event.nodeId));
+        const withAccess = event => nodeViewModel(event, access.get(event.nodeId), tree.nodeReportedStatuses.get(event.nodeId), keys);
         nodesS.val = sortByName(events.filter(e => memberStatus(e.value.status)).map(withAccess));
         nodeStatusesS.val = [...tree.nodeObservedStatuses.values()];
-        enrollmentsS.val = deriveEnrollments(tree);
+        enrollmentsS.val = deriveEnrollments(tree, keys);
         machinesS.val = [...nodesS.val, ...sortByName(events.filter(e => e.value.status === 5).map(withAccess))].map(node => {
             const status = node.evicted ? {} : tree.nodeObservedStatuses.get(node.id) || {};
             return {...node, connected: status.isConnected === true, connectedAt: status.lastConnectedAt};

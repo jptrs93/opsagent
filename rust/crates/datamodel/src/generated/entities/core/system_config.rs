@@ -56,7 +56,7 @@ pub enum ListenAddressAddress {
     IPv6Address(IPv6Address),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct HostStore {}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -98,10 +98,10 @@ pub struct RepoSettings {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AuthSettings {
-    pub require_passkey: BoolSetting,
+    pub public_origin: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ArchiveOff {}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -115,13 +115,13 @@ pub enum ArchiveOnStore {
     S3Target(S3Target),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ManagedHost {}
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PlainHttp {}
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct LocalCa {}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -154,7 +154,7 @@ pub struct ClusterListener {
     pub listen: ListenAddress,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BackupOff {}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -206,7 +206,7 @@ pub enum ClusterSettingsHost {
     SelfHosted(SelfHosted),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Forever {}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -214,5 +214,5 @@ pub struct Days {
     pub days: PositiveU32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AnyAddress {}

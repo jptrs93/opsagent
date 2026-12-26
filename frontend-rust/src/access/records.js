@@ -1,6 +1,6 @@
 // The editor uses names. Only this boundary uses the numeric permission
 // and argument tags of the Rust data model.
-import {all, byId, exact, inputRef, resources, rule, subjects} from "./model.js";
+import {all, clusterScope, byId, exact, inputRef, resources, rule, subjects} from "./model.js";
 
 const fields = [null, "spaces", "deployments", "accounts"];
 const wireKey = field => field === "accounts" ? "serviceAccounts" : field;
@@ -17,6 +17,8 @@ function readRule(record, inputs) {
         fields[input.field] = inputRef(input.id);
     } else if (scope.spaces) {
         fields.spaces = exact(...scope.spaces.values);
+    } else if (scope.clusterScope) {
+        fields.spaces = clusterScope();
     } else if (scope.allSpaces) {
         fields.spaces = all();
     } else if (scope.deployments) {
@@ -36,6 +38,7 @@ function writeRule(r) {
     if (scope) {
         const key = r.spaces ? "spaces" : r.deployments ? "deployments" : "serviceAccounts";
         const value = scope.mode === "input" ? {argument: {argumentId: scope.id}}
+            : scope.mode === "cluster" ? {clusterScope: {}}
             : scope.mode === "all" ? {[r.accounts ? "allServiceAccounts" : "allSpaces"]: {}}
             : {[key]: {values: scope.ids}};
         body[r.kind === "deployment" ? "scope" : key] = {value};

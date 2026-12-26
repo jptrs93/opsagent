@@ -1,22 +1,22 @@
 //! Admission of settings writes and publication of committed backup settings.
 use datamodel::entities::core::SystemConfig;
 use engine::law;
-use engine::{Engine, Entity, Error, Mutation, Operation, Result};
+use engine::{Change, Engine, EntityView, Error, Operation, Result};
 
 /// A session changes the settings by an update alone.
 pub(super) fn admit(engine: &Engine, operation: &Operation) -> Result<()> {
     for change in &operation.changes {
-        let Mutation::Update {
-            entity: Entity::SystemConfig(new),
+        let Change::Update {
+            entity: EntityView::SystemConfig(new),
             ..
         } = change
         else {
             continue;
         };
-        let committed = engine.latest::<SystemConfig>(1)?.and_then(|v| v.value);
+        let committed = engine.latest_view::<SystemConfig>(1)?.and_then(|v| v.value);
         if committed.as_ref().is_none_or(|c| {
-            c.unredacted.settings.host != new.unredacted.settings.host
-                || c.redacted.settings.host != new.redacted.settings.host
+            c.unredacted().settings().host() != new.unredacted().settings().host()
+                || c.redacted().settings().host() != new.redacted().settings().host()
         }) {
             return Err(Error::Law(&law::SYSTEM_CONFIG_HOST_KIND_FIXED));
         }
@@ -52,7 +52,13 @@ impl Backup {
             backup::Config,
         };
         let resolve = |b: &engine::assets::Bucket| -> Result<Config> {
-            let secret = Credential(host.unseal(tenant, b.secret.0, &b.secret.1)?);
+            let secret = Credential(crate::secrets::leader::open(
+                engine,
+                tenant,
+                host,
+                b.secret.0,
+                &b.secret.1,
+            )?);
             let bucket = ArchiveBucket::new(Bucket {
                 endpoint: b.endpoint.clone(),
                 region: b.region.clone(),

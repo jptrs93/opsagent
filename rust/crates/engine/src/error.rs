@@ -1,5 +1,5 @@
 use datamodel::{
-    laws::Law,
+    laws::{AccessLaw, Law},
     operations::EntityType,
     wire::{MalformedReason, OperationRule},
 };
@@ -9,6 +9,18 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 pub(crate) fn hold(holds: bool, law: &'static Law) -> Result<()> {
     if holds { Ok(()) } else { Err(Error::Law(law)) }
+}
+
+pub(crate) fn permit(holds: bool, law: &'static AccessLaw) -> Result<()> {
+    if holds {
+        Ok(())
+    } else {
+        Err(Error::Access(law))
+    }
+}
+
+pub(crate) fn body<T>(decoded: std::result::Result<T, datamodel::codec::Malformed>) -> Result<T> {
+    decoded.map_err(|_| Error::Form(MalformedReason::Body))
 }
 
 #[derive(Debug)]
@@ -22,6 +34,8 @@ pub enum Error {
     Invalid(&'static str),
     /// A state law of the data model that the write breaks.
     Law(&'static Law),
+    /// An access law of the data model that refuses the author of the write.
+    Access(&'static AccessLaw),
     /// A rule of the operation of the write.
     Rule(OperationRule),
     /// The write is not in the form of a write.
@@ -84,6 +98,15 @@ impl From<datamodel::codec::Malformed> for Error {
         Self::Malformed
     }
 }
+impl From<::control::Error> for Error {
+    fn from(e: ::control::Error) -> Self {
+        match e {
+            ::control::Error::Law(law) => Self::Law(law),
+            ::control::Error::Access(law) => Self::Access(law),
+            ::control::Error::Stale => Self::Stale,
+        }
+    }
+}
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -100,6 +123,7 @@ impl fmt::Display for Error {
             Self::Operator(cause) => write!(f, "operator aborted the block because {cause}"),
             Self::RecoveryRequired => f.write_str("reopen and recover from the tenant log"),
             Self::Law(law) => write!(f, "{} ({})", law.name, law.written),
+            Self::Access(law) => write!(f, "{} ({})", law.name, law.written),
             Self::Rule(rule) => write!(f, "operation rule {rule:?}"),
             Self::Form(reason) => write!(f, "malformed write: {reason:?}"),
             Self::Denied => f.write_str("access denied"),

@@ -3,27 +3,40 @@ use crate::series::*;
 use datamodel::entities::core::*;
 use matstate::{Changes, Database, PageSize};
 
-pub(super) fn content(space: Option<SpaceNumber>) -> SecretSealed {
-    SecretSealed::CustodialSealed(CustodialSealed {
-        key_id: space.map_or(1, |s| s.0 + 1),
+// The fixtures found first: key 1 is ingress, key 2 the leader scope and
+// key s + 2 belongs to space s.
+pub(super) fn ingress_content() -> CustodialSealed {
+    CustodialSealed {
+        key_id: 1,
+        ..content(None)
+    }
+}
+
+pub(super) fn content(space: Option<SpaceNumber>) -> CustodialSealed {
+    CustodialSealed {
+        key_id: space.map_or(2, |s| s.0 + 2),
         encrypted_value: NonEmptyBytes(vec![3; 64]),
         wrap_hash: [4; 32],
-        sealed_dek_wrap: KeeperSeal {
-            keeper_key_version: PositiveU32(1),
+        sealed_dek_wrap: GuardSeal {
+            guard_key_version: PositiveU32(1),
             nonce: NonEmptyBytes(vec![2]),
             ciphertext: NonEmptyBytes(vec![8]),
         },
-    })
+    }
+}
+
+fn view(v: &Entity) -> EntityView {
+    EntityView::trusted(v.series(), v.encoded().into()).unwrap()
 }
 
 fn release(laws: &mut LawIndexes, old: Entity) {
-    laws.stage_mutation(&old, false);
+    laws.stage_mutation(&view(&old), false);
     laws.apply_committed();
 }
 
 impl LawIndexes {
     fn insert(&mut self, v: &Entity) {
-        self.stage_mutation(v, true);
+        self.stage_mutation(&view(v), true);
         self.apply_committed();
     }
 }
@@ -78,10 +91,11 @@ fn a_deployment_claims_a_space_wide_name_and_a_cluster_wide_volume() {
     let mut laws = LawIndexes::default();
     let web = deployment(10, 2, 1);
     laws.insert(&web.clone().into());
-    assert!(!laws.deployments.name_taken(&web));
-    assert!(laws.deployments.name_taken(&deployment(11, 2, 1)));
-    assert!(laws.deployments.name_taken(&deployment(11, 2, 2)));
-    assert!(!laws.deployments.name_taken(&deployment(11, 3, 1)));
+    let taken = |d: &Deployment| laws.deployments.name_taken(&datamodel::views::of(d));
+    assert!(!taken(&web));
+    assert!(taken(&deployment(11, 2, 1)));
+    assert!(taken(&deployment(11, 2, 2)));
+    assert!(!taken(&deployment(11, 3, 1)));
     assert_eq!(laws.deployments.volumes[&10], 10);
     assert_eq!(
         laws.referring_to(NODE, 1).collect::<Vec<_>>(),
@@ -179,7 +193,6 @@ fn rejection_releases_the_user_name_and_email_but_keeps_the_credential_claim() {
         email: Some(NonEmptyString("lee@example.org".into())),
         status: UserStatus::UnapprovedLocked,
         invite: Some(8),
-        password_hash: None,
         web_authn_id: vec![1],
     });
     laws.insert(&user.clone().into());
@@ -191,7 +204,7 @@ fn rejection_releases_the_user_name_and_email_but_keeps_the_credential_claim() {
                 credential_id: NonEmptyBytes(vec![2]),
                 public_key: NonEmptyBytes(vec![3]),
             }),
-            revoked_at: None,
+            status: UserKeyStatus::Active,
             label: "key".into(),
         }
         .into(),
@@ -234,7 +247,6 @@ fn element(series: u32, name: Option<&str>) -> Vec<u8> {
                 space_id: Some(space_id),
                 key,
                 directory_id: None,
-                value: None,
                 sealed: Some(content(Some(space_id))),
             })),
             _ => unreachable!(),
@@ -441,7 +453,7 @@ fn a_failed_issuance_releases_its_hostname_and_keeps_its_node_references() {
     release(&mut laws, attempt.clone().into());
     attempt.state = AcmeIssuanceState::Failed;
     attempt.failure = Some(AcmeIssuanceFailure {
-        reason: "timed out".into(),
+        reason: AcmeFailureReason::DeadlineExceeded,
         retry_after: 60,
     });
     laws.insert(&attempt.clone().into());
@@ -532,9 +544,9 @@ fn matdb_callback_ignores_accepted_and_unaccepted_staging() {
     let accepted = deployment(6, 2, 1);
     let mut pending = deployment(7, 2, 1);
     pending.unredacted.name = DeploymentName("api".into());
-    laws.stage_mutation(&accepted.clone().into(), true);
+    laws.stage_mutation(&view(&accepted.clone().into()), true);
     laws.accept_operation();
-    laws.stage_mutation(&pending.clone().into(), true);
+    laws.stage_mutation(&view(&pending.clone().into()), true);
     assert_eq!(
         laws.deployments
             .names
@@ -585,13 +597,13 @@ fn rejected_hostname_claim_preserves_accepted_retargeting() {
     let mut b = https(3, "/b");
     b.id = 1;
     laws.insert(&a.clone().into());
-    laws.stage_mutation(&a.clone().into(), false);
-    laws.stage_mutation(&b.into(), true);
+    laws.stage_mutation(&view(&a.clone().into()), false);
+    laws.stage_mutation(&view(&b.into()), true);
     laws.names.check_unique().unwrap();
     laws.accept_operation();
     let mut duplicate = https(4, "/c");
     duplicate.id = 2;
-    laws.stage_mutation(&duplicate.into(), true);
+    laws.stage_mutation(&view(&duplicate.into()), true);
     assert!(laws.names.check_unique().is_err());
     laws.discard_operation();
     assert_eq!(laws.names.ingress(&a.hostname), Some(1));
@@ -605,11 +617,7 @@ fn rejected_hostname_claim_preserves_accepted_retargeting() {
 #[test]
 fn a_redacted_move_reconstructs_the_author_digest_and_binds_private_deployment_fields() {
     use datamodel::{
-        Record,
-        block::{EventHeader, WriteEvent},
-        operation_id::client,
-        protocols::*,
-        wire::CoreEvent,
+        Record, block::WriteEvent, operation_id::client, protocols::*, wire::CoreEvent,
     };
     let parts = CustodialWriteParts {
         custody: CustodyKeyContext {
@@ -617,7 +625,7 @@ fn a_redacted_move_reconstructs_the_author_digest_and_binds_private_deployment_f
             suite: CustodySuite::Standard,
             key: CustodialKey {
                 id: 3,
-                space_id: Some(SpaceNumber(2)),
+                scope: datamodel::custody::Scope::Space(SpaceNumber(2)).into(),
                 epoch: PositiveU64(1),
                 state: CustodialKeyState::Established(Established {
                     public_key: [2; 32],
@@ -640,18 +648,15 @@ fn a_redacted_move_reconstructs_the_author_digest_and_binds_private_deployment_f
             key: FileName("token".into()),
             directory_id: None,
             space_id: Some(SpaceNumber(2)),
-            value: None,
-            sealed: (id != 0).then(|| {
-                SecretSealed::CustodialSealed(CustodialSealed {
-                    key_id: parts.custody.key.id,
-                    encrypted_value: parts.encrypted_value.clone(),
-                    wrap_hash: sha2::Sha256::digest(parts.wrap.encoded()).into(),
-                    sealed_dek_wrap: KeeperSeal {
-                        keeper_key_version: PositiveU32(1),
-                        nonce: NonEmptyBytes(vec![8; 24]),
-                        ciphertext: NonEmptyBytes(vec![11; 80]),
-                    },
-                })
+            sealed: (id != 0).then(|| CustodialSealed {
+                key_id: parts.custody.key.id,
+                encrypted_value: parts.encrypted_value.clone(),
+                wrap_hash: sha2::Sha256::digest(parts.wrap.encoded()).into(),
+                sealed_dek_wrap: GuardSeal {
+                    guard_key_version: PositiveU32(1),
+                    nonce: NonEmptyBytes(vec![8; 24]),
+                    ciphertext: NonEmptyBytes(vec![11; 80]),
+                },
             }),
         });
         let mut d = deployment(5, 2, 1);
@@ -701,22 +706,19 @@ fn a_redacted_move_reconstructs_the_author_digest_and_binds_private_deployment_f
     };
     use sha2::Digest;
     let author = SessionInfo {
+        cluster: [0; 32],
+        write_trust: datamodel::control::WriteTrust::TrustedLeader,
+        observed_block: 0,
         kind: SessionKind::User,
         principal_id: 1,
         session_id: 1,
         expires_at: 90,
     };
-    let write = author.write(2, changes(0, "example"));
-    let expected = write.custodial_digest(client::SECRET_MOVE, &parts).unwrap();
+    let write = author.write(client::SECRET_MOVE, 2, changes(0, "example"));
+    let expected = write.custodial_digest(&parts).unwrap();
     let frame = |id, image| {
         CoreEvent::from_full(&WriteEvent {
-            header: EventHeader {
-                author_kind: write.author_kind,
-                author: write.author,
-                session: write.session.clone(),
-                author_time: 2,
-                operation_id: client::SECRET_MOVE,
-            },
+            header: write.header.clone().into(),
             mutations: changes(id, image).into_iter().map(Into::into).collect(),
             signature: None,
         })

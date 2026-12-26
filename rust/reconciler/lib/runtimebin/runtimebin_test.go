@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,6 +16,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jptrs93/opsagent/rust/reconciler/apigen"
 )
 
 func useTempRoot(t *testing.T) string {
@@ -326,6 +329,130 @@ func TestNewerVersion(t *testing.T) {
 	for _, c := range cases {
 		if got := newerVersion(c.a, c.b); got != c.want {
 			t.Fatalf("newerVersion(%q, %q) = %v, want %v", c.a, c.b, got, c.want)
+		}
+	}
+}
+
+func TestAFailureStatesItsCause(t *testing.T) {
+	fx := newFixture(t, "2.3.5", "1.5.1")
+	ctx := context.Background()
+	fetch := func(c Component, arch string) error {
+		_, err := Fetch(ctx, c, arch, t.TempDir(), nil)
+		return err
+	}
+	at := func(c Component, url string) Component {
+		c.url = func(string) string { return url }
+		return c
+	}
+	pinned := func(c Component, sum string) Component {
+		c.sha256 = map[string]string{"amd64": sum}
+		return c
+	}
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closed.Close()
+	short := tarGz(t, map[string]string{"bin/containerd": "containerd"})
+	mux := http.NewServeMux()
+	mux.HandleFunc("/short.tar.gz", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(short) })
+	other := httptest.NewServer(mux)
+	t.Cleanup(other.Close)
+
+	for _, tc := range []struct {
+		name string
+		err  error
+		want Cause
+	}{
+		{"not served", fetch(at(fx.runc, fx.server.URL+"/absent"), "amd64"), DownloadFailed},
+		{"unreachable", fetch(at(fx.runc, closed.URL+"/runc"), "amd64"), DownloadFailed},
+		{"a download that cannot be written", Download(ctx, fx.server.URL+"/runc", filepath.Join(t.TempDir(), "absent", "runc")), InstallFailed},
+		{"another hash", fetch(pinned(fx.runc, strings.Repeat("0", 64)), "amd64"), HashMismatch},
+		{"no pin for the architecture", fetch(fx.runc, "s390x"), Unknown},
+		{"a supplied file that is absent", func() error {
+			_, err := Stage(fx.runc, "amd64", t.TempDir(), filepath.Join(t.TempDir(), "runc.amd64"), nil)
+			return err
+		}(), Unknown},
+		{"an archive without its members", fetch(pinned(at(fx.containerd, other.URL+"/short.tar.gz"), sum(short)), "amd64"), InstallFailed},
+		{"wrapped", fmt.Errorf("staging: %w", errors.Join(Failed(StartFailed, errors.New("exit status 1")), errors.New("restore"))), StartFailed},
+		{"none", errors.New("unsupported architecture"), Unknown},
+	} {
+		if tc.err == nil || CauseOf(tc.err) != tc.want {
+			t.Errorf("%s: the cause of %v is %d, want %d", tc.name, tc.err, CauseOf(tc.err), tc.want)
+		}
+	}
+}
+
+func TestAFailedInstallAndAFailedStartStateTheirCause(t *testing.T) {
+	root := useTempRoot(t)
+	fx := newFixture(t, "2.3.5", "1.5.1")
+	usePins(t, fx.containerd, fx.runc)
+	_, err := Reconcile(context.Background(), Options{
+		Arch:          "amd64",
+		Restart:       func(context.Context) error { return errors.New("exit status 1") },
+		DaemonVersion: func(context.Context) (string, error) { return "2.3.5", nil },
+	})
+	if CauseOf(err) != StartFailed {
+		t.Fatalf("the cause of %v is %d, want the start", err, CauseOf(err))
+	}
+	_, err = Reconcile(context.Background(), Options{
+		Arch:          "amd64",
+		Restart:       func(context.Context) error { return nil },
+		DaemonVersion: func(context.Context) (string, error) { return "", errors.New("socket refused") },
+		DaemonWait:    time.Millisecond,
+	})
+	if CauseOf(err) != StartFailed {
+		t.Fatalf("the cause of %v is %d, want the start", err, CauseOf(err))
+	}
+	if err := os.RemoveAll(filepath.Join(root, "runtime")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "runtime"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st, err := Fetch(context.Background(), fx.runc, "amd64", t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := Install(st); CauseOf(err) != InstallFailed {
+		t.Fatalf("the cause of %v is %d, want the install", err, CauseOf(err))
+	}
+	if _, err := Reconcile(context.Background(), Options{Arch: "amd64"}); CauseOf(err) != InstallFailed {
+		t.Fatalf("the cause of %v is %d, want the install", err, CauseOf(err))
+	}
+}
+
+func TestTheStatedVersionOfARuntimeIsInItsForm(t *testing.T) {
+	useTempRoot(t)
+	if err := os.MkdirAll(BinDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ dir, installed, stated string }{
+		{"containerd-2.3.7", "2.3.7", "2.3.7"},
+		{"containerd-2.0.0-rc.3", "2.0.0-rc.3", "2.0.0-rc.3"},
+		{"containerd-1.7.27+unknown", "1.7.27+unknown", "1.7.27+unknown"},
+		{"containerd-2.3.7~ds1 (local)", "2.3.7~ds1 (local)", "2.3.7~ds1local"},
+		{"containerd-" + strings.Repeat("7", 70), strings.Repeat("7", 70), strings.Repeat("7", 64)},
+		{"containerd-~", "~", ""},
+		{"other-2.3.7", "", ""},
+	} {
+		link := filepath.Join(BinDir, "containerd")
+		_ = os.Remove(link)
+		if err := os.Symlink(filepath.Join(VersionsDir, tc.dir, "containerd"), link); err != nil {
+			t.Fatal(err)
+		}
+		if got := InstalledVersion(Containerd); got != tc.installed {
+			t.Errorf("InstalledVersion of %q = %q, want %q", tc.dir, got, tc.installed)
+		}
+		if got := StatedVersion(Containerd); got != tc.stated {
+			t.Errorf("StatedVersion of %q = %q, want %q", tc.dir, got, tc.stated)
+		}
+		want := ""
+		if tc.stated != "" {
+			want = "containerd " + tc.stated
+		}
+		if got := InstalledSummary(); got != want {
+			t.Errorf("InstalledSummary of %q = %q, want %q", tc.dir, got, want)
+		}
+		if got := Stated(); got != (apigen.RuntimeVersions{Containerd: tc.stated}) {
+			t.Errorf("Stated of %q = %+v, want containerd %q and no runc", tc.dir, got, tc.stated)
 		}
 	}
 }

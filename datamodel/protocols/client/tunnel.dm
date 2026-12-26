@@ -1,3 +1,5 @@
+import "control"
+
 /// Absent before the first commit.
 type CommittedHead {
     seq@1: ?u64
@@ -13,6 +15,11 @@ type SessionInfo {
     expires_at@3: i64
     /// User for User and Agent sessions, service account for Instance.
     principal_id@4: u64
+    /// Use the cluster ID and the observed block for session releases.
+    /// Advance the observation as newer blocks arrive.
+    cluster@5: [32]u8
+    write_trust@6: control.VerificationPolicy.WriteTrust
+    observed_block@7: u64
 }
 
 /// Omit series to follow every commit.

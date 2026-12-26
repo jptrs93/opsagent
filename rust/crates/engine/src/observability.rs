@@ -1,5 +1,5 @@
 //! Resolve a viewer's scope against committed history before contacting a node.
-use crate::{Caller, Engine, Error, Permissions, Result, placement_node, series};
+use crate::{Caller, Engine, Error, Permissions, Result, deployments::node_view, series};
 use datamodel::entities::{core::*, reported::*};
 use std::collections::BTreeSet;
 
@@ -40,11 +40,11 @@ impl Engine {
         p: &Permissions,
         id: u64,
         version: Option<u32>,
-    ) -> Result<Deployment> {
-        let latest = self.last_deployment(id)?.value;
+    ) -> Result<datamodel::views::core::DeploymentView> {
+        let latest = self.last_deployment_view(id)?.value;
         if !p.deployment(
             AuthzDeploymentPermission::ViewLogs,
-            latest.unredacted.space_id.0,
+            latest.unredacted().space_id().0,
             Some(id),
         ) {
             return Err(Error::Denied);
@@ -52,7 +52,7 @@ impl Engine {
         match version {
             None => Ok(latest),
             Some(v) => self
-                .version::<Deployment>(id, v)?
+                .version_view::<Deployment>(id, v)?
                 .and_then(|r| r.value)
                 .ok_or(Error::Denied),
         }
@@ -63,8 +63,8 @@ impl Engine {
         let held = p.node(AuthzNodePermission::ViewLogs);
         for id in self.live(series::NODE) {
             if held && node.is_none_or(|n| n == id) {
-                let row = self.latest::<Node>(id)?.unwrap().value.unwrap();
-                if crate::resources::member(&row).is_ok() {
+                let row = self.latest_view::<Node>(id)?.unwrap().value.unwrap();
+                if crate::resources::member_status(row.unredacted().status()).is_ok() {
                     nodes.push(id)
                 }
             }
@@ -100,22 +100,28 @@ impl Engine {
         let mut nodes = BTreeSet::new();
         if let Some(instance) = scope.instance_id {
             let i = self
-                .latest::<Instance>(instance)?
+                .latest_view::<Instance>(instance)?
                 .and_then(|r| r.value)
                 .ok_or(Error::Denied)?;
-            if i.deployment.deployment_id != id
-                || scope.version.is_some_and(|v| v != i.deployment.version.0)
-            {
+            let pin = i.deployment();
+            if pin.deployment_id() != id || scope.version.is_some_and(|v| v != pin.version().0) {
                 return Err(Error::Denied);
             }
-            nodes.insert(i.node_id);
+            nodes.insert(i.node_id());
         } else {
-            nodes.insert(placement_node(&deployment));
+            nodes.insert(node_view(&deployment));
             if metrics || scope.node_id.is_some() {
                 for instance in self.indexes().entities.instances_of(id) {
-                    let i = self.latest::<Instance>(instance)?.unwrap().value.unwrap();
-                    if scope.version.is_none_or(|v| v == i.deployment.version.0) {
-                        nodes.insert(i.node_id);
+                    let i = self
+                        .latest_view::<Instance>(instance)?
+                        .unwrap()
+                        .value
+                        .unwrap();
+                    if scope
+                        .version
+                        .is_none_or(|v| v == i.deployment().version().0)
+                    {
+                        nodes.insert(i.node_id());
                     }
                 }
             }
@@ -131,43 +137,49 @@ impl Engine {
         let p = self.permissions(caller, now)?;
         let restart = run.checked_sub(1).ok_or(Error::Request("invalid run"))?;
         let i = self
-            .latest::<Instance>(instance)?
+            .latest_view::<Instance>(instance)?
             .and_then(|r| r.value)
             .ok_or(Error::Denied)?;
-        self.observable_deployment(&p, i.deployment.deployment_id, None)?;
+        let pin = i.deployment();
+        self.observable_deployment(&p, pin.deployment_id(), None)?;
         let mut report = None;
-        for row in self.history::<InstanceStatus>(instance)? {
+        for row in self.history_view::<InstanceStatus>(instance)? {
             let Some(status) = row.value else { continue };
-            let Some(r) = status
-                .unredacted
-                .runner
-                .filter(|r| r.number_of_restarts == restart)
+            let public = status.unredacted();
+            let Some(r) = public
+                .runner()
+                .filter(|r| r.number_of_restarts() == restart)
             else {
                 continue;
             };
-            let details = status.redacted.runner.expect("runner partitions agree");
+            let redacted = status.redacted();
+            let details = redacted.runner().expect("runner partitions agree");
+            let running = r.status();
             let result = report.get_or_insert_with(|| Report {
-                deployment: i.deployment.clone(),
-                node_id: i.node_id,
-                instance_ordinal: i.instance_ordinal,
+                deployment: DeploymentRef {
+                    deployment_id: pin.deployment_id(),
+                    version: pin.version(),
+                },
+                node_id: i.node_id(),
+                instance_ordinal: i.instance_ordinal(),
                 run,
-                started_at: r.last_restart_at.unwrap_or(status.unredacted.updated_at),
+                started_at: r.last_restart_at().unwrap_or(public.updated_at()),
                 stopped_at: None,
                 exit_code: None,
                 log_lines: vec![],
                 warnings: vec![],
-                status: r.status,
+                status: running,
                 crash_reason: None,
             });
             if result.stopped_at.is_none() {
-                result.status = r.status;
-                if matches!(r.status, RunningStatus::Stopped | RunningStatus::Crashed) {
-                    result.stopped_at = Some(status.unredacted.updated_at);
-                    result.exit_code = details.exit_code;
+                result.status = running;
+                if matches!(running, RunningStatus::Stopped | RunningStatus::Crashed) {
+                    result.stopped_at = Some(public.updated_at());
+                    result.exit_code = details.exit_code();
                 }
             }
-            if details.crash_reason.is_some() {
-                result.crash_reason = details.crash_reason
+            if let Some(reason) = details.crash_reason() {
+                result.crash_reason = Some(reason);
             }
         }
         report.ok_or(Error::Request("run not found"))

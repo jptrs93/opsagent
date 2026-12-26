@@ -4,17 +4,71 @@ use runtime::{
 };
 
 fn host() -> TestHost {
-    host_with(
-        Master::generate(
-            PositiveU32(1),
-            datamodel::entities::core::CustodySuite::Tdh2a,
-        )
-        .unwrap(),
-    )
+    host_with(NodeKeys::new(LEADER.clone(), CustodySuite::Tdh2a))
+}
+
+/// The principal of the leader of a fixture tenant.
+pub(super) fn leader_principal() -> u32 {
+    control::leader(&founded(&founding_of(1, &LEADER, false)).state).id
+}
+
+/// The check of a reader that holds a control state and reads no pair: each
+/// contribution is by a principal that may answer for the key of the
+/// release, under the signing key of that principal.
+fn signed_in(
+    state: &datamodel::control::ControlState,
+) -> impl Fn(
+    &datamodel::protocols::CustodyKeyContext,
+    &datamodel::protocols::ReleaseContribution,
+    &[u8; 32],
+) -> bool
++ '_ {
+    move |key, c, digest| auth::custodian::signed_for_scope(state, key, c, digest)
+}
+
+/// What a node states that it holds of the keys it acquired.
+fn holdings(acquired: &[(u64, datamodel::protocols::CustodySource)]) -> KeyMaterialStatus {
+    use datamodel::protocols::CustodySourceHolder as By;
+    let mut status = KeyMaterialStatus {
+        guard_keys: vec![],
+        private_keys: vec![],
+        leader_shares: vec![],
+        custodian_shares: vec![],
+    };
+    for (key, source) in acquired {
+        match source.holder {
+            By::CustodyEntitlementId(_) => status.private_keys.push(*key),
+            By::CustodianPairId(pair) => status.custodian_shares.push(pair),
+            By::LeaderAndStandbys(_) => panic!("a worker holds no key of the leader scope"),
+        }
+    }
+    status
+}
+
+/// The report of a node, which states the next version of its record.
+fn node_report(node: Node, version: u32, author_time: i64) -> Exchange {
+    Exchange::Node(NodeRequest::Write(Operation {
+        header: EventHeader {
+            author_kind: AuthorKind::Node,
+            author: node.unredacted.id,
+            session: None,
+            operation_id: submission::NODE_REPORT,
+            author_time,
+            nonce: Some(datamodel::protocols::ProposedWrite::fresh_nonce()),
+        },
+        changes: vec![
+            Mutation::Update {
+                entity: node.into(),
+                version,
+            }
+            .into(),
+        ],
+        signature: None,
+    }))
 }
 
 fn member(app: &mut Application, node: u64) -> Result<ConnectionId> {
-    let c = app.connect_member(A, node)?;
+    let c = app.connect_member(*A, node)?;
     // Barrier on this application's inbox before querying on another thread.
     assert!(matches!(
         app_request(app, c, 1, Exchange::Node(NodeRequest::GithubCredentials)),
@@ -48,9 +102,9 @@ fn member_queries_route_across_threads_and_retire_on_both_sides() -> Result<()> 
     let dir = directory("member-query")?;
     let (mut rt, worker) = start(&dir, host(), true)?;
     let app = rt.application(0);
-    let alice = admin(app, A)?;
-    let bob = app.connect(A)?;
-    app_request(app, bob, 1, app_resume_session(A, 2))?;
+    let alice = admin(app, *A)?;
+    let bob = app.connect(*A)?;
+    app_request(app, bob, 1, app_resume_session(*A, 2))?;
     let logs = || {
         Exchange::Observe(Observation::DeploymentLogs(LogQuery {
             scope: WorkloadFilter {
@@ -75,8 +129,8 @@ fn member_queries_route_across_threads_and_retire_on_both_sides() -> Result<()> 
         Mutation::Create(invite().into()),
         submission::ENTITY_WRITES,
     )?;
-    let c = app.connect(A)?;
-    let mut n = enroll(app, c, submit(&Secondary::generate().unwrap(), 1))?;
+    let c = app.connect(*A)?;
+    let mut n = enroll(app, c, submit(&Seed::generate().unwrap(), 1))?;
     n.unredacted.status = NodeLifecycleStatus::MemberActive;
     n.unredacted.operator.enrolled_time = Some(1);
     update(app, alice, &n, 2)?;
@@ -103,7 +157,7 @@ fn member_queries_route_across_threads_and_retire_on_both_sides() -> Result<()> 
     ));
     let (b, _) = next_query(rt.application(0), two);
     let samples = |node_id| {
-        NodeReply::Metrics(MetricResults {
+        NodeReply::Metrics(datamodel::views::of(&MetricResults {
             data: MetricData::Latest(Latest {
                 samples: vec![Sample {
                     source: MetricSource {
@@ -115,14 +169,14 @@ fn member_queries_route_across_threads_and_retire_on_both_sides() -> Result<()> 
                 volumes: vec![],
             }),
             warnings: vec![],
-        })
+        }))
     };
     rt.application(0).respond(two, b, samples(2))?;
     rt.application(1).respond(one, a, samples(1))?;
     let Reply::Metrics(rows) = result(rt.application(0), alice, 4)? else {
         panic!()
     };
-    let MetricData::Latest(latest) = rows.data else {
+    let MetricData::Latest(latest) = rows.to_owned_record().unwrap().data else {
         panic!()
     };
     assert_eq!(
@@ -133,8 +187,11 @@ fn member_queries_route_across_threads_and_retire_on_both_sides() -> Result<()> 
             .collect::<Vec<_>>(),
         [1, 2]
     );
-    rt.application(1)
-        .respond(one, id, NodeReply::Logs(LogResults::default()))?;
+    rt.application(1).respond(
+        one,
+        id,
+        NodeReply::Logs(datamodel::views::of(&LogResults::default())),
+    )?;
     assert!(matches!(
         result(rt.application(0), alice, 3)?,
         Reply::DeploymentLogs(_)
@@ -154,8 +211,11 @@ fn member_queries_route_across_threads_and_retire_on_both_sides() -> Result<()> 
     rt.application(0).open(alice, ExchangeId(3), logs())?;
     let (new, _) = next_query(rt.application(1), one);
     assert_ne!(new, old);
-    rt.application(1)
-        .respond(one, old, NodeReply::Logs(LogResults::default()))?;
+    rt.application(1).respond(
+        one,
+        old,
+        NodeReply::Logs(datamodel::views::of(&LogResults::default())),
+    )?;
     rt.application(1).disconnect(one)?;
     assert!(matches!(
         result(rt.application(0), alice, 3),
@@ -164,12 +224,14 @@ fn member_queries_route_across_threads_and_retire_on_both_sides() -> Result<()> 
     rt.application(0).open(alice, ExchangeId(4), metrics())?;
     let (b, _) = next_query(rt.application(0), two);
     rt.application(0).respond(two, b, samples(2))?;
-    assert!(matches!(result(rt.application(0),alice,4)?,Reply::Metrics(m) if m.warnings.len()==1));
+    assert!(
+        matches!(result(rt.application(0),alice,4)?,Reply::Metrics(m) if m.warnings().len()==1)
+    );
     // Replacement closes the old tunnel and fails work tied to it.
     let original = member(rt.application(1), 1)?;
     rt.application(0).open(alice, ExchangeId(5), logs())?;
     next_query(rt.application(1), original);
-    let replacement = rt.application(0).connect_member(A, 1)?;
+    let replacement = rt.application(0).connect_member(*A, 1)?;
     assert!(
         matches!(next_output(rt.application(1)),Output::Close{connection} if connection==original)
     );
@@ -203,16 +265,12 @@ fn inventory_and_verified_upload_are_primary_authored_and_replayable() -> Result
     let dir = directory("member-inventory")?;
     let target = Arc::new(Memory::default());
     let mut services = runtime::Services::default();
-    services.archives.insert(A, target.clone());
-    let master = Master::generate(
-        PositiveU32(1),
-        datamodel::entities::core::CustodySuite::Tdh2a,
-    )
-    .unwrap();
-    let machine_key = master.local_file();
-    let slots = master.machine_slots(A, 1).unwrap();
-    let mut host = host_with(master);
-    let mut cfg = cluster::settings(":9443", false, false);
+    services.archives.insert(*A, target.clone());
+    let node_keys = NodeKeys::new(LEADER.clone(), CustodySuite::Tdh2a);
+    let shares = dir.0.join("shares");
+    node_keys.attach_store(&shares)?;
+    let mut host = host_with(node_keys);
+    let mut cfg = cluster::settings(":9443", false);
     (cfg.redacted.settings.host, cfg.unredacted.settings.host) =
         datamodel::partitions::split_cluster_settings_host(ClusterSettingsHost::ManagedHost(
             ManagedHost {},
@@ -223,12 +281,13 @@ fn inventory_and_verified_upload_are_primary_authored_and_replayable() -> Result
     host.settings = Some(cfg);
     let (mut rt, worker) = start_with(&dir, host, true, services)?;
     let app = rt.application(0);
-    let alice = admin(app, A)?;
+    let alice = admin(app, *A)?;
     let c = member(app, 1)?;
     let send = |req| app_request(app, c, 1, Exchange::Node(req));
     let mut n = primary();
+    n.unredacted.principal_id = Some(leader_principal());
     n.unredacted.reported.architecture = Some(CpuArchitecture::Arm64);
-    n.unredacted.reported.release.as_mut().unwrap().version = NonEmptyString("2".into());
+    n.unredacted.reported.release.as_mut().unwrap().version = SoftwareVersion("2".into());
     let report = |author| {
         NodeRequest::Write(Operation {
             header: EventHeader {
@@ -237,11 +296,17 @@ fn inventory_and_verified_upload_are_primary_authored_and_replayable() -> Result
                 session: None,
                 operation_id: submission::NODE_REPORT,
                 author_time: 0,
+                nonce: Some(datamodel::protocols::ProposedWrite::fresh_nonce()),
             },
-            changes: vec![Mutation::Update {
-                entity: n.clone().into(),
-                version: 2,
-            }],
+            changes: vec![
+                // The leader reported the guard key, the leader scope and the
+                // ingress key.
+                Mutation::Update {
+                    entity: n.clone().into(),
+                    version: 5,
+                }
+                .into(),
+            ],
             signature: None,
         })
     };
@@ -322,14 +387,14 @@ fn inventory_and_verified_upload_are_primary_authored_and_replayable() -> Result
     );
     rt.shutdown()?;
     worker.join().unwrap();
-    fs::remove_file(dir.0.join("1.mat"))?;
+    fs::remove_file(dir.0.join(state_file(&A)))?;
     let (mut rt, worker) = start(
         &dir,
-        host_with(Master::from_machine(A, CustodySuite::Tdh2a, 1, &machine_key, &slots).unwrap()),
+        host_with(restarted(LEADER.clone(), CustodySuite::Tdh2a, &shares)),
         false,
     )?;
     let app = rt.application(0);
-    let alice = admin(app, A)?;
+    let alice = admin(app, *A)?;
     let Reply::ArchiveStatus(summary) = app_request(app, alice, 3, Exchange::ArchiveStatus)? else {
         panic!()
     };
@@ -411,7 +476,7 @@ fn preparation_streams_and_stopped_runs_get_a_bounded_log_tail() -> Result<()> {
     let dir = directory("member-stream")?;
     let (mut rt, worker) = start(&dir, host(), true)?;
     let app = rt.application(0);
-    let alice = admin(app, A)?;
+    let alice = admin(app, *A)?;
     app_request(app, alice, 1, Exchange::Write(create_space("workloads")))?;
     write(
         app,
@@ -425,7 +490,7 @@ fn preparation_streams_and_stopped_runs_get_a_bounded_log_tail() -> Result<()> {
         Mutation::Create(deployment().into()),
         submission::ENTITY_WRITES,
     )?;
-    let peer = rt.application(1).connect_member(A, 1)?;
+    let peer = rt.application(1).connect_member(*A, 1)?;
     let node = rt.application(1);
     assert!(matches!(
         app_request(
@@ -447,8 +512,10 @@ fn preparation_streams_and_stopped_runs_get_a_bounded_log_tail() -> Result<()> {
     assert!(matches!(query, NodeQuery::PrepareOutput(_)));
     for part in [1, 2] {
         rt.application(1)
-            .respond(peer, id, NodeReply::Chunk(vec![part]))?;
-        assert!(matches!(result(rt.application(0),alice,5)?,Reply::Chunk(bytes) if bytes==[part]));
+            .respond(peer, id, NodeReply::Chunk(vec![part].into()))?;
+        assert!(
+            matches!(result(rt.application(0),alice,5)?,Reply::Chunk(bytes) if bytes.as_ref()==[part])
+        );
     }
     rt.application(1).respond(peer, id, NodeReply::Finished)?;
     assert!(matches!(result(rt.application(0), alice, 5)?, Reply::Done));
@@ -459,10 +526,9 @@ fn preparation_streams_and_stopped_runs_get_a_bounded_log_tail() -> Result<()> {
         runner: Some(RunnerStatus {
             status: RunningStatus::Crashed,
             running_pid: None,
-            running_artifact: String::new(),
+            running_artifact: None,
             number_of_restarts: 1,
             last_restart_at: Some(10),
-            network_diagnostics: vec![],
             exit_code: Some(1),
             crash_reason: Some(CrashReason::StartFailed),
             devices: vec![],
@@ -475,8 +541,9 @@ fn preparation_streams_and_stopped_runs_get_a_bounded_log_tail() -> Result<()> {
             session: None,
             operation_id: submission::INSTANCE_STATUSES,
             author_time: 0,
+            nonce: Some(datamodel::protocols::ProposedWrite::fresh_nonce()),
         },
-        changes: vec![Mutation::Create(status.into())],
+        changes: vec![Mutation::Create(status.into()).into()],
         signature: None,
     };
     app_request(
@@ -513,10 +580,10 @@ fn preparation_streams_and_stopped_runs_get_a_bounded_log_tail() -> Result<()> {
     rt.application(1).respond(
         peer,
         id,
-        NodeReply::Logs(LogResults {
+        NodeReply::Logs(datamodel::views::of(&LogResults {
             records,
             ..Default::default()
-        }),
+        })),
     )?;
     let Reply::RunReport(r) = result(rt.application(0), alice, 6)? else {
         panic!()
@@ -526,7 +593,7 @@ fn preparation_streams_and_stopped_runs_get_a_bounded_log_tail() -> Result<()> {
     rt.application(0).open(alice, ExchangeId(5), prepare())?;
     let (id, _) = next_query(rt.application(1), peer);
     rt.application(1)
-        .respond(peer, id, NodeReply::Chunk(vec![3]))?;
+        .respond(peer, id, NodeReply::Chunk(vec![3].into()))?;
     assert!(matches!(
         result(rt.application(0), alice, 5)?,
         Reply::Chunk(_)
@@ -547,11 +614,12 @@ fn preparation_streams_and_stopped_runs_get_a_bounded_log_tail() -> Result<()> {
 
 #[test]
 fn member_collects_inputs_and_creates_an_instance_session() -> Result<()> {
-    let (_dir, mut rt, worker) = with_custody("member-inputs")?;
+    let (_dir, mut rt, worker, seed) = with_custody("member-inputs")?;
+    let signer = auth::authority::NodeSigner::new(*A, &seed);
     let app = rt.application(0);
-    let alice = admin(app, A)?;
+    let alice = admin(app, *A)?;
     app_request(app, alice, 1, Exchange::Write(create_space("workloads")))?;
-    let create = |entity| {
+    let create = |app: &mut Application, entity| {
         write(
             app,
             alice,
@@ -559,8 +627,9 @@ fn member_collects_inputs_and_creates_an_instance_session() -> Result<()> {
             submission::ENTITY_WRITES,
         )
     };
-    create(allow_nodes().into())?;
+    create(app, allow_nodes().into())?;
     create(
+        app,
         ServiceAccount {
             id: 0,
             name: Label("runner".into()),
@@ -568,6 +637,7 @@ fn member_collects_inputs_and_creates_an_instance_session() -> Result<()> {
         .into(),
     )?;
     create(
+        app,
         PlainValue::from(LogicalPlainValue {
             id: 0,
             space_id: SpaceNumber(1),
@@ -601,17 +671,24 @@ fn member_collects_inputs_and_creates_an_instance_session() -> Result<()> {
             plain_value_index: 0,
         }),
     );
-    create(d.into())?;
-    let peer = app.connect_member(A, 1)?;
+    create(app, d.into())?;
+    let peer = app.connect_member(*A, 1)?;
+    let current = position(app, *A)?;
     let recipient = custody::Recipient::new().unwrap();
-    let inputs = |secret| {
+    let inputs = |secret: SecretRef| {
+        let mut request = recipient.request(datamodel::protocols::ReleaseContext {
+            requester: datamodel::protocols::Requester::Node,
+            purpose: datamodel::protocols::ReleasePurpose::RuntimeInput,
+            ..reveal_context(secret.clone(), 1)
+        });
+        signer.sign_release(&mut request).unwrap();
         Exchange::Node(NodeRequest::RuntimeInputs(
             datamodel::protocols::InputRequest {
                 refs: datamodel::protocols::RuntimeInputRefs {
-                    secrets: vec![secret],
+                    secrets: vec![secret.clone()],
                     plain_values: vec![plain.clone()],
                 },
-                recipient: recipient.destination.clone(),
+                requests: vec![request],
             },
         ))
     };
@@ -622,11 +699,28 @@ fn member_collects_inputs_and_creates_an_instance_session() -> Result<()> {
     let datamodel::protocols::InputReleaseReleased::CustodialRelease(v) = release.released else {
         panic!()
     };
-    assert_eq!(recipient.decrypt(release.context, *v).unwrap(), b"value");
+    // The principal of the leader is the author of both contributions.
+    let leader = leader_principal();
+    assert_eq!(
+        (v.custodian.author, v.leader.as_ref().map(|c| c.author)),
+        (leader, Some(leader))
+    );
+    let signed = signed_in(&current.state);
+    assert_eq!(
+        recipient.decrypt(release.context, *v, signed).unwrap(),
+        b"value"
+    );
     assert_eq!(values.plain_values[0].value, "demo");
     // The leader owns the initial pair and cannot enrol as a sibling.
-    let holder = custody::Recipient::new().unwrap();
-    let join = holder.join(1, 2, CustodySuite::Tdh2a).unwrap();
+    let entitlement = control::entitlement(&current.state, leader).unwrap();
+    let (_, join) = join_request(
+        &seed,
+        current.control_head,
+        leader,
+        entitlement.value.id,
+        2,
+        CustodySuite::Tdh2a,
+    );
     assert!(matches!(
         app_request(app, peer, 2, Exchange::Node(NodeRequest::Acquire(join))),
         Err(Error::Denied)
@@ -644,28 +738,44 @@ fn member_collects_inputs_and_creates_an_instance_session() -> Result<()> {
         Err(Error::Denied)
     ));
     let session = InstanceSession::from(LogicalInstanceSession {
-        signing_public_key: None,
+        signing_public_key: Some(
+            Seed::from_file(&[82; 32])
+                .unwrap()
+                .signing_key()
+                .public_key
+                .0
+                .try_into()
+                .unwrap(),
+        ),
         id: 0,
         node_id: 1,
         instance_id: 2,
         service_account_id: 1,
         secret_hash: Credential(b"proof".to_vec()).digest(),
     });
-    let op = Operation {
-        header: EventHeader {
+    let create = Mutation::Create(session.into());
+    let mut proposal = datamodel::protocols::ProposedWrite {
+        header: datamodel::protocols::ProposalHeader {
             author_kind: AuthorKind::Node,
             author: 1,
             session: None,
             operation_id: submission::CREATE_INSTANCE_SESSION,
             author_time: 0,
+            nonce: datamodel::protocols::ProposedWrite::fresh_nonce(),
         },
-        changes: vec![Mutation::Create(session.into())],
+        mutations: vec![create.clone().into()],
         signature: None,
+    };
+    signer.sign(&mut proposal, None).unwrap();
+    let op = Operation {
+        header: proposal.header.into(),
+        changes: vec![create.into()],
+        signature: proposal.signature,
     };
     assert!(
         matches!(app_request(app,peer,1,Exchange::Node(NodeRequest::Write(op)))?,Reply::NodeReceipt(ids) if ids==[1])
     );
-    let container = app.connect(A)?;
+    let container = app.connect(*A)?;
     let resume = |token: &[u8]| Exchange::ResumeSession(Credential(token.to_vec()));
     assert!(matches!(
         app_request(app, container, 1, resume(b"s_1.wrong")),
@@ -686,7 +796,7 @@ fn reverse_query_reaches_a_portable_worker_client() -> Result<()> {
     use ::client::{Client, Frame, Message as External, msg};
     let dir = directory("member-wire")?;
     let (mut rt, worker) = start(&dir, host(), true)?;
-    let alice = admin(rt.application(0), A)?;
+    let alice = admin(rt.application(0), *A)?;
     let node = member(rt.application(1), 1)?;
     let mut tunnel = runtime::tunnel::Tunnel::new(node);
     let (client, mut driver) = Client::connect();
@@ -730,7 +840,7 @@ fn reverse_query_reaches_a_portable_worker_client() -> Result<()> {
     let Reply::DeploymentLogs(rows) = result(rt.application(0), alice, 3)? else {
         panic!()
     };
-    assert_eq!(rows.records[0].message, "ready");
+    assert_eq!(rows.records().next().unwrap().message(), "ready");
     rt.shutdown()?;
     worker.join().unwrap();
     Ok(())
@@ -758,7 +868,7 @@ fn check_rollover(name: &str, mode: NetworkingMode) -> Result<()> {
     let dir = directory(name)?;
     let (mut rt, worker) = start(&dir, host(), true)?;
     let app = rt.application(0);
-    let alice = admin(app, A)?;
+    let alice = admin(app, *A)?;
     assert!(matches!(
         app_request(app, alice, 2, Exchange::MemberHello(hello())),
         Err(Error::Denied)
@@ -795,7 +905,7 @@ fn check_rollover(name: &str, mode: NetworkingMode) -> Result<()> {
     )?;
     let app = rt.application(1);
     let peer = app.connect_from(
-        A,
+        *A,
         runtime::Peer::Member(1),
         Some("192.0.2.1".parse().unwrap()),
     )?;
@@ -815,10 +925,9 @@ fn check_rollover(name: &str, mode: NetworkingMode) -> Result<()> {
         runner: Some(RunnerStatus {
             status: RunningStatus::Running,
             running_pid: Some(PositiveU32(1)),
-            running_artifact: String::new(),
+            running_artifact: None,
             number_of_restarts: 0,
             last_restart_at: None,
-            network_diagnostics: vec![],
             exit_code: None,
             crash_reason: None,
             devices: vec![],
@@ -831,8 +940,9 @@ fn check_rollover(name: &str, mode: NetworkingMode) -> Result<()> {
             session: None,
             operation_id: submission::INSTANCE_STATUSES,
             author_time: 0,
+            nonce: Some(datamodel::protocols::ProposedWrite::fresh_nonce()),
         },
-        changes: vec![Mutation::Create(status.into())],
+        changes: vec![Mutation::Create(status.into()).into()],
         signature: None,
     };
     app.open(peer, ExchangeId(5), Exchange::Node(NodeRequest::Write(op)))?;
@@ -852,11 +962,11 @@ fn check_rollover(name: &str, mode: NetworkingMode) -> Result<()> {
             })
         };
         assert!(matches!(
-            app_request(app, peer, 7, progress(Some("failed".into())))?,
+            app_request(app, peer, 7, progress(true))?,
             Reply::Done
         ));
         assert!(matches!(
-            app_request(app, peer, 9, progress(None))?,
+            app_request(app, peer, 9, progress(false))?,
             Reply::Done
         ));
     }
@@ -869,7 +979,7 @@ fn check_rollover(name: &str, mode: NetworkingMode) -> Result<()> {
     assert_eq!(a.instance.state, InstanceTarget::Terminate);
     rt.shutdown()?;
     worker.join().unwrap();
-    let e = Engine::open(dir.0.join("1.mat"), PageSize::new(16384).unwrap())?;
+    let e = Engine::open(dir.0.join(state_file(&A)), PageSize::new(16384).unwrap())?;
     let observed = e.latest::<NodeObservedStatus>(1)?.unwrap().value.unwrap();
     assert_eq!(observed.redacted.remote_address, "192.0.2.1");
     e.close()?;
@@ -886,7 +996,7 @@ fn entity_tunnel_pairs_scoped_versions_with_redacted_history() -> Result<()> {
     let dir = directory("entities-wire")?;
     let (mut rt, worker) = start(&dir, host(), true)?;
     let app = rt.application(0);
-    let alice = admin(app, A)?;
+    let alice = admin(app, *A)?;
     app_request(app, alice, 1, Exchange::Write(create_space("workloads")))?;
     write(
         app,
@@ -913,8 +1023,8 @@ fn entity_tunnel_pairs_scoped_versions_with_redacted_history() -> Result<()> {
         Mutation::Create(invite().into()),
         submission::ENTITY_WRITES,
     )?;
-    let c = app.connect(A)?;
-    let mut peer = enroll(app, c, submit(&Secondary::generate().unwrap(), 1))?;
+    let c = app.connect(*A)?;
+    let mut peer = enroll(app, c, submit(&Seed::generate().unwrap(), 1))?;
     peer.unredacted.status = NodeLifecycleStatus::MemberActive;
     peer.unredacted.operator.enrolled_time = Some(1);
     update(app, alice, &peer, 2)?;
@@ -939,20 +1049,23 @@ fn entity_tunnel_pairs_scoped_versions_with_redacted_history() -> Result<()> {
     )?;
     let gateway = rt.gateway();
     io_runtime().block_on(async {
-        let mut peer = gateway.connect(A, Peer::Member(1)).await.unwrap();
+        let mut peer = gateway.connect(*A, Peer::Member(1)).await.unwrap();
         assert!(matches!(recv(&mut peer).await, Command::SetLimit(_)));
         let mut greeting = hello();
         greeting.entities = true;
         let mut stale = greeting.clone();
         stale.redacted_through = Some(p::RedactedCursor {
             block_seq: PositiveU64(500),
-            control_hash: [0; 32],
+            control_head: [0; 32],
         });
         send(&peer, 1, Connect::Hello(stale)).await;
-        assert!(matches!(
-            reply(&mut peer, 1).await,
-            External::Connect(Connect::Rebase(_))
-        ));
+        // The node pinned no checkpoint, so the rebase is the control
+        // sequence from the founding, with the entitlement of the leader.
+        let External::Connect(Connect::Rebase(control)) = reply(&mut peer, 1).await else {
+            panic!()
+        };
+        assert!(control.checkpoint.is_none());
+        assert_eq!((control.first.0, control.writes.len()), (1, 2));
         send(&peer, 3, Connect::Hello(greeting)).await;
         let External::Connect(Connect::Welcome(w)) = reply(&mut peer, 3).await else {
             panic!()
@@ -963,13 +1076,13 @@ fn entity_tunnel_pairs_scoped_versions_with_redacted_history() -> Result<()> {
             External::Connect(Connect::Resets(_))
         ));
         let mut through = 0;
-        let mut replay = projection::EntityReplay::default();
+        let mut replay = projection::EntityReplay::new(1);
         let mut derived = ::client::cluster::NodeProjection::default();
         let snapshot = loop {
             match reply(&mut peer, 3).await {
                 External::Connect(Connect::Replay(b)) => {
                     let frames = b.redacted_frames(through).unwrap();
-                    assert_eq!(frames.len() as u64, b.through - through);
+                    assert_eq!(frames.last().unwrap().block_seq, b.through);
                     for frame in frames {
                         replay.core(&frame).unwrap();
                     }
@@ -987,7 +1100,7 @@ fn entity_tunnel_pairs_scoped_versions_with_redacted_history() -> Result<()> {
         assert!(through >= w.head);
         assert_eq!(snapshot.block_seq, through);
         derived
-            .apply(replay.snapshot(1, &snapshot).unwrap(), true)
+            .apply(replay.snapshot(&snapshot).unwrap(), true)
             .unwrap();
         assert!(snapshot.entries.iter().all(|e| matches!(
             (e.entity_type, e.entity_id),
@@ -1001,10 +1114,13 @@ fn entity_tunnel_pairs_scoped_versions_with_redacted_history() -> Result<()> {
         assert_eq!(deployment.version, 1);
         web.unredacted.id = 2;
         assert_eq!(deployment.payload.as_ref().unwrap(), &web.encoded());
+        // Every version of the own node is sent. The leader reported its
+        // inventory before this connection.
         let local = snapshot
             .entries
             .iter()
-            .find(|e| e.entity_type == NODE)
+            .filter(|e| e.entity_type == NODE)
+            .max_by_key(|e| e.version)
             .unwrap();
         assert_eq!(local.entity_id, 1);
         let mut node = Node::decode(local.payload.as_ref().unwrap()).unwrap();
@@ -1015,7 +1131,7 @@ fn entity_tunnel_pairs_scoped_versions_with_redacted_history() -> Result<()> {
         };
         assert_eq!(u.entities.block_seq, through + 1);
         assert_eq!(u.core.block_seq, u.entities.block_seq);
-        derived.apply(replay.update(1, &u).unwrap(), false).unwrap();
+        derived.apply(replay.update(&u).unwrap(), false).unwrap();
         assert!(
             u.core
                 .events
@@ -1041,7 +1157,7 @@ fn entity_tunnel_pairs_scoped_versions_with_redacted_history() -> Result<()> {
 
         // The replacement only changes connection status. Compare the
         // locally derived tree with a fresh ordinary projection.
-        let mut other = gateway.connect(A, Peer::Member(1)).await.unwrap();
+        let mut other = gateway.connect(*A, Peer::Member(1)).await.unwrap();
         assert!(matches!(recv(&mut other).await, Command::SetLimit(_)));
         send(&other, 1, Connect::Hello(hello())).await;
         assert!(matches!(
@@ -1059,7 +1175,7 @@ fn entity_tunnel_pairs_scoped_versions_with_redacted_history() -> Result<()> {
         ordinary.apply(frame, true).unwrap();
         assert_eq!(derived.leaves, ordinary.leaves);
     });
-    admin(rt.application(1), A)?;
+    admin(rt.application(1), *A)?;
     rt.shutdown()?;
     worker.join().unwrap();
     Ok(())
@@ -1072,10 +1188,10 @@ fn projection_tunnel_follows_one_member_connection() -> Result<()> {
     use runtime::{Peer, wire::Command};
     let dir = directory("projection-wire")?;
     let (mut rt, worker) = start(&dir, host(), true)?;
-    let alice = admin(rt.application(0), A)?;
+    let alice = admin(rt.application(0), *A)?;
     let gateway = rt.gateway();
     io_runtime().block_on(async {
-        let mut first = gateway.connect(A, Peer::Member(1)).await.unwrap();
+        let mut first = gateway.connect(*A, Peer::Member(1)).await.unwrap();
         assert!(matches!(recv(&mut first).await, Command::SetLimit(_)));
         send(&first, 1, msg::Connect::Hello(hello())).await;
         let External::Connect(msg::Connect::Welcome(welcome)) = reply(&mut first, 1).await else {
@@ -1091,6 +1207,12 @@ fn projection_tunnel_follows_one_member_connection() -> Result<()> {
         };
         assert!(snapshot.snapshot && !snapshot.entries.is_empty());
         assert_eq!(snapshot.block_seq, welcome.head);
+        // A snapshot holds the control sequence from the founding, here
+        // with the decision that entitled the leader. A delta holds only
+        // the decisions of its block.
+        let control = snapshot.control.as_ref().unwrap();
+        assert!(control.checkpoint.is_none());
+        assert_eq!((control.first.0, control.writes.len()), (1, 2));
         app_request(
             rt.application(0),
             alice,
@@ -1103,7 +1225,7 @@ fn projection_tunnel_follows_one_member_connection() -> Result<()> {
         };
         assert!(update.core.is_none());
         let update = update.projection;
-        assert!(!update.snapshot);
+        assert!(!update.snapshot && update.control.is_none());
         assert_eq!(update.block_seq, snapshot.block_seq + 1);
         send(
             &first,
@@ -1111,7 +1233,7 @@ fn projection_tunnel_follows_one_member_connection() -> Result<()> {
             msg::NetworkStatus::Request(p::NetworkProgress {
                 applied_seq: update.block_seq,
                 persisted_seq: update.block_seq,
-                reconciliation_error: None,
+                reconciliation_error: false,
             }),
         )
         .await;
@@ -1120,7 +1242,7 @@ fn projection_tunnel_follows_one_member_connection() -> Result<()> {
             External::NetworkStatus(msg::NetworkStatus::Result(_))
         ));
         let mut second = gateway
-            .connect_from(A, Peer::Member(1), Some("2001:db8::1".parse().unwrap()))
+            .connect_from(*A, Peer::Member(1), Some("2001:db8::1".parse().unwrap()))
             .await
             .unwrap();
         assert!(matches!(recv(&mut second).await, Command::SetLimit(_)));
@@ -1128,11 +1250,11 @@ fn projection_tunnel_follows_one_member_connection() -> Result<()> {
         let mut greeting = hello();
         greeting.redacted_through = Some(datamodel::protocols::RedactedCursor {
             block_seq: PositiveU64(500),
-            control_hash: [0; 32],
+            control_head: [0; 32],
         });
-        greeting.full_through = Some(BlockReference {
-            block_seq: PositiveU64(1000),
-            epoch: PositiveU64(1),
+        greeting.full_through = Some(datamodel::control::BlockReference {
+            block_seq: 1000,
+            write_seq: 1200,
             core_head_hash: [0; 32],
             reported_head_hash: [0; 32],
         });
@@ -1149,7 +1271,9 @@ fn projection_tunnel_follows_one_member_connection() -> Result<()> {
         else {
             panic!()
         };
-        assert_eq!(replacement.block_seq, update.block_seq + 1);
+        // The custodian of the leader minted the key of the space in a
+        // block of its own.
+        assert_eq!(replacement.block_seq, update.block_seq + 2);
         assert!(
             tokio::time::timeout(Duration::from_secs(5), &mut first.terminated)
                 .await
@@ -1160,10 +1284,10 @@ fn projection_tunnel_follows_one_member_connection() -> Result<()> {
     });
     // Drain the second application inbox and the tenant queue before shutdown.
     let app = rt.application(1);
-    admin(app, A)?;
+    admin(app, *A)?;
     rt.shutdown()?;
     worker.join().unwrap();
-    let e = Engine::open(dir.0.join("1.mat"), PageSize::new(16384).unwrap())?;
+    let e = Engine::open(dir.0.join(state_file(&A)), PageSize::new(16384).unwrap())?;
     let observed = e.latest::<NodeObservedStatus>(1)?.unwrap();
     assert_eq!(observed.metadata.authorship.version.0, 3);
     let value = observed.value.unwrap();
@@ -1177,29 +1301,28 @@ fn projection_tunnel_follows_one_member_connection() -> Result<()> {
 fn progress_bypasses_the_tenant_queue_during_log_sync() -> Result<()> {
     let dir = directory("member-sync")?;
     let host = host();
+    // A custodian on the leader would mint the ingress key in the first turn.
+    host.managed.store(true, Ordering::Relaxed);
     let (log, worker) = Log::open(&dir.0, 1 << 20)?.start(1 << 16)?;
     let mut writer = Committer::new(log.clone());
     writer.attach(
-        A,
-        Engine::create(dir.0.join("1.mat"), PageSize::new(16384).unwrap())?,
+        *A,
+        Engine::create(dir.0.join(state_file(&A)), PageSize::new(16384).unwrap())?,
         |_, _| unreachable!(),
     )?;
     writer.run(
-        A,
-        |engine| {
-            engine.start_primary(1, 1, 0)?;
-            enrollment::bootstrap(engine, A, &host, primary())
-        },
-        |p| host.sign(A, p),
+        *A,
+        |engine| found_host(engine, *A, &host, 0),
+        |p| host.sign(*A, p),
     )?;
     writer.wait()?.unwrap();
     writer.detach(&A).close()?;
     drop(writer);
-    let engine = Engine::open(dir.0.join("1.mat"), PageSize::new(16384).unwrap())?;
+    let engine = Engine::open(dir.0.join(state_file(&A)), PageSize::new(16384).unwrap())?;
     let mut rt = EngineRuntime::new(log, 4.try_into().unwrap());
     rt.attach(
         TenantConfig {
-            id: A,
+            id: *A,
             engine,
             primary: Primary { node: 1, epoch: 1 },
         },
@@ -1208,7 +1331,7 @@ fn progress_bypasses_the_tenant_queue_during_log_sync() -> Result<()> {
     )?;
     rt.receive(Input {
         charge: None,
-        tenant: A,
+        tenant: *A,
         connection: ALICE,
         message: Incoming::NodeConnected {
             node: 1,
@@ -1216,15 +1339,15 @@ fn progress_bypasses_the_tenant_queue_during_log_sync() -> Result<()> {
         },
     });
     assert!(rt.run_ready(1, &host)?);
-    rt.receive(request(A, ALICE, 1, Request::MemberHello(hello())));
+    rt.receive(request(*A, ALICE, 1, Request::MemberHello(hello())));
     rt.receive(request(
-        A,
+        *A,
         ALICE,
         2,
         Request::NetworkStatus(datamodel::protocols::NetworkProgress {
             persisted_seq: 1,
             applied_seq: 1,
-            reconciliation_error: None,
+            reconciliation_error: false,
         }),
     ));
     assert!(matches!(reply(&mut rt.outbox, ALICE, 2)?, Reply::Done));
@@ -1244,8 +1367,8 @@ fn progress_bypasses_the_tenant_queue_during_log_sync() -> Result<()> {
 }
 
 /// Exercise both halves of the member exchange with no custodian on the
-/// primary. A second connected holder has to obtain its material via a
-/// reverse request rather than borrowing the primary's vault.
+/// leader. A second connected holder has to obtain its material via a
+/// reverse request rather than borrowing the vault of the leader.
 #[test]
 fn independent_custodians_compete_for_genesis_then_transfer() -> Result<()> {
     for suite in [CustodySuite::Standard, CustodySuite::Tdh2a] {
@@ -1255,29 +1378,31 @@ fn independent_custodians_compete_for_genesis_then_transfer() -> Result<()> {
 }
 
 fn remote_acquisition(suite: CustodySuite) -> Result<()> {
-    use datamodel::protocols::{CustodySource, messages::AcquireCustody as M};
+    use auth::custodian::{Admission, Seat};
+    use datamodel::protocols::{
+        CustodySourceHolder, KeyWork, KeyWorkKind, KeyWorkMaterial, messages::AcquireCustody as M,
+    };
     let dir = directory("remote-custody")?;
-    let mut host = host_with(Master::generate(PositiveU32(1), suite).unwrap());
+    let mut host = host_with(NodeKeys::new(LEADER.clone(), suite));
     host.managed.store(true, Ordering::Relaxed);
-    host.bootstrap_custody = true;
-    let recovery = host.recovery.clone();
-    let mut cfg = cluster::settings(":9443", false, false);
+    let mut cfg = cluster::settings(":9443", false);
     cfg.unredacted.custody_suite = suite;
     host.settings = Some(cfg);
     let clock = host.time.clone();
-    let (mut rt, thread) = start_for(&dir, host, true, Default::default(), &[A])?;
+    let (mut rt, thread) = start_for(&dir, host, true, Default::default(), &[*A])?;
     let app = rt.application(0);
-    let alice = admin(app, A)?;
+    let alice = admin(app, *A)?;
     write(
         app,
         alice,
         Mutation::Create(invite().into()),
         submission::ENTITY_WRITES,
     )?;
+    let seeds = [Seed::generate().unwrap(), Seed::generate().unwrap()];
     let mut nodes = vec![];
-    for i in 2..=3 {
-        let c = app.connect(A)?;
-        let mut n = enroll(app, c, submit(&Secondary::generate().unwrap(), 1))?;
+    for (i, seed) in (2..).zip(&seeds) {
+        let c = app.connect(*A)?;
+        let mut n = enroll(app, c, submit(seed, 1))?;
         n.unredacted.status = NodeLifecycleStatus::MemberActive;
         n.unredacted.operator.name = Label(format!("holder-{i}"));
         n.unredacted.operator.enrolled_time = Some(1);
@@ -1288,41 +1413,125 @@ fn remote_acquisition(suite: CustodySuite) -> Result<()> {
     // public key cannot become available until a holder comes online.
     app_request(app, alice, 4, Exchange::Write(create_space("payments")))?;
     assert!(matches!(
-        app_request(app, alice, 5, Exchange::CustodialKey(1)),
+        app_request(
+            app,
+            alice,
+            5,
+            Exchange::CustodialKey(KeyScope::Space(SpaceNumber(1)))
+        ),
         Err(Error::Unavailable)
     ));
     let first = member(app, 2)?;
     let second = member(app, 3)?;
-    let acquire = |a| {
-        Exchange::Node(NodeRequest::Acquire(
-            custody::Recipient::new()
-                .unwrap()
-                .join(a, 2, suite)
-                .unwrap(),
-        ))
+    // The admission of a node gives it no key. Nobody may hold the pending
+    // keys, and a node cannot ask as the principal of another node.
+    let work = |kind, principal_id| {
+        [1, 3].map(|key| KeyWork {
+            kind,
+            principal_id,
+            material: KeyWorkMaterial::CustodialKeyId(key),
+        })
     };
-    let Reply::MintOffer(old) = app_request(app, first, 10, acquire(1))? else {
+    let founded = position(app, *A)?;
+    assert_eq!(
+        inventory(app, *A)?.work,
+        work(KeyWorkKind::NeedsOperator, None)
+    );
+    let (_, borrowed) = join_request(
+        &seeds[0],
+        founded.control_head,
+        leader_principal(),
+        1,
+        3,
+        suite,
+    );
+    assert!(matches!(
+        app_request(
+            app,
+            first,
+            9,
+            Exchange::Node(NodeRequest::Acquire(borrowed))
+        ),
+        Err(Error::Denied)
+    ));
+    // The root gives each node a principal with an entitlement. From that
+    // decision on the keys are work of the first of them, and the nodes
+    // compete with no step of an operator.
+    let mut principals = vec![];
+    for seed in &seeds {
+        principals.push(entitle(app, *A, seed.principal_key(), all_scopes())?);
+    }
+    let current = position(app, *A)?;
+    assert_eq!(
+        inventory(app, *A)?.work,
+        work(KeyWorkKind::Acquire, Some(principals[0]))
+    );
+    let entitled = |i: usize| {
+        control::entitlement(&current.state, principals[i])
+            .unwrap()
+            .value
+            .id
+    };
+    let recovery = control::custody_recipient(&current.state);
+    let ask = |i: usize, key| {
+        join_request(
+            &seeds[i],
+            current.control_head,
+            principals[i],
+            entitled(i),
+            key,
+            suite,
+        )
+    };
+    let acquire = |i| Exchange::Node(NodeRequest::Acquire(ask(i, 3).1));
+    // A request that the principal signed before the decision is stale.
+    let (_, early) = join_request(
+        &seeds[0],
+        founded.control_head,
+        principals[0],
+        entitled(0),
+        3,
+        suite,
+    );
+    assert!(matches!(
+        app_request(app, first, 9, Exchange::Node(NodeRequest::Acquire(early))),
+        Err(Error::Stale)
+    ));
+    let Reply::MintOffer(old) = app_request(app, first, 10, acquire(0))? else {
         panic!("missing first offer")
     };
     assert!(matches!(
-        app_request(app, second, 11, acquire(2))?,
+        app_request(app, second, 11, acquire(1))?,
         Reply::RetryCustody(_)
     ));
     clock.store(31_000, Ordering::Relaxed);
-    let Reply::MintOffer(mint) = app_request(app, second, 12, acquire(2))? else {
+    let Reply::MintOffer(mint) = app_request(app, second, 12, acquire(1))? else {
         panic!("reservation did not expire")
     };
-    let signer = auth::vault::node_signer(&Credential(vec![1; 32]));
-    let (_, _, stale) =
-        auth::vault::accept_mint(&old, recovery.get().unwrap(), 2, 0, &signer).unwrap();
+    let (_, _, stale) = auth::vault::accept_mint(
+        &old,
+        recovery,
+        current.control_head,
+        2,
+        0,
+        &seeds[0].signer(),
+    )
+    .unwrap();
     app.send(
         first,
         ExchangeId(10),
         Continuation::Acquire(Box::new(M::ConfirmMint(stale))),
     )?;
     assert!(matches!(result(app, first, 10), Err(Error::Unavailable)));
-    let (holder, ctx, proof) =
-        auth::vault::accept_mint(&mint, recovery.get().unwrap(), 3, 0, &signer).unwrap();
+    let (holder, ctx, proof) = auth::vault::accept_mint(
+        &mint,
+        recovery,
+        current.control_head,
+        3,
+        0,
+        &seeds[1].signer(),
+    )
+    .unwrap();
     app.send(
         second,
         ExchangeId(12),
@@ -1331,41 +1540,23 @@ fn remote_acquisition(suite: CustodySuite) -> Result<()> {
     let Reply::ConfirmedCustody(source) = result(app, second, 12)? else {
         panic!("missing mint receipt")
     };
+    match source.holder {
+        CustodySourceHolder::CustodyEntitlementId(id) => {
+            assert_eq!((id, suite), (entitled(1), CustodySuite::Standard))
+        }
+        CustodySourceHolder::CustodianPairId(_) => assert_eq!(suite, CustodySuite::Tdh2a),
+        CustodySourceHolder::LeaderAndStandbys(_) => panic!("wrong source"),
+    }
     // The key is established, but there is no reported donor yet.
     assert!(matches!(
-        app_request(app, first, 13, acquire(1))?,
+        app_request(app, first, 13, acquire(0))?,
         Reply::RetryCustody(_)
     ));
     let mut node = nodes.pop().unwrap();
-    let mut reported = KeyMaterialStatus {
-        private_keys: vec![],
-        custodian_shares: vec![],
-        primary_shares: vec![],
-        machine_slots: vec![],
-    };
-    match source {
-        CustodySource::CustodyAssignmentId(2) => reported.private_keys.push(2),
-        CustodySource::CustodianPairId(id) => reported.custodian_shares.push(id),
-        _ => panic!("wrong source"),
-    }
-    node.redacted.reported.key_material = Some(reported);
-    let report = Operation {
-        header: EventHeader {
-            author_kind: AuthorKind::Node,
-            author: 3,
-            session: None,
-            operation_id: submission::NODE_REPORT,
-            author_time: 31_000,
-        },
-        changes: vec![Mutation::Update {
-            entity: node.into(),
-            version: 3,
-        }],
-        signature: None,
-    };
-    app_request(app, second, 14, Exchange::Node(NodeRequest::Write(report)))?;
-    let recipient = custody::Recipient::new().unwrap();
-    let request = recipient.join(1, 2, suite).unwrap();
+    node.unredacted.principal_id = Some(principals[1]);
+    node.redacted.reported.key_material = Some(holdings(&[(3, source)]));
+    app_request(app, second, 14, node_report(node, 4, 31_000))?;
+    let (recipient, request) = ask(0, 3);
     app.open(
         first,
         ExchangeId(15),
@@ -1377,15 +1568,52 @@ fn remote_acquisition(suite: CustodySuite) -> Result<()> {
     };
     assert_eq!(transfer.source, source);
     assert_eq!(transfer.custody, ctx);
-    app.respond(
-        second,
-        id,
-        NodeReply::Transfer(holder.transfer(&transfer).unwrap()),
-    )?;
+    assert_eq!(transfer.request, request.request);
+    // The holder gives its share for the request that the principal of a
+    // covering entitlement signed on the control head that the holder
+    // verified, and signs the transfer as its own principal.
+    let admission = Admission {
+        control_head: current.control_head,
+        state: &current.state,
+        key: &transfer.custody,
+    };
+    assert!(
+        auth::custodian::transfer(
+            &holder,
+            &transfer,
+            &Admission {
+                control_head: founded.control_head,
+                state: &founded.state,
+                key: &transfer.custody,
+            },
+            principals[1],
+            &seeds[1].signer(),
+        )
+        .is_none()
+    );
+    let given = auth::custodian::transfer(
+        &holder,
+        &transfer,
+        &admission,
+        principals[1],
+        &seeds[1].signer(),
+    )
+    .unwrap();
+    app.respond(second, id, NodeReply::Transfer(given))?;
     let Reply::JoinOffer(offer) = result(app, first, 15)? else {
         panic!("expected offer")
     };
-    let (other, confirmation) = recipient.accept(2, &request, &offer).unwrap();
+    let seat = Seat {
+        cluster: *A,
+        principal: principals[0],
+        node: 2,
+        suite,
+        entitlement: entitled(0),
+        key: &ctx.key,
+    };
+    let (other, confirmation) = seat
+        .join(&recipient, &request, &offer, &current.state)
+        .unwrap();
     assert_eq!(
         other.public() == holder.public(),
         suite == CustodySuite::Standard
@@ -1401,51 +1629,1237 @@ fn remote_acquisition(suite: CustodySuite) -> Result<()> {
     assert_ne!(source, joined);
     // An abandoned mint for another key is released immediately by
     // disconnect, even without advancing the test clock.
-    let system = |a| {
-        Exchange::Node(NodeRequest::Acquire(
-            custody::Recipient::new()
-                .unwrap()
-                .join(a, 1, suite)
-                .unwrap(),
-        ))
-    };
+    let system = |i| Exchange::Node(NodeRequest::Acquire(ask(i, 1).1));
     assert!(matches!(
-        app_request(app, first, 16, system(1))?,
+        app_request(app, first, 16, system(0))?,
         Reply::MintOffer(_)
     ));
     app.disconnect(first)?;
     assert!(matches!(
-        app_request(app, second, 17, system(2))?,
+        app_request(app, second, 17, system(1))?,
         Reply::MintOffer(_)
     ));
     rt.shutdown()?;
     thread.join().unwrap();
-    let e = Engine::open(dir.0.join("1.mat"), PageSize::new(16384).unwrap())?;
-    assert!(matches!(e.current_key(None), Err(Error::Unavailable)));
-    assert_eq!(e.current_key(Some(SpaceNumber(1)))?, ctx.key);
+    let e = Engine::open(dir.0.join(state_file(&A)), PageSize::new(16384).unwrap())?;
+    assert!(matches!(
+        e.current_key(KeyScope::Ingress),
+        Err(Error::Unavailable)
+    ));
+    assert_eq!(e.current_key(KeyScope::Space(SpaceNumber(1)))?, ctx.key);
     let created = e.latest::<Space>(1)?.unwrap().metadata.acceptance;
-    let reserved = e.version::<CustodialKey>(2, 1)?.unwrap();
+    let reserved = e.version::<CustodialKey>(3, 1)?.unwrap();
     assert!(reserved.value.unwrap().public_key().is_none());
     assert_eq!(reserved.metadata.acceptance.block_seq, created.block_seq);
-    let established = e.latest::<CustodialKey>(2)?.unwrap().metadata.acceptance;
+    let established = e.latest::<CustodialKey>(3)?.unwrap().metadata.acceptance;
     assert!(established.block_seq > created.block_seq);
     assert_eq!(
         established.write_seq,
-        e.latest::<CustodialKeyRecovery>(1)?
+        e.latest::<CustodialKeyRecovery>(2)?
             .unwrap()
             .metadata
             .acceptance
             .write_seq
     );
-    assert_eq!(e.records::<CustodialKeyRecovery>()?.len(), 1);
+    // The leader scope and the space.
+    assert_eq!(e.records::<CustodialKeyRecovery>()?.len(), 2);
     assert_eq!(
         e.records::<CustodianPair>()?.len(),
-        if suite == CustodySuite::Tdh2a { 2 } else { 0 }
+        if suite == CustodySuite::Tdh2a { 3 } else { 0 }
     );
-    assert!(e.assignment(1)?.is_none());
+    // The leader holds no entitlement, and each node holds by its own.
+    let state = &e.control().unwrap().state;
+    assert!(control::entitlement(state, leader_principal()).is_none());
+    for i in 0..2 {
+        assert_eq!(e.bound_node(principals[i]), Some(i as u64 + 2));
+        assert_eq!(
+            e.custody_pair(3, Holder::Entitlement(entitled(i)))?
+                .is_some(),
+            suite == CustodySuite::Tdh2a
+        );
+    }
     e.close()?;
+    Ok(())
+}
+
+#[test]
+fn a_custodian_primary_answers_a_session_reveal_without_asking_a_holder() -> Result<()> {
+    for suite in [CustodySuite::Standard, CustodySuite::Tdh2a] {
+        session_reveal("reveal-own", suite, false, false)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_primary_without_custodian_material_routes_a_session_reveal_to_a_holder() -> Result<()> {
+    for suite in [CustodySuite::Standard, CustodySuite::Tdh2a] {
+        session_reveal("reveal-remote", suite, true, false)?;
+    }
+    Ok(())
+}
+
+/// The mint of a managed host and the join of any other: the root decides
+/// after the offer, and again once the node holds the key.
+#[test]
+fn a_decision_after_the_offer_costs_a_custodian_one_pass_and_later_ones_keep_its_pair() -> Result<()>
+{
+    for suite in [CustodySuite::Standard, CustodySuite::Tdh2a] {
+        session_reveal("decided-join", suite, false, true)?;
+        session_reveal("decided-mint", suite, true, true)?;
+    }
+    Ok(())
+}
+
+/// With `decided` a decision that touches no key lands between the offer
+/// and the confirmation of the node, and another before the reveal.
+fn session_reveal(name: &str, suite: CustodySuite, managed: bool, decided: bool) -> Result<()> {
+    use datamodel::protocols::{ShareRole, messages::AcquireCustody as M};
+    let dir = directory(name)?;
+    let mut host = host_with(NodeKeys::new(LEADER.clone(), suite));
+    host.managed.store(managed, Ordering::Relaxed);
+    let mut cfg = cluster::settings(":9443", false);
+    cfg.unredacted.custody_suite = suite;
+    host.settings = Some(cfg);
+    let (mut rt, thread) = start_for(&dir, host, true, Default::default(), &[*A])?;
+    let app = rt.application(0);
+    let alice = admin(app, *A)?;
+    write(
+        app,
+        alice,
+        Mutation::Create(invite().into()),
+        submission::ENTITY_WRITES,
+    )?;
+    let c = app.connect(*A)?;
+    let seed = Seed::generate().unwrap();
+    let mut node = enroll(app, c, submit(&seed, 1))?;
+    node.unredacted.status = NodeLifecycleStatus::MemberActive;
+    node.unredacted.operator.enrolled_time = Some(1);
+    update(app, alice, &node, 2)?;
+    let principal = entitle(app, *A, seed.principal_key(), all_scopes())?;
+    node.unredacted.principal_id = Some(principal);
+    app_request(app, alice, 4, Exchange::Write(create_space("payments")))?;
+    let worker = member(app, 2)?;
+    let mut current = position(app, *A)?;
+    let entitlement = control::entitlement(&current.state, principal)
+        .unwrap()
+        .value
+        .id;
+    let ask = |app: &Application, exchange, current: &control::Verified| -> Result<_> {
+        let (recipient, join) = join_request(
+            &seed,
+            current.control_head,
+            principal,
+            entitlement,
+            3,
+            suite,
+        );
+        let acquire = Exchange::Node(NodeRequest::Acquire(join.clone()));
+        Ok(
+            match (managed, app_request(app, worker, exchange, acquire)?) {
+                (true, Reply::MintOffer(offer)) => {
+                    let recovery = control::custody_recipient(&current.state);
+                    let (holder, _, proof) = auth::vault::accept_mint(
+                        &offer,
+                        recovery,
+                        current.control_head,
+                        2,
+                        0,
+                        &seed.signer(),
+                    )
+                    .unwrap();
+                    (holder, M::ConfirmMint(proof))
+                }
+                (false, Reply::JoinOffer(offer)) => {
+                    // The leader gives its own share, as the principal that leads.
+                    assert_eq!(offer.transfer.sender, Some(leader_principal()));
+                    let seat = auth::custodian::Seat {
+                        cluster: *A,
+                        principal,
+                        node: 2,
+                        suite,
+                        entitlement,
+                        key: &offer.custody.key,
+                    };
+                    let (holder, proof) = seat
+                        .join(&recipient, &join, &offer, &current.state)
+                        .unwrap();
+                    (holder, M::ConfirmJoin(proof))
+                }
+                _ => panic!("unexpected custody offer"),
+            },
+        )
+    };
+    let unrelated = |seed: u8| {
+        let key = Seed::from_file(&[seed; 32]).unwrap().principal_key();
+        move |p: &mut ::client::root::Proposal<'_>| {
+            p.create_principal(key);
+        }
+    };
+    if decided {
+        let (_, early) = ask(app, 9, &current)?;
+        current = decide(app, *A, unrelated(41))?;
+        app.send(
+            worker,
+            ExchangeId(9),
+            Continuation::Acquire(Box::new(early)),
+        )?;
+        assert!(matches!(result(app, worker, 9), Err(Error::Stale)));
+    }
+    // The next pass gets another offer at once.
+    let (holder, proof) = ask(app, 10, &current)?;
+    app.send(
+        worker,
+        ExchangeId(10),
+        Continuation::Acquire(Box::new(proof)),
+    )?;
+    let Reply::ConfirmedCustody(source) = result(app, worker, 10)? else {
+        panic!("missing custody receipt")
+    };
+    node.redacted.reported.key_material = Some(holdings(&[(3, source)]));
+    app_request(app, worker, 11, node_report(node, 4, 0))?;
+    if decided {
+        current = decide(app, *A, unrelated(42))?;
+    }
+    app_request(app, alice, 5, protected(app, alice, "token", b"value")?)?;
+    let recipient = custody::Recipient::new().unwrap();
+    let reader = issuer_reader(app)?;
+    let request = issuer_release(
+        &recipient,
+        SecretRef {
+            secret_id: 7,
+            version: PositiveU32(1),
+        },
+    );
+    let context = request.context.clone();
+    app.open(
+        reader,
+        ExchangeId(7),
+        Exchange::RevealSecret(Box::new(request)),
+    )?;
+    if managed {
+        let (id, query) = next_query(app, worker);
+        let NodeQuery::Contribute(call) = query else {
+            panic!("expected a contribution request")
+        };
+        assert_eq!(call.source, source);
+        // The principal of the worker is the author of its contribution
+        // and signs it.
+        let signer = seed.signer();
+        let contribution = holder
+            .contribute(
+                ShareRole::Custodian,
+                call.source,
+                principal,
+                &call.request,
+                &call.parts,
+                |digest| signer.sign(digest).as_ref().try_into().unwrap(),
+            )
+            .unwrap();
+        app.respond(worker, id, NodeReply::Contribution(contribution))?;
+    }
+    let Reply::Secret(released) = result(app, reader, 7)? else {
+        panic!("missing release")
+    };
+    // The custodian share is of the worker where the leader holds none, and
+    // the leader share of a pair is of the leader.
+    let leader = leader_principal();
+    let content = &released.content;
+    assert_eq!(
+        content.custodian.author,
+        if managed { principal } else { leader }
+    );
+    assert_eq!(
+        content.leader.as_ref().map(|c| c.author),
+        (suite == CustodySuite::Tdh2a).then_some(leader)
+    );
+    let signed = signed_in(&current.state);
+    assert_eq!(
+        recipient
+            .decrypt(context, released.content, signed)
+            .unwrap(),
+        b"value"
+    );
+    assert!(app.node_requests.try_recv().is_err());
+    rt.shutdown()?;
+    thread.join().unwrap();
+    Ok(())
+}
+
+/// The custodian of the leader takes a key the way a custodian on a worker
+/// does. It mints a pending key and joins an established one from a holder,
+/// and its inventory enters the state in a report of its own node.
+#[test]
+fn the_custodian_of_the_leader_joins_a_key_it_lost_from_a_connected_holder() -> Result<()> {
+    use auth::custodian::{Admission, Seat};
+    use datamodel::protocols::{
+        CustodySourceHolder, KeyRequestMaterial, ScopeShare, messages::AcquireCustody as M,
+    };
+    let suite = CustodySuite::Standard;
+    let dir = directory("leader-join")?;
+    let node_keys = NodeKeys::new(LEADER.clone(), suite);
+    let shares = dir.0.join("shares");
+    node_keys.attach_store(&shares)?;
+    let mut host = host_with(node_keys);
+    let vault = host.vault.current().unwrap();
+    let mut cfg = cluster::settings(":9443", false);
+    cfg.unredacted.custody_suite = suite;
+    host.settings = Some(cfg);
+    let (mut rt, thread) = start_for(&dir, host, true, Default::default(), &[*A])?;
+    let app = rt.application(0);
+    let alice = admin(app, *A)?;
+    write(
+        app,
+        alice,
+        Mutation::Create(invite().into()),
+        submission::ENTITY_WRITES,
+    )?;
+    let c = app.connect(*A)?;
+    let seed = Seed::generate().unwrap();
+    let mut node = enroll(app, c, submit(&seed, 1))?;
+    node.unredacted.status = NodeLifecycleStatus::MemberActive;
+    node.unredacted.operator.enrolled_time = Some(1);
+    update(app, alice, &node, 2)?;
+    let principal = entitle(app, *A, seed.principal_key(), all_scopes())?;
+    node.unredacted.principal_id = Some(principal);
+    app_request(app, alice, 4, Exchange::Write(create_space("payments")))?;
+    let worker = member(app, 2)?;
+    let current = position(app, *A)?;
+    let entitled = |principal| {
+        control::entitlement(&current.state, principal)
+            .unwrap()
+            .value
+            .id
+    };
+    let entitlement = entitled(principal);
+    let (recipient, join) = join_request(
+        &seed,
+        current.control_head,
+        principal,
+        entitlement,
+        3,
+        suite,
+    );
+    let acquire = Exchange::Node(NodeRequest::Acquire(join.clone()));
+    let Reply::JoinOffer(offer) = app_request(app, worker, 10, acquire)? else {
+        panic!("the leader holds the key and gives it")
+    };
+    let seat = Seat {
+        cluster: *A,
+        principal,
+        node: 2,
+        suite,
+        entitlement,
+        key: &offer.custody.key,
+    };
+    let (holder, proof) = seat
+        .join(&recipient, &join, &offer, &current.state)
+        .unwrap();
+    app.send(
+        worker,
+        ExchangeId(10),
+        Continuation::Acquire(Box::new(M::ConfirmJoin(proof))),
+    )?;
+    let Reply::ConfirmedCustody(source) = result(app, worker, 10)? else {
+        panic!("missing join receipt")
+    };
+    assert_eq!(
+        source.holder,
+        CustodySourceHolder::CustodyEntitlementId(entitlement)
+    );
+    node.redacted.reported.key_material = Some(holdings(&[(3, source)]));
+    app_request(app, worker, 11, node_report(node, 4, 0))?;
+
+    // The leader loses the key. The next custody change makes it look.
+    vault.retire(holder.public())?;
+    app_request(app, alice, 6, Exchange::Write(create_space("billing")))?;
+    let (id, query) = next_query(app, worker);
+    let NodeQuery::Transfer(transfer) = query else {
+        panic!("expected a custody transfer")
+    };
+    // The principal of the leader asks by its own entitlement, on the
+    // control head in force.
+    let leader = leader_principal();
+    assert_eq!(transfer.request.principal_id, leader);
+    assert_eq!(transfer.request.control_head, current.control_head);
+    assert_eq!(
+        transfer.request.material,
+        KeyRequestMaterial::ScopeShare(ScopeShare {
+            entitlement_id: entitled(leader),
+            key_id: transfer.custody.key.id,
+        })
+    );
+    assert_eq!(transfer.custody.key.id, 3);
+    let admission = Admission {
+        control_head: current.control_head,
+        state: &current.state,
+        key: &transfer.custody,
+    };
+    let given =
+        auth::custodian::transfer(&holder, &transfer, &admission, principal, &seed.signer())
+            .unwrap();
+    app.respond(worker, id, NodeReply::Transfer(given))?;
+    app_request(
+        app,
+        alice,
+        8,
+        Exchange::CustodialKey(KeyScope::Space(SpaceNumber(2))),
+    )?;
+    assert!(vault.share(holder.public()).is_some());
+    assert!(app.node_requests.try_recv().is_err());
+    rt.shutdown()?;
+    thread.join().unwrap();
+
+    let e = Engine::open(dir.0.join(state_file(&A)), PageSize::new(16384).unwrap())?;
+    let leader = e.latest::<Node>(1)?.unwrap();
+    let held = |n: &Node| {
+        n.redacted
+            .reported
+            .key_material
+            .as_ref()
+            .map(|m| m.private_keys.clone())
+            .unwrap_or_default()
+    };
+    assert_eq!(held(leader.value.as_ref().unwrap()), [1, 2, 3, 4]);
+    // A mint leaves the node alone. The report of the leader follows it
+    // in the same block as an event of its own.
+    let minted = e.latest::<CustodialKey>(4)?.unwrap().metadata.acceptance;
+    let reported = (1..=leader.metadata.authorship.version.0)
+        .filter_map(|v| e.version::<Node>(1, v).unwrap())
+        .find(|row| held(row.value.as_ref().unwrap()).contains(&4))
+        .unwrap()
+        .metadata
+        .acceptance;
+    assert_eq!(reported.block_seq, minted.block_seq);
+    assert_eq!(reported.write_seq, minted.write_seq + 1);
+    e.close()?;
+
+    // The reports of the leader verify when the log replays.
+    fs::remove_file(dir.0.join(state_file(&A)))?;
+    let host = host_with(restarted(LEADER.clone(), suite, &shares));
+    let (mut rt, thread) = start_for(&dir, host, false, Default::default(), &[*A])?;
+    admin(rt.application(0), *A)?;
+    rt.shutdown()?;
+    thread.join().unwrap();
+    Ok(())
+}
+
+#[test]
+fn the_custodian_of_the_leader_takes_a_new_pair_for_a_share_it_lost() -> Result<()> {
+    use auth::custodian::{Admission, Seat};
+    use datamodel::protocols::{
+        CustodySourceHolder, KeyRequestMaterial, ScopeShare, messages::AcquireCustody as M,
+    };
+    let suite = CustodySuite::Tdh2a;
+    let dir = directory("leader-join-pair")?;
+    let shares = dir.0.join("shares");
+    let node_keys = NodeKeys::new(LEADER.clone(), suite);
+    node_keys.attach_store(&shares)?;
+    let mut host = host_with(node_keys);
+    let mut cfg = cluster::settings(":9443", false);
+    cfg.unredacted.custody_suite = suite;
+    host.settings = Some(cfg);
+    let (mut rt, thread) = start_for(&dir, host, true, Default::default(), &[*A])?;
+    let app = rt.application(0);
+    let alice = admin(app, *A)?;
+    write(
+        app,
+        alice,
+        Mutation::Create(invite().into()),
+        submission::ENTITY_WRITES,
+    )?;
+    let c = app.connect(*A)?;
+    let seed = Seed::generate().unwrap();
+    let mut node = enroll(app, c, submit(&seed, 1))?;
+    node.unredacted.status = NodeLifecycleStatus::MemberActive;
+    node.unredacted.operator.enrolled_time = Some(1);
+    update(app, alice, &node, 2)?;
+    let principal = entitle(app, *A, seed.principal_key(), all_scopes())?;
+    node.unredacted.principal_id = Some(principal);
+    app_request(app, alice, 4, Exchange::Write(create_space("payments")))?;
+    let worker = member(app, 2)?;
+    let current = position(app, *A)?;
+    let entitled = |principal| {
+        control::entitlement(&current.state, principal)
+            .unwrap()
+            .value
+            .id
+    };
+    let entitlement = entitled(principal);
+    let (recipient, join) = join_request(
+        &seed,
+        current.control_head,
+        principal,
+        entitlement,
+        3,
+        suite,
+    );
+    let acquire = Exchange::Node(NodeRequest::Acquire(join.clone()));
+    let Reply::JoinOffer(offer) = app_request(app, worker, 10, acquire)? else {
+        panic!("the leader holds the key and gives it")
+    };
+    let seat = Seat {
+        cluster: *A,
+        principal,
+        node: 2,
+        suite,
+        entitlement,
+        key: &offer.custody.key,
+    };
+    let (holder, proof) = seat
+        .join(&recipient, &join, &offer, &current.state)
+        .unwrap();
+    app.send(
+        worker,
+        ExchangeId(10),
+        Continuation::Acquire(Box::new(M::ConfirmJoin(proof))),
+    )?;
+    let Reply::ConfirmedCustody(source) = result(app, worker, 10)? else {
+        panic!("missing join receipt")
+    };
+    let CustodySourceHolder::CustodianPairId(given) = source.holder else {
+        panic!("a share of a pair")
+    };
+    node.redacted.reported.key_material = Some(holdings(&[(3, source)]));
+    app_request(app, worker, 11, node_report(node, 4, 0))?;
+    rt.shutdown()?;
+    thread.join().unwrap();
+
+    let leader = leader_principal();
+    let own = |e: &Engine| -> Result<CustodianPair> {
+        Ok(e.custody_pair(3, Holder::Entitlement(entitled(leader)))?
+            .unwrap())
+    };
+    let e = Engine::open(dir.0.join(state_file(&A)), PageSize::new(16384).unwrap())?;
+    let lost = own(&e)?;
+    e.close()?;
+    let node_keys = restarted(LEADER.clone(), suite, &shares);
+    node_keys.retire(lost.custodian_point)?;
+    let host = host_with(node_keys);
+    let vault = host.vault.current().unwrap();
+    let clock = host.time.clone();
+    let (mut rt, thread) = start_for(&dir, host, false, Default::default(), &[*A])?;
+    let app = rt.application(0);
+    let alice = admin(app, *A)?;
+    let worker = member(app, 2)?;
+    app_request(app, alice, 6, Exchange::Write(create_space("billing")))?;
+    let (id, query) = next_query(app, worker);
+    let NodeQuery::Transfer(transfer) = query else {
+        panic!("expected a custody transfer")
+    };
+    assert_eq!(transfer.request.principal_id, leader);
+    assert_eq!(
+        transfer.request.material,
+        KeyRequestMaterial::ScopeShare(ScopeShare {
+            entitlement_id: entitled(leader),
+            key_id: transfer.custody.key.id,
+        })
+    );
+    assert_eq!(
+        transfer.source.holder,
+        CustodySourceHolder::CustodianPairId(given)
+    );
+    let give = |transfer: &_, position: &control::Verified| {
+        let admission = Admission {
+            control_head: position.control_head,
+            state: &position.state,
+            key: &offer.custody,
+        };
+        auth::custodian::transfer(&holder, transfer, &admission, principal, &seed.signer()).unwrap()
+    };
+    // The root decides while the donor works. The transfer for the request
+    // under the earlier head completes nothing, and the custodian asks again
+    // after its pause.
+    let later = decide(app, *A, |p| {
+        p.create_principal(Seed::from_file(&[41; 32]).unwrap().principal_key());
+    })?;
+    app.respond(worker, id, NodeReply::Transfer(give(&transfer, &current)))?;
+    assert_eq!(position(app, *A)?, later);
+    clock.store(2_000, Ordering::Relaxed);
+    assert_eq!(position(app, *A)?, later);
+    let (id, query) = next_query(app, worker);
+    let NodeQuery::Transfer(transfer) = query else {
+        panic!("expected a second custody transfer")
+    };
+    assert_eq!(transfer.request.control_head, later.control_head);
+    app.respond(worker, id, NodeReply::Transfer(give(&transfer, &later)))?;
+    app_request(
+        app,
+        alice,
+        8,
+        Exchange::CustodialKey(KeyScope::Space(SpaceNumber(2))),
+    )?;
+    rt.shutdown()?;
+    thread.join().unwrap();
+
+    let e = Engine::open(dir.0.join(state_file(&A)), PageSize::new(16384).unwrap())?;
+    let taken = own(&e)?;
+    assert_ne!(taken.id, lost.id);
+    assert!(custody::valid_pair(
+        &offer.custody,
+        &taken,
+        later.control_head
+    ));
+    assert!(vault.share(taken.custodian_point).is_some());
+    assert!(vault.share(taken.leader_point).is_some());
+    let node = e.latest::<Node>(1)?.unwrap().value.unwrap();
+    let stated = node.redacted.reported.key_material.unwrap();
+    for list in [&stated.leader_shares, &stated.custodian_shares] {
+        assert!(list.contains(&taken.id));
+        assert!(!list.contains(&lost.id));
+    }
+    e.close()?;
+    Ok(())
+}
+
+/// A decision may land between a request and its completion. The leader
+/// checks the request again before it completes, and the principal signs
+/// again on the new control head.
+#[test]
+fn a_key_request_under_an_old_head_is_stale_and_is_served_when_signed_again() -> Result<()> {
+    use datamodel::protocols::{AcquireRequest, JoinOffer, messages::AcquireCustody as M};
+    for suite in [CustodySuite::Standard, CustodySuite::Tdh2a] {
+        let (dir, mut rt, thread, _) = with_custody_suite("stale-request", suite)?;
+        let app = rt.application(0);
+        let alice = admin(app, *A)?;
+        let seed = Seed::generate().unwrap();
+        accepted(app, alice, &seed, 1)?;
+        let principal = entitle(app, *A, seed.principal_key(), all_scopes())?;
+        app_request(app, alice, 4, Exchange::Write(create_space("payments")))?;
+        let worker = member(app, 2)?;
+        let before = position(app, *A)?;
+        let entitlement = control::entitlement(&before.state, principal)
+            .unwrap()
+            .value
+            .id;
+        let ask = |position: &control::Verified| {
+            join_request(
+                &seed,
+                position.control_head,
+                principal,
+                entitlement,
+                3,
+                suite,
+            )
+        };
+        let acquire = |join: &AcquireRequest| Exchange::Node(NodeRequest::Acquire(join.clone()));
+        let accept = |position: &control::Verified,
+                      recipient: &custody::Receiver,
+                      join: &AcquireRequest,
+                      offer: &JoinOffer| {
+            let seat = auth::custodian::Seat {
+                cluster: *A,
+                principal,
+                node: 2,
+                suite,
+                entitlement,
+                key: &offer.custody.key,
+            };
+            let joined = seat.join(recipient, join, offer, &position.state);
+            M::ConfirmJoin(joined.unwrap().1)
+        };
+        let (recipient, join) = ask(&before);
+        let Reply::JoinOffer(offer) = app_request(app, worker, 10, acquire(&join))? else {
+            panic!("the leader holds the key and gives it")
+        };
+        let proof = accept(&before, &recipient, &join, &offer);
+        // Another principal gets an entitlement, which moves the control
+        // head and leaves this one as it was.
+        let other = Seed::generate().unwrap();
+        entitle(app, *A, other.principal_key(), all_scopes())?;
+        let after = position(app, *A)?;
+        assert_ne!(after.control_head, before.control_head);
+        assert_eq!(
+            control::entitlement(&after.state, principal),
+            control::entitlement(&before.state, principal)
+        );
+        app.send(
+            worker,
+            ExchangeId(10),
+            Continuation::Acquire(Box::new(proof)),
+        )?;
+        assert!(matches!(result(app, worker, 10), Err(Error::Stale)));
+        assert!(matches!(
+            app_request(app, worker, 11, acquire(&join)),
+            Err(Error::Stale)
+        ));
+        let (recipient, join) = ask(&after);
+        let Reply::JoinOffer(offer) = app_request(app, worker, 12, acquire(&join))? else {
+            panic!("the request on the control head in force is served")
+        };
+        let proof = accept(&after, &recipient, &join, &offer);
+        app.send(
+            worker,
+            ExchangeId(12),
+            Continuation::Acquire(Box::new(proof)),
+        )?;
+        assert!(matches!(
+            result(app, worker, 12)?,
+            Reply::ConfirmedCustody(_)
+        ));
+        rt.shutdown()?;
+        thread.join().unwrap();
+        // The attempt that went stale left no pair behind.
+        let e = Engine::open(dir.0.join(state_file(&A)), PageSize::new(16384).unwrap())?;
+        let of_principal = e
+            .records::<CustodianPair>()?
+            .into_iter()
+            .filter(|pair| pair.holder() == Holder::Entitlement(entitlement))
+            .count();
+        assert_eq!(
+            of_principal,
+            if suite == CustodySuite::Tdh2a { 1 } else { 0 }
+        );
+        e.close()?;
+    }
+    Ok(())
+}
+
+/// The root narrows an entitlement. No share of a scope that it lost goes
+/// to its principal any more, and what the principal held of that scope is
+/// replaced: under the standard suite the scope gets a new key epoch, under
+/// the threshold suite the pair of the entitlement is deleted.
+#[test]
+fn a_narrowed_entitlement_stops_transfers_and_the_lost_scope_rotates() -> Result<()> {
+    use datamodel::protocols::messages::AcquireCustody as M;
+    for suite in [CustodySuite::Standard, CustodySuite::Tdh2a] {
+        let (dir, mut rt, thread, _) = with_custody_suite("narrowed", suite)?;
+        let app = rt.application(0);
+        let alice = admin(app, *A)?;
+        let seed = Seed::generate().unwrap();
+        accepted(app, alice, &seed, 1)?;
+        let principal = entitle(app, *A, seed.principal_key(), all_scopes())?;
+        app_request(app, alice, 4, Exchange::Write(create_space("payments")))?;
+        let worker = member(app, 2)?;
+        let before = position(app, *A)?;
+        let entitled = |principal| {
+            control::entitlement(&before.state, principal)
+                .unwrap()
+                .value
+                .id
+        };
+        let entitlement = entitled(principal);
+        let ask = |position: &control::Verified, key| {
+            join_request(
+                &seed,
+                position.control_head,
+                principal,
+                entitlement,
+                key,
+                suite,
+            )
+        };
+        let (recipient, join) = ask(&before, 3);
+        let acquire = Exchange::Node(NodeRequest::Acquire(join.clone()));
+        let Reply::JoinOffer(offer) = app_request(app, worker, 10, acquire)? else {
+            panic!("the leader holds the key and gives it")
+        };
+        let old = offer.custody.key.clone();
+        let seat = auth::custodian::Seat {
+            cluster: *A,
+            principal,
+            node: 2,
+            suite,
+            entitlement,
+            key: &old,
+        };
+        let (_, proof) = seat.join(&recipient, &join, &offer, &before.state).unwrap();
+        app.send(
+            worker,
+            ExchangeId(10),
+            Continuation::Acquire(Box::new(M::ConfirmJoin(proof))),
+        )?;
+        assert!(matches!(
+            result(app, worker, 10)?,
+            Reply::ConfirmedCustody(_)
+        ));
+
+        let ingress = ExactScope {
+            scope: KeyScope::Ingress.into(),
+        };
+        let after = decide(app, *A, |proposal| {
+            let selectors = vec![CustodyEntitlementSelectors::ExactScope(ingress)];
+            proposal.set_entitlement(principal, selectors);
+        })?;
+        assert_eq!(
+            control::entitlement(&after.state, principal)
+                .unwrap()
+                .value
+                .id,
+            entitlement
+        );
+        // The entitlement covers ingress alone now. A request for the key
+        // of the space is refused on the control head in force as on the
+        // earlier one, and a request for the key of ingress is served.
+        let acquire = |position: &control::Verified, key| {
+            Exchange::Node(NodeRequest::Acquire(ask(position, key).1))
+        };
+        assert!(matches!(
+            app_request(app, worker, 11, acquire(&after, 3)),
+            Err(Error::Denied)
+        ));
+        assert!(matches!(
+            app_request(app, worker, 12, acquire(&before, 3)),
+            Err(Error::Stale)
+        ));
+        assert!(matches!(
+            app_request(app, worker, 13, acquire(&after, 1))?,
+            Reply::JoinOffer(_)
+        ));
+        // The custodian of the leader establishes the next epoch of the
+        // key of the space, which the principal does not get either.
+        let space = KeyScope::Space(SpaceNumber(1));
+        let Reply::CustodialKey(current) =
+            app_request(app, alice, 6, Exchange::CustodialKey(space))?
+        else {
+            panic!()
+        };
+        if suite == CustodySuite::Standard {
+            assert_eq!(current.key.epoch.0, old.epoch.0 + 1);
+            assert_ne!(current.key.public_key(), old.public_key());
+            assert!(matches!(
+                app_request(app, worker, 14, acquire(&after, current.key.id)),
+                Err(Error::Denied)
+            ));
+        } else {
+            assert_eq!(current.key, old);
+        }
+        rt.shutdown()?;
+        thread.join().unwrap();
+        let e = Engine::open(dir.0.join(state_file(&A)), PageSize::new(16384).unwrap())?;
+        assert_eq!(e.current_key(space)?, current.key);
+        let leader = Holder::Entitlement(entitled(leader_principal()));
+        if suite == CustodySuite::Tdh2a {
+            assert!(
+                e.custody_pair(3, Holder::Entitlement(entitlement))?
+                    .is_none()
+            );
+            assert!(e.custody_pair(3, leader)?.is_some());
+        }
+        e.close()?;
+    }
+    Ok(())
+}
+
+/// The root replaces the keys of both wrapping recipients in one decision.
+/// The leader asks the node that alone holds the key of a space for its
+/// copy and makes the copies of the keys of its own principal and of its
+/// guard key. Every copy is current after that. Under the threshold suite
+/// the copy of the node holds its share of the pair beside the leader
+/// share that the leader sealed for the request.
+#[test]
+fn rotated_recipients_lead_to_copies_by_every_holder_and_of_the_guard_key() -> Result<()> {
+    for suite in [CustodySuite::Standard, CustodySuite::Tdh2a] {
+        rotated_recipients(suite)?;
+    }
+    Ok(())
+}
+
+/// The inventory once the reconciler of the leader has reached a state.
+fn settled(
+    app: &mut Application,
+    reached: impl Fn(&datamodel::protocols::RecoveryInventory) -> bool,
+) -> Result<Box<datamodel::protocols::RecoveryInventory>> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let found = inventory(app, *A)?;
+        if reached(&found) {
+            return Ok(found);
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the reconciler did not settle: {:?} {:?}",
+            found.work,
+            found.coverage
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn rotated_recipients(suite: CustodySuite) -> Result<()> {
+    use ::client::root::Purpose;
+    use datamodel::{
+        entities::core::{CustodialKeyRecovery, CustodianPairHolder, ShareProof},
+        partitions::{
+            redacted::CustodialKeyRecoveryMaterial as Sealed,
+            unredacted::CustodialKeyRecoveryMaterial as Points,
+        },
+        protocols::{
+            CustodySourceHolder as By, KeyWork, KeyWorkKind, KeyWorkMaterial,
+            messages::AcquireCustody as M,
+        },
+        wire::OperationErrorRejection as Refused,
+    };
+    let dir = directory("rotated-recipients")?;
+    let mut host = host_with(NodeKeys::new(LEADER.clone(), suite));
+    host.managed.store(true, Ordering::Relaxed);
+    let mut cfg = cluster::settings(":9443", false);
+    cfg.unredacted.custody_suite = suite;
+    host.settings = Some(cfg);
+    let clock = host.time.clone();
+    let (mut rt, thread) = start_for(&dir, host, true, Default::default(), &[*A])?;
+    let app = rt.application(0);
+    let alice = admin(app, *A)?;
+    let seed = Seed::generate().unwrap();
+    let mut node = accepted(app, alice, &seed, 1)?;
+    // The leader holds the key of ingress and the node the keys of the
+    // spaces. The key of the leader scope is of the leader in any case.
+    let ingress = ExactScope {
+        scope: KeyScope::Ingress.into(),
+    };
+    let mut principal = 0;
+    let before = decide(app, *A, |proposal| {
+        proposal.set_entitlement(
+            leader_principal(),
+            vec![CustodyEntitlementSelectors::ExactScope(ingress)],
+        );
+        principal = proposal.create_principal(seed.principal_key());
+        let spaces = CustodyEntitlementSelectors::AllSpaces(AllSpaces {});
+        proposal.set_entitlement(principal, vec![spaces]);
+    })?;
+    node.unredacted.principal_id = Some(principal);
+    let entitlement = control::entitlement(&before.state, principal)
+        .unwrap()
+        .value
+        .id;
+    app_request(app, alice, 4, Exchange::Write(create_space("payments")))?;
+    let worker = member(app, 2)?;
+    let (_, join) = join_request(&seed, before.control_head, principal, entitlement, 3, suite);
+    let acquire = Exchange::Node(NodeRequest::Acquire(join));
+    let Reply::MintOffer(offer) = app_request(app, worker, 10, acquire)? else {
+        panic!("nobody holds the key of the space")
+    };
+    let signer = seed.signer();
+    let (share, _, proof) = auth::vault::accept_mint(
+        &offer,
+        control::custody_recipient(&before.state),
+        before.control_head,
+        2,
+        0,
+        &signer,
+    )
+    .unwrap();
+    app.send(
+        worker,
+        ExchangeId(10),
+        Continuation::Acquire(Box::new(M::ConfirmMint(proof))),
+    )?;
+    let Reply::ConfirmedCustody(source) = result(app, worker, 10)? else {
+        panic!("missing mint receipt")
+    };
+    // A copy takes the points of a pair and reads neither proof.
+    let blank = ShareProof {
+        challenge: [0; 32],
+        response: [0; 32],
+        second_response: None,
+    };
+    let pair = match source.holder {
+        By::CustodyEntitlementId(id) => {
+            assert_eq!((id, suite), (entitlement, CustodySuite::Standard));
+            None
+        }
+        By::CustodianPairId(id) => Some(CustodianPair {
+            id,
+            key_id: 3,
+            holder: CustodianPairHolder::CustodyEntitlementId(entitlement),
+            custodian_point: share.public(),
+            leader_point: offer.terms.leader_point.unwrap(),
+            custodian_proof: blank.clone(),
+            leader_proof: blank,
+        }),
+        By::LeaderAndStandbys(_) => panic!("wrong source"),
+    };
+    assert_eq!(pair.is_some(), suite == CustodySuite::Tdh2a);
+    node.redacted.reported.key_material = Some(holdings(&[(3, source)]));
+    app_request(app, worker, 11, node_report(node, 4, 0))?;
+
+    // The custodian of the leader establishes the key of ingress alone.
+    let established = settled(app, |found| {
+        found.work.is_empty() && found.coverage.keys.len() == 3
+    })?;
+    let old = established.coverage.clone();
+    assert_eq!(
+        old.custody,
+        WrappingKeyRef::from(control::custody_recipient(&before.state))
+    );
+    for key in &old.keys {
+        assert_eq!(
+            (&key.copies[..], key.current),
+            (&[old.custody.clone()][..], true)
+        );
+    }
+    let [guard] = &old.guard_keys[..] else {
+        panic!("the founding established one guard version")
+    };
+    assert_eq!(
+        (&guard.copies[..], guard.current),
+        (&[old.guard.clone()][..], true)
+    );
+
+    let rotated = decide(app, *A, |proposal| {
+        proposal.rotate_recipient(Purpose::Custody).unwrap();
+        proposal.rotate_recipient(Purpose::Guard).unwrap();
+    })?;
+    let recipient = control::custody_recipient(&rotated.state);
+    let custody = WrappingKeyRef::from(recipient);
+    let guard = WrappingKeyRef::from(control::guard_recipient(&rotated.state));
+    for (new, old) in [(&custody, &old.custody), (&guard, &old.guard)] {
+        assert_eq!(
+            (new.recipient_id, new.version.0),
+            (old.recipient_id, old.version.0 + 1)
+        );
+    }
+    // The node signs the copy that the leader asks for, as it signs any
+    // write of its own.
+    let copy_for = |to, request: &datamodel::protocols::RewrapRequest| {
+        let leader_share = request
+            .pair
+            .as_ref()
+            .map(|p| p.wrapped_leader_share.clone());
+        let copy = custody::recovery_copy(
+            to,
+            &request.custody,
+            &share,
+            pair.as_ref().zip(leader_share),
+        );
+        let mut write = datamodel::protocols::ProposedWrite {
+            header: datamodel::protocols::ProposalHeader {
+                author_kind: AuthorKind::Node,
+                author: 2,
+                session: None,
+                operation_id: datamodel::operation_id::cluster::REWRAP_CUSTODY,
+                author_time: clock.load(Ordering::Relaxed),
+                nonce: datamodel::protocols::ProposedWrite::fresh_nonce(),
+            },
+            mutations: vec![Mutation::Create(copy.unwrap().into()).into()],
+            signature: None,
+        };
+        auth::authority::NodeSigner::new(*A, &seed)
+            .sign(&mut write, None)
+            .unwrap();
+        NodeReply::Rewrap(Box::new(write))
+    };
+    let asked = |app: &Application| {
+        let (id, NodeQuery::Rewrap(request)) = next_query(app, worker) else {
+            panic!("expected a request for a copy")
+        };
+        assert_eq!(request.recipient, custody);
+        assert_eq!(request.custody.key.id, 3);
+        assert_eq!(
+            request.pair.as_ref().map(|asked| asked.pair_id),
+            pair.as_ref().map(|pair| pair.id)
+        );
+        (id, request)
+    };
+    let answered = |app: &Application, id| {
+        let answer = app
+            .node_requests
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap();
+        let ServerRequest::Answer {
+            connection,
+            id: of,
+            result,
+        } = answer
+        else {
+            panic!("expected the answer to the copy, got {answer:?}")
+        };
+        assert_eq!((connection, of), (worker, id));
+        result
+    };
+    // A copy for the version that the root replaced is refused by its
+    // law. The copy stays work of the node, and the leader asks for it
+    // again when the time of the first request is over.
+    let (id, request) = asked(app);
+    let earlier = control::custody_recipient(&before.state);
+    app.respond(worker, id, copy_for(earlier, &request))?;
+    let refused = answered(app, id).unwrap_err();
+    assert!(matches!(refused.rejection, Refused::LawViolations(_)));
+    let waiting = settled(app, |found| found.work.len() == 1)?;
+    assert_eq!(
+        waiting.work,
+        [KeyWork {
+            kind: KeyWorkKind::RewrapCustody,
+            principal_id: Some(principal),
+            material: KeyWorkMaterial::CustodialKeyId(3),
+        }]
+    );
+    assert!(app.node_requests.try_recv().is_err());
+    clock.store(31_000, Ordering::Relaxed);
+    inventory(app, *A)?;
+    let (id, request) = asked(app);
+    app.respond(worker, id, copy_for(recipient, &request))?;
+    assert_eq!(answered(app, id).unwrap().entity_ids.len(), 1);
+
+    let after = settled(app, |found| {
+        let c = &found.coverage;
+        c.keys.iter().all(|key| key.current) && c.guard_keys.iter().all(|key| key.current)
+    })?;
+    assert!(after.work.is_empty());
+    assert_eq!(
+        (&after.coverage.custody, &after.coverage.guard),
+        (&custody, &guard)
+    );
+    assert_eq!(after.coverage.keys.len(), 3);
+    for key in &after.coverage.keys {
+        assert_eq!(key.copies, [old.custody.clone(), custody.clone()]);
+    }
+    let [covered] = &after.coverage.guard_keys[..] else {
+        panic!("the rotation of a recipient makes no guard version")
+    };
+    assert_eq!(covered.copies, [old.guard.clone(), guard]);
+    assert!(app.node_requests.try_recv().is_err());
+    rt.shutdown()?;
+    thread.join().unwrap();
+
+    let e = Engine::open(dir.0.join(state_file(&A)), PageSize::new(16384).unwrap())?;
+    assert!(e.key_work()?.0.is_empty());
+    let copies = e.records::<CustodialKeyRecovery>()?;
+    let of_space = |copy: &&CustodialKeyRecovery| {
+        copy.unredacted.key_id == 3 && copy.unredacted.recipient == custody
+    };
+    let [copy] = &copies.iter().filter(of_space).collect::<Vec<_>>()[..] else {
+        panic!("one copy of the key of the space for the version in force")
+    };
+    match (&copy.redacted.material, &copy.unredacted.material) {
+        (Sealed::Standard(_), Points::Standard(_)) => assert_eq!(pair, None),
+        (Sealed::Threshold(shares), Points::Threshold(points)) => {
+            let (pair, asked) = (pair.unwrap(), request.pair.unwrap());
+            assert_eq!(
+                (points.custodian_point, points.leader_point),
+                (pair.custodian_point, pair.leader_point)
+            );
+            assert_eq!(shares.wrapped_leader_share, asked.wrapped_leader_share);
+        }
+        _ => panic!("the two parts of the copy are of one suite"),
+    }
+    e.close()?;
+    Ok(())
+}
+
+#[test]
+fn a_member_that_answers_with_a_malformed_message_is_closed_and_its_queries_fail_over() -> Result<()>
+{
+    use super::super::edge_tests::{recv, reply, send};
+    use ::client::{Message as External, msg, payload as p};
+    use datamodel::{codec, operation_id::cluster};
+    use runtime::{Peer, wire::Command};
+
+    let dir = directory("member-answer")?;
+    let (mut rt, worker) = start(&dir, host(), true)?;
+    let g = rt.gateway();
+    let app = rt.application(0);
+    let alice = admin(app, *A)?;
+    write(
+        app,
+        alice,
+        Mutation::Create(invite().into()),
+        submission::ENTITY_WRITES,
+    )?;
+    let c = app.connect(*A)?;
+    let mut n = enroll(app, c, submit(&Seed::generate().unwrap(), 1))?;
+    n.unredacted.status = NodeLifecycleStatus::MemberActive;
+    n.unredacted.operator.enrolled_time = Some(1);
+    update(app, alice, &n, 2)?;
+    let two = member(app, 2)?;
+    let logs = || {
+        Exchange::Observe(Observation::DeploymentLogs(LogQuery {
+            scope: WorkloadFilter {
+                component: Some(Component::Agent),
+                node_id: Some(1),
+                ..Default::default()
+            },
+            ..Default::default()
+        }))
+    };
+    let metrics = Exchange::Observe(Observation::Metrics(MetricsQuery {
+        scope: Scope::Nodes(None),
+        mode: Mode::Latest,
+        fields: vec![],
+    }));
+    let rows = |count| {
+        msg::QueryLogs::Result(LogResults {
+            records: vec![LogRecord::default(); count],
+            ..Default::default()
+        })
+    };
+    io_runtime().block_on(async {
+        let connect = || async {
+            let mut one = g.connect(*A, Peer::Member(1)).await.unwrap();
+            assert!(matches!(recv(&mut one).await, Command::SetLimit(_)));
+            send(&one, 1, msg::GithubCredentials::Request(p::Empty {})).await;
+            reply(&mut one, 1).await;
+            one
+        };
+        let mut one = connect().await;
+        app.open(alice, ExchangeId(3), logs()).unwrap();
+        app.open(alice, ExchangeId(5), metrics).unwrap();
+        let mut asked = vec![];
+        for _ in 0..2 {
+            let Command::Send(body) = recv(&mut one).await else {
+                panic!()
+            };
+            asked.push(protocol::Frame::decode(&body).unwrap());
+        }
+        let [query, other] = asked.as_slice() else {
+            panic!()
+        };
+        assert!(matches!(query.message, External::QueryLogs(_)));
+        assert!(matches!(other.message, External::QueryMetrics(_)));
+        let (pending, _) = next_query(app, two);
+
+        let mut malformed = vec![];
+        codec::put_varint(&mut malformed, query.id.0);
+        codec::put_varint(&mut malformed, cluster::QUERY_LOGS.into());
+        let body = [(protocol::tag::QueryLogs::Result << 3 | 2) as u8, 0xff];
+        codec::put_len_prefixed(&mut malformed, &body);
+        one.input.reserve().await.submit(malformed.into()).unwrap();
+        let closed = tokio::time::timeout(Duration::from_secs(5), one.output.recv());
+        assert!(closed.await.unwrap().is_none());
+
+        assert!(matches!(result(app, alice, 3), Err(Error::Unavailable)));
+        let sample = Sample {
+            source: MetricSource {
+                node_id: 2,
+                instance: None,
+            },
+            ..Default::default()
+        };
+        let answer = NodeReply::Metrics(datamodel::views::of(&MetricResults {
+            data: MetricData::Latest(Latest {
+                samples: vec![sample],
+                volumes: vec![],
+            }),
+            warnings: vec![],
+        }));
+        app.respond(two, pending, answer).unwrap();
+        let Ok(Reply::Metrics(merged)) = result(app, alice, 5) else {
+            panic!()
+        };
+        assert_eq!(
+            merged.warnings().collect::<Vec<_>>(),
+            ["metrics unavailable on node 1"]
+        );
+        assert!(app_request(app, alice, 7, Exchange::Head).is_ok());
+
+        let mut one = connect().await;
+        app.open(alice, ExchangeId(9), logs()).unwrap();
+        let Command::Send(body) = recv(&mut one).await else {
+            panic!()
+        };
+        let query = protocol::Frame::decode(&body).unwrap();
+        send(&one, query.id.0, rows(3)).await;
+        assert!(matches!(
+            result(app, alice, 9),
+            Ok(Reply::DeploymentLogs(rows)) if rows.records().len() == 3
+        ));
+    });
+    rt.shutdown()?;
+    worker.join().unwrap();
     Ok(())
 }
 
 #[path = "handover.rs"]
 mod handover;
+
+#[path = "root_custody.rs"]
+mod root_custody;

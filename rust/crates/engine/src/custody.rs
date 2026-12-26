@@ -1,29 +1,310 @@
 //! Inline consequences reserve epochs. Only an authenticated acquisition
 //! can establish one, and only after its participants persist their parts.
 use crate::{
-    Engine, EntityRecord, EntityType, Error, Mutation, Result, WriteContext, operations::system,
-    series::*,
+    Engine, EntityRecord, EntityType, Error, Mutation, Result, WriteContext, hold, law,
+    operations::system, series::*, verifier::proof::require,
 };
+use curve25519_dalek::{ristretto::CompressedRistretto, traits::IsIdentity};
 use datamodel::partitions::{redacted as private, unredacted as public};
-use datamodel::{entities::core::*, protocols::PreparedRoot};
-use std::collections::{BTreeMap, BTreeSet};
+use datamodel::views::{ViewRecord, core::CustodialKeyRecoveryView};
+use datamodel::{
+    Record,
+    block::{AuthorKind, MutationHeader, MutationKind, WriteEvent},
+    control::ControlState,
+    custody::{Holder, Scope},
+    entities::core::*,
+    operation_id::{client, cluster},
+    protocols::{
+        CustodyKeyContext, CustodySource, CustodySourceHolder, KeyRequest, ProposalHeader,
+        ProposedWrite,
+    },
+    views::redacted::CustodialKeyRecoveryMaterialView,
+};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
+
+pub(crate) mod epochs;
+pub(crate) mod guard;
+pub mod reconcile;
+mod recovery;
+pub use guard::FIRST_GUARD_VERSION;
+pub use reconcile::{KeyInventory, reconcile};
 
 #[derive(Default, PartialEq)]
 pub(crate) struct Changes {
     pub created: Vec<SpaceNumber>,
     pub deleted: Vec<SpaceNumber>,
-    pub admitted: Vec<u64>,
-    pub evicted: BTreeSet<u64>,
-    pub system: bool,
+    /// The first epochs of the ingress scope and of the leader scope.
+    pub founding: bool,
 }
 
 fn empty_inventory() -> KeyMaterialStatus {
     KeyMaterialStatus {
-        machine_slots: vec![],
+        guard_keys: vec![],
         private_keys: vec![],
-        primary_shares: vec![],
+        leader_shares: vec![],
         custodian_shares: vec![],
     }
+}
+
+pub(crate) fn may_act(state: &ControlState, principal: u32, holder: Holder, scope: Scope) -> bool {
+    match holder {
+        Holder::Entitlement(id) => ::control::entitlement(state, principal).is_some_and(|e| {
+            e.value.id == id && ::control::covers(&e.value.selectors, &scope.into())
+        }),
+        Holder::LeaderAndStandbys => {
+            ::control::leader(state).id == principal && scope == Scope::Leader
+        }
+    }
+}
+
+/// The epoch is the leadership epoch of the block that holds the contribution.
+pub(crate) fn check_offer(
+    control: &::control::Verified,
+    epoch: u64,
+    offer: &MintOffer,
+) -> Result<()> {
+    let state = &control.state;
+    let t = &offer.terms;
+    let leader = ::control::leader(state);
+    hold(
+        t.cluster == control.cluster_id
+            && t.leader == leader.id
+            && u64::from(t.leadership_epoch.0) == epoch,
+        &law::CUSTODIAN_CONTRIBUTION_CURRENT_OFFER,
+    )?;
+    let recipient = ::control::custody_recipient(state);
+    hold(
+        t.recovery_recipient == WrappingKeyRef::from(recipient)
+            && t.recovery_key_hash
+                == <[u8; 32]>::from(Sha256::digest(&recipient.value.wrapping_key.public_key)),
+        &law::CUSTODIAN_CONTRIBUTION_RECOVERY_RECIPIENT,
+    )?;
+    hold(
+        match t.holder() {
+            Holder::Entitlement(id) => state
+                .custody_entitlements
+                .iter()
+                .any(|e| e.value.id == id && ::control::covers(&e.value.selectors, &t.scope.kind)),
+            Holder::LeaderAndStandbys => t.scope() == Scope::Leader,
+        },
+        &law::CUSTODIAN_CONTRIBUTION_OFFER_HOLDER,
+    )?;
+    crate::control::verify_bytes(
+        &leader.signing_key.public_key,
+        &t.digest(),
+        &offer.signature,
+    )
+}
+
+/// A key record enters the state only through the operation that owns it.
+/// The founding block holds the first guard key and its recovery copy.
+pub(crate) fn check_key_event<'a>(
+    block: u64,
+    op: u32,
+    changes: impl IntoIterator<Item = &'a MutationHeader>,
+) -> Result<()> {
+    use MutationKind::*;
+    let founding = block == 1 && op == system::BOOTSTRAP_ACCESS;
+    for h in changes {
+        let first = founding && h.entity_id == 1;
+        let owned = match (h.entity_type, h.kind) {
+            (GUARD_KEY, Create) => {
+                first || op == client::ROTATE_GUARD_KEY || op == system::APPLY_CONTROL
+            }
+            (GUARD_KEY, Update) => op == system::ESTABLISH_GUARD_KEY,
+            (GUARD_KEY, Delete) => return Err(Error::Law(&law::GUARD_KEY_RETAINED)),
+            (GUARD_KEY_RECOVERY, Create) => {
+                first
+                    || op == system::ESTABLISH_GUARD_KEY
+                    || op == system::REWRAP_GUARD_KEY
+                    || op == client::REWRAP_RECOVERY
+            }
+            (CUSTODIAL_KEY_RECOVERY, Create) => {
+                op == system::ACQUIRE_CUSTODY
+                    || op == cluster::REWRAP_CUSTODY
+                    || op == client::REWRAP_RECOVERY
+            }
+            (GUARD_KEY_RECOVERY | CUSTODIAL_KEY_RECOVERY, Delete) => {
+                op == client::RETIRE_RECOVERY_COPIES
+            }
+            (GUARD_KEY_RECOVERY, Update) => {
+                return Err(Error::Law(&law::GUARD_KEY_RECOVERY_NEVER_UPDATED));
+            }
+            (CUSTODIAL_KEY_RECOVERY, Update) => {
+                return Err(Error::Law(&law::CUSTODIAL_KEY_RECOVERY_NEVER_UPDATED));
+            }
+            (CUSTODIAN_PAIR, Create) => {
+                op == system::ACQUIRE_CUSTODY || op == system::APPLY_CONTROL
+            }
+            (GUARD_KEY | GUARD_KEY_RECOVERY | CUSTODIAL_KEY_RECOVERY | CUSTODIAN_PAIR, Clone) => {
+                false
+            }
+            _ => true,
+        };
+        require(owned)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn lost_pairs<'a>(
+    losses: &[::control::EntitlementLoss],
+    keys: &[CustodialKey],
+    pairs: &'a [CustodianPair],
+) -> Vec<&'a CustodianPair> {
+    let mut lost: Vec<_> = pairs
+        .iter()
+        .filter(|pair| {
+            let Holder::Entitlement(id) = pair.holder() else {
+                return false;
+            };
+            let key = keys
+                .iter()
+                .find(|k| k.id == pair.key_id)
+                .expect("a pair names a retained key");
+            losses
+                .iter()
+                .any(|loss| loss.entitlement_id == id && loss.lost(&key.scope.kind))
+        })
+        .collect();
+    lost.sort_by_key(|pair| pair.id);
+    lost
+}
+
+fn point(bytes: [u8; 32]) -> Option<curve25519_dalek::RistrettoPoint> {
+    CompressedRistretto(bytes)
+        .decompress()
+        .filter(|p| !p.is_identity())
+}
+
+pub(crate) fn sums(custodian: [u8; 32], leader: [u8; 32], public: [u8; 32]) -> bool {
+    point(custodian)
+        .zip(point(leader))
+        .is_some_and(|(custodian, leader)| Some(custodian + leader) == point(public))
+}
+
+/// The proofs of the pairs of a leader replacement bind the head before the
+/// decision, since the decision commits to those pairs. Every other pair
+/// binds the head in force.
+pub(crate) fn check_pair(
+    control: &::control::Verified,
+    proof_head: [u8; 32],
+    suite: CustodySuite,
+    key: CustodialKey,
+    pair: &CustodianPair,
+) -> Result<()> {
+    let holder = pair.holder();
+    hold(
+        holder.entitlement().is_none_or(|id| {
+            control
+                .state
+                .custody_entitlements
+                .iter()
+                .any(|e| e.value.id == id && ::control::covers(&e.value.selectors, &key.scope.kind))
+        }),
+        &law::CUSTODIAN_PAIR_LIVE_HOLDER,
+    )?;
+    hold(
+        (holder == Holder::LeaderAndStandbys) == (key.scope() == Scope::Leader),
+        &law::CUSTODIAN_PAIR_LEADER_SCOPE,
+    )?;
+    hold(
+        suite == CustodySuite::Tdh2a,
+        &law::CUSTODIAN_PAIR_THRESHOLD_SUITE,
+    )?;
+    hold(
+        key.public_key().is_some(),
+        &law::CUSTODIAN_PAIR_ESTABLISHED_KEY,
+    )?;
+    let context = CustodyKeyContext {
+        cluster: control.cluster_id,
+        suite,
+        key,
+    };
+    hold(
+        ::custody::valid_pair(&context, pair, proof_head),
+        &law::CUSTODIAN_PAIR_VERIFIED_PAIR,
+    )
+}
+
+pub(crate) fn wrap_hash(copy: &CustodialKeyRecoveryView) -> [u8; 32] {
+    match copy.redacted().material() {
+        CustodialKeyRecoveryMaterialView::Standard(s) => {
+            Sha256::digest(s.wrapped_private_key().as_bytes())
+        }
+        CustodialKeyRecoveryMaterialView::Threshold(s) => {
+            Sha256::digest(s.wrapped_custodian_share().as_bytes())
+        }
+    }
+    .into()
+}
+
+pub(crate) struct Establishment<'a> {
+    pub control_head: [u8; 32],
+    pub contribution: &'a CustodianContribution,
+    pub before: &'a CustodialKey,
+    pub after: &'a CustodialKey,
+    pub copy: &'a public::CustodialKeyRecovery,
+    pub wrap: [u8; 32],
+    pub pair: Option<&'a CustodianPair>,
+}
+
+pub(crate) fn check_establishment(e: &Establishment<'_>) -> Result<()> {
+    let t = &e.contribution.offer.terms;
+    hold(
+        t.key_id == e.before.id
+            && t.key_epoch == e.before.epoch
+            && t.scope == e.before.scope
+            && e.before.public_key().is_none(),
+        &law::CUSTODIAN_CONTRIBUTION_PENDING_EPOCH,
+    )?;
+    hold(
+        t.leader_point.is_some() == e.pair.is_some(),
+        &law::CUSTODIAN_CONTRIBUTION_SUITE,
+    )?;
+    let confirmation = e.contribution.confirmation();
+    let minted = ::custody::minted(&e.contribution.offer, &confirmation, e.control_head);
+    hold(
+        minted.is_some_and(|minted| minted.key == *e.after)
+            && e.pair.is_none_or(|pair| {
+                pair.key_id == t.key_id
+                    && pair.holder() == t.holder()
+                    && Some(pair.leader_point) == t.leader_point
+                    && pair.custodian_point == e.contribution.custodian_point
+            }),
+        &law::CUSTODIAN_CONTRIBUTION_ESTABLISHMENT,
+    )?;
+    let points = match (&e.copy.material, e.pair) {
+        (public::CustodialKeyRecoveryMaterial::Standard(_), None) => true,
+        (public::CustodialKeyRecoveryMaterial::Threshold(v), Some(pair)) => {
+            v.leader_point == pair.leader_point && v.custodian_point == pair.custodian_point
+        }
+        _ => return Err(Error::Law(&law::CUSTODIAL_KEY_RECOVERY_SUITE)),
+    };
+    hold(
+        points
+            && e.copy.key_id == e.after.id
+            && e.copy.recipient == t.recovery_recipient
+            && e.contribution.recovery_hash == e.wrap,
+        &law::CUSTODIAL_KEY_RECOVERY_ORIGINAL_WRAP,
+    )
+}
+
+pub(crate) fn replacement_pairs(live: &[CustodianPair], supplied: &[CustodianPair]) -> Result<()> {
+    let mut replaced = BTreeSet::new();
+    for pair in supplied {
+        hold(
+            live.iter()
+                .any(|old| old.key_id == pair.key_id && old.holder() == pair.holder())
+                && replaced.insert((pair.key_id, pair.holder())),
+            &law::CONTROL_EFFECTS_LEADER_REPLACEMENT,
+        )?;
+    }
+    hold(
+        live.iter()
+            .all(|old| replaced.contains(&(old.key_id, old.holder()))),
+        &law::CONTROL_EFFECTS_LEADER_REPLACEMENT,
+    )
 }
 
 impl Engine {
@@ -33,48 +314,35 @@ impl Engine {
             .collect()
     }
 
-    pub fn recovery_copies(&self, root: RootKey) -> Result<PreparedRoot> {
-        let mut slots = self.records::<SecretKeyslot>()?;
-        slots.retain(|s| match &s.unredacted.recipient {
-            public::SecretKeyslotRecipient::Recovery(r) => r.root_key_id == root.id,
-            public::SecretKeyslotRecipient::Machine(_) => false,
-        });
-        let mut custody = self.records::<CustodialKeyRecovery>()?;
-        custody.retain(|r| r.unredacted.root_key_id == root.id);
-        Ok(PreparedRoot {
-            root,
-            slots,
-            custody,
-        })
+    pub(crate) fn record_views<T: EntityRecord + ViewRecord>(
+        &self,
+    ) -> impl Iterator<Item = Result<T::View>> + '_ {
+        self.live(T::TYPE as u32)
+            .map(|id| self.latest_view::<T>(id).map(|r| r.unwrap().value.unwrap()))
     }
 
-    pub fn assignment(&self, node: u64) -> Result<Option<CustodyAssignment>> {
-        for (series, id) in self.indexes().laws.referring_to(NODE, node) {
-            if series == CUSTODY_ASSIGNMENT {
-                return Ok(self.latest::<CustodyAssignment>(id)?.and_then(|v| v.value));
-            }
-        }
-        Ok(None)
-    }
-
-    pub fn custody_pair(&self, key: u64, assignment: u64) -> Result<Option<CustodianPair>> {
+    pub fn custody_pair(&self, key: u64, holder: Holder) -> Result<Option<CustodianPair>> {
         for (series, id) in self.indexes().laws.referring_to(CUSTODIAL_KEY, key) {
             if series == CUSTODIAN_PAIR {
-                let pair = self.latest::<CustodianPair>(id)?.unwrap().value.unwrap();
-                if pair.assignment_id == assignment {
-                    return Ok(Some(pair));
+                let pair = self
+                    .latest_view::<CustodianPair>(id)?
+                    .unwrap()
+                    .value
+                    .unwrap();
+                if Holder::from(pair.holder()) == holder {
+                    return Ok(Some(pair.to_owned_record()?));
                 }
             }
         }
         Ok(None)
     }
 
-    pub fn current_key(&self, space: Option<SpaceNumber>) -> Result<CustodialKey> {
+    pub fn current_key(&self, scope: Scope) -> Result<CustodialKey> {
         let id = self
             .indexes()
             .laws
             .custody_keys
-            .range((space, 0, 0)..=(space, u64::MAX, u64::MAX))
+            .range((scope, 0, 0)..=(scope, u64::MAX, u64::MAX))
             .next_back()
             .ok_or(Error::Unavailable)?
             .2;
@@ -83,7 +351,7 @@ impl Engine {
         Ok(key)
     }
 
-    /// A lost remote primary share can be replaced by a sibling join.
+    /// A lost remote leader share can be replaced by a sibling join.
     pub fn retire_pairs(&mut self, now: i64, missing: &[u64]) -> Result<()> {
         self.write(now, |w| {
             let changes = missing
@@ -94,92 +362,93 @@ impl Engine {
         })
     }
 
-    /// A disaster restore invalidates every old primary share. Siblings
-    /// see their missing pairs in core and request new ones.
-    pub fn restore_pairs(&mut self, now: i64, pairs: Vec<CustodianPair>) -> Result<()> {
-        self.write(now, |w| {
-            if w.established_keys()?
-                .into_iter()
-                .ne(pairs.iter().map(|p| p.key_id))
-            {
-                return Err(Error::Host("custodial key inventory changed"));
-            }
-            let mut changes = vec![];
-            for id in w.live_ids(CUSTODIAN_PAIR) {
-                changes.push(w.delete(EntityType::CustodianPair, id)?);
-            }
-            for (i, mut p) in pairs.into_iter().enumerate() {
-                p.id = w.next_id(CUSTODIAN_PAIR) + i as u64;
-                changes.push(Mutation::Create(p.into()));
-            }
-            w.install_material(changes)
-        })
+    pub fn custody_suite(&self) -> Result<CustodySuite> {
+        Ok(self
+            .latest_view::<SystemConfig>(1)?
+            .and_then(|v| v.value)
+            .ok_or(Error::Unavailable)?
+            .unredacted()
+            .custody_suite())
     }
 
-    pub fn install_machine_slots(&mut self, now: i64, slots: Vec<SecretKeyslot>) -> Result<()> {
-        self.write(now, |w| {
-            let mut changes = vec![];
-            let leader = w.primary_header(system::PREPARE_CUSTODY).author;
-            for id in w.live_ids(SECRET_KEYSLOT) {
-                let slot = w.view().require::<SecretKeyslot>(id)?;
-                if let public::SecretKeyslotRecipient::Machine(m) = slot.unredacted.recipient
-                    && m.node_id == leader
-                {
-                    changes.push(w.delete(EntityType::SecretKeyslot, id)?);
+    /// What the leader and the standbys hold of each established key of the
+    /// leader scope, by key ID: the public key under Standard, the custodian
+    /// point of its pair under TDH2a.
+    pub fn leader_scope_points(&self) -> Result<Vec<(u64, [u8; 32])>> {
+        let suite = self.custody_suite()?;
+        let mut points = vec![];
+        for key in self.records::<CustodialKey>()? {
+            let Some(public) = key.public_key().filter(|_| key.scope() == Scope::Leader) else {
+                continue;
+            };
+            match suite {
+                CustodySuite::Standard => points.push((key.id, public)),
+                CustodySuite::Tdh2a => {
+                    if let Some(pair) = self.custody_pair(key.id, Holder::LeaderAndStandbys)? {
+                        points.push((key.id, pair.custodian_point));
+                    }
                 }
             }
-            for (i, mut s) in slots.into_iter().enumerate() {
-                s.unredacted.id = w.next_id(SECRET_KEYSLOT) + i as u64;
-                changes.push(Mutation::Create(s.into()));
-            }
-            w.install_material(changes)
-        })
+        }
+        Ok(points)
     }
 
-    /// Rebuild once from the machine store during installation or recovery.
-    pub fn report_inventory(
+    /// The update of the leader's own node that states the inventory of
+    /// its machine store, for the leader to sign as a report of the node.
+    /// None when the node states it already.
+    pub fn inventory_report(
         &mut self,
         now: i64,
-        inventory: impl FnOnce(&[CustodialKey], &[CustodianPair], &[SecretKeyslot]) -> KeyMaterialStatus,
-    ) -> Result<()> {
+        inventory: impl FnOnce(&[CustodialKey], &[CustodianPair], &[GuardKey]) -> KeyMaterialStatus,
+    ) -> Result<Option<Mutation>> {
         self.write(now, |w| {
             let status = inventory(&w.material()?, &w.material()?, &w.material()?);
-            let mut node = w.view().require::<Node>(w.leader())?;
-            if node.redacted.reported.key_material.as_ref() != Some(&status) {
-                node.redacted.reported.key_material = Some(status);
-                w.install_material(vec![w.put(node)?])?;
+            let mut node = w.view().require::<Node>(w.leader_node())?;
+            if node.redacted.reported.key_material.as_ref() == Some(&status) {
+                return Ok(None);
             }
-            Ok(())
+            node.redacted.reported.key_material = Some(status);
+            Ok(Some(w.put(node)?))
         })
     }
 
     /// Recheck the staged view, including changes accepted earlier this turn.
     /// A mint establishes the reserved epoch and its recovery in one write.
+    /// The leader alone acquires a key of the leader scope, for itself and
+    /// the standbys.
     pub fn acquire_custody(
         &mut self,
         now: i64,
         node: u64,
-        assignment: u64,
+        holder: Holder,
         key: CustodialKey,
-        recovery: Option<(CustodialKeyRecovery, datamodel::protocols::AuthoredWrite)>,
+        recovery: Option<(CustodialKeyRecovery, ProposedWrite)>,
         pair: Option<CustodianPair>,
-    ) -> Result<datamodel::protocols::CustodySource> {
-        use datamodel::protocols::CustodySource;
+    ) -> Result<CustodySource> {
         self.write(now, |w| {
             let view = w.view();
-            let a = view.require::<CustodyAssignment>(assignment)?;
+            let member = view.require_view::<Node>(node)?;
+            let author = member.unredacted();
+            let principal = author.principal_id().ok_or(Error::Denied)?;
+            let control = w.verified();
+            require(
+                may_act(&control.state, principal, holder, key.scope())
+                    && key.public_key().is_some(),
+            )?;
             let old = view.require::<CustodialKey>(key.id)?;
-            let suite = view.require::<SystemConfig>(1)?.unredacted.custody_suite;
-            if a.holder != CustodyAssignmentHolder::NodeId(node)
-                || !a.covers(key.space_id)
-                || old.space_id != key.space_id
-                || old.epoch != key.epoch
-                || key.public_key().is_none()
-                || pair.is_some() != (suite == CustodySuite::Tdh2a)
-            {
-                return Err(Error::Denied);
-            }
-            crate::resources::member(&view.require::<Node>(node)?)?;
+            hold(
+                old.scope == key.scope && old.epoch == key.epoch,
+                &law::CUSTODIAL_KEY_FIXED_SCOPE,
+            )?;
+            let suite = view
+                .require_view::<SystemConfig>(1)?
+                .unredacted()
+                .custody_suite();
+            hold(
+                pair.is_none() || suite == CustodySuite::Tdh2a,
+                &law::CUSTODIAN_PAIR_THRESHOLD_SUITE,
+            )?;
+            require(pair.is_some() || suite == CustodySuite::Standard)?;
             let mut changes = vec![];
             let mut mint = None;
             if let Some((mut r, write)) = recovery {
@@ -188,78 +457,50 @@ impl Engine {
                         &v.wrapped_private_key
                     }
                     (
-                        public::CustodialKeyRecoveryMaterial::Threshold(v),
+                        public::CustodialKeyRecoveryMaterial::Threshold(_),
                         private::CustodialKeyRecoveryMaterial::Threshold(hidden),
-                        Some(p),
-                    ) if v.primary_point == p.primary_point
-                        && v.custodian_point == p.custodian_point =>
-                    {
-                        &hidden.wrapped_custodian_share
-                    }
-                    _ => return Err(Error::Denied),
+                        Some(_),
+                    ) => &hidden.wrapped_custodian_share,
+                    _ => return Err(Error::Law(&law::CUSTODIAL_KEY_RECOVERY_SUITE)),
                 };
                 let mut evidence = write.mint_contribution(wrapped).ok_or(Error::Denied)?;
+                check_offer(control, w.epoch, &evidence.offer)?;
                 let t = &evidence.offer.terms;
-                if let Some(control) = view.latest::<ControlRecord>(w.epoch)? {
-                    let tenant = view.require::<ControlRecord>(1)?.statement.digest();
-                    crate::control::verify_offer(&tenant, &control.statement, &evidence.offer)?;
-                }
-                let op = datamodel::operation_id::cluster::ACQUIRE_CUSTODY;
-                if t.assignment_id != assignment
-                    || t.key_id != key.id
-                    || t.key_epoch != key.epoch
-                    || t.space_id != key.space_id
-                    || t.suite != suite
-                    || t.root_id != r.unredacted.root_key_id
-                    || t.leader != w.leader()
-                    || t.leadership_epoch != w.epoch
-                    || pair.as_ref().map(|p| p.primary_point) != t.primary_point
-                    || pair
-                        .as_ref()
-                        .map(|p| p.custodian_point)
-                        .or_else(|| key.public_key())
-                        != Some(evidence.custodian_point)
-                    || write.author != node
-                {
-                    return Err(Error::Denied);
-                }
-                crate::control::verify(
-                    &view.require::<Node>(node)?.unredacted.signing_public_key,
-                    &write.node_digest(&t.cluster, op),
-                    write.signature.as_ref().ok_or(Error::Denied)?,
+                require(t.holder() == holder && write.header.author == node)?;
+                hold(t.suite == suite, &law::CUSTODIAN_CONTRIBUTION_CURRENT_OFFER)?;
+                check_establishment(&Establishment {
+                    control_head: control.control_head,
+                    contribution: &evidence,
+                    before: &old,
+                    after: &key,
+                    copy: &r.unredacted,
+                    wrap: evidence.recovery_hash,
+                    pair: pair.as_ref(),
+                })?;
+                let signer = ::control::principal(&control.state, principal)
+                    .expect("may_act found the principal");
+                crate::control::verify_bytes(
+                    &signer.signing_key.public_key,
+                    &write.node_digest(&control.cluster_id),
+                    &write.signature.as_ref().ok_or(Error::Denied)?.0,
                 )?;
                 evidence.id = w.next_id(CUSTODIAN_CONTRIBUTION);
-                mint = Some((
-                    datamodel::block::EventHeader {
-                        author_kind: datamodel::block::AuthorKind::Node,
-                        author: node,
-                        author_time: write.author_time,
-                        session: None,
-                        operation_id: op,
-                    },
-                    write.signature,
-                    evidence,
-                ));
-                if old.public_key().is_some()
-                    || r.unredacted.key_id != key.id
-                    || view.laws().access.root_ids().next() != Some(r.unredacted.root_key_id)
-                {
-                    return Err(Error::Unavailable);
-                }
+                mint = Some((write.header.into(), write.signature, evidence));
                 changes.push(w.put(key.clone())?);
                 r.unredacted.id = w.next_id(CUSTODIAL_KEY_RECOVERY);
                 changes.push(Mutation::Create(r.into()));
-            } else if key != old {
-                return Err(Error::Unavailable);
+            } else {
+                if old.public_key().is_none() {
+                    return Err(Error::Unavailable);
+                }
+                hold(key == old, &law::CUSTODIAL_KEY_ESTABLISH_ONCE)?;
             }
             let mut retired = None;
             let source = if let Some(mut pair) = pair {
-                if pair.assignment_id != a.id || pair.key_id != key.id {
-                    return Err(Error::Denied);
-                }
+                require(pair.holder() == holder && pair.key_id == key.id)?;
                 for (s, id) in view.referring_to(CUSTODIAL_KEY, key.id) {
                     if s == CUSTODIAN_PAIR
-                        && view.require::<CustodianPair>(id)?.assignment_id == a.id
+                        && Holder::from(view.require_view::<CustodianPair>(id)?.holder()) == holder
                     {
                         retired = Some(id);
                         changes.push(w.delete(EntityType::CustodianPair, id)?);
@@ -268,33 +509,31 @@ impl Engine {
                 let id = w.next_id(CUSTODIAN_PAIR);
                 pair.id = id;
                 changes.push(Mutation::Create(pair.into()));
-                CustodySource::CustodianPairId(id)
+                CustodySourceHolder::CustodianPairId(id)
             } else {
-                CustodySource::CustodyAssignmentId(assignment)
+                match holder {
+                    Holder::Entitlement(id) => CustodySourceHolder::CustodyEntitlementId(id),
+                    Holder::LeaderAndStandbys => {
+                        CustodySourceHolder::LeaderAndStandbys(LeaderAndStandbys {})
+                    }
+                }
             };
-            // These points have been persisted by the participants. Publish
-            // the primary's inventory in the same event as the new pair.
-            if node == w.leader() || suite == CustodySuite::Tdh2a {
-                let mut leader = w.view().require::<Node>(w.leader())?;
+            // The participants have persisted these points. A leader share
+            // enters the leader's inventory in the same event as its pair.
+            if let CustodySourceHolder::CustodianPairId(id) = source {
+                let mut leader = w.view().require::<Node>(w.leader_node())?;
                 let status = leader
                     .redacted
                     .reported
                     .key_material
                     .get_or_insert_with(empty_inventory);
-                match source {
-                    CustodySource::CustodyAssignmentId(_) => {
-                        let i = status.private_keys.partition_point(|&id| id < key.id);
-                        status.private_keys.insert(i, key.id);
-                    }
-                    CustodySource::CustodianPairId(id) => {
-                        if let Some(old) = retired {
-                            status.primary_shares.retain(|&i| i != old);
-                        }
-                        status.primary_shares.push(id);
-                        if node == leader.unredacted.id {
-                            status.custodian_shares.push(id);
-                        }
-                    }
+                if let Some(old) = retired {
+                    status.leader_shares.retain(|&i| i != old);
+                    status.custodian_shares.retain(|&i| i != old);
+                }
+                status.leader_shares.push(id);
+                if node == leader.unredacted.id {
+                    status.custodian_shares.push(id);
                 }
                 changes.push(w.put(leader)?);
             }
@@ -305,99 +544,152 @@ impl Engine {
                     w.apply(header, sig, contribution)?;
                     w.abort_on_error = true;
                 }
-                w.apply(w.primary_header(system::ACQUIRE_CUSTODY), None, delta)?;
+                w.apply(w.leader_header(system::ACQUIRE_CUSTODY), None, delta)?;
             }
-            Ok(source)
+            Ok(CustodySource { holder: source })
         })
+    }
+
+    /// Reconstruct the custodian's create before ID allocation. Replay holds
+    /// the scope of the terms to the key and the establishment that follows
+    /// to the contribution.
+    pub(crate) fn authenticate_mint(
+        &self,
+        control: &::control::Verified,
+        epoch: u64,
+        event: &WriteEvent,
+        establish: &WriteEvent,
+    ) -> Result<()> {
+        let [m] = event.mutations.as_slice() else {
+            return Err(Error::Malformed);
+        };
+        let h = &event.header;
+        require(
+            h.operation_id == cluster::ACQUIRE_CUSTODY
+                && h.author_kind == AuthorKind::Node
+                && h.session.is_none()
+                && m.header.kind == MutationKind::Create,
+        )?;
+        let mut evidence =
+            CustodianContribution::decode(m.body.payload.as_deref().ok_or(Error::Malformed)?)?;
+        check_offer(control, epoch, &evidence.offer)?;
+        let t = &evidence.offer.terms;
+        let state = &control.state;
+        // The founding block mints the leader scope before the node of its
+        // leader and its settings are committed. Replay holds the
+        // establishment to the node of the leader.
+        let principal = match t.holder() {
+            Holder::LeaderAndStandbys => {
+                require(h.author == establish.header.author)?;
+                ::control::leader(state)
+            }
+            Holder::Entitlement(_) => self
+                .latest_view::<Node>(h.author)?
+                .and_then(|r| r.value)
+                .and_then(|node| node.unredacted().principal_id())
+                .and_then(|id| ::control::principal(state, id))
+                .ok_or(Error::Denied)?,
+        };
+        let settings = self.latest_view::<SystemConfig>(1)?.and_then(|r| r.value);
+        hold(
+            settings.is_none_or(|c| c.unredacted().custody_suite() == t.suite),
+            &law::CUSTODIAN_CONTRIBUTION_CURRENT_OFFER,
+        )?;
+        require(may_act(state, principal.id, t.holder(), t.scope()))?;
+        evidence.id = 0;
+        let request = ProposedWrite {
+            header: ProposalHeader {
+                author_kind: h.author_kind,
+                author: h.author,
+                author_time: h.author_time,
+                operation_id: h.operation_id,
+                nonce: h.nonce.ok_or(Error::Denied)?,
+                session: None,
+            },
+            signature: None,
+            mutations: vec![Mutation::Create(evidence.into()).into()],
+        };
+        crate::control::verify_bytes(
+            &principal.signing_key.public_key,
+            &request.node_digest(&control.cluster_id),
+            &event.signature.as_ref().ok_or(Error::Denied)?.0,
+        )
+    }
+
+    /// What the leader checks of a request for key material before it
+    /// supplies or relays it, and again before it sends the transfer: the
+    /// control head, the principal that asks through its node, the
+    /// appointment and the signature of that principal. Return the signing
+    /// key that the request was checked against.
+    pub fn check_key_request(
+        &self,
+        node: u64,
+        request: &KeyRequest,
+    ) -> Result<datamodel::control::SigningKey> {
+        use datamodel::protocols::KeyRequestMaterial as Item;
+        let control = self.verified();
+        if request.control_head != control.control_head {
+            return Err(Error::Stale);
+        }
+        let state = &control.state;
+        let principal = request.principal_id;
+        require(self.bound_node(principal) == Some(node))?;
+        match &request.material {
+            Item::ScopeShare(wanted) => {
+                let key = self
+                    .latest::<CustodialKey>(wanted.key_id)?
+                    .and_then(|v| v.value)
+                    .ok_or(Error::Denied)?;
+                require(
+                    request.standby_assignment_id.is_none()
+                        && may_act(
+                            state,
+                            principal,
+                            Holder::Entitlement(wanted.entitlement_id),
+                            key.scope(),
+                        ),
+                )?;
+            }
+            Item::GuardKeyId(_) | Item::CustodianPairId(_) | Item::LeaderScopeKey(_) => {
+                let standby =
+                    ::control::standby_assignment(state, principal).ok_or(Error::Denied)?;
+                require(request.standby_assignment_id == Some(standby.value.id))?;
+            }
+        }
+        let key = &::control::principal(state, principal)
+            .ok_or(Error::Denied)?
+            .signing_key;
+        crate::control::verify_bytes(
+            &key.public_key,
+            &request.digest(&control.cluster_id),
+            &request.signature,
+        )?;
+        Ok(key.clone())
     }
 }
 
 impl WriteContext<'_> {
-    fn leader(&self) -> u64 {
-        self.primary_header(system::PREPARE_CUSTODY).author
-    }
-
-    pub(crate) fn established_keys(&self) -> Result<Vec<u64>> {
-        Ok(self
-            .material::<CustodialKey>()?
-            .into_iter()
-            .filter(|k| k.public_key().is_some())
-            .map(|k| k.id)
-            .collect())
-    }
-
     pub(crate) fn prepare_custody(&mut self, events: Changes) -> Result<()> {
         let mut changes = vec![];
-        for (next, node) in (self.next_id(CUSTODY_ASSIGNMENT)..).zip(events.admitted) {
-            let a = CustodyAssignment {
-                id: next,
-                holder: CustodyAssignmentHolder::NodeId(node),
-                spaces: CustodyAssignmentSpaces::AllSpaces(AllSpaces {}),
-                system: true,
-            };
-            changes.push(Mutation::Create(a.into()));
-        }
-        let mut reserve = BTreeMap::new();
-        if events.system {
-            reserve.insert(None, 1);
-        }
-        for space in events.created {
-            reserve.insert(Some(space), 1);
-        }
-        let mut removed = vec![];
-        let mut retired = BTreeSet::new();
-        for node in events.evicted {
-            for (series, id) in self.view().referring_to(NODE, node) {
-                if series != CUSTODY_ASSIGNMENT {
-                    continue;
-                }
-                removed.push(self.view().require::<CustodyAssignment>(id)?);
-                for (s, pair) in self.view().referring_to(CUSTODY_ASSIGNMENT, id) {
-                    if s == CUSTODIAN_PAIR {
-                        retired.insert(pair);
-                        changes.push(self.delete(EntityType::CustodianPair, pair)?);
-                    }
-                }
-                changes.push(self.delete(EntityType::CustodyAssignment, id)?);
-            }
-        }
-        if !retired.is_empty() {
-            let mut leader = self.view().require::<Node>(self.leader())?;
-            let status = leader.redacted.reported.key_material.as_mut().unwrap();
-            status.primary_shares.retain(|id| !retired.contains(id));
-            changes.push(self.put(leader)?);
-        }
-        let rotate = !removed.is_empty()
-            && self
-                .view()
-                .require::<SystemConfig>(1)?
-                .unredacted
-                .custody_suite
-                == CustodySuite::Standard;
-        if rotate || !events.deleted.is_empty() {
+        if !events.deleted.is_empty() {
             for key in self.material::<CustodialKey>()? {
-                if key.space_id.is_some_and(|s| events.deleted.contains(&s)) {
-                    if key.public_key().is_none() {
-                        changes.push(self.delete(EntityType::CustodialKey, key.id)?);
-                    }
-                } else if rotate
-                    && removed.iter().any(|a| a.covers(key.space_id))
-                    && key.space_id.is_none_or(|s| self.exists(SPACE, s.0))
+                if key.public_key().is_none()
+                    && matches!(key.scope(), Scope::Space(space) if events.deleted.contains(&space))
                 {
-                    if key.public_key().is_none() {
-                        // No new values can yet have been sealed under this epoch.
-                        reserve.remove(&key.space_id);
-                    } else {
-                        reserve.insert(key.space_id, key.epoch.0 + 1);
-                    }
+                    changes.push(self.delete(EntityType::CustodialKey, key.id)?);
                 }
             }
         }
-        for (id, (space_id, epoch)) in (self.next_id(CUSTODIAL_KEY)..).zip(reserve) {
+        let mut reserve = BTreeSet::new();
+        if events.founding {
+            reserve.extend([Scope::Ingress, Scope::Leader]);
+        }
+        reserve.extend(events.created.into_iter().map(Scope::Space));
+        for (id, scope) in (self.next_id(CUSTODIAL_KEY)..).zip(reserve) {
             let k = CustodialKey {
                 id,
-                space_id,
-                epoch: PositiveU64(epoch),
+                scope: scope.into(),
+                epoch: PositiveU64(1),
                 state: CustodialKeyState::Pending(Pending {}),
             };
             changes.push(Mutation::Create(k.into()));
@@ -415,116 +707,7 @@ impl WriteContext<'_> {
             return Ok(());
         }
         let delta = self.prepare_changes(changes)?;
-        self.apply(self.primary_header(system::PREPARE_CUSTODY), None, delta)?;
+        self.apply(self.leader_header(system::PREPARE_CUSTODY), None, delta)?;
         Ok(())
-    }
-}
-
-impl Engine {
-    /// A replica can install only the machine slot negotiated by this
-    /// exchange. Reported inventory is updated separately after local unlock.
-    pub fn install_replica_slot(
-        &mut self,
-        now: i64,
-        tenant: &[u8; 32],
-        node: u64,
-        request: &datamodel::protocols::PrimaryMaterialRequest,
-        write: datamodel::protocols::AuthoredWrite,
-    ) -> Result<u64> {
-        use datamodel::{
-            block::AuthorKind, operation_id::cluster, protocols::PrimaryMaterialRequestMaterial,
-        };
-        let PrimaryMaterialRequestMaterial::MasterVersion(version) = &request.material else {
-            return Err(Error::Denied);
-        };
-        let operation = cluster::ACQUIRE_PRIMARY_MATERIAL;
-        self.write(now, |w| {
-            let control = w.view().require::<ControlRecord>(w.epoch)?;
-            let member = control
-                .statement
-                .standbys
-                .iter()
-                .find(|m| m.node_id == node)
-                .ok_or(Error::Denied)?;
-            if request.control_hash != control.statement.digest()
-                || write.author != node
-                || write.author_kind != AuthorKind::Node
-                || write.session.is_some()
-            {
-                return Err(Error::Denied);
-            }
-            crate::control::verify(
-                &member.signing_public_key,
-                &request.digest(tenant, w.leader(), node),
-                request.signature.as_ref().ok_or(Error::Denied)?,
-            )?;
-            // The staged writer checks the standby signature on the slot
-            // commitment. The transfer request above is a separate proof.
-            if write.signature.is_none() {
-                return Err(Error::Denied);
-            }
-            let [mutation] = write.mutations.as_slice() else {
-                return Err(Error::Denied);
-            };
-            let Mutation::Create(crate::Entity::SecretKeyslot(mut slot)) =
-                mutation.clone().try_into()?
-            else {
-                return Err(Error::Denied);
-            };
-            let (
-                public::SecretKeyslotRecipient::Machine(owner),
-                private::SecretKeyslotRecipient::Machine(machine),
-            ) = (&slot.unredacted.recipient, &slot.redacted.recipient)
-            else {
-                return Err(Error::Denied);
-            };
-            let size = if version.purpose == KeyPurpose::PrimaryMaster {
-                80
-            } else {
-                48
-            };
-            if slot.unredacted.id != 0
-                || slot.unredacted.purpose != version.purpose
-                || slot.unredacted.key_version != version.key_version
-                || owner.node_id != node
-                || machine.wrap.nonce.0.len() != 24
-                || machine.wrap.ciphertext.0.len() != size
-            {
-                return Err(Error::Denied);
-            }
-            let mut changes = vec![];
-            let mut retained = false;
-            for s in w.material::<SecretKeyslot>()? {
-                if s.unredacted.purpose == slot.unredacted.purpose
-                    && s.unredacted.key_version == slot.unredacted.key_version
-                {
-                    match s.unredacted.recipient {
-                        public::SecretKeyslotRecipient::Machine(m) if m.node_id == node => {
-                            changes.push(w.delete(EntityType::SecretKeyslot, s.unredacted.id)?)
-                        }
-                        public::SecretKeyslotRecipient::Machine(m) if m.node_id == w.leader() => {
-                            retained = true
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            if !retained {
-                return Err(Error::Denied);
-            }
-            let id = w.next_id(SECRET_KEYSLOT);
-            slot.unredacted.id = id;
-            changes.push(Mutation::Create((*slot).into()));
-            let delta = w.prepare_changes(changes)?;
-            let header = datamodel::block::EventHeader {
-                author_kind: AuthorKind::Node,
-                author: node,
-                session: None,
-                author_time: write.author_time,
-                operation_id: operation,
-            };
-            w.apply(header, write.signature, delta)?;
-            Ok(id)
-        })
     }
 }

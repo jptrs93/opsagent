@@ -3,6 +3,8 @@ package imageref
 import (
 	"fmt"
 	"strings"
+
+	"github.com/jptrs93/opsagent/rust/reconciler/apigen"
 )
 
 const dockerHubRegistry = "registry-1.docker.io"
@@ -60,10 +62,14 @@ func Ref(raw, version string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	ref := repo + ":" + version
 	if strings.HasPrefix(version, "sha256:") {
-		return repo + "@" + version, nil
+		ref = repo + "@" + version
 	}
-	return repo + ":" + version, nil
+	if !apigen.IsImageReference(ref) {
+		return "", fmt.Errorf("the image reference %q is outside the form a node states", ref)
+	}
+	return ref, nil
 }
 
 func (r Repository) URL() string {

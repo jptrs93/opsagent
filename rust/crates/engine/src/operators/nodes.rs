@@ -1,7 +1,7 @@
 //! Node observations are primary-authored. Connections and clocks are supplied
 //! by the embedding runtime, including connection loss on primary restart.
 use crate::operations::system;
-use crate::{Engine, Entity, EntityType, Result, WriteContext, series::*};
+use crate::{Engine, Entity, Result, WriteContext, series::*};
 use datamodel::entities::{core::*, reported::*};
 use std::collections::BTreeSet;
 
@@ -65,8 +65,8 @@ impl WriteContext<'_> {
     ) -> Result<()> {
         if self
             .view()
-            .latest::<Node>(id)?
-            .is_some_and(|n| crate::resources::member(&n).is_ok())
+            .latest_view::<Node>(id)?
+            .is_some_and(|n| crate::resources::member_status(n.unredacted().status()).is_ok())
         {
             self.observe(id, update)?;
         }
@@ -87,7 +87,7 @@ impl WriteContext<'_> {
         update(&mut status);
         let connected = status.unredacted.is_connected;
         let delta = self.prepare_changes([self.put(status)?])?;
-        self.apply(self.primary_header(system::OBSERVE_NODE), None, delta)?;
+        self.apply(self.leader_header(system::OBSERVE_NODE), None, delta)?;
         if was_connected != connected {
             self.connection_changed(id, connected)?;
         }
@@ -106,38 +106,39 @@ impl WriteContext<'_> {
     ) -> Result<()> {
         let mut changes = Vec::new();
         let mut closing = observation(id, self.now);
-        let previous = self.view().latest::<NodeObservedStatus>(id)?;
+        let previous = self.view().latest_view::<NodeObservedStatus>(id)?;
         if let Some(old) = &previous {
-            closing.unredacted.updated_at =
-                self.now.max(old.unredacted.updated_at.saturating_add(1));
+            closing.unredacted.updated_at = self
+                .now
+                .max(old.unredacted().updated_at().saturating_add(1));
         }
         changes.push(self.put(closing)?);
         let refs: BTreeSet<_> = self.view().referring_to(NODE, id).collect();
         for (series, subject) in refs {
             match series {
                 INSTANCE => {
-                    let instance = self.view().require::<Instance>(subject)?;
-                    if instance.state == InstanceTarget::Finalized {
+                    let instance = self.view().require_view::<Instance>(subject)?;
+                    if instance.state() == InstanceTarget::Finalized {
                         continue;
                     }
-                    let status = self.view().latest::<InstanceStatus>(subject)?;
+                    let status = self.view().latest_view::<InstanceStatus>(subject)?;
                     if evicted || status.is_some() {
-                        deployments.insert(instance.deployment.deployment_id);
+                        deployments.insert(instance.deployment().deployment_id());
                     }
                     if let Some(old) = status {
-                        changes.push(self.put(InstanceStatus::from(
-                            datamodel::entities::reported::LogicalInstanceStatus {
-                                instance_id: subject,
-                                updated_at:
-                                    self.now.max(old.unredacted.updated_at.saturating_add(1)),
-                                runner: None,
-                                preparer: None,
-                            },
-                        ))?);
+                        changes.push(
+                            self.put(InstanceStatus::from(
+                                datamodel::entities::reported::LogicalInstanceStatus {
+                                    instance_id: subject,
+                                    updated_at: self
+                                        .now
+                                        .max(old.unredacted().updated_at().saturating_add(1)),
+                                    runner: None,
+                                    preparer: None,
+                                },
+                            ))?,
+                        );
                     }
-                }
-                SECRET_KEYSLOT if evicted => {
-                    changes.push(self.delete(EntityType::SecretKeyslot, subject)?)
                 }
                 LOG_CHUNK | NODE_METRICS | DEPLOYMENT_METRICS if evicted => {
                     let mut entity: Entity = match series {
@@ -165,8 +166,8 @@ impl WriteContext<'_> {
             }
         }
         let delta = self.prepare_changes(changes)?;
-        self.apply(self.primary_header(system::OBSERVE_NODE), None, delta)?;
-        if evicted || previous.is_some_and(|s| s.unredacted.is_connected) {
+        self.apply(self.leader_header(system::OBSERVE_NODE), None, delta)?;
+        if evicted || previous.is_some_and(|s| s.unredacted().is_connected()) {
             self.connection_changed(id, false)?;
         }
         Ok(())
@@ -177,11 +178,7 @@ impl WriteContext<'_> {
     pub(crate) fn node_invite_used(&mut self, mut invite: NodeInvite) -> Result<()> {
         invite.unredacted.uses += 1;
         let delta = self.prepare_changes([self.put(invite)?])?;
-        self.apply(
-            self.primary_header(system::CONSUME_NODE_INVITE),
-            None,
-            delta,
-        )?;
+        self.apply(self.leader_header(system::CONSUME_NODE_INVITE), None, delta)?;
         Ok(())
     }
 }

@@ -8,10 +8,12 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
+auth = {path="../../rust/crates/auth"}
 admin-key = {path="../../rust/crates/admin-key"}
+anyhow = "1"
 zeroize = "1"
 ring = { version = "0.17", features = ["wasm32_unknown_unknown_js"] }
-client = { path = "../../rust/crates/client", features = ["websocket"] }
+client = { path = "../../rust/crates/client", features = ["websocket", "root"] }
 datamodel = { path = "../../rust/crates/datamodel" }
 js-sys = "0.3"
 wasm-bindgen = "=0.2.130"

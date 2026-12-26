@@ -38,7 +38,10 @@ membership separately before passing a member identity.
 
 Each listener calls `Gateway::accept` when a socket arrives and keeps the
 result until the socket closes. A host with its own listener does the
-same before `serve_http`. See the [admission limits](../../../docs/engineering/primary-networking.md#admission-limits).
+same before `serve_http`. A request for `/tunnel` gets 503 while the
+tenant or the address block of the client has its full count of tunnels
+without a session. The runtime closes such a tunnel after a minute
+without a message. See the [admission limits](../../../docs/engineering/primary-networking.md#admission-limits).
 
 ```rust,no_run
 use std::sync::Arc;
@@ -105,8 +108,16 @@ async fn listen(
 
 Call `Directory::refresh` without changes before starting the runtime,
 and with the changes of each block from `Host::published`. It reloads
-the members when a node changed and the TLS configuration when the
-primary certificate changed.
+the member list on node changes and the TLS configuration on certificate
+changes and on a control decision. A decision that sets another [cluster CA fingerprint](../../../spec/index.html#cluster-ca-rotation)
+retires the tenant’s existing mutual TLS connections, including
+handshakes in progress and all HTTP/2 streams, before the replacement
+loads. A stored CA whose fingerprint differs from the control state is
+refused.
+The new configuration has its own TLS session cache. Renewing the server
+certificate under the same authority keeps connections open. The local
+worker receives a replacement certificate for its existing member key
+and reconnects through the same cluster listener.
 
 | Path | Request | Result |
 | --- | --- | --- |

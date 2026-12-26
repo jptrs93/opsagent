@@ -1,6 +1,7 @@
 package apigen
 
 import (
+	"encoding/base64"
 	"fmt"
 	"net/netip"
 	"path/filepath"
@@ -250,6 +251,26 @@ func SecretValueMutationOf(kind MutationKind, version uint32, secret Secret) Mut
 	m := mutationOf(kind, CoreEntityType_CORE_ENTITY_SECRET, secret.ID, 0, CoreEntity{Value: CoreEntityValueOneof{Secret: &secret}})
 	m.Header.Version = version
 	return m
+}
+
+// WgPublicKey is the WireGuard public key of a node. It crosses the pipe to
+// the worker as the base64 text of its 32 bytes.
+type WgPublicKey [32]byte
+
+func (k WgPublicKey) MarshalText() ([]byte, error) {
+	return base64.StdEncoding.AppendEncode(nil, k[:]), nil
+}
+
+func (k *WgPublicKey) UnmarshalText(text []byte) error {
+	raw, err := base64.StdEncoding.AppendDecode(nil, text)
+	if err != nil {
+		return fmt.Errorf("WireGuard public key: %w", err)
+	}
+	if len(raw) != len(k) {
+		return fmt.Errorf("WireGuard public key has %d bytes", len(raw))
+	}
+	copy(k[:], raw)
+	return nil
 }
 
 // CanonicalAddresses is the addresses in the one form a node states its host

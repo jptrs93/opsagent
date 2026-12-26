@@ -520,7 +520,7 @@ function nodesOverviewView({openNode}) {
         const rows = machines.map(m => ({
             nodeId: Number(m.id),
             name: m.name || `node ${m.id}`,
-            disconnected: !m.connected && !m.isPrimary,
+            disconnected: !m.connected && !m.isLeader,
             ...nodeOverviewRow(l.byNode.get(Number(m.id)), l.fetchedAt),
         }));
         for (const [nodeId, entry] of l.byNode) {

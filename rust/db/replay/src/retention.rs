@@ -265,7 +265,7 @@ mod tests {
     use clustersim::blocklog::Writer;
     use datamodel::block::{
         AuthorKind, Block as LogBlock, BlockSeal, EventHeader, Mutation, MutationBody,
-        MutationHeader, MutationKind, StreamBlock, StreamHead, WriteEvent,
+        MutationHeader, MutationKind, StreamHead, WriteEvent,
     };
     use datamodel::entities::core::PositiveU64;
 
@@ -296,27 +296,25 @@ mod tests {
                 author: 1,
                 session: None,
                 author_time: time,
+                nonce: None,
                 operation_id: 0,
             },
             mutations: mutations.collect(),
             signature: None,
         };
-        let head = |write_seq| StreamHead {
-            write_seq,
+        let head = || StreamHead {
             hash: [0; 32],
             state_root: [0; 32],
         };
         LogBlock {
             block_seq: PositiveU64(block_seq),
             epoch: 1,
-            core: Some(StreamBlock {
-                events: vec![event],
-            }),
-            reported: None,
+            writes: vec![event],
             time,
             seal: BlockSeal {
-                core: head(block_seq),
-                reported: head(0),
+                write_seq: block_seq,
+                core: head(),
+                reported: head(),
                 signature: vec![2; 64],
             },
         }

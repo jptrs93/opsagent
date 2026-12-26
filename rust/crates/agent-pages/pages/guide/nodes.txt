@@ -50,7 +50,6 @@ agent, every tunnel drops, and you resume on a new connection. Workloads
 keep running through an upgrade. The proxy of a node restarts, so its
 ingress is interrupted for a moment.
 
-This recipe is the one the web UI runs. It was checked with the Rust
-client; the Python form above was not run against a cluster.
+This recipe is the one the web UI runs.
 
 /agent/operation/Releases.txt has the messages and types of the list.

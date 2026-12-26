@@ -2,8 +2,7 @@
 use crate::{
     Record,
     block::{Block, Mutation, StreamHead},
-    block_codec::{self, CORE_FIELD},
-    entities::core::*,
+    block_codec::{self, CORE_TAG},
     operations::EntityType as T,
     wire::{CoreEvent, CoreMutation, CoreStreamFrame},
 };
@@ -15,40 +14,56 @@ fn digest(data: &[u8]) -> [u8; 32] {
 
 /// Build `unredacted` and `commitments` for replay. Only split records
 /// have commitments. The redacted partition digest comes first, followed
-/// by custody evidence that survives a keeper re-seal or root rotation.
-fn split(m: &Mutation) -> Option<(Vec<u8>, Vec<[u8; 32]>)> {
+/// by custody evidence that survives replacing a guard seal or root rotation.
+fn split(m: &Mutation) -> Option<(&[u8], Vec<[u8; 32]>)> {
     let bytes = m.body.payload.as_deref()?;
     let ty = m.header.entity_type;
     let (hidden, visible) = crate::partitions::split(ty, bytes).ok()?;
+    // split has validated both partitions, including the nested seals.
     let mut parts = vec![];
     if crate::partitions::is_split(ty) {
         parts.push(digest(hidden));
     }
     if ty == T::Secret as u32 {
-        if let Some(SecretSealed::CustodialSealed(c)) = Secret::decode(bytes).ok()?.redacted.sealed
+        if let Some(c) = crate::views::redacted::SecretView::trusted_ref(hidden)
+            .ok()?
+            .sealed()
         {
             parts.extend(crate::signing::part_hashes(
-                c.key_id,
-                &c.encrypted_value.0,
-                c.wrap_hash,
+                c.key_id(),
+                c.encrypted_value(),
+                c.wrap_hash(),
             ));
         }
     } else if ty == T::CustodialKeyRecovery as u32 {
-        match CustodialKeyRecovery::decode(bytes).ok()?.redacted.material {
-            crate::partitions::redacted::CustodialKeyRecoveryMaterial::Standard(v) => {
-                parts.push(digest(&v.wrapped_private_key.encoded()))
+        match crate::views::redacted::CustodialKeyRecoveryView::trusted_ref(hidden)
+            .ok()?
+            .material()
+        {
+            crate::views::redacted::CustodialKeyRecoveryMaterialView::Standard(v) => {
+                parts.push(digest(v.wrapped_private_key().as_bytes()))
             }
-            crate::partitions::redacted::CustodialKeyRecoveryMaterial::Threshold(v) => {
-                parts.push(digest(&v.wrapped_custodian_share.encoded()));
-                parts.push(digest(&v.wrapped_primary_share.encoded()));
+            crate::views::redacted::CustodialKeyRecoveryMaterialView::Threshold(v) => {
+                parts.push(digest(v.wrapped_custodian_share().as_bytes()));
+                parts.push(digest(v.wrapped_leader_share().as_bytes()));
             }
         }
     }
-    Some((visible.to_vec(), parts))
+    Some((visible, parts))
 }
 
 pub(crate) fn commitment(unredacted: Option<&[u8]>, parts: &[[u8; 32]]) -> [u8; 32] {
-    let body_hash = digest(&block_codec::encoded_payload(unredacted));
+    // Hash the same payload@1 wrapper as the canonical encoder without
+    // allocating a second copy of the visible entity.
+    let mut body = Sha256::new();
+    if let Some(bytes) = unredacted {
+        let mut length = [0; 10];
+        let n = codec::write_varint(&mut length, bytes.len() as u64);
+        body.update([10]);
+        body.update(&length[..n]);
+        body.update(bytes);
+    }
+    let body_hash = body.finalize().into();
     if parts.is_empty() {
         return body_hash;
     }
@@ -73,7 +88,7 @@ pub fn projection_hash(ty: u32, bytes: &[u8]) -> Option<[u8; 32]> {
 
 pub(crate) fn body_hash(m: &Mutation) -> [u8; 32] {
     match split(m) {
-        Some((public, parts)) => commitment(Some(&public), &parts),
+        Some((public, parts)) => commitment(Some(public), &parts),
         None => commitment(m.body.payload.as_deref(), &[]),
     }
 }
@@ -81,7 +96,7 @@ pub(crate) fn body_hash(m: &Mutation) -> [u8; 32] {
 impl CoreMutation {
     pub(crate) fn from_full(m: &Mutation) -> Self {
         let (payload, parts) = match split(m) {
-            Some((v, p)) => (Some(v), p),
+            Some((v, p)) => (Some(v.to_vec()), p),
             // Never disclose a body the partition codec cannot interpret.
             None => (None, vec![]),
         };
@@ -111,14 +126,16 @@ pub fn seal_digest(
     tenant: &[u8; 32],
     epoch: u64,
     seq: u64,
-    core: &StreamHead,
+    write_seq: u64,
+    core_hash: &[u8; 32],
     reported_hash: &[u8; 32],
 ) -> [u8; 32] {
     let mut h = Sha256::new();
     h.update(tenant);
     h.update(epoch.to_be_bytes());
     h.update(seq.to_be_bytes());
-    h.update(head_digest(core));
+    h.update(write_seq.to_be_bytes());
+    h.update(core_hash);
     h.update(reported_hash);
     h.finalize().into()
 }
@@ -131,6 +148,7 @@ impl CoreEvent {
             .map(CoreMutation::from_full)
             .collect();
         Self {
+            write_seq: 0,
             header: event.header.clone(),
             mutations,
             signature: event.signature.as_ref().map(|s| s.0.clone()),
@@ -139,14 +157,23 @@ impl CoreEvent {
 }
 
 impl CoreStreamFrame {
+    pub fn events_from_writes(
+        last_write_seq: u64,
+        writes: &[crate::block::WriteEvent],
+    ) -> Vec<CoreEvent> {
+        block_codec::numbered(last_write_seq, writes)
+            .filter(|(_, w)| w.touches_core())
+            .map(|(write_seq, w)| CoreEvent {
+                write_seq,
+                ..CoreEvent::from_full(w)
+            })
+            .collect()
+    }
+
     pub fn from_block(b: &Block) -> Self {
-        let events = b
-            .core
-            .iter()
-            .flat_map(|stream| &stream.events)
-            .map(CoreEvent::from_full)
-            .collect();
+        let events = Self::events_from_writes(b.seal.write_seq, &b.writes);
         Self {
+            write_seq: b.seal.write_seq,
             block_seq: b.block_seq.0,
             epoch: b.epoch,
             time: b.time,
@@ -161,24 +188,25 @@ impl CoreStreamFrame {
             tenant,
             self.epoch,
             self.block_seq,
-            &self.core_head,
+            self.write_seq,
+            &head_digest(&self.core_head),
             &self.reported_head_hash,
         )
     }
-    pub fn stream_hash(&self, previous: &[u8; 32]) -> [u8; 32] {
-        if self.events.is_empty() {
-            return *previous;
-        }
-        block_codec::committed_stream(
+    pub fn history_hash(&self, previous: &[u8; 32]) -> [u8; 32] {
+        block_codec::committed_history(
             previous,
-            CORE_FIELD,
+            CORE_TAG,
             self.block_seq,
             self.time,
             self.events.iter().map(|e| {
-                block_codec::committed_event(
-                    &e.header,
-                    e.mutations.iter().map(CoreMutation::mutation_hash),
-                    e.signature.as_deref(),
+                (
+                    e.write_seq,
+                    block_codec::committed_event(
+                        &e.header,
+                        e.mutations.iter().map(CoreMutation::mutation_hash),
+                        e.signature.as_deref(),
+                    ),
                 )
             }),
         )
@@ -189,6 +217,7 @@ impl CoreStreamFrame {
 mod tests {
     use super::*;
     use crate::block::*;
+    use crate::entities::core::*;
     use crate::operations::Mutation as Change;
 
     #[test]
@@ -199,25 +228,24 @@ mod tests {
             key: FileName("sample".into()),
             space_id: Some(SpaceNumber(3)),
             directory_id: None,
-            value: None,
-            sealed: Some(SecretSealed::CustodialSealed(CustodialSealed {
+            sealed: Some(CustodialSealed {
                 key_id: 3,
                 encrypted_value: NonEmptyBytes(vec![15; 72]),
                 wrap_hash: [11; 32],
-                sealed_dek_wrap: KeeperSeal {
-                    keeper_key_version: PositiveU32(1),
+                sealed_dek_wrap: GuardSeal {
+                    guard_key_version: PositiveU32(1),
                     nonce: NonEmptyBytes(vec![5; 24]),
                     ciphertext: NonEmptyBytes(vec![13; 80]),
                 },
-            })),
+            }),
         });
         let session = crate::entities::reported::UserSession::from(
             crate::entities::reported::LogicalUserSession {
                 id: 1,
                 user_id: 2,
                 session_id: NonEmptyString("login".into()),
-                expires_at: 999,
-                revoked_at: None,
+                lifetime: 999,
+                status: crate::entities::reported::UserSessionStatus::Active,
                 requesting_address: "private address".into(),
                 user_agent: "private browser".into(),
                 token_hash: Some(NonEmptyBytes(vec![17; 32])),
@@ -230,6 +258,7 @@ mod tests {
                 author: 2,
                 session: Some(EventHeaderSession::UserSessionId(1)),
                 author_time: 88,
+                nonce: None,
                 operation_id: crate::operation_id::client::SECRET_VALUE,
             },
             mutations: vec![
@@ -240,22 +269,20 @@ mod tests {
         }];
         let before = [3; 32];
         let core = StreamHead {
-            write_seq: 3,
-            hash: block_codec::stream_hash(&before, CORE_FIELD, 4, 90, &events),
+            hash: block_codec::history_hash(&before, CORE_TAG, 4, 90, 8, &events),
             state_root: [8; 32],
         };
         let reported = StreamHead {
-            write_seq: 1,
-            hash: [1; 32],
+            hash: block_codec::history_hash(&before, block_codec::REPORTED_TAG, 4, 90, 8, &events),
             state_root: [2; 32],
         };
         let mut block = Block {
             block_seq: PositiveU64(4),
             epoch: 2,
             time: 90,
-            core: Some(StreamBlock { events }),
-            reported: None,
+            writes: events,
             seal: BlockSeal {
+                write_seq: 8,
                 core: core.clone(),
                 reported: reported.clone(),
                 signature: vec![0],
@@ -275,10 +302,17 @@ mod tests {
             assert!(!wire.windows(private.len()).any(|w| w == private));
         }
         let mut frame = CoreStreamFrame::decode(&wire).unwrap();
-        assert_eq!(frame.stream_hash(&before), core.hash);
+        assert_eq!(frame.history_hash(&before), core.hash);
         assert_eq!(
             frame.seal_digest(&tenant),
-            seal_digest(&tenant, 2, 4, &core, &head_digest(&reported))
+            seal_digest(
+                &tenant,
+                2,
+                4,
+                8,
+                &head_digest(&core),
+                &head_digest(&reported)
+            )
         );
         assert_ne!(frame.seal_digest(&[0; 32]), frame.seal_digest(&tenant));
         assert_eq!(
@@ -286,29 +320,41 @@ mod tests {
             [digest(&[3]), digest(&[15; 72]), [11; 32]]
         );
         frame.events[0].mutations[0].commitments[0][0] ^= 1;
-        assert_ne!(frame.stream_hash(&before), core.hash);
-        block.core = None;
+        assert_ne!(frame.history_hash(&before), core.hash);
+        assert_eq!(frame.events[0].write_seq, 8);
+        assert_eq!(frame.events[0].mutations.len(), 2);
+        // Changing the reported side of a mixed write changes both histories.
+        block.writes[0].mutations[1].header.version += 1;
+        for (field, original) in [(CORE_TAG, &core), (block_codec::REPORTED_TAG, &reported)] {
+            assert_ne!(
+                block_codec::history_hash(&before, field, 4, 90, 8, &block.writes),
+                original.hash
+            );
+        }
+        block.writes[0].mutations.remove(0);
         let empty = CoreStreamFrame::from_block(&block);
         assert!(empty.events.is_empty());
-        assert_eq!(empty.stream_hash(&core.hash), core.hash);
+        assert_eq!(empty.history_hash(&core.hash), core.hash);
     }
 }
 
 #[cfg(test)]
 mod custody_tests {
     use super::*;
+    use crate::entities::core::*;
     use crate::operations::Mutation as Change;
 
     #[test]
     fn inventory_is_committed_but_hidden_and_key_ids_are_public() {
         let inventory = KeyMaterialStatus {
-            machine_slots: vec![1, 2],
+            guard_keys: vec![1, 2],
             private_keys: vec![9],
             custodian_shares: vec![],
-            primary_shares: vec![],
+            leader_shares: vec![],
         };
         let node = Node::from(crate::entities::core::LogicalNode {
-            signing_public_key: NonEmptyBytes(vec![1; 32]),
+            signing_key: NodeSigningKey::ed25519(&[1; 32]),
+            enrollment_signature: None,
             id: 7,
             status: NodeLifecycleStatus::MemberActive,
             operator: NodeOperator {
@@ -316,11 +362,11 @@ mod custody_tests {
                 enrolled_time: Some(1),
             },
             reported: NodeReported {
-                identifier: "member".into(),
+                tls_key_fingerprint: [9; 32],
                 underlay_address: NodeReportedUnderlayAddress::IPv4Address(IPv4Address {
                     octets: [10, 0, 0, 1],
                 }),
-                wg_public_key: "public".into(),
+                wg_public_key: [7; 32],
                 host_addresses: vec![],
                 architecture: None,
                 capacity: None,
@@ -333,6 +379,7 @@ mod custody_tests {
             capabilities: NodeCapabilities {
                 containers: Some(ContainerCapability { proxy: None }),
             },
+            principal_id: None,
         });
         let event: Mutation = Change::Create(node.into()).into();
         let public = CoreMutation::from_full(&event);
@@ -340,13 +387,13 @@ mod custody_tests {
         let peer =
             crate::partitions::unredacted::Node::decode(public.unredacted.as_deref().unwrap())
                 .unwrap();
-        assert_eq!(peer.reported.identifier, "member");
+        assert_eq!(peer.reported.tls_key_fingerprint, [9; 32]);
         let (hidden, _) =
             crate::partitions::split(T::Node as u32, event.body.payload.as_ref().unwrap()).unwrap();
         assert_eq!(public.commitments, [digest(hidden)]);
         let key = CustodialKey {
             id: 9,
-            space_id: Some(SpaceNumber(4)),
+            scope: crate::custody::Scope::Space(SpaceNumber(4)).into(),
             epoch: PositiveU64(1),
             state: CustodialKeyState::Established(Established {
                 public_key: [7; 32],
@@ -357,19 +404,20 @@ mod custody_tests {
             CoreMutation::from_full(&create).unredacted,
             Some(key.encoded())
         );
-        let slot = SecretKeyslot::from(crate::entities::core::LogicalSecretKeyslot {
+        let copy = GuardKeyRecovery::from(crate::entities::core::LogicalGuardKeyRecovery {
             id: 1,
-            purpose: KeyPurpose::PrimaryMaster,
-            key_version: PositiveU32(1),
-            recipient: SecretKeyslotRecipient::Machine(Machine {
-                node_id: 7,
-                wrap: SymmetricWrap {
-                    nonce: NonEmptyBytes(vec![7; 24]),
-                    ciphertext: NonEmptyBytes(vec![9; 48]),
-                },
-            }),
+            guard_key_id: 1,
+            recipient: WrappingKeyRef {
+                recipient_id: 2,
+                version: crate::control::EntityVersion(1),
+            },
+            wrap: SealedCopy {
+                encapsulation: NonEmptyBytes(vec![5; 1120]),
+                nonce: NonEmptyBytes(vec![7; 24]),
+                ciphertext: NonEmptyBytes(vec![9; 48]),
+            },
         });
-        let event: Mutation = Change::Create(slot.into()).into();
+        let event: Mutation = Change::Create(copy.into()).into();
         let hidden = CoreMutation::from_full(&event);
         assert_eq!(hidden.commitments.len(), 1);
         assert!(

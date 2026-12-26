@@ -1,6 +1,6 @@
 //! Member-facing operations on a tunnel authenticated by the transport.
 use crate::{ClusterClient, Error, ExchangeId, Frame, Message, msg, payload};
-use datamodel::wire::{ProjectionFrame, ProjectionNode, ProjectionNodeKind};
+use datamodel::wire::{OperationError, ProjectionFrame, ProjectionNode, ProjectionNodeKind};
 use std::{collections::BTreeMap, marker::PhantomData};
 
 /// The responder carries the exchange ID and the connection it belongs to.
@@ -37,6 +37,10 @@ pub enum ReverseRequest {
         Box<payload::ContributionRequest>,
         Responder<msg::Contribute>,
     ),
+    Rewrap(Box<payload::RewrapRequest>, Responder<msg::RewrapCustody>),
+    /// The leader ends a rewrap after the write of this node: the receipt of
+    /// the write, or its refusal.
+    Rewrapped(Result<payload::NodeReceipt, OperationError>),
     Logs(payload::LogQuery, Responder<msg::QueryLogs>),
     Metrics(payload::MetricsQuery, Responder<msg::QueryMetrics>),
     PrepareOutput(
@@ -63,6 +67,15 @@ impl ClusterClient {
             }
             Message::Contribute(msg::Contribute::Request(call)) => {
                 ReverseRequest::Contribute(call, self.responder(id))
+            }
+            Message::RewrapCustody(msg::RewrapCustody::Request(call)) => {
+                ReverseRequest::Rewrap(Box::new(call), self.responder(id))
+            }
+            Message::RewrapCustody(msg::RewrapCustody::Written(receipt)) => {
+                ReverseRequest::Rewrapped(Ok(receipt))
+            }
+            Message::RewrapCustody(msg::RewrapCustody::Refused(refused)) => {
+                ReverseRequest::Rewrapped(Err(refused))
             }
             Message::QueryLogs(msg::QueryLogs::Request(query)) => {
                 ReverseRequest::Logs(query, self.responder(id))

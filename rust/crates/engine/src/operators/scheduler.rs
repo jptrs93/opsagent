@@ -1,14 +1,19 @@
 //! The primary reconciles each accepted operation before the next one can
 //! observe the block. Replay consumes the recorded decisions directly.
 use crate::operations::system;
-use crate::{Engine, Error, Mutation, Result, WriteContext, deployments::node, series::INSTANCE};
+use crate::{
+    Engine, Error, Mutation, Result, WriteContext, deployments::scheduled_node, series::INSTANCE,
+};
 use datamodel::{
-    block::WriteEvent,
     entities::{
         core::*,
         reported::{InstanceStatus, RunningStatus},
     },
     materialised::Acceptance,
+    views::{
+        core::ContainerSpecUpgradeStrategyView,
+        unredacted::{ContainerSpecView, DeploymentSpecView, NodeView},
+    },
 };
 use std::collections::BTreeSet;
 
@@ -18,7 +23,7 @@ const DRAIN_TIMEOUT_MS: i64 = 30_000;
 
 #[derive(Debug)]
 pub(crate) struct Scheduler {
-    pub(crate) primary: u64,
+    pub(crate) leader: u64,
     pub(crate) epoch: u64,
     pub(crate) boot_seq: u64,
     pub(crate) released: BTreeSet<u64>,
@@ -64,8 +69,9 @@ impl Engine {
             !self.has_pending_writes(),
             "start the primary between blocks"
         );
-        if let Some(c) = self.control()?
-            && (c.statement.leader.node_id != node_id || c.statement.sequence.0 != epoch)
+        if let Some(control) = self.control()
+            && (self.bound_node(::control::leader(&control.state).id) != Some(node_id)
+                || u64::from(::control::leadership_epoch(&control.state)) != epoch)
         {
             return Err(Error::Denied);
         }
@@ -74,7 +80,7 @@ impl Engine {
         }
         let boot_seq = self.head().map_or(0, |h| h.block_seq.0);
         self.scheduler = Some(Scheduler {
-            primary: node_id,
+            leader: node_id,
             epoch,
             boot_seq,
             released: BTreeSet::new(),
@@ -115,14 +121,10 @@ impl WriteContext<'_> {
         if ids.is_empty() && nodes.is_empty() {
             return Ok(());
         }
-        let header = self.primary_header(system::SCHEDULE_INSTANCES);
+        let header = self.leader_header(system::SCHEDULE_INSTANCES);
+        self.begin_schedule(header);
         let mut pass = Pass {
             block: self,
-            event: WriteEvent {
-                header,
-                signature: None,
-                mutations: vec![],
-            },
             freed: nodes,
         };
         if let Err(e) = pass.run(ids) {
@@ -131,14 +133,13 @@ impl WriteContext<'_> {
             pass.block.abort_on_error = true;
             return Err(e);
         }
-        pass.block.finish_schedule(pass.event);
+        pass.block.finish_schedule();
         Ok(())
     }
 }
 
 struct Pass<'a, 'engine> {
     block: &'a mut WriteContext<'engine>,
-    event: WriteEvent,
     freed: BTreeSet<u64>,
 }
 
@@ -181,9 +182,8 @@ impl Pass<'_, '_> {
         for id in view.laws().deployments.active_instances(deployment) {
             let v = self.block.latest::<Instance>(id)?.unwrap();
             let runner = view
-                .latest::<InstanceStatus>(id)?
-                .and_then(|s| s.unredacted.runner)
-                .map(|r| r.status);
+                .latest_view::<InstanceStatus>(id)?
+                .and_then(|s| s.unredacted().runner().map(|r| r.status()));
             entries.push(Placement {
                 instance: v.value.unwrap(),
                 version: v.metadata.authorship.version.0,
@@ -207,13 +207,10 @@ impl Pass<'_, '_> {
             .version
             .checked_add(1)
             .ok_or(Error::Exhausted("instance version exhausted"))?;
-        self.block.schedule_instance(
-            &mut self.event,
-            Mutation::Update {
-                entity: entry.instance.clone().into(),
-                version: entry.version,
-            },
-        )
+        self.block.schedule_instance(Mutation::Update {
+            entity: entry.instance.clone().into(),
+            version: entry.version,
+        })
     }
 
     fn finalize(&mut self, entry: &mut Placement, ending: InstanceEnding) -> Result<()> {
@@ -226,18 +223,27 @@ impl Pass<'_, '_> {
 
     fn reconcile_deployment(&mut self, id: u64) -> Result<()> {
         use InstanceTarget::*;
-        let current = self.block.latest::<Deployment>(id)?.unwrap();
+        let current = self.block.latest_view::<Deployment>(id)?.unwrap();
         let version = current.metadata.authorship.version;
         let mut entries = self.placements(id)?;
         // Placement is immutable. After a delete, the surviving instances
         // still identify the node whose reservations they hold.
-        let host_id = match &current.value {
-            Some(d) => node(d),
+        let public = current.value.as_ref().map(|d| d.unredacted());
+        let (host_id, desired) = match &public {
+            Some(d) => {
+                let scheduling = d.scheduling();
+                let desired = scheduling.running().then(|| {
+                    let DeploymentSpecView::ContainerSpec(spec) = d.spec();
+                    spec
+                });
+                (scheduled_node(&scheduling), desired)
+            }
             None if entries.is_empty() => return Ok(()),
-            None => entries[0].instance.node_id,
+            None => (entries[0].instance.node_id, None),
         };
-        let host = self.block.view().require::<Node>(host_id)?;
-        if host.unredacted.status == NodeLifecycleStatus::MemberEvicted {
+        let node = self.block.view().require_view::<Node>(host_id)?;
+        let host = node.unredacted();
+        if host.status() == NodeLifecycleStatus::MemberEvicted {
             for entry in &mut entries {
                 let ending = if entry.instance.state == Pending {
                     InstanceEnding::NeverPlaced
@@ -248,20 +254,14 @@ impl Pass<'_, '_> {
             }
             return Ok(());
         }
-        let desired = current
-            .value
-            .as_ref()
-            .filter(|d| d.unredacted.scheduling.running);
-        let recreate = desired.as_ref().is_some_and(|d| {
-            let datamodel::partitions::unredacted::DeploymentSpec::ContainerSpec(c) =
-                &d.unredacted.spec;
+        let recreate = desired.as_ref().is_some_and(|c| {
             matches!(
-                c.upgrade_strategy,
-                ContainerSpecUpgradeStrategy::Recreate(_)
+                c.upgrade_strategy(),
+                ContainerSpecUpgradeStrategyView::Recreate(_)
             )
         });
         loop {
-            let before = self.event.mutations.len();
+            let before = self.block.schedule_len();
             for entry in &mut entries {
                 let i = &entry.instance;
                 let obsolete = i.instance_ordinal == 0 && i.deployment.version != version;
@@ -287,9 +287,13 @@ impl Pass<'_, '_> {
                     self.finalize(entry, InstanceEnding::Confirmed)?;
                 }
             }
-            let Some(d) = desired else { break };
-            self.place(d, &host, version, recreate, &mut entries)?;
-            if self.event.mutations.len() == before {
+            let Some(spec) = &desired else { break };
+            let pin = DeploymentRef {
+                deployment_id: id,
+                version,
+            };
+            self.place(spec, &host, pin, recreate, &mut entries)?;
+            if self.block.schedule_len() == before {
                 break;
             }
             entries = self.placements(id)?;
@@ -299,9 +303,9 @@ impl Pass<'_, '_> {
 
     fn place(
         &mut self,
-        d: &Deployment,
-        host: &Node,
-        version: PositiveU32,
+        spec: &ContainerSpecView<&[u8]>,
+        host: &NodeView<&[u8]>,
+        pin: DeploymentRef,
         recreate: bool,
         entries: &mut [Placement],
     ) -> Result<()> {
@@ -316,7 +320,7 @@ impl Pass<'_, '_> {
             }
             serving |= i.state == RunServing;
             blocked |= recreate && i.state == Terminate;
-            if i.deployment.version == version && !matches!(i.state, Terminate | Finalized) {
+            if i.deployment.version == pin.version && !matches!(i.state, Terminate | Finalized) {
                 exact = Some(pos);
             }
         }
@@ -328,7 +332,7 @@ impl Pass<'_, '_> {
         if blocked {
             return Ok(());
         }
-        let pending = resources::shortage(self.block, host, d)?;
+        let pending = resources::shortage(self.block, host, spec)?;
         let target = if pending.is_some() {
             Pending
         } else if serving {
@@ -344,18 +348,15 @@ impl Pass<'_, '_> {
         } else {
             let instance = Instance {
                 id: self.block.next_id(INSTANCE),
-                node_id: host.unredacted.id,
+                node_id: host.id(),
                 instance_ordinal: 0,
-                deployment: DeploymentRef {
-                    deployment_id: d.unredacted.id,
-                    version,
-                },
+                deployment: pin,
                 state: target,
                 pending_resource: pending,
                 ending: None,
             };
             self.block
-                .schedule_instance(&mut self.event, Mutation::Create(instance.into()))?;
+                .schedule_instance(Mutation::Create(instance.into()))?;
         }
 
         Ok(())

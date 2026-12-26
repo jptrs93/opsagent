@@ -2,13 +2,13 @@
 // invite of the user who is signed in. It is built from the pieces of the
 // user link dialogs.
 import van from "vanjs-core";
+import {api} from "../browser/index.js";
 import {AGENT_SESSION_INVITE} from "../state/tree.js";
 import {create, created as createdId, write} from "../state/write.js";
 import {
     DEFAULT_AGENT_LINK_DAYS, DEFAULT_AGENT_LINK_REQUESTS, MAX_AGENT_LINK_DAYS, agentLinkEntity, agentLinkInstructionsUrl, agentLinkPrompt, agentLinkRequest,
-    agentLinkToken,
 } from "../lib/agentLinks.js";
-import {MAX_LINK_USES, newLinkKey} from "../lib/userLinks.js";
+import {MAX_LINK_USES} from "../lib/userLinks.js";
 import {formatDate} from "../lib/date.js";
 import {actionButton, actionRow, copyButton, field, frame, notice, numberField, quietButton, runner, section} from "./userLinks.js";
 
@@ -16,24 +16,27 @@ const {code, div, input, p, span} = van.tags;
 
 const createdPanel = ({created, onClose}) => {
     const url = agentLinkInstructionsUrl(window.location.origin, created.token);
+    const prompt = agentLinkPrompt(url);
+    const showPrompt = van.state(false);
     return div({class: "flex flex-col gap-4"},
         notice("ok", "An agent given this link can ask for a session. Each request still waits on this page until you approve it."),
         div({class: "flex flex-col gap-1.5"},
             div({class: "flex items-center justify-between gap-2"},
                 span({class: "auth-label"}, "Give this to an agent"),
                 div({class: "flex items-center gap-1.5"},
-                    copyButton(agentLinkPrompt(url), "agent-link-prompt-copy", "Copy prompt"),
+                    copyButton(prompt, "agent-link-prompt-copy", "Copy prompt", () => { showPrompt.val = true; }),
                     copyButton(url, "agent-link-url-copy", "Copy link"))),
             code({class: "block select-all whitespace-pre-wrap break-all rounded bg-code p-3 text-xs text-gray-200", "data-testid": "agent-link-url"}, url),
+            () => showPrompt.val ? code({class: "block select-all whitespace-pre-wrap break-words rounded bg-code p-3 text-xs text-gray-200", "data-testid": "agent-link-prompt"}, prompt) : "",
             p({class: "text-[11px] text-gray-500"},
-                `It can be followed until ${formatDate(created.expiresAt)}, or until it is revoked. The list of agent links copies it again.`)),
+                `All copies share the request limit and expire on ${formatDate(created.expiresAt)}. Revoking the link disables every copy.`)),
         actionRow(actionButton("Done", onClose, {primary: true, testid: "agent-link-done"})));
 };
 
 // An agent link is a link of the user who is signed in. An agent that holds
 // it may ask for a session of that user, and each request waits for an
 // approval.
-export function agentLinkOverlay({userId, onClose}) {
+export function agentLinkOverlay({userId, onClose, existing}) {
     const error = van.state("");
     const created = van.state(null);
     const label = van.state("");
@@ -41,13 +44,20 @@ export function agentLinkOverlay({userId, onClose}) {
     const days = van.state(String(DEFAULT_AGENT_LINK_DAYS));
     const run = runner(error);
 
-    // The browser makes the key of the link and states it. The primary
-    // gives the link its id.
+    // Retry registration against the same parent if the second write fails.
+    const parent = van.state(existing);
+    const copy = async () => {
+        const {id, expiresAt} = parent.val;
+        created.val = {token: await api.copyAgentLink(id), expiresAt};
+    };
+    if (existing) run(copy);
+
     const createLink = () => run(async () => {
         const request = agentLinkRequest({label: label.val, maxUses: maxUses.val, days: days.val});
-        const link = agentLinkEntity(request, userId, newLinkKey());
+        const link = agentLinkEntity(request, userId);
         const receipt = await write(create(AGENT_SESSION_INVITE, link));
-        created.val = {token: agentLinkToken({...link, id: createdId(receipt, AGENT_SESSION_INVITE)}), expiresAt: link.expiresAt};
+        parent.val = {id: createdId(receipt, AGENT_SESSION_INVITE), expiresAt: link.expiresAt};
+        await copy();
     });
 
     const formPanel = div({class: "flex flex-col gap-5"},
@@ -64,7 +74,12 @@ export function agentLinkOverlay({userId, onClose}) {
             quietButton("Cancel", onClose, "agent-link-cancel"),
             actionButton("Create agent link", createLink, {primary: true, testid: "agent-link-create"})));
 
-    return frame({title: "New agent link", testid: "agent-link-overlay", onClose},
+    return frame({title: existing ? "Copy agent link" : "New agent link", testid: "agent-link-overlay", onClose},
         () => error.val ? notice("error", error.val) : "",
-        () => created.val ? createdPanel({created: created.val, onClose}) : formPanel);
+        () => {
+            if (created.val) return createdPanel({created: created.val, onClose});
+            if (!parent.val) return formPanel;
+            if (!error.val) return p({class: "text-sm text-gray-400"}, "Registering a fresh copy…");
+            return actionRow(actionButton("Try again", () => run(copy), {primary: true}));
+        });
 }

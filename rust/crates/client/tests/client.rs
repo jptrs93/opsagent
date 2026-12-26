@@ -3,6 +3,124 @@ use futures_executor::block_on;
 use futures_util::FutureExt;
 
 #[test]
+fn key_login_challenge_and_proof_round_trip() {
+    let (client, mut driver) = Client::connect();
+    let mut login = client.key_login().unwrap();
+    let start = driver.outgoing.try_recv().unwrap();
+    assert!(matches!(
+        start.message,
+        Message::KeyLogin(msg::KeyLogin::Begin(_))
+    ));
+    let challenge = msg::KeyLogin::Challenge(KeyChallenge {
+        tenant: [1; 32],
+        challenge: [2; 32],
+    });
+    let response = Frame {
+        id: start.id,
+        message: challenge.clone().into(),
+    };
+    driver
+        .receive(Frame::decode(&response.encode()).unwrap())
+        .unwrap();
+    assert_eq!(block_on(login.next()).unwrap(), challenge);
+    let proof = msg::KeyLogin::Proof(KeyAssertion {
+        username: "alice".into(),
+        public_key: vec![3; 32],
+        signature: vec![4; 64],
+    });
+    login.send(proof.clone()).unwrap();
+    let frame = driver.outgoing.try_recv().unwrap();
+    assert_eq!(
+        Frame::decode(&frame.encode()).unwrap(),
+        Frame {
+            id: start.id,
+            message: proof.into()
+        }
+    );
+}
+
+#[test]
+fn a_session_release_binds_the_observed_block_recipient_and_signer() {
+    use datamodel::{
+        control::WriteTrust,
+        entities::core::{PositiveU32, SecretRef},
+    };
+    use ring::signature::{ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey};
+
+    let pin = SecretRef {
+        secret_id: 11,
+        version: PositiveU32(3),
+    };
+    for write_trust in [WriteTrust::VerifiedWrites, WriteTrust::TrustedLeader] {
+        for (kind, requester) in [
+            (SessionKind::User, Requester::UserSigningKey),
+            (SessionKind::Agent, Requester::AgentSigningKey),
+            (SessionKind::Instance, Requester::InstanceSession),
+        ] {
+            let (client, mut driver) = Client::connect();
+            assert!(
+                client
+                    .resume_session(Credential { secret: vec![1] })
+                    .now_or_never()
+                    .is_none()
+            );
+            let id = driver.outgoing.try_recv().unwrap().id;
+            driver
+                .receive(Frame {
+                    id,
+                    message: msg::ResumeSession::Authenticated(SessionInfo {
+                        cluster: [9; 32],
+                        write_trust,
+                        observed_block: 5,
+                        kind,
+                        session_id: 7,
+                        expires_at: i64::MAX,
+                        principal_id: 1,
+                    })
+                    .into(),
+                })
+                .unwrap();
+            let mut key = client::ReleaseSigner {
+                cluster: [8; 32],
+                id: if kind == SessionKind::Instance { 7 } else { 19 },
+                key: Ed25519KeyPair::from_seed_unchecked(&[3; 32])
+                    .unwrap()
+                    .into(),
+            };
+            assert!(client.release_request(pin.clone(), &key).is_err());
+            key.cluster = [9; 32];
+            if kind == SessionKind::Instance {
+                key.id = 8;
+                assert!(client.release_request(pin.clone(), &key).is_err());
+                key.id = 7;
+            }
+            let (first, _) = client.release_request(pin.clone(), &key).unwrap();
+            assert_eq!(first.context.observed_block, 5);
+            assert!(client.head().now_or_never().is_none());
+            let id = driver.outgoing.try_recv().unwrap().id;
+            driver
+                .receive(Frame {
+                    id,
+                    message: msg::Head::Result(CommittedHead { seq: Some(9) }).into(),
+                })
+                .unwrap();
+            let (mut request, _) = client.release_request(pin.clone(), &key).unwrap();
+            assert_ne!(first.recipient, request.recipient);
+            assert_eq!(request.context.observed_block, 9);
+            assert_eq!(request.context.reference, pin);
+            assert_eq!(request.context.requester, requester);
+            assert_eq!(request.context.requester_id, key.id);
+            let public = UnparsedPublicKey::new(&ED25519, key.key.public_key());
+            let signature = request.signature;
+            public.verify(&request.digest(), &signature).unwrap();
+            request.recipient = first.recipient;
+            assert!(public.verify(&request.digest(), &signature).is_err());
+            assert!(driver.outgoing.try_recv().is_err());
+        }
+    }
+}
+
+#[test]
 fn reverse_query_interleaves_with_client_operations_and_streams() {
     let (client, mut driver) = Client::connect();
     let mut upload = client.upload_asset(3).unwrap();
@@ -250,6 +368,9 @@ fn session_size_limit_changes_only_after_successful_authentication() {
         .receive(Frame {
             id,
             message: msg::ResumeSession::Authenticated(SessionInfo {
+                cluster: [0; 32],
+                write_trust: datamodel::control::WriteTrust::TrustedLeader,
+                observed_block: 1,
                 kind: SessionKind::User,
                 session_id: 1,
                 expires_at: 100,
@@ -258,6 +379,25 @@ fn session_size_limit_changes_only_after_successful_authentication() {
             .into(),
         })
         .unwrap();
+    let key = client::ReleaseSigner {
+        cluster: [0; 32],
+        id: 42,
+        key: ring::signature::Ed25519KeyPair::from_seed_unchecked(&[3; 32])
+            .unwrap()
+            .into(),
+    };
+    let (release, _) = client
+        .release_request(
+            datamodel::entities::core::SecretRef {
+                secret_id: 3,
+                version: datamodel::entities::core::PositiveU32(1),
+            },
+            &key,
+        )
+        .unwrap();
+    assert_eq!(release.context.requester, Requester::UserSigningKey);
+    assert_eq!(release.context.requester_id, key.id);
+    assert_ne!(release.signature, [0; 64]);
     assert!(client.resume_session(large()).now_or_never().is_none());
     let id = driver.outgoing.try_recv().unwrap().id;
     driver

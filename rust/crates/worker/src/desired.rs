@@ -154,7 +154,7 @@ fn peer(id: u64, p: PeerNode, publish: Vec<Value>) -> Value {
         PeerNodeUnderlayAddress::IPv4Address(a) => Ipv4Addr::from(a.octets).to_string(),
         PeerNodeUnderlayAddress::IPv6Address(a) => Ipv6Addr::from(a.octets).to_string(),
     });
-    json!({"node_id":id,"wg_public_key":p.wg_public_key,"wg_listen_port":p.wg_listen_port.0,
+    json!({"node_id":id,"wg_public_key":encode_block(&p.wg_public_key),"wg_listen_port":p.wg_listen_port.0,
         "underlay_address":address,"ingress_publish":publish})
 }
 
@@ -389,7 +389,7 @@ fn attempt(a: NodeAcmeAttempt) -> Result<Value> {
         Value::Null
     };
     let failure = if let Some(f) = x.failure {
-        json!({"reason":f.reason,"retry_after":timestamp(f.retry_after)?})
+        json!({"reason":f.reason as u32,"retry_after":timestamp(f.retry_after)?})
     } else {
         Value::Null
     };

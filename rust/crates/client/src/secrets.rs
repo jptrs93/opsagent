@@ -1,107 +1,227 @@
 //! The browser and native callers use the same encrypted exchanges.
-use crate::{Client, ClusterClient, Error};
+use crate::{Client, ClusterClient, Error, Message, msg};
 use custody::Recipient;
-use datamodel::{Record, entities::core::*, operations::Mutation, protocols::*, wire::BlockFrame};
-use zeroize::{Zeroize, Zeroizing};
+use datamodel::{
+    Record, custody::Scope, entities::core::*, operations::Mutation, protocols::*, wire::BlockFrame,
+};
+use ring::signature::Ed25519KeyPair;
+use std::sync::Arc;
+use zeroize::Zeroizing;
 
-fn receive(
-    recipient: &Recipient,
-    context: ReleaseContext,
-    released: ReleasedValue,
-) -> Result<Vec<u8>, Error> {
-    if context.custodial != matches!(&released.content, ReleasedValueContent::CustodialRelease(_)) {
-        return Err(Error::Custody);
-    }
-    match released.content {
-        ReleasedValueContent::PrimaryValue(v) => Ok(v.data),
-        ReleasedValueContent::CustodialRelease(v) => {
-            recipient.decrypt(context, *v).ok_or(Error::Custody)
-        }
+/// A signing key bound to the cluster ID. User and agent
+/// keys have independent IDs. An instance uses its session ID.
+#[derive(Clone)]
+pub struct ReleaseSigner {
+    pub cluster: [u8; 32],
+    pub id: u64,
+    pub key: Arc<Ed25519KeyPair>,
+}
+
+impl std::fmt::Debug for ReleaseSigner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReleaseSigner")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
     }
 }
 
+fn now() -> i64 {
+    #[cfg(target_arch = "wasm32")]
+    {
+        js_sys::Date::now() as i64
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as i64
+    }
+}
+
+/// Use the latest observation on this connection, including write receipts
+/// that may arrive before the associated subscription update.
+pub(super) fn observed_block(message: &Message) -> Option<u64> {
+    let frame = match message {
+        Message::Head(msg::Head::Result(h)) | Message::Subscribe(msg::Subscribe::Subscribed(h)) => {
+            return h.seq;
+        }
+        Message::Subscribe(msg::Subscribe::Committed(seq)) => return Some(*seq),
+        Message::StateSnapshot(msg::StateSnapshot::Result(v)) => v.block.as_ref()?,
+        Message::SubscribeState(msg::SubscribeState::Update(v)) => v.block.as_ref()?,
+        Message::SubscribeState(msg::SubscribeState::Snapshot(f)) => f.as_ref(),
+        Message::EntityWrites(msg::EntityWrites::Written(f))
+        | Message::SecretMove(msg::SecretMove::Written(f))
+        | Message::SecretValue(msg::SecretValue::Written(f))
+        | Message::SecretPlacement(msg::SecretPlacement::Written(f))
+        | Message::RotateCustodialKeys(msg::RotateCustodialKeys::Written(f))
+        | Message::AssetMove(msg::AssetMove::Written(f))
+        | Message::PlainValueMove(msg::PlainValueMove::Written(f))
+        | Message::DeploymentMove(msg::DeploymentMove::Written(f))
+        | Message::RevokeLink(msg::RevokeLink::Written(f))
+        | Message::RevokeSession(msg::RevokeSession::Written(f))
+        | Message::RevokeAgentSession(msg::RevokeAgentSession::Written(f))
+        | Message::ApproveAgentKey(msg::ApproveAgentKey::Written(f))
+        | Message::RevokeAgentSigningKey(msg::RevokeAgentSigningKey::Written(f))
+        | Message::RevokeUserSigningKey(msg::RevokeUserSigningKey::Written(f))
+        | Message::UserApproval(msg::UserApproval::Written(f))
+        | Message::EnableWrites(msg::EnableWrites::Written(f))
+        | Message::RevokeUserKey(msg::RevokeUserKey::Written(f))
+        | Message::RegisterUserKey(msg::RegisterUserKey::Written(f)) => f,
+        _ => return None,
+    };
+    Some(frame.block.block_seq.0)
+}
+
 impl Client {
-    pub async fn reveal_secret(&self, reference: SecretRef) -> Result<Vec<u8>, Error> {
-        let context = self.prepare_reveal(reference.clone()).await?;
-        if context.reference != reference || context.purpose != ReleasePurpose::SessionReveal {
+    /// A fresh recipient belongs only to this release. The caller may retain
+    /// it to examine the encrypted reply before decrypting the value.
+    pub fn release_request(
+        &self,
+        reference: SecretRef,
+        signer: &ReleaseSigner,
+    ) -> Result<(ReleaseRequest, Recipient), Error> {
+        let session = self
+            .0
+            .lock()
+            .unwrap()
+            .as_ref()
+            .ok_or(Error::Disconnected)?
+            .session
+            .clone()
+            .ok_or(Error::Custody)?;
+        if session.observed_block == 0 || reference.secret_id == 0 || reference.version.0 == 0 {
             return Err(Error::Custody);
         }
-        self.release(context).await
+        if signer.cluster != session.cluster || signer.id == 0 {
+            return Err(Error::Custody);
+        }
+        let requester = match session.kind {
+            SessionKind::User => Requester::UserSigningKey,
+            SessionKind::Agent => Requester::AgentSigningKey,
+            SessionKind::Instance if signer.id == session.session_id => Requester::InstanceSession,
+            SessionKind::Instance => return Err(Error::Custody),
+        };
+        let recipient = Recipient::new().ok_or(Error::Custody)?;
+        let mut request = recipient.request(ReleaseContext {
+            cluster: session.cluster,
+            requester,
+            requester_id: signer.id,
+            reference,
+            expires_at: now().saturating_add(30_000),
+            observed_block: session.observed_block,
+            purpose: ReleasePurpose::SessionReveal,
+        });
+        request.signature = signer
+            .key
+            .sign(&request.digest())
+            .as_ref()
+            .try_into()
+            .map_err(|_| Error::Custody)?;
+        Ok((request, recipient))
     }
-    pub async fn check_certificate(
+
+    /// The value arrives encrypted to a key of this request alone.
+    /// `signed` checks the signature of a contribution over its digest
+    /// under the key of the principal that its source and role call for
+    /// under the key of the release, in the control state that the caller
+    /// goes by.
+    pub async fn reveal(
+        &self,
+        reference: SecretRef,
+        signer: &ReleaseSigner,
+        signed: impl Fn(&CustodyKeyContext, &ReleaseContribution, &[u8; 32]) -> bool,
+    ) -> Result<Vec<u8>, Error> {
+        let (request, recipient) = self.release_request(reference, signer)?;
+        let context = request.context.clone();
+        let result = self.reveal_secret_wire(request).await?;
+        recipient
+            .decrypt(context, result.content, signed)
+            .ok_or(Error::Custody)
+    }
+
+    /// Check a space certificate locally. For system certificates use
+    /// check_certificate_wire so the private key stays with the leader.
+    pub async fn check_space_certificate(
         &self,
         query: CertificateQuery,
+        signer: &ReleaseSigner,
+        signed: impl Fn(&CustodyKeyContext, &ReleaseContribution, &[u8; 32]) -> bool,
     ) -> Result<CertificateCheck, Error> {
-        let context = self.prepare_reveal(query.secret.clone()).await?;
-        if context.reference != query.secret || context.purpose != ReleasePurpose::SessionReveal {
-            return Err(Error::Custody);
-        }
-        if !context.custodial {
-            return self.check_certificate_wire(query).await;
-        }
-        let now = context.issued_at;
-        let pem = Zeroizing::new(self.release(context).await?);
+        let pem = Zeroizing::new(self.reveal(query.secret, signer, signed).await?);
         Ok(
-            inspect(&pem, &query.hostname, now).unwrap_or(CertificateCheck {
+            inspect(&pem, &query.hostname, now()).unwrap_or(CertificateCheck {
                 result: CertificateCheckResult::InvalidCertificateOrKey,
                 not_after: None,
             }),
         )
     }
 
-    async fn release(&self, context: ReleaseContext) -> Result<Vec<u8>, Error> {
-        let recipient = Recipient::new().ok_or(Error::Custody)?;
-        let result = self
-            .reveal_secret_wire(recipient.request(context.clone()))
+    /// Read the established key of a scope.
+    pub async fn custodial_key(&self, scope: Scope) -> Result<CustodyKeyContext, Error> {
+        let context = self
+            .custodial_key_wire(CustodialKeyRequest {
+                scope: scope.into(),
+            })
             .await?;
-        receive(&recipient, context, result)
+        let cluster = self
+            .0
+            .lock()
+            .unwrap()
+            .as_ref()
+            .ok_or(Error::Disconnected)?
+            .session
+            .as_ref()
+            .ok_or(Error::Custody)?
+            .cluster;
+        if context.cluster != cluster || context.key.scope() != scope {
+            return Err(Error::Custody);
+        }
+        Ok(context)
     }
 
     async fn protect(
         &self,
-        space: SpaceNumber,
+        scope: Scope,
         bytes: Zeroizing<Vec<u8>>,
         origin: [u8; 32],
     ) -> Result<CustodialWriteParts, Error> {
-        let key = self.custodial_key(space.0).await?;
-        if key.key.space_id != Some(space) {
-            return Err(Error::Custody);
-        }
+        let key = self.custodial_key(scope).await?;
         custody::encrypt(key, origin, &bytes).ok_or(Error::Custody)
     }
 
-    pub async fn secret_value(&self, write: AuthoredWrite) -> Result<BlockFrame, Error> {
-        self.secret_value_wire(self.prepare_secret_value(write).await?)
+    pub async fn secret_value(
+        &self,
+        write: ProposedWrite,
+        value: Zeroizing<Vec<u8>>,
+    ) -> Result<BlockFrame, Error> {
+        self.secret_value_wire(self.prepare_secret_value(write, value).await?)
             .await
     }
 
-    /// The client signs the ciphertext and inner wrap after encryption.
+    /// Encrypt the value to the key of the scope of the secret. The client
+    /// signs the ciphertext and inner wrap after encryption.
     pub async fn prepare_secret_value(
         &self,
-        mut write: AuthoredWrite,
+        write: ProposedWrite,
+        value: Zeroizing<Vec<u8>>,
     ) -> Result<SecretWrite, Error> {
-        let m = write.mutations.first_mut().ok_or(Error::Custody)?;
-        let encoded = m.body.payload.as_mut().ok_or(Error::Custody)?;
-        let mut secret = Secret::decode(encoded).map_err(|_| Error::Custody)?;
-        let parts = if let Some(space) = secret.unredacted.space_id {
-            let value = Zeroizing::new(secret.redacted.value.take().ok_or(Error::Custody)?.0);
-            encoded.zeroize();
-            *encoded = secret.encoded();
-            let origin = write
-                .custody_origin(datamodel::operation_id::client::SECRET_VALUE)
-                .ok_or(Error::Custody)?;
-            Some(self.protect(space, value, origin).await?)
-        } else {
-            None
-        };
+        let m = write.mutations.first().ok_or(Error::Custody)?;
+        let secret = Secret::decode(m.body.payload.as_deref().ok_or(Error::Custody)?)
+            .map_err(|_| Error::Custody)?;
+        let origin = write.custody_origin().ok_or(Error::Custody)?;
+        let parts = self
+            .protect(secret.unredacted.scope(), value, origin)
+            .await?;
         Ok(SecretWrite { write, parts })
     }
 
-    pub async fn secret_move(&self, write: AuthoredWrite) -> Result<BlockFrame, Error> {
-        self.secret_move_wire(self.prepare_secret_move(write).await?)
-            .await
-    }
-    pub async fn prepare_secret_move(&self, write: AuthoredWrite) -> Result<SecretWrite, Error> {
+    pub async fn prepare_secret_move(
+        &self,
+        write: ProposedWrite,
+        signer: &ReleaseSigner,
+        signed: impl Fn(&CustodyKeyContext, &ReleaseContribution, &[u8; 32]) -> bool,
+    ) -> Result<SecretWrite, Error> {
         let clone = write.mutations.first().ok_or(Error::Custody)?;
         let secret = Secret::decode(clone.body.payload.as_deref().ok_or(Error::Custody)?)
             .map_err(|_| Error::Custody)?;
@@ -117,21 +237,12 @@ impl Client {
             secret_id: clone.header.source_id,
             version: PositiveU32(version),
         };
-        let bytes = Zeroizing::new(self.reveal_secret(pin).await?);
-        let origin = write
-            .custody_origin(datamodel::operation_id::client::SECRET_MOVE)
-            .ok_or(Error::Custody)?;
+        let bytes = Zeroizing::new(self.reveal(pin, signer, signed).await?);
+        let origin = write.custody_origin().ok_or(Error::Custody)?;
         let parts = self
-            .protect(
-                secret.unredacted.space_id.ok_or(Error::Custody)?,
-                bytes,
-                origin,
-            )
+            .protect(secret.unredacted.scope(), bytes, origin)
             .await?;
-        Ok(SecretWrite {
-            write,
-            parts: Some(parts),
-        })
+        Ok(SecretWrite { write, parts })
     }
 
     pub async fn generate_secret(
@@ -140,15 +251,15 @@ impl Client {
         now: i64,
         options: GeneratePassword,
     ) -> Result<BlockFrame, Error> {
-        self.secret_value(Self::generated_value(session, now, options)?)
-            .await
+        let (write, value) = Self::generated_value(session, now, options)?;
+        self.secret_value(write, value).await
     }
 
     pub fn generated_value(
         session: &SessionInfo,
         now: i64,
         options: GeneratePassword,
-    ) -> Result<AuthoredWrite, Error> {
+    ) -> Result<(ProposedWrite, Zeroizing<Vec<u8>>), Error> {
         if !(16..=4096).contains(&options.length) {
             return Err(Error::Custody);
         }
@@ -156,58 +267,66 @@ impl Client {
             GeneratePasswordSpace::SystemSpace(_) => None,
             GeneratePasswordSpace::NamedSpace(v) => Some(SpaceNumber(v.id)),
         };
-        let password = generate(options.length as usize, options.include_symbols)
-            .map_err(|_| Error::Custody)?;
+        let password = Zeroizing::new(
+            generate(options.length as usize, options.include_symbols)
+                .map_err(|_| Error::Custody)?,
+        );
         let secret = Secret::from(LogicalSecret {
             id: 0,
             key: FileName(options.key),
             directory_id: options.directory_id,
             space_id,
             sealed: None,
-            value: Some(NonEmptyBytes(password)),
         });
-        Ok(session.write(now, [Mutation::Create(secret.into())]))
+        let write = session.write(
+            datamodel::operation_id::client::SECRET_VALUE,
+            now,
+            [Mutation::Create(secret.into())],
+        );
+        Ok((write, password))
     }
 }
 
 impl ClusterClient {
+    /// Build a separate request and ephemeral key for every pin. The
+    /// leader can only return releases for the exact requests sent.
+    /// `signed` checks a contribution of a custodial release as for
+    /// `Client::reveal`. `local` checks the ones of a local input.
     pub async fn runtime_inputs(
         &self,
-        node: u64,
         refs: RuntimeInputRefs,
-        local: impl Fn(&Recipient, ReleaseContext, LocalInput) -> Option<Vec<u8>>,
+        make_request: impl Fn(SecretRef, &Recipient) -> Option<ReleaseRequest>,
+        local: impl Fn(&Recipient, &ReleaseRequest, LocalInput) -> Option<Vec<u8>>,
+        signed: impl Fn(&CustodyKeyContext, &ReleaseContribution, &[u8; 32]) -> bool,
     ) -> Result<RuntimeInputValues, Error> {
-        let recipient = Recipient::new().ok_or(Error::Custody)?;
+        let mut pending = Vec::with_capacity(refs.secrets.len());
+        let mut requests = Vec::with_capacity(refs.secrets.len());
+        for reference in &refs.secrets {
+            let recipient = Recipient::new().ok_or(Error::Custody)?;
+            let request = make_request(reference.clone(), &recipient).ok_or(Error::Custody)?;
+            requests.push(request.clone());
+            pending.push((recipient, request));
+        }
         let response = self
-            .runtime_inputs_wire(InputRequest {
-                refs: refs.clone(),
-                recipient: recipient.destination.clone(),
-            })
+            .runtime_inputs_wire(InputRequest { refs, requests })
             .await?;
-        if refs.secrets.len() != response.secrets.len() {
+        if pending.len() != response.secrets.len() {
             return Err(Error::Custody);
         }
-        let mut secrets = Vec::new();
-        for (reference, release) in refs.secrets.into_iter().zip(response.secrets) {
-            if reference != release.context.reference
-                || release.context.requester != Requester::Node
-                || release.context.requester_id != node
-                || !release.context.custodial
-                || release.context.purpose == ReleasePurpose::SessionReveal
-                || (release.context.purpose == ReleasePurpose::IngressCertificate)
-                    != release.certificate_chain.is_some()
-            {
+        let mut secrets = Vec::with_capacity(pending.len());
+        for ((recipient, request), release) in pending.into_iter().zip(response.secrets) {
+            if request.context != release.context {
                 return Err(Error::Custody);
             }
             let value = match release.released {
-                InputReleaseReleased::LocalInput(input) => {
-                    local(&recipient, release.context, *input)
+                InputReleaseReleased::LocalInput(input) => local(&recipient, &request, *input),
+                InputReleaseReleased::CustodialRelease(v) => {
+                    recipient.decrypt(release.context, *v, &signed)
                 }
-                InputReleaseReleased::CustodialRelease(v) => recipient.decrypt(release.context, *v),
             }
             .ok_or(Error::Custody)?;
             secrets.push(SecretValue {
-                reference,
+                reference: request.context.reference,
                 value,
                 certificate_chain: release.certificate_chain,
             });

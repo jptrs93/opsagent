@@ -2,8 +2,9 @@
   import CodeBlock from '$lib/CodeBlock.svelte';
   import { base } from '$app/paths';
 
-  const restore = `opendeploy-node restore /srv/history /srv/restored --single
-opendeploy-node init --data /srv/restored --root-key-file /run/private/root-key`;
+  const restoreCustody = `opendeploy-node root restore-custody --principal 3 \\
+  --url wss://cluster.example.com/tunnel \\
+  --trusted-genesis "$CLUSTER_ID" --phrase-file /run/private/root-phrase`;
 </script>
 
 <svelte:head>
@@ -11,7 +12,7 @@ opendeploy-node init --data /srv/restored --root-key-file /run/private/root-key`
 </svelte:head>
 
 <h1 class="page-title">Back up and restore</h1>
-<p class="lead">Replicate the primary's state to an S3 bucket as it changes, and bring a cluster back on a new machine if the primary is lost.</p>
+<p class="lead">Replicate the primary's state to an S3 bucket as it changes, and keep what a restore of the cluster needs.</p>
 
 <!-- ============================================================ -->
 <section id="what" class="page">
@@ -46,7 +47,9 @@ opendeploy-node init --data /srv/restored --root-key-file /run/private/root-key`
 <section id="recovery" class="page">
 <h2>Keep what a restore needs</h2>
 
-<p>Keep the root key offline, separate from the backup. Use the key active at the last block you restore. It recovers the primary master key, the keeper key and the custody material for retained key versions. After rotation, confirm the backup includes the rotation before relying on the new key. An older backup and its matching key can still expose old values.</p>
+<p>Keep the <a href="{base}/guides/getting-started/#root">root phrase</a> offline, separate from the backup. The log holds a recovery copy of every guard key version and every scope key, sealed to the cluster’s two <a href="{base}/design/values-and-assets/#recovery">recovery recipients</a>. The phrase derives the first recovery key of each. A backup alone opens no secret, and neither does a backup together with a node’s <code class="inl">node.seed</code>. Both recovery keys and a backup open every secret the backup retains.</p>
+<p>After you <a href="{base}/guides/manage-secrets-and-config/#rotate-recovery">rotate a recovery key</a>, its saved key file takes the place of the phrase for the copies made since. Keep the file offline in the same way, and <a href="{base}/guides/manage-secrets-and-config/#check-recovery">check</a> that it opens the copies.</p>
+<p>Record the cluster ID separately from the backup. The installer prints it, and the install command of a node invite shows it as the trusted genesis. A restore checks the backup against it.</p>
 <p>Preserve the web certificate and key, browser distribution, origin and listener configuration separately. Record the software version and whether the primary also ran a worker.</p>
 </section>
 
@@ -54,8 +57,14 @@ opendeploy-node init --data /srv/restored --root-key-file /run/private/root-key`
 <section id="restore" class="page">
 <h2>Restore onto a new machine</h2>
 
-<p>Isolate the old primary before bringing up its replacement. Copy a single complete, trusted history from <code class="inl">physical-v1/&lt;log-id&gt;/</code> into <code class="inl">/srv/history</code>, including compacted objects. Use the matching Rust binary and a new output directory. This example is for a single cluster. Keep the root key file readable only by the administrator.</p>
-<CodeBlock code={restore} language="text" />
-<p><code>restore</code> replays the log. The subsequent <code>init</code> uses the root key to install fresh local key slots and restore the original custody mode. Verify access to a secret pinned before the backup as well as one written after recovery.</p>
-<p>Start the primary against the restored directory with the original web distribution, origin and TLS settings. Use <code class="inl">--no-local-worker</code> during initialisation if that was the original role configuration. Restore local asset files before restarting workloads. Check sign-in, worker connections and access to pinned inputs. A restored primary begins a new physical backup history.</p>
+<p><strong>Planned.</strong> Restoring a cluster whose primary machine is lost. The restore gives a new machine the leader’s node from a backup and the signatures of the root, and opens the earlier secrets from their recovery copies. Neither step is built.</p>
+<p>A backup alone cannot bring back a lost primary. <code class="inl">opendeploy-node root replace-leader-identity</code> refuses on a machine that does not hold the leader’s <code class="inl">node.seed</code> and local key store, and no other command gives a machine the leader’s node. Protect the primary’s data directory against the loss of a disk until the restore is built.</p>
+<p>The backup, the cluster ID, the root phrase and the key file of each rotated recovery key are what the restore will need. Keep them from the first day.</p>
+<p>To give the leader new keys on the machine that still runs it, see <a href="{base}/guides/manage-secrets-and-config/#rotate-keys">Rotate encryption keys</a>.</p>
+
+<h3 id="restore-custody">Supply a custodian from the recovery copies</h3>
+<p>While the leader runs, the recovery copies can supply a custodian with the keys that no connected holder has. <strong>Cluster → Control → Key work</strong> lists such a key under <strong>Needs an operator</strong>. That list also holds work of other kinds, and <a href="{base}/guides/manage-secrets-and-config/#root"><code class="inl">root status</code></a> names the command for each item. The node must be connected and its principal must hold a <a href="{base}/guides/enrol-a-node/#custodian">custody entitlement</a> for the scope. Pass the number of that principal.</p>
+<CodeBlock code={restoreCustody} language="text" />
+<p>The command opens the copies on your device and seals each key to the node, which checks the key before it uses it.</p>
+<p>After you <a href="{base}/guides/manage-secrets-and-config/#rotate-recovery">rotate the custody recovery key</a>, add <code class="inl">--custody-recipient-key</code> with the key file you saved. If the signer whose phrase opens the copies has left the root, pass its phrase file there. A run opens copies with one recovery key. If some keys have only a copy for an earlier version, <a href="{base}/guides/manage-secrets-and-config/#check-recovery">seal those copies to the current one</a> first.</p>
 </section>

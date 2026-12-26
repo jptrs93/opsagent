@@ -1,188 +1,203 @@
+import "control"
 import "entities/core"
 import "entities/reported"
 
-/// The principal responsible for a write. The proof identifies its signing key.
+/// The author of the write. The proof identifies its signing key.
 enum AuthorKind {
-    /// Includes agents acting for the user.
+    /// A user acting in person.
     User@1
     /// Includes the leader issuing read sessions and system consequences.
     Node@2
-    RootKey@3
+    /// The signers of RootSigning of the control state, by threshold.
+    Root@3
     UserInvite@4
     UserRecovery@5
     NodeInvite@6
     ServiceAccount@7
     /// Requests a pending agent session.
     AgentSessionInvite@8
+    /// An agent acting for the user named by author.
+    Agent@9
 }
 
-/// Events are ordered within each stream. A write affecting both streams
-/// repeats its header and proof in each, with only that stream's mutations.
-/// Both parts commit atomically. There is no order between streams.
-type StreamBlock@C1 {
-    events@1: []type WriteEvent@C2 {
-        header@1: type EventHeader@C3 {
-            author_kind@1: AuthorKind
-            /// Principal ID. RootKey uses 0 at genesis. Link redemption names
-            /// the invite or recovery here and its copy key in wire.WriteProof.
-            author@2: u64
-            /// Public session handle. Core verification uses signing records.
-            session@3: ?oneof {
-                reported.UserSession.id@1
-                reported.AgentSession.id@2
-                core.InstanceSession.id@3
-            }
-            /// Author clock in Unix milliseconds.
-            author_time@4: i64
-            /// Full Client, Cluster or System operation ID. Zero means unspecified.
-            operation_id@5: u32
-            laws value {
-                session_of_a_user@1 {
-                    forbid author_kind != User && author_kind != ServiceAccount && session is present
-                }
-                session_of_its_kind@2 {
-                    prose "A user acting through a session names their UserSession or AgentSession. A service account must name its InstanceSession."
-                }
-            }
-        }
-        mutations@2: []type Mutation@C4 {
-            header@1: type MutationHeader@C5 {
-                /// Global entity tag.
-                entity_type@1: u32
-                kind@2: enum MutationKind {
-                    Create@1
-                    Update@2
-                    Delete@3
-                    Clone@4
-                }
-                entity_id@3: u64
-                /// Create and Clone start at 1. Update and Delete add 1.
-                version@4: u32
-                source_id@5: u64
-                laws value {
-                    fields_of_a_kind@1 {
-                        forbid kind != Clone && source_id != 0
-                        forbid kind == Clone && source_id == 0
-                    }
-                }
-            }
-            /// Native entity encoding, absent on delete. See StoredMutationBody.
-            body@2: type MutationBody {
-                payload@1: ?bytes
-            }
-            laws value {
-                payload_of_a_change@1 {
-                    forbid header.kind == Delete && body.payload is present
-                    forbid header.kind != Delete && body.payload is absent
-                }
-            }
-        }
-        /// In VerifiedWrites, independent core writes normally carry an
-        /// encoded wire.WriteProof over the header and proposed core changes.
-        /// Check ID assignments and other acceptance changes, then restore
-        /// the proposal as defined by protocols.AuthoredWrite to verify it.
-        /// TrustedPrimary permits unsigned ordinary writes. ControlRecord
-        /// carries its own signatures. Leader consequences rely on the seal.
-        /// Cluster.AcquireCustody carries the node's raw Ed25519 signature
-        /// over the proposed contribution. The next core event must be the
-        /// matching System.AcquireCustody for that reservation, with no proof.
-        signature@3: ?core.NonEmptyBytes
-        laws value {
-            mutations_match_operation@1 {
-                assert (header.operation_id == 196626) == (mutations.len() == 0)
-            }
-            retention_author@2 where header.operation_id == 196626 || header.operation_id == 196627 {
-                assert header.author_kind == Node && signature is present
-            }
-            managed_retention_update@3 {
-                prose "System.SetManagedRetention (196627) requires a ManagedHost cluster and one leader-signed core update to SystemConfig."
-            }
-        }
-    }
+/// One accepted write, recorded once in global order. Keep all mutations
+/// in their original order, including those in the other partition.
+type WriteEvent@C2 {
+    header@1: EventHeader
+    mutations@2: []StoredMutation
+    /// In VerifiedWrites, independent core writes normally carry an
+    /// encoded wire.WriteProof over the header and every proposed mutation.
+    /// Check ID assignments and other acceptance changes, then restore
+    /// the proposal as defined by protocols.ProposedWrite to verify it.
+    /// A write of the root carries an encoded core.RootWriteProof.
+    /// TrustedLeader permits unsigned ordinary writes. A ControlWrite
+    /// carries its own signatures. Leader consequences rely on the seal.
+    /// Cluster.AcquireCustody carries the node's raw Ed25519 signature
+    /// over the proposed contribution. The next write in this block must be the
+    /// matching System.AcquireCustody for that reservation, with no proof.
+    signature@3: ?core.NonEmptyBytes
     laws value {
-        events_not_empty@1 {
-            assert events.len() >= 1
+        mutations_match_operation@1 {
+            assert (header.operation_id == 196626) == (mutations.len() == 0)
+        }
+        retention_author@2 where header.operation_id == 196626 || header.operation_id == 196627 {
+            assert header.author_kind == Node && signature is present
+        }
+        managed_retention_update@3 {
+            prose "System.SetManagedRetention (196627) requires a ManagedHost cluster and one leader-signed core update to SystemConfig."
         }
     }
 }
 
-/// An absent stream keeps its previous head. H denotes
-/// SHA-256 over concatenated inputs. Encode records in canonical tag order.
-/// M = H(H(mutation header), accepted body commitment)
-/// E = H(H(event header), M..., H(signature bytes or empty))
-/// hash = H(previous hash, stream tag, block_seq, time, E...)
-/// Hash the stream tag as big-endian u32 (core 3, reported 4) and epoch,
-/// block sequence and time as big-endian 64-bit integers.
+/// Copy every field of an accepted ProposalHeader, including the
+/// operation ID. Leader-generated events can omit the nonce.
+type EventHeader@C3 {
+    author_kind@1: AuthorKind
+    /// Author ID. Root names the control_seq whose root signers approve
+    /// the write, and 0 at genesis. Link redemption names
+    /// the invite or recovery here and its copy key in wire.WriteProof.
+    author@2: u64
+    /// Workload session or historical read-session handle.
+    session@3: ?oneof {
+        reported.UserSession.id@1
+        reported.AgentSession.id@2
+        core.InstanceSession.id@3
+    }
+    /// Author clock in Unix milliseconds.
+    author_time@4: i64
+    /// Full Client, Cluster or System operation ID. Zero means unspecified.
+    operation_id@5: u32
+    /// Present on signed and unsigned proposals. Leader-generated
+    /// writes without a submitted proposal omit it.
+    nonce@6: ?[8]u8
+    laws value {
+        session_of_a_user@1 {
+            forbid author_kind != User && author_kind != ServiceAccount && session is present
+        }
+        session_of_its_kind@2 {
+            prose "New user and agent proposals omit the session. A service account names its InstanceSession."
+        }
+    }
+}
+
+/// The logical change after acceptance. The header carries the final
+/// entity ID and the entity carries the same key. All references have
+/// been resolved. The block codec represents this as EncodedMutation.
+type StoredMutation@C4 {
+    header@1: MutationHeader
+    body@2: MutationBody
+    laws value {
+        payload_of_a_change@1 {
+            forbid header.kind == Delete && body.payload is present
+            forbid header.kind != Delete && body.payload is absent
+        }
+        resolved_ids@2 {
+            prose "For a leader-allocated create or clone, header.entity_id and the entity key must both equal the assigned ID. Every reference to an earlier mutation must carry the resolved ID of its target."
+        }
+    }
+}
+
+/// Physical encoding of one StoredMutation in a block. A delete carries
+/// only the header. Every other mutation carries full, encoded according
+/// to Appendix E. Tag 3 is reserved for an alternative patch body and
+/// is invalid in block format 5.
+type EncodedMutation {
+    reserve @3
+    header@1: MutationHeader
+    full@2: ?bytes
+}
+
+/// Proposed and stored mutations share this header structure. For a
+/// leader-allocated create or clone, entity_id is zero in the proposal
+/// and the assigned ID in the block. Only a clone names an original in source_id.
+type MutationHeader@C5 {
+    /// Global entity tag.
+    entity_type@1: u32
+    kind@2: MutationKind
+    entity_id@3: u64
+    /// Create and Clone start at 1. Update and Delete add 1.
+    version@4: u32
+    source_id@5: u64
+    laws value {
+        clone_kind_has_source_set@1 {
+            forbid kind != Clone && source_id != 0 || kind == Clone && source_id == 0
+        }
+    }
+}
+
+enum MutationKind { Create@1 | Update@2 | Delete@3 | Clone@4 }
+
+/// The complete entity at this stage of the write, absent on delete.
+/// Proposals encode this record directly. Blocks use EncodedMutation.
+/// Redacted delivery uses wire.CoreMutation.
+type MutationBody@C7 {
+    payload@1: ?bytes
+    laws value {
+        complete_pair@1 {
+            prose "A present payload must contain either the complete unsplit record or both partitions of a split record, as determined by the entity type. Preserve empty partitions."
+        }
+    }
+}
+
+/// A branch head commits to its ordered history and its materialised state.
+/// For the branch tag (core 3 or reported 4), select writes affecting it.
+/// Each selected write contributes its global position and the hash of
+/// the entire event, including the other partition in a mixed write.
+/// The history hash covers the previous hash, branch tag, block number,
+/// time and ordered contributions. See §8 of the protocol for the bytes.
+/// An untouched branch keeps its previous head.
 type StreamHead {
-    /// Advances once per event in this stream.
-    write_seq@1: u64
     hash@2: [32]u8
     /// Commits to retained versions, write metadata, next IDs and prune
     /// counts. Projections have no separate root.
     state_root@3: [32]u8
 }
 
-/// One tenant block. The active ControlStatement determines write trust.
+/// One tenant block. The control state in force determines write trust
+/// and the key of the seal: the state that results from a
+/// System.ApplyControl as its first write, or else the state of the block
+/// before it.
 type Block@R1 {
     block_seq@1: core.PositiveU64 [key]
-    /// Active ControlStatement sequence.
+    /// The leadership epoch: the version of LeaderAssignment in force.
     epoch@2: u64
-    core@3: ?StreamBlock
-    reported@4: ?StreamBlock
+    /// Global write order. The first position is seal.write_seq - writes.len() + 1.
+    writes@3: []WriteEvent
     /// Leader acceptance time in Unix milliseconds for all events.
     time@5: i64
     seal@6: type BlockSeal {
         core@1: StreamHead
         reported@2: StreamHead
         /// Leader Ed25519 signature over
-        /// H(tenant ID, epoch, block_seq, H(core head), H(reported head)).
-        /// The founding statement hash identifies the tenant. VerifiedWrites
-        /// requires the signature. TrustedPrimary permits empty bytes.
+        /// H(tenant ID, epoch, block_seq, write_seq, H(core head), H(reported head)).
+        /// The cluster ID identifies the tenant. VerifiedWrites requires the
+        /// signature, and so does the block of a decision that replaces the
+        /// signing key of the leader. TrustedLeader otherwise permits empty
+        /// bytes.
         signature@3: bytes
+        /// Last accepted write. Advance once per write, including a mixed write.
+        write_seq@4: u64
     }
     laws value {
-        writes_a_stream@1 {
-            assert core is present || reported is present
+        writes_present@1 {
+            assert writes.len() >= 1
         }
         prune_block@2 {
-            prose "A prune block contains only one leader-signed System.Prune (196626) per stream. Both headers match and author_time equals block time. Apply the pair once against the preceding state."
+            prose "A prune block contains exactly one leader-signed System.Prune (196626) with no mutations. Its author_time equals block time. It affects both branches."
         }
         control_boundary@3 {
-            prose "System.ApplyControl must be the first core event of each epoch and occur only there. RootKey 0 opens epoch 1 in block 1. The incoming leader opens each successor epoch. Check the exact parent and authorisation under the previous policy. The incoming policy governs this block."
+            prose "A block holds at most one System.ApplyControl, always as its first write. Block 1 has epoch 1 and begins with the System.ApplyControl of Root 0. A System.ApplyControl that updates control.LeaderAssignment must be the only write in its block and advances the epoch by one. All other blocks after genesis keep the epoch of the preceding block."
         }
         apply_control@4 {
-            prose "System.ApplyControl creates one ControlRecord. Match member IDs and keys after assignment, admit or remove control-only nodes and remove departed replicas' machine slots. On upgrade to VerifiedWrites, revoke all unrevoked user and agent signing keys at block time and delete all instance sessions. Keep permanent credentials and read sessions."
+            prose "The first mutation of a System.ApplyControl creates or updates ControlWrite, and no other write holds a mutation of it. The control state that results governs the rest of the block and its seal. The decision is authorised under the control state before it."
         }
     }
 }
 
 /// A signed resume point reuses the preceding leader's seal signature.
+/// The reference states no epoch: the seal digest takes the epoch of the
+/// block that the reference names.
 type SignedBlockReference {
-    reference@1: core.BlockReference
+    reference@1: control.BlockReference
     signature@2: core.NonEmptyBytes
-}
-
-/// Delete omits the body. Otherwise store the native payload or both
-/// partitions, even when empty. Preserve tags, shared ancestors, optional
-/// presence and union cases. Keep each list, array or map on one side.
-/// Commit H(MutationBody) for a whole record and H(empty) for delete.
-/// For a split record let V be MutationBody containing unredacted.
-/// Commit H("OpenDeploy/parts/v2", H(V), commitments...). The first
-/// commitment is H(redacted), even when the redacted partition is empty.
-/// A custodial Secret adds H(varint(key_id)), H(encrypted_value) and
-/// wrap_hash. The redacted partition includes the keeper seal.
-/// CustodialKeyRecovery adds H(encoded wrapped_private_key) for Standard
-/// or H(encoded wrapped_custodian_share) then H(encoded wrapped_primary_share)
-/// for TDH2a. Other records add no further commitments.
-type StoredMutationBody@C7 {
-    payload@1: ?bytes
-    redacted@2: ?bytes
-    unredacted@3: ?bytes
-    laws value {
-        complete_pair@1 {
-            forbid redacted is absent && unredacted is present
-            forbid redacted is present && unredacted is absent
-            forbid payload is present && redacted is present
-        }
-    }
 }

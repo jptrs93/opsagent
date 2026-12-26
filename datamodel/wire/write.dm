@@ -34,29 +34,12 @@ type OperationError {
 type Busy {
 }
 
-enum LawLevel {
-    Value@1
-    Instance@2
-    Entity@3
-    Global@4
-}
+enum LawLevel { Value@1 | Instance@2 | Entity@3 | Global@4 }
 
 /// The kind of what declares a law: the letter of its tag.
-enum LawOwnerKind {
-    Root@1
-    Child@2
-    Mat@3
-    Scalar@4
-    Enum@5
-    Group@6
-}
+enum LawOwnerKind { Root@1 | Child@2 | Mat@3 | Scalar@4 | Enum@5 | Group@6 }
 
-enum LawKind {
-    Written@1
-    Key@2
-    Exists@3
-    Transitions@4
-}
+enum LawKind { Written@1 | Key@2 | Exists@3 | Transitions@4 }
 
 /// The identity of a law as numbers. n is the tag of a written law, the tag
 /// of the field for an exists law, and 0 for a key or a transitions law.
@@ -73,12 +56,7 @@ type LawIdentity {
 /// stored state.
 type Path {
     steps@1: []type PathStep {
-        kind@1: enum PathStepKind {
-            Field@1
-            Index@2
-            MapKey@3
-            Alternative@4
-        }
+        kind@1: enum PathStepKind { Field@1 | Index@2 | MapKey@3 | Alternative@4 }
         /// The tag of a field or of an alternative, the position in a list,
         /// or an integer key of a map.
         n@2: u64
@@ -114,6 +92,9 @@ type Malformed {
         /// A value that is not of its type: a union with no alternative, an
         /// enum value that is not a case.
         ValueType@6
+        /// More mutations than the primary admits in one write. The limit is
+        /// one of the running primary and no law of the state.
+        TooManyMutations@7
     }
     at@2: []MutationPaths
 }
@@ -135,8 +116,8 @@ type RuleRejection {
         NodeFieldsFixed@6
         NodeStatusChange@7
         DeploymentNotStopped@8
-        /// A new node invite states no use or revocation. Signed
-        /// invitations have an empty link_key and deferred NodeInviteKey creates.
+        /// A new node invite states no use or revocation. Each copy
+        /// registers a NodeInviteKey before sharing.
         NodeInviteForm@9
         /// A node is evicted once no deployment is placed on it. entities is
         /// those deployments.
@@ -170,7 +151,9 @@ type RuleRejection {
         SettingsWebCertificate@25
         /// The machine of the primary cannot bind a listen address.
         SettingsListeners@26
-        /// The operation for instance statuses.
+        /// The operation for instance statuses. A status that states what
+        /// the state holds of its instance, or what the status before it in
+        /// the write states, is Unchanged.
         StatusVersionsNotInOrder@27
         /// The operation for the failure of an ACME attempt.
         AcmeFailureShape@28
@@ -194,9 +177,7 @@ type RuleRejection {
         /// The operation for secret placement: updates of secrets that state no
         /// value.
         SecretPlacementShape@41
-        /// The operation for viewed updates: updates of entities that hold
-        /// fields no viewer receives, each stated without them and each the
-        /// one change its type takes.
+        /// Historical ViewedUpdates shape. Live renames use EntityWrites.
         ViewedUpdatesShape@42
         ViewedUpdateChangesMore@43
         ViewedUpdateForm@44
@@ -212,12 +193,10 @@ type RuleRejection {
         NodeReportForm@50
         NodeReportUnderlayFamily@51
         /// The operation for the status of a node: one version of the status the
-        /// node of the author states of its reconciliation, in its normal
-        /// form: its failures in the order of their parts with no part
-        /// twice, and the accounts its profile misses in order with none
-        /// twice. A status that is the one the state holds is Unchanged.
+        /// node of the author states of its reconciliation. A status that is
+        /// the one the state holds is Unchanged. Tag 53 used to carry the
+        /// normal form of a status, which its value laws hold.
         NodeStatusShape@52
-        NodeStatusForm@53
         /// The operation for the session of an instance: one create of an
         /// instance session that states the node of its author and the
         /// service account that the version of the deployment its instance
@@ -260,6 +239,7 @@ type AccessRejection {
             core.AuthzClusterPermission@11
             core.AuthzUserPermission@12
             core.AuthzAccessPermission@13
+            core.AuthzCustodyPermission@14
         }
     }
 }

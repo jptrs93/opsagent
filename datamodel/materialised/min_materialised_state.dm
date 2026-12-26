@@ -2,7 +2,7 @@ import "block"
 import "entities/core"
 
 /// Minimum materialised state is an information contract at a block.
-/// For each stream the holder must retain enough information to compute
+/// For each partition the holder must retain enough information to compute
 /// its state root from scratch under the agreed hash scheme. A cached
 /// digest alone cannot substitute for its inputs. No hierarchy, record
 /// layout, iteration order or in-memory representation is prescribed.

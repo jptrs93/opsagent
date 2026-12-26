@@ -1,25 +1,22 @@
 import "wire"
 
-/// The proposed secondary's immutable reported.identifier and the signed
-/// request's common name are the lowercase hexadecimal SHA-256 digest of
-/// the Ed25519 public key encoded as DER SubjectPublicKeyInfo.
+/// The common name of the signed request is the lowercase hexadecimal form
+/// of the proposed node's reported.tls_key_fingerprint, the SHA-256 digest
+/// of its ECDSA P-256 public key encoded as DER SubjectPublicKeyInfo. The
+/// node proves its signing key by Node.enrollment_signature, which enters
+/// the log with the request.
 type Enrollment {
-    /// Empty when the write is signed by a registered NodeInviteKey.
-    invite@1: string
-    write@2: AuthoredWrite
+    write@2: ProposedWrite
     certificate_request@3: bytes
     cluster_protocol_version@4: u32
-    /// For signed invites the worker also proves possession of its
-    /// permanent Ed25519 signing key over the ASCII bytes of
-    /// "OpenDeploy worker enrollment v1" followed by the 32-byte
-    /// WriteProof challenge. Only the invite signature enters the log.
-    worker_signature@5: ?bytes
 }
 
 type CertificateRequest {
     certificate_request@1: bytes
     cluster_protocol_version@2: u32
     software_version@3: string
+    /// The control checkpoint the node starts from in place of genesis.
+    checkpoint@4: ?wire.CheckpointPin
 }
 
 type NodeCertificate {
@@ -29,30 +26,17 @@ type NodeCertificate {
     node_certificate@4: bytes
 }
 
+/// The recipient verifies the control sequence from its pinned cluster ID
+/// or checkpoint through the serving control head, and authenticates the
+/// certificate against the cluster CA fingerprint of the resulting
+/// ClusterIdentity.
+type EnrollmentAccepted {
+    certificate@1: NodeCertificate
+    control@2: wire.ControlSequence
+}
+
 protocol Client@1 {
-    /// A caller allowed to create nodes can obtain the SHA-256 digest of the
-    /// cluster CA public key encoded as DER SubjectPublicKeyInfo.
-    operation ClusterCaFingerprint@47 {
-        messages {
-            Request@1: Empty
-            Result@2: [32]u8
-            Refused@3: Failure
-        }
-
-        transitions {
-            start on client.Request -> Processing
-            Processing on server.Result -> end
-            Processing on server.Refused -> end
-        }
-
-        laws access {
-            may_enrol@1 {
-                prose "Reading the fingerprint of the cluster authority requires node.enrol."
-            }
-        }
-    }
-
-    /// Verify the invite and signed CSR against the proposed node identifier.
+    /// Verify the invite and signed CSR against the proposed TLS key fingerprint.
     /// The committed receipt contains only the requested node.
     operation EnrollmentRequest@48 {
         messages {
@@ -69,23 +53,25 @@ protocol Client@1 {
 
         laws access {
             link@1 {
-                prose "The author is a node invite. The identifier of the node is that of the key in the certificate request."
+                prose "The author is a node invite. The TLS key fingerprint of the node is that of the key in the certificate request."
             }
             signing_identity@2 {
-                prose "For a signed invitation, verify the NodeInviteKey signature over the proposal and a separate proof from the proposed signing key. The signed CSR binds Node.signing_public_key through its organizational unit. Admission approves that exact key."
+                prose "Verify the NodeInviteKey signature over the proposal and Node.enrollment_signature under the proposed signing key. Admission approves that exact key."
             }
         }
     }
 
-    /// Poll with a signed CSR for the same key, including after restart or
-    /// expiry. A current secondary member receives a freshly issued certificate.
+    /// Poll with a signed CSR for the existing key, including after restart,
+    /// expiry or CA rotation. The public listener returns the current CA,
+    /// the control sequence and a new certificate without consuming another
+    /// invite.
     operation EnrollmentStatus@49 {
         messages {
             Request@1: CertificateRequest
             Unknown@2: Empty
             Pending@3: Empty
             Rejected@4: Empty
-            Accepted@5: NodeCertificate
+            Accepted@5: EnrollmentAccepted
             Refused@6: Failure
         }
 
@@ -100,7 +86,7 @@ protocol Client@1 {
 
         laws access {
             key@1 {
-                prose "The author is the machine of the node asked about."
+                prose "The CSR signature must verify under the requested public key. Only a current member identified by this key can collect a certificate. A node bound to the principal of a StandbyAssignment still holds that assignment. Recheck membership and the current issuer before releasing the result."
             }
         }
     }

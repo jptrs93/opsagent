@@ -1,169 +1,200 @@
-//! Reconcile primary material against the standby's own authenticated log.
-//! No customer-side share or private scope key is part of this exchange.
-use auth::vault::{Master, replication::ReplicaMachine};
-use blocklog::TenantId;
+//! Reconcile the material of the leader against the standby's own
+//! authenticated log: the guard versions, the leader share of each live
+//! pair and what the leader and the standbys hold of the leader scope. No
+//! share of an entitled custodian is part of this exchange.
+use auth::vault::{NodeKeys, Seed, replication::Supplied, verify_control_key};
 use datamodel::{
     block::AuthorKind,
     entities::core::*,
     operation_id::cluster,
     protocols::{
-        AuthoredWrite, MasterVersion, PrimaryMaterialRequest as Request,
-        PrimaryMaterialRequestMaterial as Item, messages::AcquirePrimaryMaterial as Message,
+        KeyRequest as Request, KeyRequestMaterial as Item, ProposalHeader, ProposedWrite,
+        messages::AcquirePrimaryMaterial as Message,
     },
 };
-use engine::{Engine, Error, Mutation, Result, control, replica::Standby};
-use std::path::PathBuf;
+use engine::{Engine, Error, Mutation, Result, replica::Standby};
+use std::{path::PathBuf, sync::Arc};
 
-fn authority(engine: &Engine, node: u64) -> Result<ControlStatement> {
-    let statement = engine.control()?.ok_or(Error::Denied)?.statement;
-    if !statement.standbys.iter().any(|m| m.node_id == node) {
-        return Err(Error::Denied);
-    }
-    Ok(statement)
+/// The control position of an engine, with the principal that a node
+/// states and the standby assignment of that principal.
+fn authority(engine: &Engine, node: u64) -> Result<(&control::Verified, u32, u32)> {
+    let position = engine.control().ok_or(Error::Denied)?;
+    let principal = control::standbys(&position.state)
+        .find(|p| engine.bound_node(p.id) == Some(node))
+        .ok_or(Error::Denied)?;
+    let assignment =
+        control::standby_assignment(&position.state, principal.id).ok_or(Error::Denied)?;
+    Ok((position, principal.id, assignment.value.id))
 }
 
-fn retained(slots: &[SecretKeyslot], node: u64, version: &MasterVersion) -> bool {
-    slots.iter().any(|s| {
-        s.unredacted.purpose == version.purpose
-            && s.unredacted.key_version == version.key_version
-            && matches!(&s.unredacted.recipient,datamodel::partitions::unredacted::SecretKeyslotRecipient::Machine(m) if m.node_id==node)
-    })
+fn leader_scope(engine: &Engine) -> Result<Vec<CustodialKey>> {
+    let mut keys = engine.records::<CustodialKey>()?;
+    keys.retain(|k| k.scope() == datamodel::custody::Scope::Leader);
+    Ok(keys)
 }
 
+fn established(engine: &Engine, id: u64) -> Result<GuardKey> {
+    engine
+        .latest::<GuardKey>(id)?
+        .and_then(|v| v.value)
+        .filter(|key| key.commitment.is_some())
+        .ok_or(Error::Denied)
+}
+
+/// The leader answers the request of a standby, under the control head in
+/// effect and for the standby assignment that the request names.
 pub fn supply(
     engine: &Engine,
-    tenant: &TenantId,
-    master: &Master,
+    node_keys: &NodeKeys,
     node: u64,
     request: &Request,
 ) -> Result<Message> {
-    let s = authority(engine, node)?;
-    if s.digest() != request.control_hash
-        || s.leader.signing_public_key != master.signing_public_key()
-        || engine.leader() != s.leader.node_id
-    {
-        return Err(Error::Denied);
-    }
-    let member = s.standbys.iter().find(|m| m.node_id == node).unwrap();
-    let digest = request.digest(tenant, s.leader.node_id, node);
-    control::verify(
-        &member.signing_public_key,
-        &digest,
-        request.signature.as_ref().ok_or(Error::Denied)?,
-    )?;
-    match &request.material {
-        Item::MasterVersion(version) => {
-            if !retained(&engine.records()?, s.leader.node_id, version) {
-                return Err(Error::Denied);
-            }
-            Ok(Message::MasterKey(
-                master
-                    .transfer(request, &digest, None)
-                    .ok_or(Error::Unavailable)?,
-            ))
+    engine.check_key_request(node, request)?;
+    let (position, _, _) = authority(engine, node)?;
+    let digest = request.digest(&position.cluster_id);
+    let guard;
+    let pair;
+    let supplied = match &request.material {
+        Item::GuardKeyId(id) => {
+            guard = established(engine, *id)?;
+            Supplied::Guard(&guard)
         }
         Item::CustodianPairId(id) => {
-            let pair = engine
+            pair = engine
                 .latest::<CustodianPair>(*id)?
                 .and_then(|v| v.value)
                 .ok_or(Error::Denied)?;
-            Ok(Message::PrimaryShare(
-                master
-                    .transfer(request, &digest, Some(&pair))
-                    .ok_or(Error::Unavailable)?,
-            ))
+            Supplied::Leader(&pair)
         }
-    }
+        Item::LeaderScopeKey(wanted) => {
+            let (key, point) = engine
+                .leader_scope_points()?
+                .into_iter()
+                .find(|(key, _)| *key == wanted.key_id)
+                .ok_or(Error::Denied)?;
+            Supplied::LeaderScope(key, point)
+        }
+        Item::ScopeShare(_) => return Err(Error::Denied),
+    };
+    Ok(Message::Material(
+        node_keys
+            .transfer(
+                request,
+                &digest,
+                control::leader(&position.state).id,
+                supplied,
+            )
+            .ok_or(Error::Unavailable)?,
+    ))
 }
 
 #[derive(Debug)]
 pub struct Acquisition {
     pub request: Request,
-    recipient: custody::Recipient,
+    recipient: custody::Receiver,
 }
 
 #[derive(Debug)]
 pub struct Inventory {
-    machine: ReplicaMachine,
+    seed: Arc<Seed>,
     directory: PathBuf,
-    master: Option<Master>,
+    node_keys: Option<NodeKeys>,
 }
 
 impl Inventory {
-    pub fn new(machine: ReplicaMachine, directory: PathBuf) -> Self {
+    pub fn new(seed: Seed, directory: PathBuf) -> Self {
         Self {
-            machine,
+            seed: Arc::new(seed),
             directory,
-            master: None,
+            node_keys: None,
         }
-    }
-    fn check(&self, standby: &Standby) -> Result<ControlStatement> {
-        let s = authority(standby.engine(), standby.node)?;
-        if !s
-            .standbys
-            .iter()
-            .any(|m| m.node_id == standby.node && m.signing_public_key == self.machine.public_key())
-        {
-            return Err(Error::Denied);
-        }
-        Ok(s)
     }
 
-    /// Call again after each installation has appeared in Full. A lost
-    /// receipt is harmless because the replicated slot is authoritative.
+    /// The standby assignment of this node is of the principal of this
+    /// seed.
+    fn check<'a>(&self, standby: &'a Standby) -> Result<(&'a control::Verified, u32, u32)> {
+        let (position, principal, assignment) = authority(standby.engine(), standby.node)?;
+        let own = control::principal(&position.state, principal).ok_or(Error::Denied)?;
+        if own.signing_key != self.seed.principal_key() {
+            return Err(Error::Denied);
+        }
+        Ok((position, principal, assignment))
+    }
+
+    fn sign(&self, digest: &[u8; 32]) -> NonEmptyBytes {
+        NonEmptyBytes(self.seed.signer().sign(digest).as_ref().to_vec())
+    }
+
+    fn node_keys(&mut self, engine: &Engine) -> Result<&NodeKeys> {
+        if self.node_keys.is_none() {
+            let suite = engine
+                .latest::<SystemConfig>(1)?
+                .and_then(|v| v.value)
+                .ok_or(Error::Unavailable)?
+                .unredacted
+                .custody_suite;
+            let node_keys = NodeKeys::new(self.seed.clone(), suite);
+            node_keys.attach_store(&self.directory)?;
+            self.node_keys = Some(node_keys);
+        }
+        Ok(self.node_keys.as_ref().unwrap())
+    }
+
+    /// Call again after each item is in the local store. The store is
+    /// authoritative, so a lost transfer is asked for again.
     pub fn next(&mut self, standby: &Standby) -> Result<Option<Acquisition>> {
-        let s = self.check(standby)?;
+        let (position, principal, assignment) = self.check(standby)?;
         let engine = standby.engine();
-        let slots = engine.records::<SecretKeyslot>()?;
-        let request = |material: Item| -> Result<Option<Acquisition>> {
-            let recipient = custody::Recipient::new().ok_or(Error::Unavailable)?;
-            let mut request = Request {
-                control_hash: s.digest(),
-                recipient: recipient.destination.clone(),
-                material,
-                signature: None,
-            };
-            request.signature = Some(self.machine.sign(&request.digest(
-                &standby.tenant,
-                s.leader.node_id,
-                standby.node,
-            )));
-            Ok(Some(Acquisition { request, recipient }))
-        };
-        for slot in &slots {
-            if matches!(&slot.unredacted.recipient,datamodel::partitions::unredacted::SecretKeyslotRecipient::Machine(m) if m.node_id==s.leader.node_id)
-            {
-                let v = MasterVersion {
-                    purpose: slot.unredacted.purpose,
-                    key_version: slot.unredacted.key_version,
-                };
-                if !retained(&slots, standby.node, &v) {
-                    return request(Item::MasterVersion(v));
-                }
-            }
-        }
-        let suite = engine
-            .latest::<SystemConfig>(1)?
-            .and_then(|v| v.value)
-            .ok_or(Error::Unavailable)?
-            .unredacted
-            .custody_suite;
-        let master = self
-            .machine
-            .unlock(standby.tenant, standby.node, suite, &slots)
-            .ok_or(Error::Unavailable)?;
-        master.attach_store(&self.directory)?;
+        let node_keys = self.node_keys(engine)?;
+        let mut guards = engine.records::<GuardKey>()?;
+        guards.sort_by_key(|key| key.version);
         let pairs = engine.records::<CustodianPair>()?;
-        let missing = pairs
+        let scope = engine.leader_scope_points()?;
+        let material = guards
             .iter()
-            .find(|p| master.share(p.primary_point).is_none())
-            .map(|p| p.id);
-        master.sweep(&pairs.iter().map(|p| p.primary_point).collect())?;
-        self.master = Some(master);
-        if let Some(id) = missing {
-            return request(Item::CustodianPairId(id));
-        }
-        Ok(None)
+            .find(|key| key.commitment.is_some() && !node_keys.holds_guard(key))
+            .map(|key| Item::GuardKeyId(key.id))
+            .or_else(|| {
+                pairs
+                    .iter()
+                    .find(|p| node_keys.share(p.leader_point).is_none())
+                    .map(|p| Item::CustodianPairId(p.id))
+            })
+            .or_else(|| {
+                scope
+                    .iter()
+                    .find(|(_, point)| node_keys.share(*point).is_none())
+                    .map(|&(key_id, _)| {
+                        Item::LeaderScopeKey(datamodel::protocols::LeaderScopeKey { key_id })
+                    })
+            });
+        node_keys.sweep(
+            &pairs
+                .iter()
+                .map(|p| p.leader_point)
+                .chain(scope.iter().map(|(_, point)| *point))
+                .collect(),
+        )?;
+        let Some(material) = material else {
+            return Ok(None);
+        };
+        let recipient = custody::Receiver::new().ok_or(Error::Unavailable)?;
+        let mut request = Request {
+            control_head: position.control_head,
+            principal_id: principal,
+            material,
+            standby_assignment_id: Some(assignment),
+            recipient: recipient.destination.clone(),
+            signature: [0; 64],
+        };
+        request.signature = self
+            .seed
+            .signer()
+            .sign(&request.digest(&standby.tenant))
+            .as_ref()
+            .try_into()
+            .unwrap();
+        Ok(Some(Acquisition { request, recipient }))
     }
 
     pub fn accept(
@@ -171,96 +202,104 @@ impl Inventory {
         standby: &Standby,
         acquisition: Acquisition,
         reply: Message,
-        now: i64,
-    ) -> Result<Option<AuthoredWrite>> {
-        let s = self.check(standby)?;
+    ) -> Result<()> {
+        let (position, _, _) = self.check(standby)?;
         let Acquisition { request, recipient } = acquisition;
-        let transfer = match (&request.material, reply) {
-            (Item::MasterVersion(_), Message::MasterKey(t))
-            | (Item::CustodianPairId(_), Message::PrimaryShare(t)) => t,
-            _ => return Err(Error::Denied),
+        let Message::Material(transfer) = reply else {
+            return Err(Error::Denied);
         };
-        if s.digest() != request.control_hash
-            || transfer.request_hash
-                != request.digest(&standby.tenant, s.leader.node_id, standby.node)
+        // A decision since the request names another leader or another
+        // standby. The next request is signed under its head.
+        if position.control_head != request.control_head {
+            return Err(Error::Stale);
+        }
+        let leader = control::leader(&position.state);
+        let signed = transfer.signature.is_some_and(|signature| {
+            verify_control_key(&leader.signing_key, &transfer.digest(), &signature)
+        });
+        if transfer.request_hash != request.digest(&standby.tenant)
+            || transfer.sender != Some(leader.id)
+            || !signed
         {
             return Err(Error::Denied);
         }
-        control::verify(
-            &s.leader.signing_public_key,
-            &transfer.digest(),
-            transfer.signature.as_ref().ok_or(Error::Denied)?,
-        )?;
-        match &request.material {
-            Item::MasterVersion(v) => {
-                if !retained(&standby.engine().records()?, s.leader.node_id, v) {
+        let bytes = recipient.open(&transfer).ok_or(Error::Denied)?;
+        let node_keys = self.node_keys.as_ref().ok_or(Error::Unavailable)?;
+        let engine = standby.engine();
+        let point = match &request.material {
+            Item::GuardKeyId(id) => {
+                let key = established(engine, *id)?;
+                if !node_keys.keep_guard(&key, &bytes)? {
                     return Err(Error::Denied);
                 }
-                let slot = self
-                    .machine
-                    .slot(standby.tenant, standby.node, v, &recipient, &transfer)
-                    .ok_or(Error::Denied)?;
-                Ok(Some(self.write(
-                    standby,
-                    now,
-                    cluster::ACQUIRE_PRIMARY_MATERIAL,
-                    Mutation::Create(slot.into()),
-                )?))
+                return Ok(());
             }
             Item::CustodianPairId(id) => {
-                let pair = standby
-                    .engine()
+                engine
                     .latest::<CustodianPair>(*id)?
                     .and_then(|v| v.value)
-                    .ok_or(Error::Denied)?;
-                let bytes = recipient.open_primary(&transfer).ok_or(Error::Denied)?;
-                let share =
-                    custody::Share::restore(CustodySuite::Tdh2a, &bytes).ok_or(Error::Denied)?;
-                if share.public() != pair.primary_point {
-                    return Err(Error::Denied);
-                }
-                self.master
-                    .as_ref()
-                    .ok_or(Error::Unavailable)?
-                    .keep(share)?;
-                Ok(None)
+                    .ok_or(Error::Denied)?
+                    .leader_point
             }
+            Item::LeaderScopeKey(wanted) => {
+                engine
+                    .leader_scope_points()?
+                    .into_iter()
+                    .find(|(key, _)| *key == wanted.key_id)
+                    .ok_or(Error::Denied)?
+                    .1
+            }
+            Item::ScopeShare(_) => return Err(Error::Denied),
+        };
+        let share = custody::Share::restore(node_keys.suite, &bytes).ok_or(Error::Denied)?;
+        if share.public() != point {
+            return Err(Error::Denied);
         }
+        node_keys.keep(share)?;
+        Ok(())
     }
+
     fn write(
         &self,
         standby: &Standby,
         now: i64,
         operation: u32,
         mutation: Mutation,
-    ) -> Result<AuthoredWrite> {
-        let mut w = AuthoredWrite {
-            author_kind: AuthorKind::Node,
-            author: standby.node,
-            session: None,
-            author_time: now,
+    ) -> Result<ProposedWrite> {
+        let mut w = ProposedWrite {
+            header: ProposalHeader {
+                author_kind: AuthorKind::Node,
+                author: standby.node,
+                session: None,
+                author_time: now,
+                operation_id: operation,
+                nonce: ProposedWrite::fresh_nonce(),
+            },
             mutations: vec![mutation.into()],
             signature: None,
         };
-        let mut proof = auth::authority::unsigned(standby.node).map_err(|_| Error::Unavailable)?;
-        let event = w.signing_event(operation, None)?;
+        let mut proof = auth::authority::unsigned(standby.node);
+        let event = w.signing_event(None)?;
         let digest = proof.challenge(&standby.tenant, &event, None)?;
-        proof.signature = self.machine.sign(&digest).0;
+        proof.signature = self.sign(&digest).0;
         w.signature = Some(NonEmptyBytes(datamodel::Record::encoded(&proof)));
         Ok(w)
     }
 
-    pub fn report(&self, standby: &Standby, now: i64) -> Result<Option<AuthoredWrite>> {
+    pub fn report(&self, standby: &Standby, now: i64) -> Result<Option<ProposedWrite>> {
         self.check(standby)?;
         let engine = standby.engine();
         let row = engine.latest::<Node>(standby.node)?.ok_or(Error::Denied)?;
         let mut n = row.value.ok_or(Error::Denied)?;
-        let status = self.master.as_ref().ok_or(Error::Unavailable)?.inventory(
-            standby.node,
-            &[],
-            &engine.records()?,
-            &engine.records()?,
-        );
+        let status = self
+            .node_keys
+            .as_ref()
+            .ok_or(Error::Unavailable)?
+            .inventory(
+                &leader_scope(engine)?,
+                &engine.records()?,
+                &engine.records()?,
+            );
         if n.redacted.reported.key_material.as_ref() == Some(&status) {
             return Ok(None);
         }
@@ -281,14 +320,14 @@ impl Inventory {
     pub fn promote(
         mut self,
         standby: Standby,
-        record: ControlRecord,
+        write: ControlWrite,
         now: i64,
-    ) -> Result<(Engine, Master)> {
+    ) -> Result<(Engine, NodeKeys)> {
         if self.next(&standby)?.is_some() {
             return Err(Error::Unavailable);
         }
-        let engine = standby.promote(record, now, |digest| self.machine.sign(digest))?;
-        Ok((engine, self.master.unwrap()))
+        let engine = standby.promote(write, now, |digest| self.sign(digest))?;
+        Ok((engine, self.node_keys.unwrap()))
     }
 }
 
@@ -297,6 +336,7 @@ impl Inventory {
 pub struct Follower {
     pub standby: Standby,
     pub inventory: Inventory,
+    client: client::ClusterClient,
     stream: client::Exchange<client::msg::Connect>,
     live: bool,
 }
@@ -312,8 +352,10 @@ impl std::fmt::Debug for Follower {
 type FollowResult<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 impl Follower {
+    /// `accepted` is the control position that the transport verified.
     pub async fn connect(
         client: &client::ClusterClient,
+        accepted: &control::Verified,
         standby: Standby,
         inventory: Inventory,
         version: String,
@@ -331,16 +373,45 @@ impl Follower {
         let mut follower = Self {
             standby,
             inventory,
+            client: client.clone(),
             stream,
             live: false,
         };
         while !follower.live {
-            follower = follower.advance().await?;
+            (follower, _) = follower.receive().await?;
+        }
+        // A recovered transport may have learnt a successor before the log.
+        // Never release inventory or act as a standby on a shorter fork.
+        let engine = follower.standby.engine();
+        let mut position = accepted.clone();
+        for write in engine.control_sequence(accepted.control_seq)? {
+            position = control::accept(
+                &position,
+                position.control_seq + 1,
+                &write.changes,
+                &write.signatures,
+                verify_control_key,
+            )?;
+        }
+        if engine.control().map(|replicated| replicated.control_head) != Some(position.control_head)
+        {
+            return Err("replicated history conflicts with standby transport".into());
+        }
+        follower.reconcile().await
+    }
+
+    /// Synchronise the inventory after catch-up and after each block that
+    /// changes a guard version, a key or a pair. The replicated report may
+    /// advance the cursor further.
+    pub async fn advance(self) -> FollowResult<Self> {
+        let (follower, refresh) = self.receive().await?;
+        if refresh {
+            return follower.reconcile().await;
         }
         Ok(follower)
     }
 
-    pub async fn advance(mut self) -> FollowResult<Self> {
+    async fn receive(mut self) -> FollowResult<(Self, bool)> {
         use client::msg::Connect;
         let message = loop {
             match self.stream.next().await? {
@@ -354,22 +425,39 @@ impl Follower {
                 _ => return Err("full replication interrupted".into()),
             }
         };
+        let refresh = match &message {
+            Connect::CaughtUp(_) => true,
+            Connect::Full(block) => {
+                use engine::series::{CUSTODIAL_KEY, CUSTODIAN_PAIR, GUARD_KEY};
+                let held = [GUARD_KEY, CUSTODIAL_KEY, CUSTODIAN_PAIR];
+                block.writes.iter().any(|w| {
+                    w.mutations
+                        .iter()
+                        .any(|m| held.contains(&m.header.entity_type))
+                })
+            }
+            _ => false,
+        };
         self.standby = tokio::task::spawn_blocking(move || {
             let mut standby = self.standby;
             standby.receive(message)?;
             Ok::<_, Error>(standby)
         })
         .await??;
-        Ok(self)
+        Ok((self, refresh))
     }
 
-    /// Wait for each accepted slot and report to appear in the local
-    /// history before asking for the next item.
-    pub async fn reconcile(
-        mut self,
-        client: &client::ClusterClient,
-        now: i64,
-    ) -> FollowResult<Self> {
+    /// Wait for each report to appear in the local history before asking
+    /// for the next item.
+    pub async fn reconcile(mut self) -> FollowResult<Self> {
+        // A long catch-up can cross a checkpoint. Sign each request at
+        // its own creation time, independently of the block being applied.
+        let now = || {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis() as i64
+        };
         loop {
             let (standby, inventory, next) = tokio::task::spawn_blocking(move || {
                 let mut inventory = self.inventory;
@@ -380,11 +468,11 @@ impl Follower {
             self.standby = standby;
             self.inventory = inventory;
             let Some(acquisition) = next else {
-                let Some(report) = self.inventory.report(&self.standby, now)? else {
+                let Some(report) = self.inventory.report(&self.standby, now())? else {
                     break;
                 };
                 let version = report.mutations[0].header.version;
-                client.node_report(report).await?;
+                self.client.node_report(report).await?;
                 while self
                     .standby
                     .engine()
@@ -396,28 +484,25 @@ impl Follower {
                     .0
                     < version
                 {
-                    self = self.advance().await?;
+                    self = self.receive().await?.0;
                 }
                 continue;
             };
-            let mut exchange = client.acquire_primary_material(acquisition.request.clone())?;
-            let reply = exchange.next().await?;
-            if let Message::Refused(f) = reply {
-                return Err(client::Error::from(f).into());
-            }
-            if let Some(write) = self
-                .inventory
-                .accept(&self.standby, acquisition, reply, now)?
-            {
-                exchange.send(Message::InstallSlot(write))?;
-                let id = match exchange.next().await? {
-                    Message::Installed(receipt) => receipt.entity_ids[0],
-                    Message::Refused(f) => return Err(client::Error::from(f).into()),
-                    _ => return Err("missing machine slot receipt".into()),
-                };
-                while self.standby.engine().latest::<SecretKeyslot>(id)?.is_none() {
-                    self = self.advance().await?;
+            let mut exchange = self
+                .client
+                .acquire_primary_material(acquisition.request.clone())?;
+            // A decision that this standby has not applied yet, or one that
+            // arrived since the request: the next request is signed under
+            // the control head after it.
+            match exchange.next().await? {
+                Message::Refused(f) if f.reason == datamodel::protocols::Reason::Stale => {
+                    self = self.receive().await?.0;
                 }
+                Message::Refused(f) => return Err(client::Error::from(f).into()),
+                reply => match self.inventory.accept(&self.standby, acquisition, reply) {
+                    Err(Error::Stale) => {}
+                    result => result?,
+                },
             }
         }
         Ok(self)

@@ -1,11 +1,12 @@
 //! Operations own shape checks and select their laws explicitly.
 use crate::Form;
 use crate::Rule;
-use crate::{Entity, Error, Mutation, Operation, Result, WriteContext, series::*, validation};
+use crate::{Change, EntityView, Error, Operation, Result, WriteContext, series::*, validation};
 use crate::{hold, law};
 use datamodel::{
     block::{AuthorKind, MutationHeader},
     entities::core::*,
+    views::core::*,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -13,14 +14,15 @@ mod invites;
 pub(crate) mod moves;
 mod users;
 
-pub(crate) use invites::valid_new_invite;
+pub(crate) use invites::{agent_invite_open, valid_new_invite};
 pub(crate) use users::{approval_grant, approval_transition};
 
 pub use datamodel::operation_id::{
     client::{
         ACCEPT_INVITE, ASSET_MOVE, DEPLOYMENT_MOVE, ENROLLMENT_REQUEST, ENTITY_WRITES,
-        PLAIN_VALUE_MOVE, REQUEST_AGENT_SESSION, SECRET_MOVE, SECRET_PLACEMENT, SECRET_VALUE,
-        USER_APPROVAL, VIEWED_UPDATES,
+        PLAIN_VALUE_MOVE, REQUEST_AGENT_SESSION, REVOKE_AGENT_SESSION, REVOKE_LINK, REVOKE_SESSION,
+        REVOKE_USER_KEY, ROTATE_CUSTODIAL_KEYS, ROTATE_GUARD_KEY, SECRET_MOVE, SECRET_PLACEMENT,
+        SECRET_VALUE, USER_APPROVAL,
     },
     cluster::{
         ACME_ATTEMPT_CERTIFICATE, ACME_ATTEMPT_FAILURE, ACME_ATTEMPT_REPORT,
@@ -29,9 +31,32 @@ pub use datamodel::operation_id::{
 };
 
 impl WriteContext<'_> {
-    /// Each operation checks its shape before authorizing the original request.
+    pub(crate) fn submit_as(
+        &mut self,
+        caller: crate::Caller,
+        op: Operation,
+    ) -> Result<Vec<MutationHeader>> {
+        self.submit_with(Some(caller), op, |w, op| w.authorize(caller, op))
+    }
+
+    #[cfg(test)]
     pub(crate) fn submit(
         &mut self,
+        op: Operation,
+        authorize: impl FnOnce(&Self, &Operation) -> Result<()>,
+    ) -> Result<Vec<MutationHeader>> {
+        // Historical, unkeyed accounts are useful for tests of invite
+        // counters and approval rules. Live redemption requires a signed copy.
+        if op.header.operation_id == ACCEPT_INVITE {
+            return self.accept_user_invite(op, authorize);
+        }
+        self.submit_with(None, op, authorize)
+    }
+
+    /// Each operation checks its shape before authorizing the original request.
+    fn submit_with(
+        &mut self,
+        caller: Option<crate::Caller>,
         op: Operation,
         authorize: impl FnOnce(&Self, &Operation) -> Result<()>,
     ) -> Result<Vec<MutationHeader>> {
@@ -39,7 +64,6 @@ impl WriteContext<'_> {
             return Err(Error::Form(Form::NoMutations));
         }
         match op.header.operation_id {
-            ACCEPT_INVITE => self.accept_user_invite(op, authorize),
             ENROLLMENT_REQUEST => self.request_enrollment(op, authorize),
             REQUEST_AGENT_SESSION => self.request_agent_session(op, authorize),
             USER_APPROVAL => self.user_approval(op, authorize),
@@ -47,17 +71,19 @@ impl WriteContext<'_> {
             DEPLOYMENT_MOVE | PLAIN_VALUE_MOVE | ASSET_MOVE => {
                 self.move_entity(op, authorize, |_, _, _| unreachable!())
             }
-            VIEWED_UPDATES => self.viewed_updates(op, authorize),
+            REVOKE_LINK | REVOKE_SESSION | REVOKE_AGENT_SESSION => self.revoke(op, authorize),
+            // A signed credential change goes through credential_write.
+            REVOKE_USER_KEY => Err(Error::Denied),
             datamodel::operation_id::client::CREATE_INVITE
             | datamodel::operation_id::client::CREATE_RECOVERY => {
                 let valid = matches!(
                     (op.header.operation_id, op.changes.as_slice()),
                     (
                         datamodel::operation_id::client::CREATE_INVITE,
-                        [Mutation::Create(Entity::UserInvite(_))]
+                        [Change::Create(EntityView::UserInvite(_))]
                     ) | (
                         datamodel::operation_id::client::CREATE_RECOVERY,
-                        [Mutation::Create(Entity::UserRecovery(_))]
+                        [Change::Create(EntityView::UserRecovery(_))]
                     )
                 );
                 if !valid {
@@ -65,17 +91,45 @@ impl WriteContext<'_> {
                 }
                 entities(&op)?;
                 authorize(self, &op)?;
-                self.entity_writes(op)
+                self.entity_writes(caller, op)
             }
             ENTITY_WRITES => {
                 entities(&op)?;
                 authorize(self, &op)?;
-                self.entity_writes(op)
+                self.entity_writes(caller, op)
+            }
+            ROTATE_CUSTODIAL_KEYS => {
+                let [Change::Create(EntityView::CustodialKey(k))] = op.changes.as_slice() else {
+                    return Err(Error::Invalid("expected one custodial key reservation"));
+                };
+                if k.id() != 0 {
+                    return Err(Error::Form(Form::Header));
+                }
+                authorize(self, &op)?;
+                self.check_custodial_rotation(k.as_ref())?;
+                let mut changes = op.changes;
+                self.assign_ids(&mut changes)?;
+                let delta = self.prepare_changes(changes)?;
+                self.apply(op.header, op.signature, delta)
+            }
+            ROTATE_GUARD_KEY => {
+                let [Change::Create(EntityView::GuardKey(k))] = op.changes.as_slice() else {
+                    return Err(Error::Form(Form::Header));
+                };
+                if k.id() != 0 {
+                    return Err(Error::Form(Form::Header));
+                }
+                authorize(self, &op)?;
+                self.check_guard_rotation()?;
+                let mut changes = op.changes;
+                self.assign_ids(&mut changes)?;
+                let delta = self.prepare_changes(changes)?;
+                self.apply(op.header, op.signature, delta)
             }
             SECRET_PLACEMENT => {
                 for m in &op.changes {
-                    if !matches!(m, Mutation::Update { entity: Entity::Secret(v), .. }
-                            if v.redacted.value.is_none() && v.redacted.sealed.is_none())
+                    if !matches!(m, Change::Update { entity: EntityView::Secret(v), .. }
+                            if v.redacted().sealed().is_none())
                     {
                         return Err(Error::Rule(Rule::SecretPlacementShape));
                     }
@@ -97,41 +151,41 @@ impl WriteContext<'_> {
         mut op: Operation,
         authorize: impl FnOnce(&Self, &Operation) -> Result<()>,
     ) -> Result<Vec<MutationHeader>> {
-        let [Mutation::Create(Entity::InstanceSession(s))] = op.changes.as_slice() else {
+        let [Change::Create(EntityView::InstanceSession(s))] = op.changes.as_slice() else {
             return Err(Error::Rule(Rule::InstanceSessionShape));
         };
-        if s.unredacted.id != 0 {
+        if s.unredacted().id() != 0 {
             return Err(Error::Form(Form::Header));
         }
-        if s.unredacted
-            .signing_public_key
+        if s.unredacted()
+            .signing_public_key()
             .as_ref()
-            .is_some_and(|key| !crate::verifier::proof::valid_public(key))
+            .is_none_or(|key| !crate::verifier::proof::valid_public(key))
         {
             return Err(Error::Denied);
         }
-        if s.unredacted.instance_id == 0
-            || s.unredacted.node_id == 0
-            || s.unredacted.service_account_id == 0
+        if s.unredacted().instance_id() == 0
+            || s.unredacted().node_id() == 0
+            || s.unredacted().service_account_id() == 0
         {
             return Err(Error::Rule(Rule::InstanceSessionAccount));
         }
         authorize(self, &op)?;
         let view = self.view();
-        let instance = view.require::<Instance>(s.unredacted.instance_id)?;
+        let instance = view.require_view::<Instance>(s.unredacted().instance_id())?;
         if op.header.author_kind != AuthorKind::Node
-            || op.header.author != s.unredacted.node_id
-            || instance.node_id != s.unredacted.node_id
-            || !crate::resources::wants_running(instance.state)
-            || !view.exists(SERVICE_ACCOUNT, s.unredacted.service_account_id)
+            || op.header.author != s.unredacted().node_id()
+            || instance.node_id() != s.unredacted().node_id()
+            || !crate::resources::wants_running(instance.state())
+            || !view.exists(SERVICE_ACCOUNT, s.unredacted().service_account_id())
         {
             return Err(Error::Denied);
         }
-        let pin = instance.deployment;
-        let deployment = view.pinned::<Deployment>(pin.deployment_id, pin.version.0)?;
-        if deployment.unredacted.spec.as_container().service_account
-            != Some(s.unredacted.service_account_id)
-        {
+        let pin = instance.deployment();
+        let deployment = view.pinned_view::<Deployment>(pin.deployment_id(), pin.version().0)?;
+        let public = deployment.unredacted();
+        let datamodel::views::unredacted::DeploymentSpecView::ContainerSpec(spec) = public.spec();
+        if spec.service_account() != Some(s.unredacted().service_account_id()) {
             return Err(Error::Denied);
         }
         self.assign_ids(&mut op.changes)?;
@@ -146,23 +200,30 @@ impl WriteContext<'_> {
     ) -> Result<Vec<MutationHeader>> {
         let mut versions = BTreeMap::new();
         for m in &op.changes {
-            let (id, version) = match m {
-                Mutation::Create(Entity::InstanceStatus(v)) => (v.unredacted.instance_id, 1),
-                Mutation::Update {
-                    entity: Entity::InstanceStatus(v),
+            let (status, version) = match m {
+                Change::Create(EntityView::InstanceStatus(v)) => (v, 1),
+                Change::Update {
+                    entity: EntityView::InstanceStatus(v),
                     version,
-                } if *version > 1 => (v.unredacted.instance_id, *version),
+                } if *version > 1 => (v, *version),
                 _ => return Err(Error::Invalid("expected an instance status")),
             };
-            if let Some(prev) = versions.insert(id, version)
-                && prev.checked_add(1) != Some(version)
-            {
+            let id = status.unredacted().instance_id();
+            let Some((prev, before)) = versions.insert(id, (version, status)) else {
+                continue;
+            };
+            if prev.checked_add(1) != Some(version) {
                 return Err(Error::Version {
                     series: INSTANCE_STATUS,
                     id,
                     current: Some(prev),
                     proposed: version,
                 });
+            }
+            // The engine compares a change with the stored version alone,
+            // so a later status of a write is compared here.
+            if before == status {
+                return Err(Error::Rule(Rule::Unchanged));
             }
         }
         authorize(self, &op)?;
@@ -171,13 +232,19 @@ impl WriteContext<'_> {
         }
         let mut deployments = BTreeSet::new();
         for id in versions.into_keys() {
-            let i = self.view().latest::<Instance>(id)?.ok_or(Error::Denied)?;
-            if i.node_id != op.header.author
-                || matches!(i.state, InstanceTarget::Finalized | InstanceTarget::Pending)
+            let i = self
+                .view()
+                .latest_view::<Instance>(id)?
+                .ok_or(Error::Denied)?;
+            if i.node_id() != op.header.author
+                || matches!(
+                    i.state(),
+                    InstanceTarget::Finalized | InstanceTarget::Pending
+                )
             {
                 return Err(Error::Denied);
             }
-            deployments.insert(i.deployment.deployment_id);
+            deployments.insert(i.deployment().deployment_id());
         }
         let delta = self.prepare_changes(op.changes)?;
         let accepted = self.apply(op.header, op.signature, delta)?;
@@ -194,36 +261,27 @@ impl WriteContext<'_> {
             (
                 NODE_REPORT,
                 [
-                    Mutation::Update {
-                        entity: Entity::Node(v),
+                    Change::Update {
+                        entity: EntityView::Node(v),
                         ..
                     },
                 ],
-            ) => v.unredacted.id,
+            ) => v.unredacted().id(),
             (
                 NODE_STATUS,
                 [
-                    Mutation::Create(Entity::NodeReportedStatus(v))
-                    | Mutation::Update {
-                        entity: Entity::NodeReportedStatus(v),
+                    Change::Create(EntityView::NodeReportedStatus(v))
+                    | Change::Update {
+                        entity: EntityView::NodeReportedStatus(v),
                         ..
                     },
                 ],
             ) => {
                 hold(
-                    v.unredacted.node_version.0 != 0,
+                    v.unredacted().node_version().0 != 0,
                     &law::POSITIVE_U32_POSITIVE,
                 )?;
-                if !v
-                    .redacted
-                    .failures
-                    .windows(2)
-                    .all(|p| p[0].part < p[1].part)
-                    || !v.redacted.missing_accounts.windows(2).all(|p| p[0] < p[1])
-                {
-                    return Err(Error::Rule(Rule::NodeStatusForm));
-                }
-                v.unredacted.node_id
+                v.unredacted().node_id()
             }
             (NODE_REPORT, _) => return Err(Error::Rule(Rule::NodeReportShape)),
             _ => return Err(Error::Rule(Rule::NodeStatusShape)),
@@ -234,28 +292,31 @@ impl WriteContext<'_> {
         }
         let delta = self.prepare_changes(op.changes)?;
         let item = &delta.items[0];
-        let (held, capacity_changed, addresses_changed) = if let Some(Entity::Node(old)) =
+        let (held, capacity_changed, addresses_changed) = if let Some(EntityView::Node(old)) =
             &item.before
         {
-            let Some(Entity::Node(new)) = &item.value else {
+            let Some(EntityView::Node(new)) = &item.value else {
                 unreachable!()
             };
-            // The colocated worker reports machine facts. Only the
-            // primary vault and its local custodian own this inventory.
-            if !validation::report_update(&old.unredacted, &new.unredacted)
-                || (self.engine.scheduler.as_ref().unwrap().primary == node
-                    && old.redacted.reported.key_material != new.redacted.reported.key_material)
-            {
+            hold(
+                old.redacted().profile() == new.redacted().profile(),
+                &law::NODE_PROFILE_FROM_ENTITY_WRITE,
+            )?;
+            if !validation::report_update_view(&old.unredacted(), &new.unredacted()) {
                 return Err(Error::Denied);
             }
             (
-                old.unredacted.status,
-                old.unredacted.reported.capacity != new.unredacted.reported.capacity,
-                old.unredacted.reported.host_addresses != new.unredacted.reported.host_addresses,
+                old.unredacted().status(),
+                old.unredacted().reported().capacity() != new.unredacted().reported().capacity(),
+                old.unredacted().reported().host_addresses()
+                    != new.unredacted().reported().host_addresses(),
             )
         } else {
             (
-                self.view().require::<Node>(node)?.unredacted.status,
+                self.view()
+                    .require_view::<Node>(node)?
+                    .unredacted()
+                    .status(),
                 false,
                 false,
             )
@@ -263,6 +324,11 @@ impl WriteContext<'_> {
         use NodeLifecycleStatus::*;
         if !matches!(held, MemberActive | MemberDraining) {
             return Err(Error::Denied);
+        }
+        if let Some(EntityView::Node(new)) = &item.value
+            && !validation::reported_form_view(&new.unredacted().reported())
+        {
+            return Err(Error::Rule(Rule::NodeReportForm));
         }
         let accepted = self.apply(op.header, op.signature, delta)?;
         if capacity_changed || addresses_changed {
@@ -276,76 +342,53 @@ impl WriteContext<'_> {
         Ok(accepted)
     }
 
-    /// The sealer receives the assigned ID. Plaintext never enters a delta.
-    pub(crate) fn submit_secret(
-        &mut self,
-        op: Operation,
-        authorize: impl FnOnce(&Self, &Operation) -> Result<()>,
-        seal: impl FnOnce(u64, &[u8]) -> Result<SecretSealed>,
-    ) -> Result<Vec<MutationHeader>> {
-        self.submit_value(op, authorize, |id, v| {
-            let mut bytes = v
-                .redacted
-                .value
-                .take()
-                .ok_or(Error::Rule(Rule::SecretValueShape))?
-                .0;
-            hold(!bytes.is_empty(), &law::NON_EMPTY_BYTES_NOT_EMPTY)?;
-            let sealed = seal(id, &bytes);
-            bytes.fill(0);
-            sealed
-        })
-    }
-
     pub(crate) fn submit_value(
         &mut self,
         mut op: Operation,
         authorize: impl FnOnce(&Self, &Operation) -> Result<()>,
-        seal: impl FnOnce(u64, &mut Secret) -> Result<SecretSealed>,
+        seal: impl FnOnce(u64, &mut Secret) -> Result<CustodialSealed>,
     ) -> Result<Vec<MutationHeader>> {
         if link_author(op.header.author_kind) {
             return Err(Error::Denied);
         }
         let (secret, id) = match op.changes.as_slice() {
-            [Mutation::Create(Entity::Secret(v))] if v.unredacted.id == 0 => {
+            [Change::Create(EntityView::Secret(v))] if v.unredacted().id() == 0 => {
                 (v, self.next_id(SECRET))
             }
             [
-                Mutation::Update {
-                    entity: Entity::Secret(v),
+                Change::Update {
+                    entity: EntityView::Secret(v),
                     ..
                 },
                 rest @ ..,
-            ] if v.unredacted.id != 0
+            ] if v.unredacted().id() != 0
                 && rest.iter().all(|c| {
                     matches!(
                         c,
-                        Mutation::Update {
-                            entity: Entity::Deployment(_) | Entity::Ingress(_),
+                        Change::Update {
+                            entity: EntityView::Deployment(_) | EntityView::Ingress(_),
                             ..
                         }
                     )
                 }) =>
             {
-                (v, v.unredacted.id)
+                (v, v.unredacted().id())
             }
             _ => return Err(Error::Rule(Rule::SecretValueShape)),
         };
-        if secret.redacted.sealed.is_some() {
+        if secret.redacted().sealed().is_some() {
             return Err(Error::Rule(Rule::SecretValueShape));
         }
         distinct(&op.changes)?;
         authorize(self, &op)?;
-        let (Mutation::Create(Entity::Secret(v))
-        | Mutation::Update {
-            entity: Entity::Secret(v),
-            ..
-        }) = &mut op.changes[0]
-        else {
-            unreachable!()
-        };
-        v.redacted.sealed = Some(seal(id, v)?);
-        v.unredacted.id = id;
+        let mut secret = secret.owned();
+        secret.redacted.sealed = Some(seal(id, &mut secret)?);
+        secret.unredacted.id = id;
+        let secret = EntityView::Secret(datamodel::views::of(&secret));
+        match &mut op.changes[0] {
+            Change::Create(v) | Change::Update { entity: v, .. } => *v = secret,
+            _ => unreachable!(),
+        }
         let delta = self.prepare_changes(op.changes)?;
         check_user_secret(&delta.items[0])?;
         // Only repinned workloads need scheduling. Ingress changes publish independently.
@@ -365,20 +408,23 @@ impl WriteContext<'_> {
         let mut delta = self.prepare_changes(op.changes)?;
         for item in &mut delta.items {
             check_user_secret(item)?;
-            let (Some(Entity::Secret(old)), Some(Entity::Secret(new))) =
-                (&item.before, &mut item.value)
+            let (Some(EntityView::Secret(old)), Some(EntityView::Secret(new))) =
+                (&item.before, &item.value)
             else {
                 unreachable!()
             };
-            new.redacted.sealed = old.redacted.sealed.clone();
+            let sealed = old.redacted().sealed().map(|s| s.to_owned_record());
+            let sealed = sealed.transpose()?;
+            let new = new.with_redacted(|e| e.sealed(sealed))?;
+            item.value = Some(EntityView::Secret(new));
         }
         self.apply(op.header, op.signature, delta)
     }
 
-    fn assign_ids(&self, changes: &mut [Mutation]) -> Result<()> {
+    fn assign_ids(&self, changes: &mut [Change]) -> Result<()> {
         let mut next = BTreeMap::new();
         for change in changes {
-            if let Mutation::Create(v) = change {
+            if let Change::Create(v) = change {
                 let id = next
                     .entry(v.series())
                     .or_insert_with(|| self.next_id(v.series()));
@@ -391,31 +437,13 @@ impl WriteContext<'_> {
         Ok(())
     }
 
-    fn entity_writes(&mut self, mut op: Operation) -> Result<Vec<MutationHeader>> {
+    fn entity_writes(
+        &mut self,
+        caller: Option<crate::Caller>,
+        mut op: Operation,
+    ) -> Result<Vec<MutationHeader>> {
         self.assign_ids(&mut op.changes)?;
-        // A node operator can lack cluster.view. The viewer then omits the
-        // inventory. Only a node report can withdraw it.
-        for change in &mut op.changes {
-            if let Mutation::Update {
-                entity: Entity::Node(node),
-                ..
-            } = change
-            {
-                let inventory = self
-                    .view()
-                    .require::<Node>(node.unredacted.id)?
-                    .redacted
-                    .reported
-                    .key_material;
-                if node.redacted.reported.key_material.is_some()
-                    && node.redacted.reported.key_material != inventory
-                {
-                    return Err(Error::Denied);
-                }
-                node.redacted.reported.key_material = inventory;
-            }
-        }
-        let delta = self.prepare_changes(op.changes)?;
+        let mut delta = self.prepare_changes(op.changes)?;
         if delta.items.len() != delta.last.len() {
             return Err(Error::Form(Form::EntityTwice));
         }
@@ -425,53 +453,70 @@ impl WriteContext<'_> {
         // primary's consequences only if the complete proposal succeeds.
         let mut deployments = BTreeSet::new();
         let mut custody = crate::custody::Changes::default();
+        let mut origin_changed = false;
         let mut claims = BTreeMap::new();
-        for item in &delta.items {
+        let mut evicted = BTreeSet::new();
+        for item in &mut delta.items {
+            let mut bound = None;
             match (&item.before, &item.value) {
-                (Some(Entity::Asset(old)), Some(Entity::Asset(v)))
-                    if old.unredacted.content_id == v.unredacted.content_id => {}
-                (_, Some(Entity::Asset(v))) => {
-                    let claim =
-                        self.claim_asset(v.unredacted.content_id, op.header.session.as_ref())?;
-                    if claims.insert(v.unredacted.content_id, claim).is_some() {
+                (Some(EntityView::User(old)), Some(EntityView::User(new))) => {
+                    self.check_rename(&op.header, old, new)?
+                }
+                (Some(EntityView::SystemConfig(old)), Some(EntityView::SystemConfig(new))) => {
+                    origin_changed = old.unredacted().settings().auth().public_origin()
+                        != new.unredacted().settings().auth().public_origin();
+                }
+                (Some(EntityView::Asset(old)), Some(EntityView::Asset(v)))
+                    if old.unredacted().content_id() == v.unredacted().content_id() => {}
+                (_, Some(EntityView::Asset(v))) => {
+                    let claim = self
+                        .claim_asset(v.unredacted().content_id(), caller.ok_or(Error::Denied)?)?;
+                    if claims.insert(v.unredacted().content_id(), claim).is_some() {
                         return Err(Error::Denied);
                     }
                 }
-                (_, Some(Entity::Deployment(d))) | (Some(Entity::Deployment(d)), None) => {
-                    deployments.insert(d.unredacted.id);
+                (_, Some(EntityView::Deployment(d))) | (Some(EntityView::Deployment(d)), None) => {
+                    deployments.insert(d.unredacted().id());
                 }
-                (Some(Entity::Node(old)), Some(Entity::Node(new))) => {
+                (Some(EntityView::Node(old)), Some(EntityView::Node(new))) => {
                     validation::validate_operator_update(old, new, self.now)?;
-                    if new.unredacted.status == NodeLifecycleStatus::MemberEvicted
-                        && old.unredacted.status != new.unredacted.status
+                    if new.unredacted().status() == NodeLifecycleStatus::MemberEvicted
+                        && old.unredacted().status() != new.unredacted().status()
                     {
-                        custody.evicted.insert(new.unredacted.id);
-                    } else if old.unredacted.status == NodeLifecycleStatus::EnrollmentRequested
-                        && new.unredacted.status == NodeLifecycleStatus::MemberActive
-                    {
-                        custody.admitted.push(new.unredacted.id);
+                        evicted.insert(new.unredacted().id());
+                    }
+                    let principal =
+                        validation::node_principal(&self.verified().state, &new.unredacted())?;
+                    if new.unredacted().principal_id() != principal {
+                        bound = Some(new.with_unredacted(|e| e.principal_id(principal))?);
                     }
                 }
-                (None, Some(value @ Entity::Space(space))) => {
+                (None, Some(value @ EntityView::Space(space))) => {
                     self.validate_create(&op.header, value)?;
-                    custody.created.push(space.id);
+                    custody.created.push(space.id());
                 }
-                (Some(Entity::Space(space)), None) => custody.deleted.push(space.id),
+                (Some(EntityView::Space(space)), None) => custody.deleted.push(space.id()),
                 (None, Some(value)) => self.validate_create(&op.header, value)?,
-                (Some(Entity::Secret(_)), None) => check_user_secret(item)?,
+                (Some(EntityView::Secret(_)), None) => check_user_secret(item)?,
                 _ => {}
+            }
+            if let Some(node) = bound {
+                item.value = Some(EntityView::Node(node));
             }
         }
         let accepted = self.apply(op.header, op.signature, delta)?;
+        if origin_changed {
+            self.revoke_passkeys()?;
+        }
         if !claims.is_empty() {
             let delta = self.prepare_changes(claims.into_values())?;
             self.apply(
-                self.primary_header(crate::operations::system::ATTACH_ASSET_CONTENT),
+                self.leader_header(crate::operations::system::ATTACH_ASSET_CONTENT),
                 None,
                 delta,
             )?;
         }
-        for &node in &custody.evicted {
+        for node in evicted {
             self.evict_node(node, &mut deployments)?;
         }
         if custody != crate::custody::Changes::default() {
@@ -481,6 +526,30 @@ impl WriteContext<'_> {
             self.reconcile(deployments, BTreeSet::new())?;
         }
         Ok(accepted)
+    }
+
+    /// Revocation survives changing the origin back. Existing session keys
+    /// also lose their authority through their now-revoked parent.
+    fn revoke_passkeys(&mut self) -> Result<()> {
+        let mut changes = vec![];
+        for id in self.live_ids(USER_KEY) {
+            let mut key = self.view().require::<UserKey>(id)?;
+            if key.status == UserKeyStatus::Active
+                && matches!(key.material, UserKeyMaterial::WebAuthnKey(_))
+            {
+                key.status = UserKeyStatus::Revoked;
+                changes.push(self.put(key)?);
+            }
+        }
+        if !changes.is_empty() {
+            let delta = self.prepare_changes(changes)?;
+            self.apply(
+                self.leader_header(crate::operations::system::REVOKE_PASSKEYS),
+                None,
+                delta,
+            )?;
+        }
+        Ok(())
     }
 }
 
@@ -496,8 +565,11 @@ fn link_author(author: AuthorKind) -> bool {
 
 fn check_user_secret(item: &crate::delta::Item) -> Result<()> {
     for value in [&item.before, &item.value] {
-        if let Some(Entity::Secret(secret)) = value
-            && crate::permissions::internal_secret(secret)
+        if let Some(EntityView::Secret(secret)) = value
+            && crate::permissions::internal_key(
+                secret.unredacted().space_id(),
+                secret.unredacted().key(),
+            )
         {
             return Err(Error::Denied);
         }
@@ -505,12 +577,12 @@ fn check_user_secret(item: &crate::delta::Item) -> Result<()> {
     Ok(())
 }
 
-fn distinct(changes: &[Mutation]) -> Result<()> {
+fn distinct(changes: &[Change]) -> Result<()> {
     let mut keys = BTreeSet::new();
     for m in changes {
         let key = match m {
-            Mutation::Update { entity, .. } => (entity.series(), entity.id()),
-            Mutation::Delete {
+            Change::Update { entity, .. } => (entity.series(), entity.id()),
+            Change::Delete {
                 entity_type, id, ..
             } => (*entity_type as u32, *id),
             _ => continue,
@@ -524,16 +596,16 @@ fn distinct(changes: &[Mutation]) -> Result<()> {
 
 fn entities(op: &Operation) -> Result<()> {
     for m in &op.changes {
-        if let Mutation::Create(entity) = m {
+        if let Change::Create(entity) = m {
             check_builtin(entity)?;
         }
         use datamodel::block::MutationKind::*;
         let (s, kind) = match m {
-            Mutation::Create(v) if v.id() == 0 => (v.series(), Create),
-            Mutation::Update { entity, .. } => (entity.series(), Update),
-            Mutation::Delete { entity_type, .. } => (*entity_type as u32, Delete),
-            Mutation::Create(_) => return Err(Error::Form(Form::Header)),
-            Mutation::Clone { .. } => return Err(Error::Rule(Rule::NotWritable)),
+            Change::Create(v) if v.id() == 0 => (v.series(), Create),
+            Change::Update { entity, .. } => (entity.series(), Update),
+            Change::Delete { entity_type, .. } => (*entity_type as u32, Delete),
+            Change::Create(_) => return Err(Error::Form(Form::Header)),
+            Change::Clone { .. } => return Err(Error::Rule(Rule::NotWritable)),
         };
         if !writable(s, kind) {
             return Err(Error::Rule(Rule::NotWritable));
@@ -542,17 +614,17 @@ fn entities(op: &Operation) -> Result<()> {
     distinct(&op.changes)
 }
 
-pub(crate) fn check_builtin(entity: &Entity) -> Result<()> {
+pub(crate) fn check_builtin(entity: &EntityView) -> Result<()> {
     match entity {
-        Entity::AuthzGrant(g) => hold(
-            g.builtin == AuthzGrantBuiltin::None,
+        EntityView::AuthzGrant(g) => hold(
+            g.builtin() == AuthzGrantBuiltin::None,
             &law::AUTHZ_GRANT_BUILTIN_RESERVED,
         ),
-        Entity::AuthzGrantTemplate(t) => {
-            hold(!t.builtin, &law::AUTHZ_GRANT_TEMPLATE_BUILTIN_RESERVED)
+        EntityView::AuthzGrantTemplate(t) => {
+            hold(!t.builtin(), &law::AUTHZ_GRANT_TEMPLATE_BUILTIN_RESERVED)
         }
-        Entity::NodeAccessPolicy(p) => hold(
-            p.builtin == NodeAccessBuiltin::None,
+        EntityView::NodeAccessPolicy(p) => hold(
+            p.builtin() == NodeAccessBuiltin::None,
             &law::NODE_ACCESS_POLICY_BUILTIN_RESERVED,
         ),
         _ => Ok(()),
@@ -566,7 +638,7 @@ pub(crate) fn writable(s: u32, kind: datamodel::block::MutationKind) -> bool {
         | SPACE_DOMAIN_POLICY | NODE_ACCESS_POLICY | GRANT | GRANT_TEMPLATE | PLAIN_VALUE
         | ASSET | NODE_PROFILE | SERVICE_ACCOUNT => kind != Clone,
         USER_INVITE | NODE_INVITE | AGENT_INVITE | USER_RECOVERY => kind == Create,
-        NODE | SYSTEM_CONFIG => kind == Update,
+        NODE | SYSTEM_CONFIG | USER => kind == Update,
         SECRET => kind == Delete,
         _ => false,
     }

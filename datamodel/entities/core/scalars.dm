@@ -201,3 +201,74 @@ scalar DeploymentName@S19 = string {
         }
     }
 }
+
+/// The name of an account of a machine, in the portable form of POSIX.
+scalar AccountName@S20 = string {
+    laws value {
+        posix_name@1 {
+            assert self.matches("^[a-z_][a-z0-9_-]{0,31}$")
+        }
+    }
+}
+
+/// The version a piece of software states of itself: a release of the
+/// agent or the proxy, a runtime or a driver. A node drops every other
+/// character of what the software states and cuts it to the length.
+scalar SoftwareVersion@S21 = string {
+    laws value {
+        form@1 {
+            assert self.matches("^[A-Za-z0-9][A-Za-z0-9+._:~-]{0,63}$")
+        }
+    }
+}
+
+/// The name of an image as the node holds it.
+scalar ImageReference@S22 = string {
+    laws value {
+        max_length@1 {
+            assert self.len() <= 512
+        }
+        characters@2 {
+            assert self.matches("^[A-Za-z0-9][A-Za-z0-9_./:@+-]*$")
+        }
+    }
+}
+
+/// The id of a device of a machine: the UUID of an NVIDIA GPU.
+scalar DeviceId@S23 = string {
+    laws value {
+        form@1 {
+            assert self.matches("^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$")
+        }
+    }
+}
+
+/// The model a device states of itself, in printable ASCII with no space
+/// at either end. A node drops every other character and cuts it to the
+/// length.
+scalar DeviceModel@S24 = string {
+    laws value {
+        form@1 {
+            assert self.matches("^[!-~]([ -~]{0,62}[!-~])?$")
+        }
+    }
+}
+
+/// The token of an ACME challenge, in the base64url alphabet.
+scalar AcmeToken@S26 = string {
+    laws value {
+        form@1 {
+            assert self.matches("^[A-Za-z0-9_-]{1,256}$")
+        }
+    }
+}
+
+/// The key authorisation of an ACME challenge: the token, a dot and the
+/// thumbprint of the account key.
+scalar AcmeKeyAuthorization@S27 = string {
+    laws value {
+        form@1 {
+            assert self.matches("^[A-Za-z0-9_-]{1,256}[.][A-Za-z0-9_-]{43}$")
+        }
+    }
+}

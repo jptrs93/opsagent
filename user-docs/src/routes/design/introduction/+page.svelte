@@ -21,7 +21,7 @@
 
 <p>Architecturally, OpenDeploy consists of a small agent that runs on each participating node. One of these nodes is designated the primary and acts as the state management control plane: it validates every change, enforces access control, and distributes changes to the nodes they are relevant to. Every other node maintains a connection to the primary. The diagram in the <a href="#state">cluster state</a> section illustrates this architecture.</p>
 
-<p>The primary is a single node, with a simple recovery process a few minutes long to fail over to a replacement. There is a separation between the service OpenDeploy provides as an orchestration platform and whatever service the applications running within it provide. If the primary goes down, workloads cannot be changed or upgraded, but they stay running and serving traffic on their current version. Rare primary downtime does not automatically mean application downtime.</p>
+<p>The primary is a single node, with a simple recovery process a few minutes long to fail over to a replacement. <strong>Planned.</strong> The <a href="{base}/guides/back-up-and-restore/#restore">recovery onto a replacement machine</a> is not built. There is a separation between the service OpenDeploy provides as an orchestration platform and whatever service the applications running within it provide. If the primary goes down, workloads cannot be changed or upgraded, but they stay running and serving traffic on their current version. Rare primary downtime does not automatically mean application downtime.</p>
 </section>
 
 <section id="state" class="page">
@@ -31,7 +31,9 @@
 
 <p>Changes are made by identities. A user can make a change directly or through an agent, a workload can act through a service account, and a node reports what is running on it. The primary checks each change against the current state of the cluster and the <a href="{base}/design/access-control/">permissions of the identity making it</a>.</p>
 
-<p>Once the primary has written the change durably to the log, it updates each participant's <a href="{base}/design/cluster-state/#views">projection</a>. A worker has the instances scheduled on it and its network map, and a user's browser has what that user's grants allow it to see. A remote <a href="{base}/design/values-and-assets/#custody">custodian</a> also receives redacted history to maintain its keys.</p>
+<p>Once the primary has written the change durably to the log, it updates each participant's <a href="{base}/design/cluster-state/#views">projection</a>. A worker has the instances scheduled on it and its network map, and a user's browser has what that user's grants allow it to see. A remote worker that is <a href="{base}/design/values-and-assets/#entitlements">entitled to hold keys</a> also receives redacted history to maintain them.</p>
+
+<p>The log also records the cluster's decisions about its own authority: who leads it, who may hold its keys and who may change that. Every node verifies this <a href="{base}/design/cluster-state/#control">control sequence</a>, whatever else it receives.</p>
 
 <p>The diagram below follows a change from the identity that makes it, through the primary and the log, out to the identities it concerns. When Alice edits a deployment in space 1, Node B receives the change because it runs the deployment. Alice sees the new version in her browser. Bob's view stays the same because his grants cover only space 2.</p>
 

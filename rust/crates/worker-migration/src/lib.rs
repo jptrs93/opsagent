@@ -4,9 +4,8 @@
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row};
 use serde_json::{Map, Value};
 use std::{
-    fs::{self, DirBuilder, File, OpenOptions},
-    io::Write,
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    fs::{self, DirBuilder, File},
+    os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -21,6 +20,8 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>
 const SOURCE: &str = "secondary.db";
 const FORMAT: &[u8] = b"5";
 const STAGING: &str = ".go-worker-migration";
+const KEYS_NOT_CONVERTED: &str =
+    "the conversion of a Go worker's keys to a node seed is not written yet";
 
 // The index of the log files of a Go worker, in the log archive beside the
 // data directory.
@@ -41,7 +42,7 @@ const NODE_ASSIGNED: u64 = 4;
 
 const LATEST: &str = "SELECT version, updated_at, preparer_artifact, preparer_inputs_status, \
     preparer_image_status, runner_pid, runner_artifact, runner_status, runner_num_restarts, \
-    runner_last_restart_at, runner_extra_blob, runner_exit_code, runner_crash_reason, \
+    runner_last_restart_at, runner_exit_code, runner_crash_reason, \
     runner_devices FROM scheduled_instance_status WHERE scheduled_instance_id = ?1 \
     ORDER BY version DESC LIMIT 1";
 
@@ -146,15 +147,11 @@ fn status(instance: u64, row: &Row<'_>) -> Result<Status> {
             let at = timestamp(i128::from(millis) * 1_000_000)?;
             runner.insert("last_restart_at".into(), at);
         }
-        let diagnostics = strings(&row.get::<_, Vec<u8>>(10)?)?;
-        if !diagnostics.is_empty() {
-            runner.insert("network_diagnostics".into(), diagnostics.into());
-        }
-        if let Some(code) = row.get::<_, Option<i64>>(11)? {
+        if let Some(code) = row.get::<_, Option<i64>>(10)? {
             runner.insert("exit_code".into(), code.into());
         }
-        runner.insert("crash_reason".into(), row.get::<_, i64>(12)?.into());
-        let devices = strings(row.get::<_, String>(13)?.as_bytes())?;
+        runner.insert("crash_reason".into(), row.get::<_, i64>(11)?.into());
+        let devices = strings(row.get::<_, String>(12)?.as_bytes())?;
         if !devices.is_empty() {
             runner.insert("devices".into(), devices.into());
         }
@@ -267,24 +264,11 @@ pub struct Imported {
     pub log_markers: usize,
 }
 
-fn persist(path: &Path, bytes: &[u8]) -> Result<()> {
-    let staged = path.with_extension("migrating");
-    let mut file = OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .write(true)
-        .mode(0o600)
-        .open(&staged)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    fs::rename(staged, path)?;
-    Ok(())
-}
-
-/// Gives the Rust worker the identity of the Go worker of `data`: its
-/// transport key, its certificate, the cluster CA and its node id. It
-/// answers the node id, or nothing when the directory already holds a
-/// member, holds an invite for a new one, or holds no Go worker.
+/// Gives the Rust worker the identity of the Go worker of `data`. It
+/// answers nothing when the directory already holds a member, holds an
+/// invite for a new one, or holds no Go worker. The keys of a Go worker
+/// are independent of each other and no seed gives them, so a directory
+/// that holds a Go worker to adopt is refused.
 pub fn adopt_identity(data: &Path) -> Result<Option<u64>> {
     let member = data.join("member");
     if member.join("node.id").try_exists()? || member.join("invite").try_exists()? {
@@ -293,21 +277,10 @@ pub fn adopt_identity(data: &Path) -> Result<Option<u64>> {
     let Some(db) = open(data)? else {
         return Ok(None);
     };
-    let Some(node) = stated_node(&db)? else {
+    if stated_node(&db)?.is_none() {
         return Ok(None);
-    };
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&member)?;
-    let tls = data.join("tls");
-    persist(&member.join("key.pem"), &fs::read(tls.join("node.key"))?)?;
-    persist(&member.join("ca.pem"), &fs::read(tls.join("ca.crt"))?)?;
-    persist(&member.join("cert.pem"), &fs::read(tls.join("node.crt"))?)?;
-    // The node id makes the member. It is written last.
-    persist(&member.join("node.id"), node.to_string().as_bytes())?;
-    File::open(&member)?.sync_all()?;
-    Ok(Some(node))
+    }
+    Err(KEYS_NOT_CONVERTED.into())
 }
 
 /// Starts the store of the Rust worker of `node` with the statuses and the

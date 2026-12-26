@@ -186,7 +186,7 @@ type AssetRef {
 }
 
 // Roots the deployment refers to, trimmed to what a reference needs.
-// The full model of each lives in the e2edesign repository.
+// The full model of each lives in the bunait-dsl repository.
 
 type Space root {
     id: u64

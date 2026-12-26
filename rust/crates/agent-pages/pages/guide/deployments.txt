@@ -78,6 +78,10 @@ the order /agent/type/Deployment.txt describes. A change that adds or
 removes such a reference must keep the two in step, or the write is
 refused by Deployment.exact_dependencies.
 
+A mount of the volume of another deployment requires deployment.write on
+that deployment, in every write of the deployment that has the mount. A
+create states no volume_id.
+
 Logs, run reports and history
 
 Why a start failed is usually in the status of the instance, then in the

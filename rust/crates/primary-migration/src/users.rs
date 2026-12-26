@@ -8,12 +8,14 @@ use crate::{
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use datamodel::{
+    authority::{MAX_AGENT_LIFETIME, MAX_USER_SESSION_LIFETIME},
     block::{Mutation, MutationKind},
     entities::{core::*, reported::*},
     operations::Entity,
 };
 use ring::agreement::{ECDH_P256, EphemeralPrivateKey, UnparsedPublicKey, agree_ephemeral};
 use serde_cbor_2::Value as Cbor;
+use std::collections::HashMap;
 
 /// A number of the source as the named case of the new enum.
 macro_rules! case {
@@ -27,6 +29,58 @@ macro_rules! case {
 
 fn text(v: Option<String>) -> Option<NonEmptyString> {
     v.filter(|v| !v.is_empty()).map(NonEmptyString)
+}
+
+fn lifetime(
+    sessions: &mut HashMap<u64, i64>,
+    id: u64,
+    active: bool,
+    remaining: i64,
+    limit: i64,
+) -> Result<i64> {
+    if !active {
+        // An older database can start at an already revoked session.
+        // It cannot authenticate, but still needs a valid duration.
+        return Ok(sessions
+            .remove(&id)
+            .unwrap_or_else(|| remaining.clamp(1, limit)));
+    }
+    if remaining <= 0 {
+        return Err(format!("session {id} expired before activation").into());
+    }
+    let lifetime = remaining.min(limit);
+    sessions.insert(id, lifetime);
+    Ok(lifetime)
+}
+
+fn agent_status(status: i32, token: bool) -> Result<AgentSessionStatus> {
+    use old::AgentSessionStatus as Old;
+    Ok(match (Old::try_from(status), token) {
+        (Ok(Old::Pending), false) => AgentSessionStatus::Pending,
+        (Ok(Old::Approved), false) => AgentSessionStatus::Approved,
+        (Ok(Old::Approved), true) => AgentSessionStatus::Active,
+        (Ok(Old::Rejected), false) => AgentSessionStatus::Rejected,
+        (Ok(Old::Revoked), _) => AgentSessionStatus::Revoked,
+        _ => return Err("invalid agent session status or token presence".into()),
+    })
+}
+
+#[test]
+fn an_approved_session_becomes_active_on_collection() {
+    use old::AgentSessionStatus as Old;
+    assert_eq!(
+        agent_status(Old::Approved as i32, false).unwrap(),
+        AgentSessionStatus::Approved
+    );
+    assert_eq!(
+        agent_status(Old::Approved as i32, true).unwrap(),
+        AgentSessionStatus::Active
+    );
+    assert_eq!(
+        agent_status(Old::Revoked as i32, true).unwrap(),
+        AgentSessionStatus::Revoked
+    );
+    assert!(agent_status(Old::Pending as i32, true).is_err());
 }
 
 /// The uncompressed P-256 point of a passkey the Go primary stored: the
@@ -68,14 +122,29 @@ fn public_key(a: &old::WebAuthnCredential) -> Result<Vec<u8>> {
     Ok(point)
 }
 
+/// The texts a primary and a node stated whole of a failed attempt have a
+/// value, and every other text, such as the error of a CA, is Unknown.
+fn failure_reason(text: &str) -> AcmeFailureReason {
+    use AcmeFailureReason::*;
+    match text {
+        "no route claims the hostname" => HostnameUnclaimed,
+        "the routes of the hostname state another method" => PublisherChanged,
+        "the attempt passed its deadline" => DeadlineExceeded,
+        "the initiator disconnected" => InitiatorDisconnected,
+        "the initiator holds no order for this attempt" => OrderLost,
+        _ => Unknown,
+    }
+}
+
 impl Converter<'_> {
     pub(crate) fn user(&mut self, id: u64, x: old::User) -> Result<LogicalUser> {
+        self.report.password_hashes +=
+            u64::from(x.password_hash.is_some_and(|hash| !hash.is_empty()));
         Ok(LogicalUser {
             id,
             name: text(x.name),
             web_authn_id: x.authentication.unwrap_or_default().web_authn_id,
             email: text(x.email),
-            password_hash: text(x.password_hash),
             status: case!(
                 x.status,
                 UserStatus {
@@ -96,7 +165,6 @@ impl Converter<'_> {
         &mut self,
         id: u64,
         credentials: &[old::WebAuthnCredential],
-        at: i64,
     ) -> Result<Vec<Mutation>> {
         let mut changes = vec![];
         let mut current: Vec<Vec<u8>> = vec![];
@@ -105,7 +173,7 @@ impl Converter<'_> {
             match self.credentials.get(&a.id) {
                 Some(k) => {
                     let same = matches!(&k.material, UserKeyMaterial::WebAuthnKey(w) if w.public_key.0 == point);
-                    if k.user_id != id || k.revoked_at.is_some() || !same {
+                    if k.user_id != id || k.status == UserKeyStatus::Revoked || !same {
                         return Err(format!("user {id}: conflicting or revoked credential").into());
                     }
                 }
@@ -118,7 +186,7 @@ impl Converter<'_> {
                             credential_id: NonEmptyBytes(a.id.clone()),
                             public_key: NonEmptyBytes(point),
                         }),
-                        revoked_at: None,
+                        status: UserKeyStatus::Active,
                         label: a.label.clone(),
                     };
                     changes.push(create(Entity::from(k.clone())));
@@ -136,7 +204,7 @@ impl Converter<'_> {
                 continue;
             }
             let k = self.credentials.get_mut(&name).unwrap();
-            k.revoked_at = Some(at);
+            k.status = UserKeyStatus::Revoked;
             let mut change = create(Entity::from(k.clone()));
             change.header.kind = MutationKind::Update;
             change.header.version = 2;
@@ -147,48 +215,68 @@ impl Converter<'_> {
         Ok(changes)
     }
 
-    pub(crate) fn user_session(&mut self, id: u64, x: old::UserSession) -> LogicalUserSession {
-        LogicalUserSession {
+    pub(crate) fn user_session(
+        &mut self,
+        id: u64,
+        x: old::UserSession,
+        accepted_at: i64,
+    ) -> Result<LogicalUserSession> {
+        Ok(LogicalUserSession {
             id,
             session_id: NonEmptyString(x.session_id),
             user_id: x.user_id,
-            expires_at: x.expires_at,
-            revoked_at: x.revoked_at,
+            lifetime: lifetime(
+                &mut self.user_lifetimes,
+                id,
+                x.revoked_at.is_none(),
+                x.expires_at.saturating_sub(accepted_at),
+                MAX_USER_SESSION_LIFETIME,
+            )?,
+            status: if x.revoked_at.is_some() {
+                UserSessionStatus::Revoked
+            } else {
+                UserSessionStatus::Active
+            },
             requesting_address: x.requesting_address,
             user_agent: x.user_agent,
             token_hash: x.token_hash.map(NonEmptyBytes),
             user_key_id: None,
-        }
+        })
     }
 
     pub(crate) fn agent_session(
         &mut self,
         id: u64,
         x: old::AgentSession,
+        accepted_at: i64,
     ) -> Result<LogicalAgentSession> {
+        let status = agent_status(x.status, x.token.is_some())?;
+        let token = if let Some(t) = x.token {
+            Some(AgentToken {
+                hash: t.hash.map(NonEmptyBytes),
+                prefix: NonEmptyString(t.prefix),
+                lifetime: lifetime(
+                    &mut self.agent_lifetimes,
+                    id,
+                    status == AgentSessionStatus::Active,
+                    t.expires_at.saturating_sub(accepted_at),
+                    MAX_AGENT_LIFETIME,
+                )?,
+            })
+        } else {
+            None
+        };
         Ok(LogicalAgentSession {
             id,
             session_id: NonEmptyString(x.session_id),
             user_id: x.user_id,
-            status: case!(
-                x.status,
-                AgentSessionStatus {
-                    Pending,
-                    Approved,
-                    Rejected,
-                    Revoked,
-                }
-            ),
-            approved_at: x.approved_at,
+            status,
             requesting_address: x.requesting_address,
             approval_code: x.approval_code.map(NonEmptyString),
-            token: x.token.map(|t| AgentToken {
-                hash: t.hash.map(NonEmptyBytes),
-                prefix: NonEmptyString(t.prefix),
-                expires_at: t.expires_at,
-            }),
+            token,
             invite: x.invite,
             requested_signing_key: None,
+            signing_key_id: None,
         })
     }
 
@@ -199,7 +287,11 @@ impl Converter<'_> {
             max_uses: crate::entities::limit(x.max_uses),
             uses: x.uses,
             expires_at: x.expires_at,
-            revoked_at: x.revoked_at,
+            status: if x.revoked_at.is_some() {
+                UserInviteStatus::Revoked
+            } else {
+                UserInviteStatus::Active
+            },
             grants: x
                 .grants
                 .into_iter()
@@ -212,7 +304,6 @@ impl Converter<'_> {
                     })
                 })
                 .collect::<Result<_>>()?,
-            link_key: x.link_key,
         })
     }
 
@@ -239,8 +330,8 @@ impl Converter<'_> {
                 }
             ),
             challenge: x.challenge.map(|s| AcmeChallengeAnswer {
-                token: NonEmptyString(s.token),
-                key_authorization: NonEmptyString(s.key_authorization),
+                token: AcmeToken(s.token),
+                key_authorization: AcmeKeyAuthorization(s.key_authorization),
             }),
             certificate: match x.certificate {
                 Some(s) => Some(AcmeIssuedCertificate {
@@ -252,7 +343,7 @@ impl Converter<'_> {
                 None => None,
             },
             failure: x.failure.map(|s| AcmeIssuanceFailure {
-                reason: s.reason,
+                reason: failure_reason(&s.reason),
                 retry_after: s.retry_after,
             }),
             ready_reports: x

@@ -1,5 +1,5 @@
-use datamodel::entities::reported::*;
 use super::*;
+use datamodel::entities::reported::*;
 use datamodel::{
     block::{BlockSeal, StreamHead},
     materialised::BlockMeta,
@@ -46,7 +46,6 @@ pub(super) fn attempt(ingress: &Ingress) -> AcmeIssuanceAttempt {
 
 fn head(seq: u64) -> BlockMeta {
     let stream = StreamHead {
-        write_seq: seq,
         hash: [0; 32],
         state_root: [0; 32],
     };
@@ -55,6 +54,7 @@ fn head(seq: u64) -> BlockMeta {
         epoch: 1,
         time: 1,
         seal: BlockSeal {
+            write_seq: seq,
             core: stream.clone(),
             reported: stream,
             signature: vec![1],
@@ -74,7 +74,6 @@ fn retarget_rechecks_deployment_view_and_removes_attempts_in_the_same_block() ->
         name: None,
         web_authn_id: vec![1],
         email: None,
-        password_hash: None,
         status: UserStatus::Active,
         invite: None,
     });
@@ -83,8 +82,8 @@ fn retarget_rechecks_deployment_view_and_removes_attempts_in_the_same_block() ->
         id: 1,
         session_id: NonEmptyString("session".into()),
         user_id: 1,
-        expires_at: 100,
-        revoked_at: None,
+        lifetime: 100,
+        status: datamodel::entities::reported::UserSessionStatus::Active,
         requesting_address: String::new(),
         user_agent: String::new(),
         token_hash: None,
@@ -134,6 +133,9 @@ fn retarget_rechecks_deployment_view_and_removes_attempts_in_the_same_block() ->
         let view = f.scope(
             &e,
             Identity {
+                cluster: [0; 32],
+                write_trust: datamodel::control::WriteTrust::TrustedLeader,
+                observed_block: 0,
                 caller: Caller::UserSession(1),
                 principal_id: 1,
                 expires_at: 100,
@@ -189,8 +191,7 @@ fn ingress_certificate_pin_releases_on_deletion() -> Result<()> {
         id: 1,
         key: FileName("cert".into()),
         space_id: Some(SpaceNumber(2)),
-        sealed: None,
-        value: Some(NonEmptyBytes(vec![1])),
+        sealed: Some(super::sealed()),
         directory_id: None,
     });
     file.publish(
@@ -207,7 +208,7 @@ fn ingress_certificate_pin_releases_on_deletion() -> Result<()> {
     let C::SecretWrapper(v) = forest.branches[&(SECRET, 1)].core[&pinned].as_ref() else {
         panic!()
     };
-    assert!(v.value.redacted.value.is_none() && v.value.redacted.sealed.is_none());
+    assert!(v.value.redacted.sealed.is_none());
     file.commit(&mut forest, vec![(2, ingress.into())], true)?;
     assert!(!forest.branches[&(SECRET, 1)].core.contains_key(&pinned));
     Ok(())
@@ -239,23 +240,23 @@ fn issued_certificate_follows_current_publisher_after_reopen() -> Result<()> {
         key: FileName("certificate".into()),
         space_id: None,
         // The resource check returns the sealed bytes and public chain.
-        sealed: Some(SecretSealed::CustodialSealed(CustodialSealed {
+        sealed: Some(CustodialSealed {
             key_id: 1,
             encrypted_value: NonEmptyBytes(vec![1]),
             wrap_hash: [1; 32],
-            sealed_dek_wrap: KeeperSeal {
-                keeper_key_version: PositiveU32(1),
+            sealed_dek_wrap: GuardSeal {
+                guard_key_version: PositiveU32(1),
                 ciphertext: NonEmptyBytes(vec![2]),
                 nonce: NonEmptyBytes(vec![3]),
             },
-        })),
-        value: None,
+        }),
         directory_id: None,
     });
     let mut other = node();
     other.unredacted.id = 2;
     other.unredacted.operator.name = Label("other".into());
-    other.unredacted.reported.identifier = "other".into();
+    other.unredacted.reported.tls_key_fingerprint = [3; 32];
+    other.unredacted.reported.wg_public_key = [2; 32];
     let mut old = deployment(3, 2, 1);
     let mut new = deployment(4, 2, 2);
     old.unredacted.scheduling.running = false;

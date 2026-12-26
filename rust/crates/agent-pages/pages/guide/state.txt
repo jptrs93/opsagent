@@ -50,9 +50,12 @@ in the index, each with a page at /agent/type/<name>.txt.
 Paths
 
 A path is a list of numbers: the tag of a field, then for a list the id of
-the element. state.name(path) spells it.
+the element. state.name(path) spells a path of the core tree, and
+state.name(path, "reported") spells a path of the reported tree. Without
+"reported", a path of the reported tree is spelled with the names of the
+core tree: the result is wrong and no error is raised.
 
-    Core tree
+    Core tree: state.name(path)
     cluster/system_config
     cluster/nodes/<node id>
     cluster/grants/<id>          cluster/grant_templates/<id>
@@ -67,7 +70,7 @@ the element. state.name(path) spells it.
     users/<id>
     counts/...
 
-    Reported tree
+    Reported tree: state.name(path, "reported")
     spaces/<space id>/deployments/<id>/instance_statuses/<instance id>/versions/<version>
     node_observed_statuses/<node id>/versions/<version>
     node_reported_statuses/<node id>/versions/<version>
@@ -75,6 +78,10 @@ the element. state.name(path) spells it.
 The whole layout is under "tree" in /agent/schema.json. A deployment shows
 its current version and each version a live instance still runs. A secret
 shows its metadata and never its value.
+
+The User entity describes the profile and includes its WebAuthn user
+handle. Each permanent public credential is a separate UserKey. A read
+session and a delegated signing key have independent lifetimes.
 
 On the wire
 

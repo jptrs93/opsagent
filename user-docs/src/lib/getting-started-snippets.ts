@@ -7,6 +7,18 @@ export const installPrimary = `sudo ./opendeploy-node install primary --origin h
 export const installPrivate = `${installPrimary} \\
   --web-ca /etc/tls/web-ca.pem`;
 
+export const createRoot = `./opendeploy-node root create --phrase-file root-phrase --bundle root-bundle`;
+
+export const createSharedRoot = `# Each other signer, on a device of their own. Prints the signing key.
+./opendeploy-node root key --new --phrase-file root-phrase
+
+# You, with the signing keys of the other two signers
+./opendeploy-node root create --phrase-file root-phrase --bundle root-bundle \\
+  --signer REPLACE_WITH_KEY_OF_SIGNER_2 --signer REPLACE_WITH_KEY_OF_SIGNER_3 --threshold 2
+
+# Each other signer in turn, on the bundle file
+./opendeploy-node root sign-bundle root-bundle --phrase-file root-phrase`;
+
 export const firstDeployment = `deployment {
   name  = "hello"
   space = space("global")

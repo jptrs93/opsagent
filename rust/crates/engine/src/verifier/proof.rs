@@ -1,9 +1,12 @@
 //! Public-key verification for redacted replay. The relying party and
-//! origin are local pins. Never recover either from the asserted URL.
+//! origin come from pre-write settings, never the asserted URL.
 use super::*;
 use base64ct::{Base64UrlUnpadded, Encoding};
 use curve25519_dalek::{edwards::CompressedEdwardsY, traits::IsIdentity};
-use datamodel::{Record, authority::WriteProof};
+use datamodel::{
+    Record,
+    authority::{ProofScheme, WebAuthnAssertion, WriteProof},
+};
 use ring::signature::{self, UnparsedPublicKey};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -13,10 +16,6 @@ pub struct AuthorityPolicy {
     pub tenant: [u8; 32],
     pub rp_id: String,
     pub origin: String,
-    /// Require proof even on locked user candidates. Node enrolment,
-    /// recovery and creation of a copy key always require proof.
-    pub verify_invites: bool,
-    pub allow_external_keys: bool,
 }
 
 pub(crate) fn require(ok: bool) -> Result<()> {
@@ -30,11 +29,62 @@ pub(crate) fn valid_public(key: &[u8; 32]) -> bool {
     })
 }
 
+pub(crate) fn validate_credential(material: &UserKeyMaterial) -> Result<()> {
+    require(match material {
+        UserKeyMaterial::WebAuthnKey(w) => {
+            !w.credential_id.0.is_empty() && w.public_key.0.len() == 65 && w.public_key.0[0] == 4
+        }
+        UserKeyMaterial::P256SigningKey(k) => k.public_key[0] == 4,
+        UserKeyMaterial::ExternalSigningKey(k) => valid_public(&k.public_key),
+    })
+}
+
+pub(crate) fn validate_credential_view(
+    material: datamodel::views::core::UserKeyMaterialView<'_>,
+) -> Result<()> {
+    use datamodel::views::core::UserKeyMaterialView::*;
+    require(match material {
+        WebAuthnKey(w) => {
+            !w.credential_id().is_empty() && w.public_key().len() == 65 && w.public_key()[0] == 4
+        }
+        P256SigningKey(k) => k.public_key()[0] == 4,
+        ExternalSigningKey(k) => valid_public(&k.public_key()),
+    })
+}
+
 pub(crate) fn ed(key: &[u8], digest: &[u8; 32], sig: &[u8]) -> Result<()> {
     require(valid_public(key.try_into().map_err(|_| Error::Denied)?))?;
     UnparsedPublicKey::new(&signature::ED25519, key)
         .verify(digest, sig)
         .map_err(|_| Error::Denied)
+}
+
+/// The node proves its signing key over the keys it asks to enrol with.
+pub(crate) fn check_enrollment(
+    tenant: &[u8; 32],
+    node: &datamodel::views::unredacted::NodeView<&[u8]>,
+) -> Result<()> {
+    let key = node.signing_key();
+    let report = node.reported();
+    let proved =
+        node.invite()
+            .zip(node.enrollment_signature())
+            .is_some_and(|(invite, signature)| {
+                let digest = datamodel::node::enrollment_digest(
+                    tenant,
+                    invite,
+                    key.as_bytes(),
+                    &report.tls_key_fingerprint(),
+                    &report.wg_public_key(),
+                );
+                ed(key.public_key(), &digest, &signature).is_ok()
+            });
+    crate::hold(proved, &crate::law::NODE_ENROLLMENT_PROOF)
+}
+
+enum Ceremony<'a> {
+    Login,
+    Write(Option<&'a [u8; 16]>),
 }
 
 #[derive(Deserialize)]
@@ -55,103 +105,177 @@ pub(crate) fn decode_proof(event: &CoreEvent, at: i64) -> Result<WriteProof> {
     require(
         proof.encoded() == raw
             && proof.key_id != 0
-            && proof.nonce != [0; 32]
-            && (0..=300_000).contains(&at.saturating_sub(event.header.author_time)),
+            && event.header.nonce.is_some()
+            && (0..=super::admission::REQUEST_WINDOW)
+                .contains(&at.saturating_sub(event.header.author_time)),
     )?;
     Ok(proof)
 }
 
-/// A copied create can be older than a normal proposal. Permanent public-key
-/// uniqueness prevents replay even across checkpoints. Only this exact shape
-/// has a deferred lifetime. Its issuer must still be authorised at use.
-pub(crate) fn verify_key_create(
-    tenant: &[u8; 32],
+/// A write of the root holds the signatures of the threshold of the root
+/// signers of the control state whose sequence its author names. The
+/// writer and both replays pass the control state in force.
+pub(crate) fn verify_root_write(
+    control: &::control::Verified,
     event: &CoreEvent,
-    issuer: &UserSigningKey,
     at: i64,
 ) -> Result<()> {
-    use datamodel::block::{AuthorKind, EventHeaderSession};
     let h = &event.header;
+    let raw = event.signature.as_deref().ok_or(Error::Denied)?;
+    let proof = RootWriteProof::decode(raw).map_err(|_| Error::Denied)?;
     require(
-        super::operation::copy_create(event)
-            && h.author_time <= at
-            && h.author_kind == AuthorKind::User
-            && h.author == issuer.user_id
-            && h.session == Some(EventHeaderSession::UserSessionId(issuer.session_id)),
+        h.author_kind == datamodel::block::AuthorKind::Root
+            && h.session.is_none()
+            && h.nonce.is_some()
+            && proof.encoded() == raw,
     )?;
-    let proof = decode_proof(event, h.author_time)?;
-    require(proof.key_id == issuer.id && proof.assertion.is_none())?;
-    ed(
-        &issuer.public_key,
-        &proof.challenge(tenant, event, None)?,
-        &proof.signature,
-    )
+    if h.author != u64::from(control.control_seq) {
+        return Err(Error::Stale);
+    }
+    crate::hold(
+        proof
+            .signatures
+            .windows(2)
+            .all(|w| w[0].signer_id < w[1].signer_id),
+        &crate::law::ROOT_WRITE_PROOF_ORDERED_SIGNERS,
+    )?;
+    let state = &control.state;
+    let signing = &state.root_signing.value;
+    require(
+        proof.signatures.len() as u64 >= signing.threshold
+            && (0..=super::admission::ROOT_WINDOW).contains(&at.saturating_sub(h.author_time)),
+    )?;
+    let challenge = RootWriteProof::challenge(&control.cluster_id, &control.control_head, event)?;
+    for s in &proof.signatures {
+        require(signing.signers.contains(&s.signer_id))?;
+        let signer = ::control::principal(state, s.signer_id)
+            .expect("a control state names live principals");
+        require(crate::control::verify_signing_key(
+            &signer.signing_key,
+            &challenge,
+            &s.signature,
+        ))?;
+    }
+    Ok(())
 }
 
 impl AuthorityPolicy {
     pub(super) fn proof(&self, event: &CoreEvent, at: i64) -> Result<WriteProof> {
         decode_proof(event, at)
     }
-    /// Check a read-only WebAuthn assertion against a fresh login challenge.
-    /// The challenge comes from the server-side ceremony, never the wire.
+    /// The login service verifies the challenge it issued. Neither that
+    /// challenge nor the assertion is part of the read session record.
     pub fn verify_login(
         &self,
         key: &UserKey,
         challenge: [u8; 32],
         signature: Vec<u8>,
-        assertion: datamodel::authority::WebAuthnAssertion,
+        assertion: WebAuthnAssertion,
     ) -> Result<()> {
-        let proof = WriteProof {
-            key_id: key.id,
-            nonce: challenge,
-            signature,
-            assertion: Some(assertion),
+        let UserKeyMaterial::WebAuthnKey(k) = &key.material else {
+            return Err(Error::Denied);
         };
-        self.user_key(key, &proof, &challenge)
+        require(key.status == UserKeyStatus::Active)?;
+        self.verify_assertion(
+            &k.public_key.0,
+            &signature,
+            &assertion,
+            &challenge,
+            Ceremony::Login,
+        )
     }
 
     pub(super) fn user_key(
         &self,
-        key: &UserKey,
+        key: datamodel::views::core::UserKeyView<&[u8]>,
         proof: &WriteProof,
-        challenge: &[u8; 32],
+        event: &CoreEvent,
+        admission: Option<[u8; 32]>,
+        prefix: Option<&[u8; 16]>,
     ) -> Result<()> {
-        require(proof.key_id == key.id && key.revoked_at.is_none())?;
-        match (&key.material, &proof.assertion) {
-            (UserKeyMaterial::ExternalSigningKey(k), None) if self.allow_external_keys => {
-                ed(&k.public_key, challenge, &proof.signature)
-            }
-            (UserKeyMaterial::WebAuthnKey(k), Some(a)) => {
-                let client: ClientData =
-                    serde_json::from_slice(&a.client_data_json).map_err(|_| Error::Denied)?;
-                require(
-                    !self.rp_id.is_empty()
-                        && !self.origin.is_empty()
-                        && client.kind == "webauthn.get"
-                        && client.origin == self.origin
-                        && !client.cross_origin
-                        && client.top_origin.is_none()
-                        && client.challenge == Base64UrlUnpadded::encode_string(challenge),
-                )?;
-                let data = &a.authenticator_data;
-                // ES256 assertions without extensions. Require presence and
-                // user verification. The backup state requires eligibility.
-                require(
-                    data.len() == 37 && data[..32] == Sha256::digest(self.rp_id.as_bytes())[..],
-                )?;
-                let flags = data[32];
-                require(
-                    flags & 0x05 == 0x05
-                        && flags & 0xc0 == 0
-                        && (flags & 0x10 == 0 || flags & 0x08 != 0),
-                )?;
-                let mut signed = data.clone();
-                signed.extend(Sha256::digest(&a.client_data_json));
-                UnparsedPublicKey::new(&signature::ECDSA_P256_SHA256_ASN1, &k.public_key.0)
-                    .verify(&signed, &proof.signature)
+        use datamodel::views::core::UserKeyMaterialView;
+        require(proof.key_id == key.id() && key.status() == UserKeyStatus::Active)?;
+        match (key.material(), &proof.scheme) {
+            (UserKeyMaterialView::ExternalSigningKey(k), ProofScheme::Ed25519) => ed(
+                &k.public_key(),
+                &proof
+                    .challenge(&self.tenant, event, admission)
+                    .map_err(|_| Error::Denied)?,
+                &proof.signature,
+            ),
+            (UserKeyMaterialView::P256SigningKey(k), ProofScheme::P256) => {
+                // ring hashes its input. Supply the preimage so the digest
+                // is the same D signed by a native prehashed signing API.
+                let input = proof
+                    .challenge_input(&self.tenant, event, admission)
+                    .map_err(|_| Error::Denied)?;
+                UnparsedPublicKey::new(&signature::ECDSA_P256_SHA256_FIXED, k.public_key())
+                    .verify(&input, &proof.signature)
                     .map_err(|_| Error::Denied)
+            }
+            (UserKeyMaterialView::WebAuthnKey(k), _) => {
+                let digest = proof
+                    .challenge(&self.tenant, event, admission)
+                    .map_err(|_| Error::Denied)?;
+                let assertion = proof
+                    .expand_passkey(&self.origin, &digest)
+                    .ok_or(Error::Denied)?;
+                self.verify_assertion(
+                    k.public_key(),
+                    &proof.signature,
+                    &assertion,
+                    &digest,
+                    Ceremony::Write(prefix),
+                )
             }
             _ => Err(Error::Denied),
         }
+    }
+
+    fn verify_assertion(
+        &self,
+        public_key: &[u8],
+        signature: &[u8],
+        assertion: &WebAuthnAssertion,
+        digest: &[u8; 32],
+        ceremony: Ceremony<'_>,
+    ) -> Result<()> {
+        let client: ClientData =
+            serde_json::from_slice(&assertion.client_data_json).map_err(|_| Error::Denied)?;
+        require(
+            !self.rp_id.is_empty()
+                && !self.origin.is_empty()
+                && client.kind == "webauthn.get"
+                && client.origin == self.origin
+                && !client.cross_origin
+                && client.top_origin.is_none(),
+        )?;
+        if let Ceremony::Write(prefix) = ceremony {
+            // Only the live connection knows the issued prefix. Replay
+            // independently verifies its signed binding to the proposal.
+            let bytes =
+                Base64UrlUnpadded::decode_vec(&client.challenge).map_err(|_| Error::Denied)?;
+            require(
+                bytes.len() == 48
+                    && &bytes[16..] == digest
+                    && prefix.is_none_or(|expected| &bytes[..16] == expected),
+            )?;
+        } else {
+            require(client.challenge == Base64UrlUnpadded::encode_string(digest))?;
+        }
+        let data = &assertion.authenticator_data;
+        // ES256 assertions without extensions. Require presence and
+        // user verification. The backup state requires eligibility.
+        require(data[..32] == Sha256::digest(self.rp_id.as_bytes())[..])?;
+        let flags = data[32];
+        require(
+            flags & 0x05 == 0x05 && flags & 0xc0 == 0 && (flags & 0x10 == 0 || flags & 0x08 != 0),
+        )?;
+        let mut signed = [0; 69];
+        signed[..37].copy_from_slice(data);
+        signed[37..].copy_from_slice(&Sha256::digest(&assertion.client_data_json));
+        UnparsedPublicKey::new(&signature::ECDSA_P256_SHA256_ASN1, public_key)
+            .verify(&signed, signature)
+            .map_err(|_| Error::Denied)
     }
 }

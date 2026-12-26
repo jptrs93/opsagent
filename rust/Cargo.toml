@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/admin-key",
+    "crates/alloc-count",
     "crates/agent-pages",
     "crates/application",
     "crates/auth",
@@ -9,6 +10,7 @@ members = [
     "crates/codec",
     "crates/protocol",
     "crates/client",
+    "crates/control",
     "crates/custody",
     "crates/datamodel",
     "crates/engine",
@@ -24,6 +26,7 @@ members = [
     "crates/worker-store",
     "crates/worker-migration",
     "crates/primary-migration",
+    "crates/history-rewrite",
     "crates/sources",
     "db/replay",
     "sim/clustersim",

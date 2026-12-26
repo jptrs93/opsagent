@@ -1,3 +1,5 @@
+import {reconcileFailureText} from './reconcileFailure.js';
+
 export const KEEP = 'keep', SAME = 'same';
 
 const sameBytes = (a, b) => !!a && !!b && a.length === b.length && a.every((byte, i) => byte === b[i]);
@@ -42,8 +44,8 @@ export const wantedOf = stated => ({release: stated.release?.version || '', prox
 // has nothing left to do for its release, which is the state held.
 export function releaseProgress(machine, wanted) {
     if (machine.agentWanted !== wanted.release || machine.proxyWanted !== wanted.proxy) return {state: 'waiting', detail: ''};
-    if (machine.agentFailure != null) return {state: 'failed', detail: machine.agentFailure || 'The release could not be installed'};
-    if (machine.proxyFailure != null) return {state: 'failed', detail: machine.proxyFailure || 'Proxy release failed'};
+    if (machine.agentFailure != null) return {state: 'failed', detail: reconcileFailureText('release', machine.agentFailure)};
+    if (machine.proxyFailure != null) return {state: 'failed', detail: reconcileFailureText('proxy', machine.proxyFailure)};
     const release = machine.held || !wanted.release || machine.agentVersion === wanted.release;
     const proxy = !machine.containers || machine.netVersion === (wanted.proxy || machine.agentVersion);
     if (!machine.settled || !release || !proxy) return {state: 'waiting', detail: ''};
@@ -53,7 +55,7 @@ export function releaseProgress(machine, wanted) {
 // Every node runs the agent, so every member can be told a release. The
 // node that hosts the cluster restarts the cluster with its agent, so it is
 // last, after the standby.
-const upgradeRank = machine => machine.isPrimary ? 2 : machine.isStandby ? 1 : 0;
+const upgradeRank = machine => machine.isLeader ? 2 : machine.isStandby ? 1 : 0;
 export const upgradeOrder = (machines) => (machines || [])
     .filter(machine => !machine.evicted)
     .sort((a, b) => upgradeRank(a) - upgradeRank(b) || (a.name || '').localeCompare(b.name || '') || a.id - b.id);
@@ -64,6 +66,11 @@ export function nvidiaLine(driver, toolkit) {
     if (!driver && !toolkit) return "";
     return `driver ${driver || "not loaded"}, container toolkit ${toolkit || "not found"}`;
 }
+
+// runtimeLine is the container runtimes a machine reported with the version
+// of each, or '' when it reported none.
+export const runtimeLine = versions => [versions?.containerd && `containerd ${versions.containerd}`, versions?.runc && `runc ${versions.runc}`]
+    .filter(Boolean).join(' · ');
 
 // softwareLine is the version a machine runs of a part, with the version it
 // is to run when that is another.

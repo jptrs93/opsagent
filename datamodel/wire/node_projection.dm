@@ -1,9 +1,7 @@
-import "entities/core"
-
 /// What is sent to a node and is held nowhere as state.
 ///
 /// ProjectionFrame is what a node receives from the node that distributes to
-/// it: the primary, or a distributor. The node takes its instances, its live
+/// it: the leader, or a distributor. The node takes its instances, its live
 /// deployments, its ingress, network state and the issuance attempts of its hostnames
 /// from the content. The tree is NodeProjectionTree in the projections module.
 ///
@@ -30,10 +28,12 @@ type ProjectionFrame@M {
         removed@2: bool
         node@3: ?ProjectionNode
     }
-    /// Projection-only snapshots carry the accepted control chain through
-    /// this block in sequence order. A delta carries the new record if
-    /// present. Redacted subscribers already receive the originals in core.
-    control@4: []core.ControlRecord
+    /// Projection-only snapshots carry the control sequence through this
+    /// block, from genesis or from the checkpoint the node pinned. A delta
+    /// carries the decisions of its block and is absent when the block
+    /// holds none. Redacted subscribers already receive the originals in
+    /// core.
+    control@4: ?ControlSequence
 }
 
 /// The tag of each field and the id of each element on the way to a level.

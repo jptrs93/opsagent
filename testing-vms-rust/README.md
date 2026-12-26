@@ -16,7 +16,9 @@ own temporary guest. The extended four-VM matrix remains a separate command.
 ```
 
 Install the Rust toolchain specified by `rust/rust-toolchain.toml`, OpenSSL, the
-WASM target and matching wasm-bindgen CLI, Node, pnpm and npm. The default run
+WASM target and matching wasm-bindgen CLI, Node, pnpm and npm. The
+agent browser fixture also uses Python 3.9+ with the `cryptography`
+package (version 40 or later). The default run
 builds the Rust node executable with its install and restore subcommands, runs the native cases,
 builds `frontend-rust/dist` including its Rust WASM client, then runs Chromium.
 Choose `./run.sh native` or `./run.sh browser` to run one part. With
@@ -25,8 +27,8 @@ already match the checkout. Set `OPD_BIN_DIR` to select another binary directory
 
 With the node and browser already built, `node browser.mjs --signed`
 pins the local worker to the genesis digest from initialization and
-enables verification of invitation proofs. A standalone worker rejects
-a changed CA pin, enrols from a fresh signed link, receives approval
+enables verification of invitation proofs. A standalone worker
+enrols from a fresh signed link, checks the control sequence on approval
 and replays the signed history. Chromium virtual
 authenticators cover administrator creation, signing activation, workload
 secret creation and reveal, a second browser cancelling the first passkey
@@ -42,14 +44,23 @@ runs the native tests followed by Chromium for `standard` and
 `tdh2a`. For one browser configuration, run
 `OPD_TEST_CUSTODY=tdh2a ./run.sh browser`. The default browser run uses
 `standard`. The native suite exercises both modes, including reconnect,
-loss of local custody material, refusal of a suite change, eviction,
-historical reads and backup recovery after root rotation.
+refusal of a suite change, eviction and historical reads. A member holds
+no custodial key from its admission: the native suite and the browser flow
+entitle the key of the worker with a decision of the root
+(`root propose entitlement` in the browser flow) before they wait for its
+custody. A node is evicted only once its principal holds no entitlement,
+so the native suite deletes the entitlement with a second decision first.
+For both modes it waits until the backup is in sync and checks that
+`root replace-leader-identity` refuses a machine without the seed of the
+leader. It skips the rest of the restore: the restore of a lost leader
+without a standby is **planned**.
 
 Each test starts fresh processes and uses temporary local storage and loopback
 ports. The native client verifies login and live state, enrollment approval,
-mTLS and reconnection, rejection of reused upload tickets, secret and asset
-recovery after a hard stop, and a separate restore of a physical backup with
-only the root proof. The browser exercises real WebAuthn using a virtual
+mTLS and reconnection, rejection of reused upload tickets, and secret and
+asset recovery after a hard stop. It admits the first administrator with the
+root phrase that the installer prints. The browser exercises real WebAuthn
+using a virtual
 authenticator, the WASM client, invite approval, recovery, live permissions,
 agent links, service-account edits, secrets, a 17 MiB browser upload,
 deployment history and an upgrade request for an offline member. It
@@ -156,7 +167,20 @@ running, especially when keeping an existing cluster. Only locally built
 OpenDeploy releases are supported. Set `FLOWS=global-state-stream` to put the
 value and asset scenarios earlier. The default is
 `FLOWS=bootstrap-enroll-nixdocker`. `OPD_BACKUP_RESTORE=true` adds the
-replacement of the primary from its bucket.
+replacement of the primary from its bucket. The flows set up the backup and
+wait until it is in sync. The orchestrator skips the replacement itself: the
+restore of a lost leader without a standby is **planned**.
+
+The orchestrator installs the workers during the flows. The installer takes
+a signed node invite and the genesis digest, and both exist once the first
+administrator has made the invite. The orchestrator leaves the installer and
+`/etc/opendeploy/node.env` on the worker VMs before the flows. It then waits
+for the case `node-invite-created` and runs `install worker` with the link and
+the digest the browser showed.
+
+The primary takes ten credential attempts at once from an address block, then
+one a second. All browsers of the suite share an address, so a case that signs
+in or opens a link first waits in `e2e/helpers/credentialRate.js`.
 
 The primary reads a repository from `https://github.com/` and an image from
 Docker Hub or ghcr.io alone. The mirror answers for those names inside the
@@ -167,9 +191,9 @@ calls for the images of the cases, under the test CA.
 
 | Setting or command | Effect |
 | --- | --- |
-| `OPD_KEEP_GOING=true` | A failed case does not end the run. A case whose requirement failed is skipped, each failure leaves a screenshot in `test-results/failed-cases/`, and the run still fails at the end. |
+| `OPD_KEEP_GOING=true` | A failed case does not end the run. A case whose requirement failed is skipped, each failure leaves a masked screenshot in `test-results/failed-cases/`, and the run still fails at the end. |
 | `OPD_TEST_TIMEOUT_MINUTES` | The time the flow may take. |
-| `FLOWS=resume OPD_CASES=a,b* go run ./test-orchestrator run-playwright` | Runs the named cases, in catalogue order, on the cluster the last run left. `*` stands for any text. The operator signs in with the password. A case that needs state of the browser session of an earlier case cannot be resumed. |
+| `OPD_CASES=a,b* npx playwright test flows/resume.spec.js` | Run directly in `e2e/` with the cluster connection settings and `OPD_TEST_PHRASE` for an existing E2E Operator key. The Go runner does not forward this variable. A regular run keeps its generated phrase in memory only. Cases that need an earlier browser session cannot be resumed. |
 | `go run ./test-orchestrator post-checks` | Reruns the machine checks that follow the flows. |
 
 `run-playwright` does not refresh the Git snapshot on the mirror. A changed

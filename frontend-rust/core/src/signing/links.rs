@@ -1,5 +1,5 @@
-//! The fragment is never sent to the primary. Only the issuer's public
-//! signed key create and the recipient's signed redemption cross the tunnel.
+//! The seed stays in the fragment. Prove possession of the copy key
+//! before reading the target's profile or creating a replacement key.
 use super::*;
 use datamodel::{
     authority::{CopyKey, redemption},
@@ -7,36 +7,102 @@ use datamodel::{
 };
 use zeroize::Zeroizing;
 
-fn fragment(
-    ctx: &p::SigningContext,
-    s: &p::SessionInfo,
-    proposal: impl FnOnce(&UserSigningKey, [u8; 32]) -> p::AuthoredWrite,
-) -> Result<String> {
-    let issuer = current(ctx, s).ok_or_else(|| bad("Missing signing key"))?;
-    let mut seed = Zeroizing::new([0u8; 32]);
-    SystemRandom::new()
-        .fill(&mut *seed)
-        .map_err(|_| bad("Cannot generate a link"))?;
-    let pair = Ed25519KeyPair::from_seed_unchecked(&*seed).unwrap();
-    let mut create = proposal(&issuer, pair.public_key().as_ref().try_into().unwrap());
-    sign(&mut create, op::ENTITY_WRITES, None, ctx, s)?;
-    let bytes = Zeroizing::new([seed.as_slice(), &create.encoded()].concat());
-    Ok(format!("signed.{}", URL_SAFE_NO_PAD.encode(&*bytes)))
+enum Link {
+    User { target: u64 },
+    Agent,
+    Node,
+}
+
+impl Link {
+    fn token(&self, tenant: &[u8; 32], parent: u64, id: u64, seed: &[u8; 32]) -> String {
+        let mut bytes = Zeroizing::new(Vec::with_capacity(80));
+        bytes.extend_from_slice(tenant);
+        if !matches!(self, Self::User { .. }) {
+            bytes.extend_from_slice(&parent.to_be_bytes());
+        }
+        bytes.extend_from_slice(&id.to_be_bytes());
+        bytes.extend_from_slice(seed);
+        let prefix = match self {
+            Self::User { .. } => "signed.",
+            Self::Agent => "ai_",
+            Self::Node => "",
+        };
+        // Allocate once so appending the encoded seed cannot leave copies
+        // behind when the output buffer grows.
+        let mut token = String::with_capacity(prefix.len() + (bytes.len() * 4).div_ceil(3));
+        token.push_str(prefix);
+        URL_SAFE_NO_PAD.encode_string(&*bytes, &mut token);
+        token
+    }
+}
+
+fn user_copy(raw: &str) -> Option<([u8; 32], u64, Ed25519KeyPair)> {
+    let fragment = raw.strip_prefix("signed.")?;
+    // Cluster ID, registered key ID and private seed.
+    let mut bytes = Zeroizing::new([0u8; 72]);
+    if URL_SAFE_NO_PAD.decode_slice(fragment, &mut *bytes).ok()? != bytes.len() {
+        return None;
+    }
+    let cluster = bytes[..32].try_into().ok()?;
+    let key_id = u64::from_be_bytes(bytes[32..40].try_into().ok()?);
+    if key_id == 0 {
+        return None;
+    }
+    let key = Ed25519KeyPair::from_seed_unchecked(&bytes[40..]).ok()?;
+    Some((cluster, key_id, key))
 }
 
 impl Browser {
+    /// Register a new public key before returning any copy of a link.
+    /// Only the URL fragment holds the private seed. IDs use big endian.
+    async fn register_copy(
+        &self,
+        ctx: &p::SigningContext,
+        session: &p::SessionInfo,
+        parent: u64,
+        link: Link,
+    ) -> Result<String> {
+        let issuer = current(ctx, session).ok_or_else(|| bad("Missing signing key"))?;
+        let mut seed = Zeroizing::new([0; 32]);
+        SystemRandom::new()
+            .fill(&mut *seed)
+            .map_err(|_| bad("Cannot generate a link"))?;
+        let key = Ed25519KeyPair::from_seed_unchecked(&*seed).unwrap();
+        let public = key.public_key().as_ref().try_into().unwrap();
+        let at = ctx.issued_at;
+        let mut proposal = match link {
+            Link::User { target } => CopyKey::proposal(&issuer, at, parent, target, public),
+            Link::Agent => CopyKey::agent_proposal(&issuer, at, parent, public),
+            Link::Node => CopyKey::node_proposal(&issuer, at, parent, public),
+        };
+        sign(&mut proposal, None, ctx, session)?;
+        let id = self
+            .client
+            .register_link_key(proposal)
+            .await
+            .map_err(failure)?;
+        if id == 0 {
+            return Err(bad("Missing registered link key"));
+        }
+
+        Ok(link.token(&ctx.tenant, parent, id, &seed))
+    }
+
     pub(crate) async fn copy_link(&self, input: JsValue, assertion: &Function) -> Result<JsValue> {
         let s = self.identity()?;
-        let ctx = self
-            .context(&s, assertion)
-            .await?
-            .ok_or_else(|| bad("A signing key is required"))?;
+        let ctx = self.context(&s, assertion).await?;
         let id = read(&get(&input, "id"))?;
-        let user = read(&get(&input, "userId"))?;
-        Ok(fragment(&ctx, &s, |issuer, public| {
-            CopyKey::proposal(issuer, ctx.issued_at, id, user, public)
-        })?
-        .into())
+        let target = read(&get(&input, "userId"))?;
+        Ok(self
+            .register_copy(&ctx, &s, id, Link::User { target })
+            .await?
+            .into())
+    }
+
+    pub(crate) async fn copy_agent_link(&self, id: u64, assertion: &Function) -> Result<JsValue> {
+        let s = self.identity()?;
+        let ctx = self.context(&s, assertion).await?;
+        Ok(self.register_copy(&ctx, &s, id, Link::Agent).await?.into())
     }
 
     pub(crate) async fn copy_node_link(
@@ -45,21 +111,17 @@ impl Browser {
         assertion: &Function,
     ) -> Result<JsValue> {
         let s = self.identity()?;
-        let ctx = self
-            .context(&s, assertion)
-            .await?
-            .ok_or_else(|| bad("A signing key is required"))?;
+        let ctx = self.context(&s, assertion).await?;
         let id = read(&get(&input, "id"))?;
-        let ca = read(&get(&input, "ca"))?;
-        let token = fragment(&ctx, &s, |issuer, public| {
-            CopyKey::node_proposal(issuer, ctx.issued_at, id, ca, public)
-        })?;
+        let token = self.register_copy(&ctx, &s, id, Link::Node).await?;
         let genesis = ctx
             .tenant
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect::<String>();
-        Ok(format!("{token}.{genesis}").into())
+        let result = pair("fragment", token.into());
+        set(&result, "genesis", genesis.into());
+        Ok(result)
     }
 
     pub(crate) async fn issue_link(
@@ -69,10 +131,7 @@ impl Browser {
         assertion: &Function,
     ) -> Result<JsValue> {
         let s = self.identity()?;
-        let ctx = self
-            .context(&s, assertion)
-            .await?
-            .ok_or_else(|| bad("Missing signing context"))?;
+        let ctx = self.context(&s, assertion).await?;
         let (operation, target, expires_at, entity): (
             u32,
             u64,
@@ -85,14 +144,12 @@ impl Browser {
                 op::CREATE_RECOVERY,
                 user_id,
                 expires_at,
-                UserRecovery::from(LogicalUserRecovery {
+                UserRecovery {
                     id: 0,
                     user_id,
                     expires_at,
-                    link_key: String::new(),
-                    revoked_at: None,
-                    redeemed_at: None,
-                })
+                    status: UserRecoveryStatus::Active,
+                }
                 .into(),
             )
         } else {
@@ -119,26 +176,26 @@ impl Browser {
                     max_uses: Some(PositiveU32(req.max_uses)),
                     uses: 0,
                     expires_at,
-                    revoked_at: None,
-                    link_key: String::new(),
+                    status: UserInviteStatus::Active,
                     grants,
                 })
                 .into(),
             )
         };
-        let mut write = s.write(ctx.issued_at, [Mutation::Create(entity)]);
-        sign(&mut write, operation, None, &ctx, &s)?;
+        let mut write = s.write(operation, ctx.issued_at, [Mutation::Create(entity)]);
+        sign(&mut write, None, &ctx, &s)?;
         let id = self
             .client
             .create_signed_link(write)
             .await
             .map_err(failure)?;
+        let token = self.register_copy(&ctx, &s, id, Link::User { target }).await.map_err(|_| {
+            bad("The link was created, but its copy could not be registered. Choose Copy under Invites to try again.")
+        })?;
         Ok(p::CreatedLink {
             id,
             expires_at,
-            token: fragment(&ctx, &s, |issuer, public| {
-                CopyKey::proposal(issuer, ctx.issued_at, id, target, public)
-            })?,
+            token,
         }
         .js())
     }
@@ -149,65 +206,65 @@ impl Browser {
         submit: bool,
         enroll: &Function,
     ) -> Result<JsValue> {
-        let raw = read::<String>(&get(&input, "token"))?;
+        let raw = Zeroizing::new(read::<String>(&get(&input, "token"))?);
         let invalid = || bad("Invalid signed link");
-        let bytes = Zeroizing::new(
-            URL_SAFE_NO_PAD
-                .decode(raw.strip_prefix("signed.").ok_or_else(invalid)?)
-                .map_err(|_| invalid())?,
-        );
-        let (seed, evidence) = bytes.split_at_checked(32).ok_or_else(invalid)?;
-        let create = p::AuthoredWrite::decode(evidence).map_err(|_| invalid())?;
-        let c = CopyKey::from_create(&create).map_err(|_| invalid())?;
-        let issuer = WriteProof::decode(&create.signature.as_ref().ok_or_else(invalid)?.0)
-            .map_err(|_| invalid())?;
-        if issuer.key_id != c.issuer_id() || issuer.assertion.is_some() {
-            return Err(invalid());
-        }
-        let proposal = create
-            .signing_event(op::ENTITY_WRITES, None)
-            .map_err(|_| invalid())?;
+        let (cluster, key_id, key) = user_copy(&raw).ok_or_else(invalid)?;
         let recovery: bool = read(&get(&input, "recovery"))?;
-        if c.operation_id()
-            != if recovery {
-                op::REDEEM_RECOVERY
-            } else {
-                op::ACCEPT_INVITE
-            }
+        let operation_id = if recovery {
+            op::REDEEM_RECOVERY
+        } else {
+            op::ACCEPT_INVITE
+        };
+        let possession = key.sign(&p::SignedLinkCheck::digest(operation_id, key_id));
+        let ctx = self
+            .client
+            .check_signed_link(p::SignedLinkCheck {
+                operation_id,
+                key_id,
+                proof: possession.as_ref().try_into().unwrap(),
+            })
+            .await
+            .map_err(failure)?;
+        let c = &ctx.copy_key;
+        if ctx.tenant != cluster
+            || c.operation_id() != operation_id
+            || c.id() != key_id
+            || c.public_key() != key.public_key().as_ref()
         {
             return Err(invalid());
         }
-        let key = Ed25519KeyPair::from_seed_and_public_key(seed, c.public_key())
-            .map_err(|_| invalid())?;
-        let ctx = self
-            .client
-            .check_signed_link(create.clone())
-            .await
-            .map_err(failure)?;
-        ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, ctx.issuer_key)
-            .verify(
-                &issuer
-                    .challenge(&ctx.tenant, &proposal, None)
-                    .map_err(|_| invalid())?,
-                &issuer.signature,
-            )
-            .map_err(|_| invalid())?;
-        if !submit {
-            return Ok(p::LinkDetails {
-                user_name: recovery.then(|| format!("user {}", c.target_user_id())),
+        let user_name = match (&ctx.recovery, recovery) {
+            (Some(plan), true) => {
+                plan.validate(c).map_err(|_| invalid())?;
+                if plan.record.expires_at <= ctx.issued_at {
+                    return Err(invalid());
+                }
+                Some(
+                    plan.user
+                        .redacted
+                        .name
+                        .as_ref()
+                        .map(|n| n.0.clone())
+                        .unwrap_or_else(|| format!("user {}", c.target_user_id())),
+                )
             }
-            .js());
+            (None, false) => None,
+            _ => return Err(invalid()),
+        };
+        if !submit {
+            return Ok(p::LinkDetails { user_name }.js());
         }
         let mut nonce = [0u8; 32];
-        let mut handle = vec![0; 32];
         let rng = SystemRandom::new();
-        rng.fill(&mut handle)
-            .and_then(|_| rng.fill(&mut nonce))
+        rng.fill(&mut nonce)
             .map_err(|_| bad("Cannot generate a credential challenge"))?;
-        let name = if recovery {
-            format!("user {}", c.target_user_id())
+        let (name, handle) = if let (Some(plan), Some(name)) = (&ctx.recovery, user_name) {
+            (name, plan.user.redacted.web_authn_id.clone())
         } else {
-            read::<String>(&get(&input, "name"))?
+            let mut handle = vec![0; 32];
+            rng.fill(&mut handle)
+                .map_err(|_| bad("Cannot generate a user handle"))?;
+            (read::<String>(&get(&input, "name"))?, handle)
         };
         let request = p::RegistrationOptions {
             options: p::PasskeyOptions {
@@ -222,14 +279,10 @@ impl Browser {
             algorithms: vec![-7],
             excluded_credential_ids: vec![],
             require_resident_key: true,
-        }
-        .js();
-        let material = super::enrol_public_key(request, enroll).await?;
-        if recovery {
-            handle.clear();
-        }
+        };
+        let material = super::enroll(&input, enroll, &ctx.tenant, request).await?;
         let mut write = redemption(
-            &c,
+            c,
             &ctx,
             ctx.issued_at,
             (!recovery).then_some(NonEmptyString(name)),
@@ -237,17 +290,8 @@ impl Browser {
             material,
         )
         .map_err(|_| invalid())?;
-        let event = write
-            .signing_event(c.operation_id(), None)
-            .map_err(|_| invalid())?;
-        // Only register the copy after the passkey prompt succeeds. Existing
-        // copies return their original ID, including after an interrupted use.
-        let id = self
-            .client
-            .register_link_key(create)
-            .await
-            .map_err(failure)?;
-        let mut proof = proof(id, nonce);
+        let event = write.signing_event(None).map_err(|_| invalid())?;
+        let mut proof = proof(key_id);
         let hash = proof
             .challenge(&ctx.tenant, &event, None)
             .map_err(|_| invalid())?;
@@ -259,5 +303,53 @@ impl Browser {
             .await
             .map_err(failure)?
             .js())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_user_copy_recovers_only_the_cluster_and_registered_key() {
+        let seed = [4; 32];
+        let id = 0x0102_0304_0506_0708;
+        let expected = Ed25519KeyPair::from_seed_unchecked(&seed).unwrap();
+        for target in [0, 17] {
+            let link = Link::User { target };
+            let token = link.token(&[1; 32], 9, id, &seed);
+            let (tenant, key_id, key) = user_copy(&token).unwrap();
+            assert_eq!(tenant, [1; 32]);
+            assert_eq!(key_id, id);
+            assert_eq!(key.public_key().as_ref(), expected.public_key().as_ref());
+            assert!(user_copy(&token[7..]).is_none());
+            assert!(user_copy(&token[..token.len() - 1]).is_none());
+            assert!(user_copy(&(token + "AA")).is_none());
+            assert!(user_copy(&link.token(&[1; 32], 9, 0, &seed)).is_none());
+        }
+    }
+
+    #[test]
+    fn node_and_agent_copies_include_the_parent_and_registered_key() {
+        let parent = 0x0102_0304_0506_0708;
+        let seed = [7; 32];
+        let cluster = [9; 32];
+        let agent = Link::Agent.token(&cluster, parent, 3, &seed);
+        let node = Link::Node.token(&cluster, parent, 3, &seed);
+        let bytes = URL_SAFE_NO_PAD
+            .decode(agent.strip_prefix("ai_").unwrap())
+            .unwrap();
+        assert_eq!(
+            bytes,
+            [
+                cluster.as_slice(),
+                &parent.to_be_bytes(),
+                &3u64.to_be_bytes(),
+                &seed
+            ]
+            .concat()
+        );
+        assert_eq!(URL_SAFE_NO_PAD.decode(node).unwrap(), bytes);
+        assert!(user_copy(&agent).is_none());
     }
 }

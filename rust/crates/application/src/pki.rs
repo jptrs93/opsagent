@@ -1,8 +1,12 @@
 //! Cluster identities. The CA chooses the leaf profile. A request supplies
-//! only a verified Ed25519 public key and its SPKI-derived identifier.
+//! only a verified P-256 public key, named by the fingerprint of its SPKI.
+//! The CA and the server certificate of the leader keep Ed25519 keys.
 use crate::Credential;
+use auth::node::Seed;
 use openssl::{
     asn1::Asn1Time,
+    bn::{BigNum, BigNumContext},
+    ec::{EcGroup, EcKey, EcPoint},
     nid::Nid,
     pkey::{Id, PKey, Public},
     stack::Stack,
@@ -43,7 +47,35 @@ pub struct Certificate {
 #[derive(Debug)]
 pub struct NodeKey {
     spki: Vec<u8>,
-    identifier: String,
+    fingerprint: [u8; 32],
+}
+
+/// The TLS key of a node, the scalar its seed gives.
+fn node_key(seed: &Seed) -> Option<Credential> {
+    let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).ok()?;
+    let scalar = BigNum::from_slice(&*seed.tls_scalar()).ok()?;
+    let mut public = EcPoint::new(&group).ok()?;
+    let mut ctx = BigNumContext::new().ok()?;
+    public.mul_generator2(&group, &scalar, &mut ctx).ok()?;
+    let key = EcKey::from_private_components(&group, &scalar, &public).ok()?;
+    Some(Credential(
+        PKey::from_ec_key(key)
+            .ok()?
+            .private_key_to_pem_pkcs8()
+            .ok()?,
+    ))
+}
+
+fn node_pair(pem: &Credential) -> Option<KeyPair> {
+    let pair = KeyPair::from_pem(std::str::from_utf8(&pem.0).ok()?).ok()?;
+    (pair.algorithm() == &rcgen::PKCS_ECDSA_P256_SHA256).then_some(pair)
+}
+
+fn p256(key: &PKey<Public>) -> bool {
+    key.id() == Id::EC
+        && key
+            .ec_key()
+            .is_ok_and(|k| k.group().curve_name() == Some(Nid::X9_62_PRIME256V1))
 }
 
 fn private_key() -> Option<Credential> {
@@ -109,10 +141,18 @@ fn verify(ca: &[u8], leaf: &[u8], now: i64, purpose: X509PurposeId) -> Option<X5
 
 impl Material {
     /// Trusted provisioning, before the tenant begins serving connections.
-    pub fn generate(primary_identifier: &str, now: i64) -> Option<Self> {
-        let ca = Authority::generate("opendeploy-cluster", now)?;
+    pub fn generate(primary: &[u8; 32], now: i64) -> Option<Self> {
+        Self::with_ca(
+            Authority::generate("opendeploy-cluster", now)?,
+            primary,
+            now,
+        )
+    }
+
+    /// Issue the first server certificate under the CA committed by genesis.
+    pub fn with_ca(ca: Authority, primary: &[u8; 32], now: i64) -> Option<Self> {
         let primary_key = private_key()?;
-        let primary_certificate = ca.issue_primary(primary_identifier, &primary_key, now)?;
+        let primary_certificate = ca.issue_primary(primary, &primary_key, now)?;
         Some(Self {
             ca,
             primary_certificate,
@@ -139,20 +179,23 @@ impl Material {
 
 impl NodeKey {
     fn checked(key: PKey<Public>, subject: &X509NameRef) -> Option<Self> {
-        if key.id() != Id::ED25519 {
+        if !p256(&key) {
             return None;
         }
         let spki = key.public_key_to_der().ok()?;
-        let identifier = hex::encode(Sha256::digest(&spki));
+        let fingerprint: [u8; 32] = Sha256::digest(&spki).into();
         let mut names = subject.entries_by_nid(Nid::COMMONNAME);
-        if names.next()?.data().as_slice() != identifier.as_bytes() || names.next().is_some() {
+        if names.next()?.data().as_slice() != hex::encode(fingerprint).as_bytes()
+            || names.next().is_some()
+        {
             return None;
         }
-        Some(Self { spki, identifier })
+        Some(Self { spki, fingerprint })
     }
 
-    pub fn identifier(&self) -> &str {
-        &self.identifier
+    /// Node.reported.tls_key_fingerprint of the node that holds this key.
+    pub fn fingerprint(&self) -> &[u8; 32] {
+        &self.fingerprint
     }
 
     pub fn from_request(pem: &[u8]) -> Option<Self> {
@@ -160,25 +203,9 @@ impl NodeKey {
         Self::verified_request(&request)
     }
 
-    /// The TLS key signs the worker signing key as part of the CSR subject.
-    /// The identifier remains the SHA-256 digest of the TLS SPKI.
-    pub fn from_enrollment_request(pem: &[u8], signing_key: &[u8]) -> Option<Self> {
-        let request = X509Req::from_pem(pem).ok()?;
-        let mut units = request
-            .subject_name()
-            .entries_by_nid(Nid::ORGANIZATIONALUNITNAME);
-        if signing_key.len() != 32
-            || units.next()?.data().as_slice() != hex::encode(signing_key).as_bytes()
-            || units.next().is_some()
-        {
-            return None;
-        }
-        Self::verified_request(&request)
-    }
-
     fn verified_request(request: &X509Req) -> Option<Self> {
         let key = request.public_key().ok()?;
-        if key.id() != Id::ED25519 || !request.verify(&key).ok()? {
+        if !request.verify(&key).ok()? {
             return None;
         }
         Self::checked(key, request.subject_name())
@@ -188,19 +215,6 @@ impl NodeKey {
     pub fn from_peer(ca: &[u8], leaf: &[u8], now: i64) -> Option<Self> {
         let cert = verify(ca, leaf, now, X509PurposeId::SSL_CLIENT)?;
         Self::checked(cert.public_key().ok()?, cert.subject_name())
-    }
-
-    pub fn from_go_peer(ca: &[u8], leaf: &[u8], now: i64) -> Option<(Self, String)> {
-        let cert = verify(ca, leaf, now, X509PurposeId::SSL_CLIENT)?;
-        let key = cert.public_key().ok()?;
-        if key.id() != Id::ED25519 {
-            return None;
-        }
-        let spki = key.public_key_to_der().ok()?;
-        let identifier = hex::encode(Sha256::digest(&spki));
-        let mut names = cert.subject_name().entries_by_nid(Nid::COMMONNAME);
-        let name = String::from_utf8(names.next()?.data().as_slice().to_vec()).ok()?;
-        (names.next().is_none() && name != identifier).then_some((Self { spki, identifier }, name))
     }
 
     /// The transport verified the chain and possession in its handshake.
@@ -237,8 +251,8 @@ impl Authority {
         Issuer::from_ca_cert_pem(std::str::from_utf8(&self.certificate).ok()?, key).ok()
     }
 
-    pub fn issue_primary(&self, identifier: &str, key: &Credential, now: i64) -> Option<Vec<u8>> {
-        let mut server = profile(identifier, now, YEAR)?;
+    pub fn issue_primary(&self, primary: &[u8; 32], key: &Credential, now: i64) -> Option<Vec<u8>> {
+        let mut server = profile(&hex::encode(primary), now, YEAR)?;
         server.subject_alt_names = vec![rcgen::SanType::DnsName("primary".try_into().ok()?)];
         server.key_usages = vec![KeyUsagePurpose::DigitalSignature];
         server.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
@@ -253,7 +267,7 @@ impl Authority {
 
     /// First collection, recovery and renewal use exactly the same issuer.
     pub fn issue(&self, node: &NodeKey, now: i64) -> Option<Certificate> {
-        let mut params = profile(node.identifier(), now, YEAR)?;
+        let mut params = profile(&hex::encode(node.fingerprint), now, YEAR)?;
         params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
         params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
         let spki = SubjectPublicKeyInfo::from_der(&node.spki).ok()?;
@@ -268,41 +282,26 @@ impl Authority {
     }
 }
 
-/// Simulated secondary. Retain the private key locally across enrollment retries.
+/// The TLS identity of a node: the key its seed gives, the fingerprint
+/// that names it and a certificate request for it.
 #[derive(Debug)]
 pub struct Secondary {
     pub key: Credential,
-    pub identifier: String,
+    pub fingerprint: [u8; 32],
     pub request: Vec<u8>,
 }
 
 impl Secondary {
-    pub fn enrollment_request(&self, signing_key: &[u8]) -> Option<Vec<u8>> {
-        let pair = key_pair(&self.key)?;
-        let mut params = CertificateParams::default();
-        params.distinguished_name = name(&self.identifier);
-        params
-            .distinguished_name
-            .push(DnType::OrganizationalUnitName, hex::encode(signing_key));
-        Some(
-            params
-                .serialize_request(&pair)
-                .ok()?
-                .pem()
-                .ok()?
-                .into_bytes(),
-        )
-    }
-
     pub fn generate() -> Option<Self> {
-        Self::from_key(private_key()?)
+        Self::of(&Seed::generate()?)
     }
 
-    pub fn from_key(key: Credential) -> Option<Self> {
-        let pair = key_pair(&key)?;
-        let identifier = hex::encode(Sha256::digest(pair.subject_public_key_info()));
+    pub fn of(seed: &Seed) -> Option<Self> {
+        let key = node_key(seed)?;
+        let pair = node_pair(&key)?;
+        let fingerprint: [u8; 32] = Sha256::digest(pair.subject_public_key_info()).into();
         let mut params = CertificateParams::default();
-        params.distinguished_name = name(&identifier);
+        params.distinguished_name = name(&hex::encode(fingerprint));
         let request = params
             .serialize_request(&pair)
             .ok()?
@@ -310,7 +309,7 @@ impl Secondary {
             .ok()?
             .into_bytes();
         Some(Self {
-            identifier,
+            fingerprint,
             key,
             request,
         })
@@ -319,12 +318,7 @@ impl Secondary {
     pub fn accepts(&self, pin: [u8; 32], certificate: &Certificate, now: i64) -> bool {
         fingerprint(&certificate.ca_pem) == Some(pin)
             && NodeKey::from_peer(&certificate.ca_pem, &certificate.certificate_pem, now)
-                .is_some_and(|key| key.identifier == self.identifier)
-    }
-
-    pub fn holds_go_certificate(&self, certificate: &Certificate, now: i64) -> bool {
-        NodeKey::from_go_peer(&certificate.ca_pem, &certificate.certificate_pem, now)
-            .is_some_and(|(key, _)| key.identifier == self.identifier)
+                .is_some_and(|key| key.fingerprint == self.fingerprint)
     }
 }
 
@@ -334,32 +328,36 @@ mod tests {
     const NOW: i64 = 1_800_000_000_000;
 
     #[test]
-    fn enrollment_binds_signing_key_without_changing_identifier() {
-        let machine = Secondary::generate().unwrap();
-        let request = machine.enrollment_request(&[7; 32]).unwrap();
-        let key = NodeKey::from_enrollment_request(&request, &[7; 32]).unwrap();
-        assert_eq!(key.identifier(), machine.identifier);
-        assert!(NodeKey::from_enrollment_request(&request, &[8; 32]).is_none());
-        assert!(NodeKey::from_enrollment_request(&machine.request, &[7; 32]).is_none());
+    fn a_seed_gives_the_same_tls_key_each_time() {
+        let seed = Seed::from_file(&[0x42; 32]).unwrap();
+        let first = Secondary::of(&seed).unwrap();
+        assert_eq!(first.fingerprint, Secondary::of(&seed).unwrap().fingerprint);
+        assert_eq!(
+            hex::encode(first.fingerprint),
+            "6118cd276116d69404f352d7f57e3ae36c67a407614f0bb2af423d17f9bef500"
+        );
+        let key = NodeKey::from_request(&first.request).unwrap();
+        assert_eq!(key.fingerprint(), &first.fingerprint);
     }
 
     #[test]
     fn signed_identity_is_bound_to_the_key_ca_role_and_lifetime() {
-        let material = Material::generate("first", NOW).unwrap();
+        let material = Material::generate(&[1; 32], NOW).unwrap();
         assert!(material.valid(NOW));
         let ca = material.ca;
-        let secondary = Secondary::generate().unwrap();
+        let seed = Seed::generate().unwrap();
+        let secondary = Secondary::of(&seed).unwrap();
         let node = NodeKey::from_request(&secondary.request).unwrap();
         let pin = fingerprint(&ca.certificate).unwrap();
-        assert_eq!(node.identifier(), secondary.identifier);
+        assert_eq!(node.fingerprint(), &secondary.fingerprint);
         let cert = ca.issue(&node, NOW).unwrap();
         assert!(secondary.accepts(pin, &cert, NOW));
         assert!(!secondary.accepts([0; 32], &cert, NOW));
         assert!(!secondary.accepts(pin, &cert, cert.not_after));
         assert!(NodeKey::from_peer(&ca.certificate, &material.primary_certificate, NOW).is_none());
-        let other = Material::generate("other", NOW).unwrap();
+        let other = Material::generate(&[2; 32], NOW).unwrap();
         assert!(NodeKey::from_peer(&other.ca.certificate, &cert.certificate_pem, NOW).is_none());
-        let secondary = Secondary::from_key(secondary.key).unwrap();
+        let secondary = Secondary::of(&seed).unwrap();
         let key = NodeKey::from_request(&secondary.request).unwrap();
         let renewed = ca.issue(&key, cert.not_after).unwrap();
         assert!(secondary.accepts(pin, &renewed, cert.not_after));
@@ -370,55 +368,22 @@ mod tests {
         );
     }
 
-    fn go_certificate(ca: &Authority, name: &str, key: &Credential, now: i64) -> Certificate {
-        let mut params = profile(name, now, YEAR).unwrap();
-        params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
-        params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
-        let leaf = params
-            .signed_by(&key_pair(key).unwrap(), &ca.issuer(now).unwrap())
-            .unwrap();
-        Certificate {
-            certificate_pem: leaf.pem().into_bytes(),
-            ca_pem: ca.certificate.clone(),
-            not_after: params.not_after.unix_timestamp() * 1000,
-        }
-    }
-
     #[test]
-    fn a_certificate_of_a_go_cluster_gives_the_key_and_the_name_it_states() {
-        let ca = Material::generate("first", NOW).unwrap().ca;
-        let node = Secondary::generate().unwrap();
-        let go = go_certificate(&ca, "coflip-prod", &node.key, NOW);
-        let (key, name) = NodeKey::from_go_peer(&ca.certificate, &go.certificate_pem, NOW).unwrap();
-        assert_eq!(
-            (key.identifier(), name.as_str()),
-            (node.identifier.as_str(), "coflip-prod")
-        );
-        assert!(node.holds_go_certificate(&go, NOW));
-        assert!(!node.accepts(fingerprint(&ca.certificate).unwrap(), &go, NOW));
-        assert!(NodeKey::from_peer(&ca.certificate, &go.certificate_pem, NOW).is_none());
-        assert!(
-            !Secondary::generate()
-                .unwrap()
-                .holds_go_certificate(&go, NOW)
-        );
-        assert!(!node.holds_go_certificate(&go, go.not_after));
-        let other = Material::generate("other", NOW).unwrap().ca;
-        assert!(NodeKey::from_go_peer(&other.certificate, &go.certificate_pem, NOW).is_none());
-
-        let exchanged = ca.issue(&key, NOW).unwrap();
-        assert!(node.accepts(fingerprint(&ca.certificate).unwrap(), &exchanged, NOW));
-        assert!(!node.holds_go_certificate(&exchanged, NOW));
-        assert!(NodeKey::from_go_peer(&ca.certificate, &exchanged.certificate_pem, NOW).is_none());
-    }
-
-    #[test]
-    fn a_valid_signature_cannot_claim_a_different_identifier() {
-        let pair = key_pair(&private_key().unwrap()).unwrap();
+    fn a_valid_signature_cannot_claim_a_different_key_or_another_curve() {
+        let pair = node_pair(&node_key(&Seed::generate().unwrap()).unwrap()).unwrap();
         let mut params = CertificateParams::default();
         params.distinguished_name = name(&"a".repeat(64));
         let bad = params.serialize_request(&pair).unwrap().pem().unwrap();
         assert!(NodeKey::from_request(bad.as_bytes()).is_none());
+
+        let other = key_pair(&private_key().unwrap()).unwrap();
+        let mut params = CertificateParams::default();
+        params.distinguished_name = name(&hex::encode(Sha256::digest(
+            other.subject_public_key_info(),
+        )));
+        let ed25519 = params.serialize_request(&other).unwrap().pem().unwrap();
+        assert!(NodeKey::from_request(ed25519.as_bytes()).is_none());
+
         let mut der = X509Req::from_pem(&Secondary::generate().unwrap().request)
             .unwrap()
             .to_der()

@@ -1,28 +1,30 @@
 # User keys, sessions, invites and recovery
 
 See [signed core replay](../engineering/signed-core.md) for the Rust
-implementation. User and agent read sessions are now reported. The
-browser and asynchronous primary support signed administrator creation,
-passkey login, deferred signing keys, explicit revocation, user invitations
-and recovery. Root rotation and legacy migration
-remain open. This note also describes options beyond the implementation.
+implementation. User and agent read sessions are reported. Signed
+administrator creation, deferred signing keys, explicit revocation,
+user invitations and recovery are available in both trust modes.
+A [change of the root signers](../../spec/index.html#control-authorisation)
+is a control decision in both modes. The history rewrite of the existing
+clusters is **planned**.
 
 ## User keys
 
-Each `UserKey` in core belongs to one user and has its own ID, label,
-creation time and optional revocation time. A user can hold several keys.
-Move local credentials out of [User](../../datamodel/entities/core/user.dm).
-Each credential is a separate key with one proof type.
+Each [UserKey](../../datamodel/entities/core/user_key.dm) in core belongs
+to one [User](../../datamodel/entities/core/user.dm) and has its own ID,
+label and status. The log records when the key was created and when it
+was revoked. A user can hold several keys. All three variants support
+sign-in and write signing.
 
-| `UserKey` variant | How the user proves control | Delivery |
+| `UserKey` variant | How the user proves control | Login operation |
 | --- | --- | --- |
-| `WebAuthn` | A passkey or compatible security key produces an assertion | First iteration |
-| `PasswordProtected` | The client unlocks a private key locally and signs | Later |
-| `External` | An external signer signs for a registered public key | Later |
+| `WebAuthnKey` | A passkey produces an ES256 assertion | `PasskeyLogin` |
+| `P256SigningKey` | A native signing API signs with P-256 | `KeyLogin` |
+| `ExternalSigningKey` | An Ed25519 signer signs the digest | `KeyLogin` |
 
-The same keys support sign-in and enabling writes. Cluster policy can
-allow different key types for each. A password protects a key. There
-is no separate account password or password hash in the target model.
+A future client could unlock a local private key with a password.
+The password would stay on the device. The cluster would see only the
+existing public key and its signatures.
 
 ### What revoking a user key affects
 
@@ -36,119 +38,73 @@ Admission is a one-time decision. If an administrator approves a new
 user and later revokes the credential used for that approval, the new
 user, their keys and their grants remain valid. The same applies to
 another permanent key the owner registered with that credential.
-An outstanding link copy still requires a live issuer on every use.
-It fails that check if its signing key is disabled. The parent invite
-or recovery record is unchanged.
+A registered copy still requires the original permanent credential,
+an active user and the user's current permission. Closing the session
+or revoking the temporary signing key leaves copies usable.
 
-## Proposed root authority and administrator recovery
+## Root authority and administrator recovery
 
-### Genesis and rotation
-
-Derive separate keys from one founding recovery code, using a distinct
-derivation context for each purpose.
-
-| Key | Purpose |
-| --- | --- |
-| Control signing key | Sign the founding control statement and authorise control policy changes |
-| Administrative signing key (proposed) | Sign administrator creation and recovery |
-| Recovery encryption key | Recover custodial private keys or shares |
-| Two symmetric recovery keys | Open the recovery slots for `PrimaryMaster` and `Keeper`, one per purpose |
-
-Add an immutable Ed25519 `signing_public_key` to [RootKey](../../datamodel/entities/core/root_key.dm)
-alongside `recovery_public_key`. Include a commitment to the initial
-`RootKey` in the signed [ControlGenesis](../../datamodel/entities/core/control_record.dm)
-statement. A verifier starting from pinned genesis can then authenticate
-the first administrative key before accepting any administrator creation.
-
-Under the existing rotation law, a cluster administrator acting in person
-can replace `RootKey`, including after loss of the code. This changes the
-administrative and recovery keys. The control root remains in force.
-Before retiring the founding code, preserve the control signing key or
-transfer control under the existing policy. Losing the code without a
-separate copy of that key can leave the control policy impossible to change.
+The [root signers](../../spec/index.html#control-authorisation) and their
+threshold are part of the control state. The cluster ID fixes the
+founding signers, so a verifier with a trust pin can authenticate a
+write of the root. See [root bundle and phrase](../../spec/index.html#root-bundle-and-phrase)
+for the founding and the [key design](key-design.md) for the reasons.
 
 ### Root-signed operations
 
-The browser registers a new passkey and derives the administrative signing
-key locally. The root signs the complete operation, including the exact
-new `UserKey`. The recovery code and private key stay on the customer's
-device. Neither operation needs a root session.
+The browser registers a new passkey and derives the signing key of a
+root signer from its phrase locally. At least the threshold of the root
+signers sign the complete operation, including the exact new `UserKey`,
+in a [root write proof](../../spec/index.html#root-write-proofs). A root
+of several signers passes the write between them as a file. The phrase
+and the private key stay on the signer's device. Neither operation needs
+a root session.
 
-- **`CreateRootAdmin`** creates an active user, their first `UserKey` and
-  their `cluster_admin` grant atomically.
-- **`RecoverRootAdmin`** requires an existing cluster administrator in
-  `Active` or `RecoveringLocked`. In one operation, revoke previous user
-  keys, temporary signing keys and sessions, register the replacement
-  `UserKey` and restore `Active`. Preserve the user's ID and grants.
-  The root signature supplies approval.
+- [`AdmitAdmin`](../../datamodel/protocols/client/authentication.dm)
+  creates an active user, their first `UserKey` and their `cluster_admin`
+  grant atomically.
+- [`RecoverRootAdmin`](../../datamodel/protocols/client/bootstrap.dm)
+  requires an existing cluster administrator in `Active` or
+  `RecoveringLocked`. Revoke their existing keys, register the replacement
+  `UserKey` and restore `Active`. The root write proof supplies approval.
+  The leader records any session cleanup separately in the same block.
 
-Both operations end with an ordinary passkey sign-in as a separate step.
-The [current bootstrap protocol](../../datamodel/protocols/client/bootstrap.dm)
-opens a session immediately.
+Both preserve a separate sign-in step. `RootAdmins` uses a fresh challenge
+signed by one root signer to list recovery targets.
 
 ## Sessions
 
-Default **Enable writes when signing in** to on. With it enabled, one
-passkey prompt covers sign-in and write access. With it disabled, prompt
-again on the first write or when the user explicitly enables writes.
-A read-only visit then creates no signing key.
+Signing in creates a reported `UserSession`. The browser requests a
+separate signature on the first ordinary write to enable an Ed25519
+`UserSigningKey`. A read-only visit creates no signing key. Privileged
+proposals use a permanent credential directly.
 
-| Request | Result |
-| --- | --- |
-| Sign in for reads | Create a `UserSession` in the reported stream |
-| Sign in with writes | Also create a temporary `UserSigningKey` in core in the same block |
-| Enable writes on an existing session | Create a `UserSigningKey` for that session |
-
-Only active users can sign in. To enable writes, prove control of any
-active key permitted for writes belonging to the same user. It can differ
-from the key used at sign-in. The user's grants still govern each action.
-
-The client generates the temporary pair. For WebAuthn, bind a fresh
-challenge to the requested action, cluster and, when enabling writes,
-the exact signing key create including its public key and expiry. One
-assertion can authorise combined sign-in and write access. A read-only
-proof cannot be reused to enable writes.
+Only active users can sign in. A key used to enable writes may differ
+from the key used to sign in. The user's grants still govern each action.
+The login challenge and assertion remain transient. A separate
+[write assertion](../../spec/index.html#passkey-writes) binds a fresh
+16-byte leader prefix to the proposal digest, covering the exact key
+create, public key, owner and lifetime.
 
 ### Session association and verification
 
-`UserSigningKey` records its ID, `user_id`, authorising `user_key_id`,
-`session_id`, public key, creation time, expiry and optional revocation
-time. Use the numeric session record ID as its public handle. For combined sign-in, allocate
-it before the passkey challenge so the proof covers the association.
-
-When registering a key or accepting a signed write, the primary checks
-that the linked session is active and belongs to the same user. It uses
-`session_id` to find the keys to revoke. There is no cross-stream
-reference law.
-
-Keep the authorising proof in core. An independent verifier checks the
-`UserKey` authorisation, signing key validity, [write signature](signed-writes-and-verification.md),
-user status and permissions from core alone. It never needs to resolve
-`session_id` in the reported stream.
+`UserSigningKey` binds an owner, parent credential, public key and
+lifetime. The leader checks that the authenticated user and caller
+kind match the author. An independent verifier checks the chain of
+signatures, permissions and expiry from core alone.
 
 ### Expiry and revocation
 
-A signing key expires no later than its read session. For example, a
-30-day session could have a 12-hour signing key. Once the key expires,
-reads continue and the next write prompts for a fresh key.
+The user session lasts up to 48 hours from login. A signing key lasts
+up to 12 hours from creation. Each expires independently. A new login
+can reuse a live key for the same identity.
 
 ### Browser logout
 
-When the user clicks **Log out**, the browser requests revocation of
-its own session before clearing local credentials. If it has a live
-signing key, it uses that key to sign the revocation. A successful
-commit ends the read session in reported and revokes its live signing
-keys in core in the same block. A read-only session with no live
-signing key needs only the reported update. Separately approved agent
-delegations continue until their own expiry or revocation.
-
-Closing a tab, losing the private key or dropping the tunnel sends no
-signed revocation. The primary never infers logout. If a live key
-exists but the browser has lost it, the bearer alone cannot revoke it.
-If the request cannot be signed or its commit cannot be confirmed, tell
-the user that server-side revocation is unconfirmed. The user can sign
-in again, inspect their active sessions and permanent keys, and revoke
-the affected session or credential from there.
+Sign-out attempts to revoke the local signing key, then closes the read
+session and clears local state. If the first step fails, the user can
+revoke the key from another login. Closing a tab or losing a private key
+does not produce a revocation.
 
 The current [tunnel logout](../../datamodel/protocols/client/tunnel.dm)
 only clears the connection binding and subscriptions. The browser
@@ -158,81 +114,64 @@ Defer cluster settings for maximum session and signing key lifetimes,
 mandatory separate write activation and permitted key types for each
 action. Cluster policy takes precedence over the user's preference.
 
-## Session-bound invites and user recovery
+## Signed invites and user recovery
 
-Keep the parent record as the policy shared by all copies of a link.
-Signed invitations and recoveries leave `link_key` empty. Each copy
-has a separate public key. The [implemented flow](../engineering/signed-core.md#copies-approval-and-recovery)
-records a copy when the holder registers its key. [Node enrolment](../engineering/signed-core.md#node-invitations)
-uses the same pattern with `node.enrol` permission.
+The parent record holds the policy shared by all copies of a link.
+User, agent and node invitations and user recoveries each use
+[registered copy keys](../engineering/signed-core.md#copies-approval-and-recovery).
+Only the parent holds the lifetime and shared use count.
 
 | Parent | Issuer signs at copy time | Holder signs at redemption |
 | --- | --- | --- |
-| [NodeInvite](../../datamodel/entities/core/node_invite.dm) | [NodeInviteKey](../../datamodel/entities/core/node_invite_key.dm) create with the CA pin | A pending node including its TLS identifier and signing public key |
+| [AgentSessionInvite](../../datamodel/entities/core/agent_session_invite.dm) | [AgentSessionInviteKey](../../datamodel/entities/core/agent_session_invite_key.dm) create | A request naming a fresh agent public key |
+| [NodeInvite](../../datamodel/entities/core/node_invite.dm) | [NodeInviteKey](../../datamodel/entities/core/node_invite_key.dm) create for the registered copy public key | A pending node including its TLS identifier and signing public key |
 | [UserInvite](../../datamodel/entities/core/user_invite.dm) | [UserInviteKey](../../datamodel/entities/core/user_invite_key.dm) create | Locked user creation and initial user key |
 | [UserRecovery](../../datamodel/entities/core/user_recovery.dm) | [UserRecoveryKey](../../datamodel/entities/core/user_recovery_key.dm) create with the target user ID | Replacement and revocation of old credentials for the named user |
 
 ### Copy link
 
-The issuer's browser generates the pair. Their current `UserSigningKey`
-signs a deferred create binding the cluster, operation, parent ID and
-public key. Use create ID zero and version one. Bind the parent by ID so
-an increment to its use count leaves outstanding copies valid.
-
-Put the signed create and link private key in the URL fragment. The
-recipient’s browser or worker signs locally. The primary never
-needs the private key. Copying or opening the link writes nothing.
-
-#### Help text beside Copy link
-
-> This copy stops working when your signing key expires or is revoked.
-> If the invitation or recovery is still open, you can copy a new link.
+The browser generates a fresh Ed25519 pair. The issuer's current
+`UserSigningKey` signs a `RegisterLinkKey` create with ID zero, binding
+the parent by ID. The leader records the key under the ordinary time
+and nonce rules and returns its assigned ID. No use is consumed.
+Share the assigned copy ID and private seed in the URL fragment. An
+unused registration remains in core. If the ID is lost, make a new copy.
 
 ### Redeem
 
-The browser calls `CheckSignedLink` with the signed create and generates
-the passkey locally. It then submits the issuer’s create with ID zero
-through `RegisterLinkKey`. The primary returns the assigned ID once the
-key is committed. Repeating this request for the same copy returns the
-same ID. The holder signs a separate redemption with that ID and sends
-it via `SubmitSignedLink`. An interruption can leave a key in core without
-consuming a use. A key stays in core even after expiry or exhaustion.
-
-On every use, check the issuer’s current permission and original signing
-key, the holder’s signature, the nonce and the parent’s expiry, revocation
-and remaining uses against staged state. A new session cannot extend an
-old copy. Only the deferred create can exceed the usual freshness window.
+For a user invitation or recovery the browser signs the redemption
+operation ID and copy ID for `CheckSignedLink`. Verify the returned
+cluster, registered key and target before preparing the redemption.
+On recovery the account includes the WebAuthn handle, which the browser
+reuses for a replacement passkey. Sign the fresh redemption proposal with
+the copy key and submit it via `SubmitSignedLink`. Recheck authority and
+the parent's expiry, revocation and remaining uses against staged state.
 
 - **User invites** share a use limit across copies. Approval and grants
   remain separate. Approval enables sign-in.
 - **User recovery** is single-use across all copies. Before sign-in, the
   recipient creates replacement keys. The recovery key signs those exact
   keys. Record that evidence, mark the parent redeemed, revoke old keys
-  and sessions, and set the user to `RecoveringLocked` in the same
-  operation. Preserve grants. Administrator approval unlocks the account.
+  and set the user to `RecoveringLocked`. The leader records any session
+  cleanup as `System.EndSessions` in the same block. Preserve grants.
+  Administrator approval unlocks the account.
 
 ## Agent sessions
 
-Use an agent-generated public key in the pending request. Bind it in one
-owner-signed approval with the signing key create. Pickup proves possession
-and can return the signed approval with the read bearer. See the
-[exchange and revocation rules](../engineering/signed-core.md#agent-request-and-pickup).
-Do not transmit an agent private key to the owner or primary.
+[Agent invitations](../../datamodel/entities/core/agent_session_invite.dm)
+can produce fresh URLs and prompts from **Sessions**. A saved link
+can request further sessions within the shared expiry and use limit.
+Revoking the invitation disables all copies for future requests.
 
-Moving `AgentSession` to reported requires moving the evidence for write
-access out of it first. The [current key](../../datamodel/entities/core/agent_signing_key.dm)
-is immutable and refers to that session. The proposed core delegation
-records the owner, parent credential, public session identifier, public
-key, approval and pickup deadline, expiry, activation and revocation.
-An approved key can sign only its own pickup until activated. Core
-verifies the owner's endorsement of the exact key and proof of possession.
-Checking that it matches the original reported request is the primary's
-job unless the request evidence also travels in core. A read-only agent
-needs no delegation. See the [operation rules](entity-partitions-and-write-acceptance.md#identity-and-delegation).
+The link key signs a request naming a fresh agent public key. The owner
+approves that key with their `UserSigningKey` and the agent signs its
+activation. In both trust modes the agent signs subsequent writes and
+key revocation. The authenticated connection alone can close the read
+session. See [agent request and pickup](../engineering/signed-core.md#agent-request-and-pickup).
 
 ## Future work on single sign-on
 
-The first iteration supports passkeys only. Later, the primary could
+A future primary could
 validate an OpenID Connect response and map the
 [issuer and subject](https://openid.net/specs/openid-connect-core-1_0.html#ClaimStability)
 to an active user. The engine could issue a read session even if the user

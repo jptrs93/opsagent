@@ -47,6 +47,7 @@ fn case(name: &str) -> String {
         "AuthzTemplateGrant" => "template",
         "AuthzSpaceValues" => "spaces",
         "AuthzAllSpaces" => "allSpaces",
+        "AuthzClusterScope" => "clusterScope",
         "AuthzDeploymentValues" => "deployments",
         "AuthzServiceAccountValues" => "serviceAccounts",
         "AuthzAllServiceAccounts" => "allServiceAccounts",
@@ -212,6 +213,7 @@ fn main() {
         "block",
         "wire",
         "projections",
+        "control",
     ] {
         for entry in fs::read_dir(src.join("generated").join(ns)).unwrap() {
             let path = entry.unwrap().path();

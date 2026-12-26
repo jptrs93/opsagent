@@ -150,7 +150,6 @@ impl Random {
 
     fn stream_head(&mut self) -> StreamHead {
         StreamHead {
-            write_seq: self.u64(),
             hash: self.array(),
             state_root: self.array(),
         }
@@ -162,6 +161,7 @@ impl Random {
             epoch: self.u64(),
             time: self.i64(),
             seal: BlockSeal {
+                write_seq: self.u64(),
                 core: self.stream_head(),
                 reported: self.stream_head(),
                 signature: self.bytes(),

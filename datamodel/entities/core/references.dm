@@ -23,6 +23,6 @@
 /// projection and a report may name what is no longer there.
 laws global references@G5 {
     named_exists_when_written@1 {
-        prose "Writing a core entity as an author requires every root that the entity names to exist. Check the deployment of an Instance only at creation and the grants of a UserInvite only when stated. Node.reported.key_material records local holdings and may name retired slots, keys and pairs."
+        prose "Writing a core entity as an author requires every root that the entity names to exist. Check the deployment of an Instance only at creation and the grants of a UserInvite only when stated. Node.reported.key_material records local holdings and may name retired keys and pairs. An ID of the control module names an entity of the control state and is checked against that state by the law that reads it."
     }
 }

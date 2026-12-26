@@ -6,16 +6,21 @@ to cut a block and sync the materialisation.
 
 ## Redacted core state
 
-[CoreVerifier](src/verifier.rs) accepts consecutive core frames from
-genesis, including frames with no core writes. Each write sees the
-previous write's result. References and unique names or ports are checked
-against the complete write, so an atomic swap works. Scheduler events
-record ordered instance transitions. If any check fails, the verifier
-restores all rows and indexes touched by the frame.
+[CoreVerifier](src/verifier.rs) checks the core hash chain from genesis.
+Historical frames may skip reported-only blocks. The verifier checks
+global write positions. A frame with a control decision follows its exact
+predecessor and holds the decision as the first write of its block. All
+mutations of a mixed write contribute to its hash. Only its core
+mutations advance the verifier's state.
+
+Each write sees the previous write's result. References and unique names
+or ports are checked against the complete write, so an atomic swap works.
+Scheduler events record ordered instance transitions. If any check fails,
+the verifier restores all rows and indexes touched by the frame.
 
 - [Mutation checks](src/verifier/change.rs) share the writer's version
   rules. For unsplit entities, `unredacted` carries the whole record, so
-  the verifier uses the primary's value validators and reference walk.
+  the verifier uses the leader's value validators and reference walk.
   For split entities, it checks the unredacted fields and compares the
   ordered `commitments` list where an operation must preserve it.
 - [Operation shapes](src/verifier/operation.rs) constrain mutation kinds
@@ -26,8 +31,11 @@ restores all rows and indexes touched by the frame.
   its original file pins and service account binding until finalization.
   A deployment edit cannot change those inputs retroactively.
 
-The default verifier checks consistency of the supplied history.
-`CoreVerifier::authenticated` adds [pinned control and seals](src/verifier/chain.rs),
+The default verifier checks consistency of the supplied history. It
+accepts [each control decision](src/verifier/chain.rs) against the control
+state before it, derives the effects of the decision again and checks the
+leadership epoch and the seal of every block under the state that results.
+`CoreVerifier::authenticated` adds the pinned cluster ID,
 [author proofs](src/verifier/authority.rs) and [visible rights](src/verifier/access.rs).
 A verifier at the exact committed head can also use
 [`commit_signed`](src/verifier/submit.rs) with a synchronous log. It
@@ -76,8 +84,8 @@ fn start(
 `attach` takes a newly created or reopened engine. It authenticates the
 MatDB anchor and missing blocks through the supplied verifier and replays
 the missing tail before the first live call. The host must bind signing
-and verification to the tenant and protocol. The example uses primary
-node 1 and epoch 1.
+and verification to the tenant and protocol. The example starts the
+leader on node 1 in leadership epoch 1.
 
 ```rust
 use blocklog::TenantId;
@@ -117,8 +125,8 @@ fn service<R>(
   `try_accept` before taking new input. Each call applies one block to MatDB
   and returns the block, entity changes and replies. Refresh the tenant's
   timer and project the committed block before processing its next batch.
-  `require_replica` adds a signed receipt from a named standby before
-  MatDB application and publication. The host provides the route. See
+  `require_replica` adds a signed receipt from the node of a standby
+  before MatDB application and publication. The host provides the route. See
   [planned handover](../../../docs/future-work/primary-replication-and-acceptance-rule.md#rust-implementation).
 - At shutdown, stop admitting work and drain `wait()?` until it returns
   `None`. Process the completions, `detach` and `close` each engine, drop
@@ -133,7 +141,7 @@ checking permissions. Application-only queries can return sensitive results
 to the trusted host. See the [runtime protocol](../runtime/README.md).
 
 A successful `Committer` completion includes `EntityChanges`, indexed by
-entity series and ID across both core and reported streams. Each entry
+entity series and ID across both Core and Reported partitions. Each entry
 records the preceding version, final version and deletion flag. The
 block retains the intervening events. These transient changes identify
 affected entries for readers. Consumers can read the published engine for
@@ -143,9 +151,11 @@ subscriber state, filtering and delivery.
 ## Write a block
 
 After creation or log catch-up call `engine.start_primary(node_id, epoch, now)?`
-once. All clock inputs are Unix milliseconds. Startup reconciles deployments
+once. On a founded tenant the node is the one bound to the leader's
+principal and the epoch is the leadership epoch. Any other pair answers
+`Denied`. All clock inputs are Unix milliseconds. Startup reconciles deployments
 and surviving instances, rebuilds certificate deadlines and disconnects
-sessions from the previous primary. This can leave writes waiting for commit.
+sessions from the previous leader. This can leave writes waiting for commit.
 
 Each operation gets exclusive access for the duration of the call. The first
 accepted mutation establishes the block timestamp. Operations and wakeups
@@ -154,17 +164,26 @@ and tests, `engine.commit(log)?` runs the same seal and apply steps with
 a synchronous `BlockLog`. An empty batch leaves the log untouched.
 Use only one commit path for a tenant.
 
-The engine re-exports `datamodel::operations::{Entity, EntityType, Mutation}`.
+The engine re-exports `datamodel::operations::{Change, Entity, EntityType, EntityView, Mutation}`.
 Convert a generated record with `.into()` to mix types in one operation.
-The wire and log codecs still use `datamodel::block::Mutation` with a
-header and encoded payload.
+An operation holds each mutation as a `Change`: the canonical bytes of
+its entity under a view. A `Mutation` that this process authored becomes
+a `Change` with `.into()`, which encodes it once. The write of a peer
+becomes one with `Change::validated`, which keeps the bytes of its frame.
+The accepted `datamodel::block::Mutation` has a header and a complete
+encoded entity, absent on deletion. The [physical block encoding](../../../spec/index.html#mutation-body-encoding)
+uses `header@1` and `full@2`. Block format 5 rejects the reserved patch tag.
 
 To regenerate the unions and external operation IDs from the repository root, run
-`e2e inspect datamodel | python3 rust/crates/datamodel/generate_operations.py`.
+`bunait inspect datamodel | python3 rust/crates/datamodel/generate_operations.py`.
+
+This example takes a proposal signed by a temporary user key. The
+signature binds the `ENTITY_WRITES` header, including the author's
+time and fresh 8-byte nonce, and the complete space creation shown here.
 
 ```rust
 use datamodel::block::{Block, EventHeader};
-use datamodel::entities::core::{Label, Space, SpaceNumber};
+use datamodel::entities::core::{Label, NonEmptyBytes, Space, SpaceNumber};
 use engine::{BlockLog, Caller, Mutation, Engine, Operation, Result, submission};
 
 fn add_space(
@@ -172,6 +191,7 @@ fn add_space(
     log: &mut impl BlockLog,
     time: i64,
     author: EventHeader,
+    proof: NonEmptyBytes,
     name: Label,
     caller: Caller,
 ) -> Result<(u64, Block)> {
@@ -183,8 +203,8 @@ fn add_space(
         changes: vec![Mutation::Create(Space {
             id: SpaceNumber(0),
             name,
-        }.into())],
-        signature: None,
+        }.into()).into()],
+        signature: Some(proof),
     };
     let applied = engine.submit(time, caller, request)?;
     let accepted = engine.commit(log)?.unwrap();
@@ -196,8 +216,13 @@ fn add_space(
   operation handler checks the request shape. The [engine](src/permissions.rs) checks
   the author, session and permissions against the state before the operation.
   It then checks version order, ownership of reports and entity laws.
-- `submit_secret` takes a sealer for primary credentials. Space writes use
-  `submit_protected`. The client supplies encrypted parts and the keeper
+  The [replay window](src/verifier/admission.rs) covers signed and
+  unsigned proposals. A second acceptance with the same author kind,
+  author, time and nonce is refused. `RegisterLinkKey` uses this same
+  window. Copy public keys must also remain unique across all four
+  link types, including after the parent closes.
+- `submit_protected` takes the value of a secret and the scope of the key
+  it is sealed to. The client supplies encrypted parts and the secret guard
   seals the inner wrap under the assigned ID. Only sealed values reach
   storage. Placement updates reuse the stored ciphertext. The
   [custody suites](../custody/README.md) share these entry points.
@@ -248,7 +273,7 @@ claims one [registered upload](src/assets.rs) in the same block. The
 upload belongs to one session until its deadline. For `submit_secret_move`
 the authorized client opens the source and encrypts under the destination
 space key. The clone carries placement. Encrypted parts travel beside the
-operation. The keeper seals the new inner wrap under the assigned ID.
+operation. The secret guard seals the new inner wrap under the assigned ID.
 Replay uses the stored result.
 
 ## Entity validation
@@ -264,6 +289,38 @@ values and transitions. `validate_proposal` checks uniqueness and
 relationships against the complete staged operation. Both dispatch on
 the generated entity union. The [deployment module](src/validation/deployment.rs)
 lists the checks for a deployment and the checks on its dependants.
+
+A node states its addresses in one form: no IPv4 address mapped into
+IPv6, and its host addresses in the ascending order of their text, none
+twice. [`reported_form`](src/validation/enrollment.rs) checks it at the
+request for enrolment and at every node report, on the leader and in a
+verifier. A request out of form is refused with `Rule::NodeEnrollmentForm`
+and a report with `Rule::NodeReportForm`. The WireGuard public key of a
+node is 32 bytes by its type and has no check of its value. No two member
+nodes hold the same key (`law::NODE_MEMBER_WG_PUBLIC_KEY`). The index
+holds the key of each node whose status is `MemberActive` or
+`MemberDraining`, so the law is checked when a request is accepted and
+when a member reports. A request, a cancelled request and an evicted node
+hold no key in it.
+
+A value a node reports has a bounded form, which the laws of its
+[scalar](../../../datamodel/entities/core/scalars.dm) state:
+`SoftwareVersion`, `ImageReference`, `DeviceId`, `DeviceModel`,
+`AccountName`, `AcmeToken` and `AcmeKeyAuthorization`. The helpers in
+[validation.rs](src/validation.rs) check them in the node, the status of
+a node, the status of an instance and an ACME attempt. A node states at
+most 256 host addresses, 64 devices and 256 missing accounts, and a run
+at most 64 devices. A status holds no text: a failure is a value of an
+enumeration.
+
+A write that states what the engine holds is refused with
+`Rule::Unchanged`. This includes the status of an instance and the status
+of a node, whose version is otherwise the only thing a repeat would
+change. Within one write of instance statuses, a status that equals the
+one before it of the same instance is refused the same way
+([`instance_statuses`](src/submission.rs)). A reset of a Nix store is the
+one write that may repeat its value. Versions stay consecutive after a
+refusal, because a refused write changes nothing.
 
 Split records carry both partitions directly. For a deployment the
 [local check](../datamodel/src/dependencies.rs) validates the private
@@ -281,13 +338,19 @@ variant for each class:
 - `Law` names a state law of the data model by its constant in
   [`datamodel::laws`](../datamodel/src/generated/laws.rs).
   [generate_laws.py](../datamodel/generate_laws.py) writes one constant for
-  each law of the core and reported modules, and the table the browser names
-  a law from. Run it after a law is added, removed or renumbered.
+  each law of the block, core, reported and control modules, and the table
+  the browser names a law from. Run it after a law is added, removed or
+  renumbered.
+- `Access` names an access law by its constant in the same file. The
+  generator writes one for each access law of `ControlWrite`. Every other
+  access check answers `Denied`.
 - `Rule` names a rule of the operation of the write.
 - `Form` states why a write is not in the form of a write.
 - `Denied`, `Version`, `Stale`, `Missing`, `Referenced`, `Unavailable` and
   `Busy` state access, a version or a read that is out of date, a reference
-  and the state of the primary.
+  and the state of the leader. A control decision or a write of the root
+  under another control sequence number, and a key request under another
+  control head, answer `Stale`.
 - `Request` is a request that is not a write of entities and is out of form
   or out of place, such as a second subscription.
 - `Exhausted` is a counter of ids or of versions that is spent.
@@ -306,14 +369,14 @@ mutation and no field path.
 Three kinds of condition are not refusals:
 
 - **The host calls the engine out of order.** Attaching a tenant twice,
-  starting the primary during a block or bootstrapping a tenant that is not
+  starting the leader during a block or bootstrapping a tenant that is not
   empty is a fault of the host code. The engine asserts.
-- **A block is not one a primary forms.** The verifier reads blocks that
+- **A block is not one a leader forms.** The verifier reads blocks that
   another process wrote. It answers `Chain`, which ends the replay.
-- **What the host configured or restored does not fit the state.** A
-  restored custody inventory that differs from the keys of the tenant, or a
-  control statement that removes the configured durability peer, answers
-  `Host`. It ends the start or the turn.
+- **What the host configured does not fit the state.** A control decision
+  that removes the standby of the configured durability peer answers
+  `Host`. So does [cluster TLS material](../edge/src/cluster.rs) whose CA
+  is not the one of the control state. It ends the start or the turn.
 
 An entry point that serves one operation does not test the operation again.
 The dispatcher chooses the entry point from the operation of the request,
@@ -323,8 +386,9 @@ The [runtime](../runtime/src/tunnel.rs) sends each class as the refusal of
 the [write contract](../../../datamodel/wire/write.dm). The
 [dispatcher](../runtime/src/dispatch.rs) prints one line for each refused
 write: the tenant, the author, the operation by its name in the data model,
-the header of each mutation and the refusal. It prints no body, and no line
-for `Busy`.
+the header of each of the first eight mutations, the number of the rest and
+the refusal. For a write with no session it prints the number of mutations
+in place of their headers. It prints no body, and no line for `Busy`.
 
 ```text
 Refused write: tenant 8b92…4505, UserSession(4), Client.EntityWrites, create Ingress: Ingress.hostname_unique (core.entity.Ingress@R43.3)
@@ -339,9 +403,19 @@ referenced entity names the first entity found that holds the reference.
 The host authenticates the credential and supplies a tenant-local `Caller`
 independently of the request. A connection binds one user, agent or
 instance session. The engine resolves the owner and expiry, checks the
-session on every write and requires the header to match. Node and invite
-callers can only use their specific operations. The control policy selects trusted primary admission or verified core writes.
-Control successors always require signatures from the preceding policy.
+session on every ordinary write and matches the author kind and ID.
+Only workloads name their session in new proposals. In both trust
+modes the node signs the session creation, including the workload public
+key. Every service account write must carry a proof from that key.
+Member proposals also need a node signature, even for status reports
+that affect only the reported stream. Node and invite callers can only
+use their specific operations. The leader requires a signature on new
+human and agent core proposals in both trust modes. The trusted
+leader still constructs an unsigned write for a Nix store reset.
+Historical `TrustedLeader` blocks can contain unsigned writes and
+instance sessions without a signing key.
+A control decision after the founding one always carries the signatures
+that the control state before it requires.
 
 The [grant index](src/permissions/index.rs) stores enabled grant IDs by
 user, service account and the all-users selector. The evaluator loads the
@@ -364,28 +438,43 @@ its own creation. The complete proposed state must preserve an existing
 last administrator.
 
 For a new tenant, trusted provisioning can call `bootstrap_access` after
-`start_primary` and before the first commit to install initial users,
-sessions, root keys, templates and grants with explicit IDs. This entry
+the founding decision and before the first commit to install initial
+users, sessions, templates and grants with explicit IDs, and the first
+guard key with its recovery copy for the guard recipient. This entry
 point is unavailable through connection requests.
 
 ## Cluster identity
 
-[Cluster provisioning](src/cluster.rs) runs after `start_primary`. System 9
-creates the configured primary if needed and installs six
+[Cluster provisioning](src/cluster.rs) runs after the founding decision,
+which admits the node of the leader. `bootstrap_cluster` reserves the first
+epochs of the ingress scope and of the leader scope. System 9 installs six
 sealed secrets in one write. They are system secrets: secrets with no space,
 under `cluster.view` and `cluster.configure` in place of the permissions of
-a secret. There is no space 0. The cluster CA, primary and independent
-workload CA each have a certificate and key. Each secret is sealed under its
-assigned ID. System 10 replaces only the primary certificate. User writes, reveal,
+a secret. There is no space 0. The cluster CA, the leader
+(`internal.cluster.primary.*`) and the independent workload CA each have a
+certificate and key. Each secret is sealed to the key of the leader scope
+under its assigned ID. The leader establishes that key earlier in the same
+block. System 10 replaces only the certificate of the leader. A control
+decision that changes the cluster CA replaces the secrets of the CA and
+of the leader in its own write. User writes, reveal,
 deployment pins and system settings cannot use the `internal.*` system
 secrets. A system secret with another name is the cluster admin's: the
 settings may pin it and a holder of `cluster.configure` may reveal it. No
 deployment pins a system secret and none moves.
 
-`enrollment_state` resolves the public key identifier through the existing
+`enrollment_state` resolves the TLS key fingerprint through the existing
 committed node index. Approval and rejection are ordinary node updates.
-A cancelled request or evicted member cannot obtain certificates. Collection
+A cancelled request or evicted member cannot obtain certificates. Neither
+can the node of the leader, which provisions its own, or a node with no
+capability whose principal is not a standby. Collection
 and renewal require no per-node certificate table, stored CSR or log event.
+
+The engine states `principal_id` on every stored node: the live principal
+with the signing key of a member, none otherwise (`law::NODE_NODE_IDENTITY`).
+An update by an author leaves it as stored (`Rule::NodeFieldsFixed`).
+Approval creates no custody entitlement. Eviction is refused while the principal of the node
+leads, is a standby or holds an entitlement
+(`law::NODE_EVICTION_NEEDS_NO_APPOINTMENT`).
 
 [Member inputs](src/resources.rs) use the placement index and the exact
 deployment versions each running instance pins. Serving, standby and
@@ -395,21 +484,30 @@ resolve log access, historical placement and run metadata at the committed head.
 
 [Chunk inventory](src/archive.rs) uses a node and day index for reconciliation
 and a pending subset for upload assignment. A missing kind leaves its rows
-alone. An empty list releases local copies in the range. The primary authors
+alone. An empty list releases local copies in the range. The leader authors
 System 11 on change. System 12 marks verified objects after checking ownership,
 identity, size and digest again against staged rows. Retries that change
-nothing produce no event.
+nothing produce no event. One inventory lists at most 4,096 chunks and one
+report of uploads names at most 64. A node holds at most 100,000 chunks of
+each kind without an archive copy. The count includes the writes of the
+open block, and a chunk over it is refused by the law of its kind.
 
 ## Invites, approval and recovery
 
-Node invitations use `ENTITY_WRITES` for the policy and `VIEWED_UPDATES`
-for revocation. In the [signed flow](../../../docs/engineering/signed-core.md#node-invitations)
-each copy carries an independent `NodeInviteKey` create. Registering
-it assigns an ID without consuming a use. The copy signs the node
-request using that ID. The [primary](src/permissions/links.rs) and
-[authenticated verifier](src/verifier/authority/links.rs) recheck
-the issuer’s live signing authority, `node.enrol` and the parent policy.
-Approving the pending node requires a separate user write.
+Before sharing a link, the issuer registers a fresh public key with
+`RegisterLinkKey`. A live `UserSigningKey` signs this ordinary create.
+The leader assigns a `UserInviteKey`, `UserRecoveryKey`, `NodeInviteKey`
+or `AgentSessionInviteKey` ID. Registration consumes no use. The holder
+keeps the copy's private key and identifies the registered key by ID.
+
+A registered copy survives the temporary signing key's expiry or
+revocation. At each use the [engine](src/permissions/links.rs) checks
+the issuer's permanent `UserKey`, active user, current permissions and
+the parent policy. User invitations and recovery require a cluster
+administrator. [Node invitations](../../../docs/engineering/signed-core.md#node-invitations)
+require `node.enrol`. Only the owner can issue an agent invitation.
+The [authenticated verifier](src/verifier/authority/links.rs) checks
+registrations and core redemptions in `VerifiedWrites`.
 
 The pending entity in an [invite request](src/submission/invites.rs)
 has ID zero. The event author and the new entity's invite field identify
@@ -419,38 +517,133 @@ the same parent. The caller supplies no invite version or counter.
 |---|---|---|
 | `ENROLLMENT_REQUEST` | Node invite | Node requesting enrolment |
 | `REQUEST_AGENT_SESSION` | Agent session invite | Pending session for the link owner |
-| `ACCEPT_INVITE` | User invite | Locked user awaiting approval and, on the signed path, the initial user key |
+| `ACCEPT_INVITE` | User invite | Locked user awaiting approval and the initial user key |
 
-The engine checks the link at the request time.
+An agent signs a request intent naming the copy key, parent invite and
+proposed agent signing key. The runtime verifies the signature and
+supplies the authenticated copy ID to the engine. The engine checks
+the parent binding against staged state before accepting the request.
 After admission the responsible operator increments `uses` in a separate
-primary event before the next request. Rejection during admission consumes
+event of the leader before the next request. Rejection during admission consumes
 nothing. Rejecting the resulting user, node or session leaves the use spent.
 
 [User approval](src/submission/users.rs) takes one user update
 from a cluster administrator and any chosen grant creates for that user
-alone. The engine preserves hidden credentials, assigns grant IDs and keeps the supplied
+alone. The engine checks the complete user, assigns grant IDs and keeps the supplied
 signature on the single approver event. Rejecting an invited user and
 reactivating a recovering user each require just the status update.
 
-In `VerifiedWrites`, activating a user after invitation or recovery,
-creating a service account, approving a worker's enrolment, or changing
-any grant or grant template requires the author's permanent `UserKey`
-to sign the entire proposal.
+In either mode, activating a user after invitation or recovery,
+creating a service account, approving a worker's enrolment, changing
+the public origin or changing any grant or grant template requires the
+author's permanent `UserKey` to sign the entire proposal.
 This includes deployment moves that edit grants. The writer and verifier
 [select the key type](../datamodel/src/authority.rs) using the mutations
 and preceding state. User approval also binds the pending user's unrevoked
-keys. Rejection and agent approval still use a session key.
+keys. Rejection and agent approval use a temporary signing key.
 
-`VIEWED_UPDATES` also handles account renames and session decisions. Pending agent
-requests expire after ten minutes without a timer write.
+Permanent keys are Ed25519, native P-256 or WebAuthn ES256. The
+application checks a fresh login challenge. The [engine](src/permissions/account.rs)
+rechecks the active account and key before issuing a read session. A
+read bearer cannot sign a write. The permanent key signs `EnableWrites`
+to delegate to a temporary signing key and signs all permanent key
+registrations and revocations. Explicit revocation must leave an active
+user with at least one live permanent key.
 
-For [account recovery](src/operators/users.rs), the host checks the link
-or root key and supplies an already hashed password, or `None` for
-passwordless recovery. `redeem_recovery` locks the user until approval.
-For `recover_with_root_key` the engine checks that the target is an
-administrator and leaves the account active. Both clear passkeys. The
-[session operator](src/operators/sessions.rs) then closes sessions and
-revokes open agent invites in a primary event when needed.
+`EntityWrites` permits a complete update changing only the active
+author's own name. For user invitations and recovery, `CheckSignedLink`
+requires proof over the operation and registered copy ID before returning
+the copy record and any recovery plan. The holder signs the complete
+redemption with the copy key.
+
+Each explicit revocation updates one complete record at the next version. Only the status changes.
+The leader authenticates read-session updates using the bound connection
+in both modes. Signing keys and links use the ordinary core rules. Approval
+and collection of a requested agent key each trigger a reported session
+update in the same block. A core verifier needs only the key history
+for signing authority. Pending requests expire after ten minutes and
+approvals after fifteen minutes without a timer write.
+
+A [control decision](src/control.rs) is the first write of its block, by
+`System.ApplyControl`. `Engine::apply_control` accepts the next version of
+`ControlWrite` through the [control crate](../control/README.md) against
+the control state before it and stages the state that results. That state
+governs the rest of the block and its seal, and `Engine::control` returns
+it once the block is published. The [specification](../../../spec/index.html#applying-a-control-write)
+owns the rules. A decision that changes the leader or the signing key of
+the leader updates `LeaderAssignment`, and that update opens the next
+leadership epoch. Its `resume_from` names the exact head, and
+`control::resume_from` reads it for the leader, a replica and the
+redacted verifier. A decision that opens an epoch is alone in its block:
+the engine answers `Busy` to any other write until it commits the block, and
+a replica and the redacted verifier refuse a block that holds more. The
+redacted verifier reads the final write position, which counts the
+reported-only writes that a core frame leaves out. Any other decision keeps
+the epoch and may share its block with the writes that follow. The host
+supplies in `ControlInput` only the records of the control-only nodes that
+the decision admits, the keys of the incoming machine of a leader
+replacement and the seals of the secrets of a new cluster CA.
+
+The same write holds the [effects](src/control/effects.rs) that the
+[`control_effects` laws](../../../datamodel/entities/core/control_write.dm)
+require: binding, unbinding and rekeying nodes, admitting or evicting a
+control-only node, reserving key epochs or deleting pairs after a loss of
+coverage, revoking temporary signing keys and deleting instance sessions
+on a change to `VerifiedWrites`, and replacing the internal TLS secrets.
+The leader, full replay and the redacted verifier derive the list with
+one function from the public parts of the state before the decision and
+compare it with the write. `Engine::control_effects` gives the commitment
+that the signers of a leader replacement sign in `ControlChanges.effects`.
+
+Custody authority comes from the control state. A node acts for the
+principal it is bound to. `acquire_custody` requires the custody
+entitlement of that principal for a key of a space or of ingress, and
+the leader alone acquires a key of the leader scope. `check_key_request`
+requires the same entitlement for a share of such a key, and the standby
+assignment of the principal for a guard version, a leader share or a key
+of the leader scope. The leader, full replay and the redacted verifier
+each check the possession proofs of a mint contribution and of a pair in
+the write that creates it, under the control head current for that write.
+The pairs of a leader replacement are proven under the head before the
+decision, because the decision commits to them. A later decision leaves a
+live pair valid. The proofs show that a party knows each share. They do
+not show who that is.
+
+[`RotateGuardKey`](src/custody/guard.rs) creates the next guard version
+with no commitment. The leader calls `establish_guard_key` with the
+commitment and one recovery copy for the current guard recipient. A
+decision after which a leader or standby holds neither role
+[reserves](../../../spec/index.html#rotation-after-a-leader-or-standby-leaves)
+the next guard version and the next epoch of the leader scope in its own
+write, unless one is pending. A key record enters the state only through
+the operation that owns it.
+
+A [recovery copy](src/custody/recovery.rs) names one version of a wrapping
+recipient, and a new copy names the current recipient of its purpose.
+`rewrap_custody` records the copy that a holder signed, `rewrap_guard_key`
+the copy of the leader and `rewrap_recovery` the copies in a write of the
+root. `retire_recovery_copies` deletes a copy for an earlier reference
+where a copy of the same material for the current one exists.
+`recovery_copies` reads the copies of one recipient reference. The
+[key reconciler](src/custody/reconcile.rs) derives the pending key work
+and the recovery coverage from the control state, the stored keys, pairs
+and copies and the holdings that nodes report. It stores nothing.
+`Engine::key_work` and `control_status` return its result.
+
+The signers of the [root](src/verifier/proof.rs) sign creation or recovery of
+an administrator and the two writes of recovery copies in a
+`RootWriteProof`. The author ID of the write is the current control
+sequence number and the proof binds the control head. The writer, full
+replay and the authenticated verifier check it in either trust mode.
+The engine accepts a write of
+the root for seven days after its author time. Recovery replaces every
+live permanent key. A link
+recovery locks the user until approval and root recovery leaves the
+administrator active. The [session operator](src/operators/sessions.rs)
+closes sessions and revokes open agent invitations in the immediately
+following write of the same block when needed. A full replay of signed recovery checks the
+complete cleanup. A verified core replay checks the exact set of open
+invitations and the visible fields of any accompanying session changes.
 
 ## Ingress
 
@@ -478,7 +671,7 @@ combined set once in ID order. A secret value write only invokes the
 scheduler if it also updates deployments.
 
 Reconciliation finishes before the next operation. The returned mutation
-headers describe the caller's own writes. The primary records its instance
+headers describe the caller's own writes. The leader records its instance
 mutations in a separate core event in the same block. Replay applies those
 events directly.
 
@@ -508,12 +701,12 @@ A wakeup shares the same batch policy as other operations.
   inherited drains to `Terminate` immediately. Standby promotion still
   follows the normal readiness rules.
 - Feed the [node lifecycle operator](src/operators/nodes.rs) through
-  `node_connected`, `node_requested` and `node_disconnected`. The primary
+  `node_connected`, `node_requested` and `node_disconnected`. The leader
   writes these observations under `System.ObserveNode@3`.
   `invalidate_node_runtime` resets a node's
   observations after restore. Eviction also retires its instances,
-  removes machine keyslots and local-only chunks, and clears the local
-  flag on archived chunks.
+  removes local-only chunks and clears the local flag on archived
+  chunks.
 - Signal key availability with `engine.set_secrets_unlocked(now, unlocked)?`.
   The [certificate manager](src/operators/certificates.rs) tracks current
   and pinned HTTPS routes, answering nodes, open attempts, retry times and
@@ -521,8 +714,8 @@ A wakeup shares the same batch policy as other operations.
   state changes. Issuers perform ACME I/O outside the writer.
 - Submit challenge, readiness and failure reports through `submit`.
   Use `submit_certificate` to record the certificate and its secret in
-  one operation. The issuer checks the key and encrypts it under system
-  custody. The primary checks the public chain, hostname and validity
+  one operation. The issuer checks the key and encrypts it to the key of
+  the ingress scope. The leader checks the public chain, hostname and validity
   interval. Each publisher checks the recovered key against the chain.
   For a new secret the authored reference uses the first mutation's
   placeholder ID `1 << 52`. The engine assigns the actual secret ID.
@@ -542,8 +735,10 @@ and `engine.indexes().laws.files`.
 
 Discarding a pending block clears staging. On commit, MatDB's
 `TenantIndexes::apply` clears it before deriving changes from the published
-batch. The same callback handles replay. The entity index only needs
-committed state.
+batch. The same callback handles replay. A separate pending version
+index points to the encoded mutation in the open block as soon as it
+is accepted, including during a scheduling pass. The committed entity
+index only sees published state.
 
 ## Durability and recovery
 
@@ -566,24 +761,39 @@ does no final sync. Use `open` to read the last durable MatDB root, then
 file start with block 1. `rebuild` creates and syncs a new file from genesis.
 Recovery advances one complete block at a time.
 
-The log owner must authenticate blocks. `verify_next` checks the sequence,
+The log owner must authenticate blocks. [`Engine::authenticate`](src/control.rs)
+checks a block before its replay: the pinned cluster ID, the decision the
+block opens with, the leadership epoch, the owner of each key record,
+each mint and the seal. `recover_controlled` does this for each block
+after the committed head. `verify_next` checks the sequence,
 epoch, mutations, stream hashes and state roots without applying a block.
 `replay` and `replay_encoded` perform the same checks and materialise the
-result without invoking authorization, sealing secrets or appending again.
+result without sealing secrets or appending again. Both accept each
+control decision with its signatures, derive its effects again and check
+each write of the root.
 The group hash uses the provisional additive SHA-256 calculation from the
 replay benchmark. Each series digest additionally binds the next entity ID
 and the counts of pruned entities and versions. A series with only these
 facts still contributes to its stream root. See the [hash scheme](../../../docs/engineering/refining-the-engine.md#the-hash-of-the-minimum-materialised-state)
 for the byte order and input selection. Logs sealed with the previous
 element-only roots require rewriting and rebuilding their checkpoints.
-The production set hash and signature protocol remain open.
+The production set hash remains open. The [write proof specification](../../../spec/index.html#write-proofs)
+defines the proposal digest and canonical proof commitment.
 
 ## Read state
 
-Read a generated record with `engine.latest::<Deployment>(id)`,
-`engine.version::<Deployment>(id, version)` or `engine.history::<Deployment>(id)`.
-Each `Version<Deployment>` has write metadata and an optional value. A
-retained delete has metadata alone. `indexes().laws` exposes committed
+The [generated views](../../../docs/engineering/encoded-entity-views.md)
+read selected fields from an encoded record. `engine.latest_view::<Deployment>(id)`,
+`engine.version_view::<Deployment>(id, version)` and
+`engine.history_view::<Deployment>(id)` return versions with shared
+buffers. Nested records borrow from the root. The corresponding
+`latest`, `version` and `history` methods decode owned records.
+Each version has write metadata and an optional value. A retained
+delete has metadata alone.
+
+`context.view()` resolves lookups against the proposed operation, then
+accepted writes in the open block, then committed state. A pinned lookup
+selects the exact requested version at each step. `indexes().laws` exposes committed
 claims, references and enabled policy IDs. `indexes().entities` holds latest
 version numbers, tombstones and instance membership by deployment.
 Use `context.view()` for staged name ownership, references and policy checks.
@@ -609,7 +819,7 @@ trees or uses presentation paths for validation or hashing.
 The [entity series](src/series.rs) have typed storage and replay. The authored operations
 implemented here are entity writes, cross-space moves, instance statuses, secret values,
 secret placements, repository store resets, node reports, node statuses, ACME attempt writes,
-instance sessions, invite requests, viewed updates and user approval.
+instance sessions, invite requests, account renames and user approval.
 Other authored operations are rejected. Remaining specialist operations
 and full model validation still need ports. Genesis records a
 `RetentionPolicy` with every class set to `Forever`. The engine rejects

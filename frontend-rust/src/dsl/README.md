@@ -7,7 +7,7 @@ is the map of the code.
 Two layers:
 
 - The **type definition language** is the domain model language from the
-  e2edesign repository with three things removed: numbered tags (`@n`), laws,
+  bunait-dsl repository with three things removed: numbered tags (`@n`), laws,
   and the per-field metadata in square brackets. A resource is one `root` type
   whose fields nest everything that belongs to it; `enum` and `id` are the
   other declarations. `deployment.js` holds the Deployment type ported from

@@ -2,7 +2,83 @@
 //! expiry at the time of use and permission checks are separate.
 use super::*;
 use crate::{Rule, hold, law};
-use datamodel::laws::Law;
+use datamodel::{
+    entities::reported::{AgentSessionStatus, UserSessionStatus},
+    laws::Law,
+    views::unredacted::{AgentSessionView, UserSessionView},
+};
+
+impl CoreVerifier {
+    // Recovery must revoke all open agent invites in ID order. If no invites
+    // remain, an entirely reported cleanup is invisible on this stream.
+    pub(super) fn check_recovery_cleanup(&self, frame: &CoreStreamFrame, i: usize) -> Result<()> {
+        let e = &frame.events[i];
+        if e.header.operation_id == system::END_SESSIONS {
+            let prev = &frame.events[i.checked_sub(1).ok_or(Error::Denied)?];
+            proof::require(
+                matches!(
+                    prev.header.operation_id,
+                    client::REDEEM_RECOVERY | client::RECOVER_ROOT_ADMIN
+                ) && prev.write_seq.checked_add(1) == Some(e.write_seq)
+                    && e.signature.is_none()
+                    && e.header.author_time == frame.time
+                    && e.header.nonce.is_none(),
+            )?;
+            return check_reported_cleanup(e, authority::recovery_user(prev)?);
+        }
+        let user = authority::recovery_user(e)?;
+        proof::require(
+            e.signature.is_some() && e.mutations.iter().all(|m| !reported(m.header.entity_type)),
+        )?;
+        let next = next_event(frame, i);
+        let mut changes = next
+            .iter()
+            .filter(|w| w.header.operation_id == system::END_SESSIONS)
+            .flat_map(|w| &w.mutations);
+        for key in self.referring((USER, user)).filter(|k| k.0 == AGENT_INVITE) {
+            let Value::AgentSessionInvite(link) = self.get(key)? else {
+                return Err(Error::Malformed);
+            };
+            if crate::submission::agent_invite_open(
+                datamodel::views::of(link.as_ref()).as_ref(),
+                frame.time,
+            ) {
+                proof::require(changes.next().is_some_and(|m| m.header.entity_id == key.1))?;
+            }
+        }
+        // Regular version and transition checks require each invite update
+        // to change only the status to Revoked and preserve its commitments.
+        proof::require(changes.next().is_none())
+    }
+}
+
+// Only full replay can check completeness and preservation of the reported
+// records. Check the owners and resulting statuses that are visible here.
+fn check_reported_cleanup(e: &CoreEvent, user: u64) -> Result<()> {
+    for m in e
+        .mutations
+        .iter()
+        .filter(|m| reported(m.header.entity_type))
+    {
+        let body = || m.unredacted.as_deref().ok_or(Error::Malformed);
+        proof::require(match (m.header.entity_type, m.header.kind) {
+            (USER_SESSION, MutationKind::Update) => {
+                let s = UserSessionView::validate(body()?)?;
+                s.user_id() == user && s.status() == UserSessionStatus::Revoked
+            }
+            (AGENT_SESSION, MutationKind::Update) => {
+                let s = AgentSessionView::validate(body()?)?;
+                s.user_id() == user
+                    && matches!(
+                        s.status(),
+                        AgentSessionStatus::Rejected | AgentSessionStatus::Revoked
+                    )
+            }
+            _ => false,
+        })?;
+    }
+    Ok(())
+}
 
 pub(super) fn change(
     event: &CoreEvent,
@@ -18,7 +94,6 @@ pub(super) fn change(
             Value::AgentSessionInvite(_) => {
                 hold(false, &law::AGENT_SESSION_INVITE_FIXED_AFTER_CREATION)?
             }
-            Value::UserRecovery(_) => hold(false, &law::USER_RECOVERY_FIXED_AFTER_CREATION)?,
             _ => {}
         }
     }
@@ -26,19 +101,19 @@ pub(super) fn change(
         (Value::NodeInvite(n), None) => new_invite(
             n.max_uses,
             n.uses,
-            n.revoked_at,
+            n.status == NodeInviteStatus::Active,
             Error::Rule(Rule::NodeInviteForm),
         )?,
         (Value::AgentSessionInvite(n), None) => new_invite(
             n.max_uses,
             n.uses,
-            n.revoked_at,
+            n.status == AgentSessionInviteStatus::Active,
             Error::Rule(Rule::AgentSessionInviteForm),
         )?,
         (Value::UserInvite(n), None) => new_invite(
             n.max_uses,
             n.uses,
-            n.revoked_at,
+            n.status == UserInviteStatus::Active,
             Error::Invalid("invalid new invite"),
         )?,
         (Value::NodeInvite(n), Some(Value::NodeInvite(p))) => {
@@ -49,9 +124,9 @@ pub(super) fn change(
                 op,
                 p.max_uses,
                 p.uses,
-                p.revoked_at,
+                p.status == NodeInviteStatus::Active,
                 n.uses,
-                n.revoked_at,
+                n.status == NodeInviteStatus::Active,
                 &law::NODE_INVITE_REVOKED_ONCE,
             )?;
         }
@@ -63,9 +138,9 @@ pub(super) fn change(
                 op,
                 p.max_uses,
                 p.uses,
-                p.revoked_at,
+                p.status == AgentSessionInviteStatus::Active,
                 n.uses,
-                n.revoked_at,
+                n.status == AgentSessionInviteStatus::Active,
                 &law::AGENT_SESSION_INVITE_REVOKED_ONCE,
             )?;
         }
@@ -81,32 +156,38 @@ pub(super) fn change(
                 op,
                 p.max_uses,
                 p.uses,
-                p.revoked_at,
+                p.status == UserInviteStatus::Active,
                 n.uses,
-                n.revoked_at,
+                n.status == UserInviteStatus::Active,
                 &law::USER_INVITE_REVOKED_ONCE,
             )?;
         }
-        (Value::UserRecovery(n), prior) => {
+        (Value::Whole(Entity::UserRecovery(n)), prior) => {
             let valid = match prior {
-                Some(Value::UserRecovery(p)) => {
+                Some(Value::Whole(Entity::UserRecovery(p))) => {
                     hold(
                         p.expires_at == n.expires_at && p.user_id == n.user_id,
                         &law::USER_RECOVERY_FIXED_AFTER_CREATION,
                     )?;
-                    hold(p.revoked_at.is_none(), &law::USER_RECOVERY_REVOKED_ONCE)?;
-                    hold(p.redeemed_at.is_none(), &law::USER_RECOVERY_REDEEMED_ONCE)?;
+                    hold(
+                        p.status != UserRecoveryStatus::Revoked,
+                        &law::USER_RECOVERY_REVOKED_ONCE,
+                    )?;
+                    hold(
+                        p.status != UserRecoveryStatus::Redeemed,
+                        &law::USER_RECOVERY_REDEEMED_ONCE,
+                    )?;
                     if op != client::REDEEM_RECOVERY {
-                        if n.revoked_at.is_none() || n.redeemed_at.is_some() {
+                        if n.status != UserRecoveryStatus::Revoked {
                             return Err(Error::Rule(Rule::ViewedUpdateChangesMore));
                         }
                         return Ok(());
                     }
-                    event.mutations[0].header.entity_id == n.user_id
-                        && n.redeemed_at.is_some()
-                        && n.revoked_at.is_none()
+                    let first = &event.mutations[0].header;
+                    (first.entity_type == USER_RECOVERY || first.entity_id == n.user_id)
+                        && n.status == UserRecoveryStatus::Redeemed
                 }
-                _ => n.revoked_at.is_none() && n.redeemed_at.is_none(),
+                _ => n.status == UserRecoveryStatus::Active,
             };
             if !valid {
                 return Err(Error::Invalid("invalid recovery link transition"));
@@ -129,10 +210,18 @@ pub(super) fn change(
                 client::REDEEM_RECOVERY => u.status == RecoveringLocked,
                 _ => p.status == u.status,
             };
-            // A recovery the primary writes sets a password. A signed
-            // recovery replaces the keys and preserves the profile.
-            let preserves_profile = op == client::USER_APPROVAL
-                || op == client::REDEEM_RECOVERY && event.signature.is_some();
+            if op == client::ENTITY_WRITES {
+                let h = &event.header;
+                if h.author_kind != datamodel::block::AuthorKind::User
+                    || h.session.is_some()
+                    || h.author != u.id
+                    || p.status != Active
+                {
+                    return Err(Error::Denied);
+                }
+            }
+            let preserves_profile = matches!(op, client::USER_APPROVAL | client::REDEEM_RECOVERY)
+                || (op == client::RECOVER_ROOT_ADMIN && event.signature.is_some());
             hold(p.invite == u.invite, &law::USER_FIXED_AFTER_CREATION)?;
             if !valid || preserves_profile && hidden_changed {
                 return Err(match op {
@@ -147,13 +236,8 @@ pub(super) fn change(
     Ok(())
 }
 
-fn new_invite(
-    max: Option<PositiveU32>,
-    uses: u32,
-    revoked: Option<i64>,
-    form: Error,
-) -> Result<()> {
-    if !crate::submission::valid_new_invite(max, uses, revoked) {
+fn new_invite(max: Option<PositiveU32>, uses: u32, active: bool, form: Error) -> Result<()> {
+    if !crate::submission::valid_new_invite(max, uses, active) {
         return Err(form);
     }
     Ok(())
@@ -163,24 +247,24 @@ fn invite(
     op: u32,
     max: Option<PositiveU32>,
     uses: u32,
-    revoked: Option<i64>,
+    active: bool,
     next: u32,
-    end: Option<i64>,
+    next_active: bool,
     revoked_once: &'static Law,
 ) -> Result<()> {
-    hold(revoked.is_none(), revoked_once)?;
+    hold(active, revoked_once)?;
     match op {
         system::CONSUME_USER_INVITE
         | system::CONSUME_NODE_INVITE
         | system::CONSUME_AGENT_INVITE => {
-            if end.is_some()
+            if !next_active
                 || uses.checked_add(1) != Some(next)
                 || !max.is_some_and(|n| next <= n.0)
             {
                 return Err(Error::Chain("invalid use of an invite"));
             }
         }
-        _ if next != uses || end.is_none() => {
+        _ if next != uses || next_active => {
             return Err(Error::Rule(Rule::ViewedUpdateChangesMore));
         }
         _ => {}

@@ -25,5 +25,9 @@ type DeploymentMetricsChunk@R24 {
         deployment_metrics_chunk_file@3 {
             unique (node_id, deployment_id, day, seq)
         }
+        /// a node cannot fill the state with files it only states
+        unarchived_per_node@4 {
+            prose "One node has at most 100,000 DeploymentMetricsChunk without an archive copy."
+        }
     }
 }

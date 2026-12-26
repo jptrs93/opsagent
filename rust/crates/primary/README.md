@@ -18,20 +18,35 @@ rust/target/debug/opendeploy-node init --data ./rust/target/demo \
 rust/target/debug/opendeploy-node run --data ./rust/target/demo --observe-only
 ```
 
-Open http://localhost:8080 and use the first root key printed on the terminal
-to create a passkey administrator with a local root signature. Keep the current key offline. Local HTTP is
+Open http://localhost:8080 and use the root phrase printed on the terminal
+to create a passkey administrator with a local root signature. Keep the phrase offline. Local HTTP is
 for development. Use a stable HTTPS origin for remote browsers and workers.
 The development command runs the worker in observation mode, following the
 projection over mTLS without launching the Go reconciler. A running workload
 needs a Linux worker.
 
-The installer commits a single genesis block containing
-the global workspace, a local node,
+The installer commits a single genesis block. It opens with the founding
+[control decision](../control/README.md), which states the root, the
+leader with its custody entitlement, the verification policy and the
+cluster identity: the fingerprint of the internal CA and a random nonce.
+The control head of the decision is the cluster ID, which the nonce makes
+unique. The block also contains the global workspace, a local node,
 cluster and space admin templates, default roster visibility, placement
-and ingress policies. It reserves pending system and global custody epochs.
-On startup the local custodian observes those reservations and establishes
-them in subsequent blocks. The engine persists listener settings at genesis.
-Subsequent starts read those settings from the log. A listener change
+and ingress policies. It reserves the first custody epochs of the
+ingress scope, the leader scope and the global space, and creates the
+first guard key with its recovery copy. The leader establishes the key
+of the leader scope in the same block and seals the cluster credentials
+to it. On startup the local custodian observes the other reservations
+and establishes them in subsequent blocks. The engine persists listener settings and the
+public origin at genesis. Set `--origin` to the browser-facing HTTPS
+origin even when a proxy terminates TLS. Include a nonstandard port and
+omit the trailing slash. The hostname is the WebAuthn relying party ID.
+HTTP on `localhost` is supported for development. Other HTTP origins and
+IP addresses leave passkeys disabled.
+
+Subsequent starts read the public origin from the log. Changing it in
+Settings revokes **every passkey**, even if the previous origin is restored.
+Keep the root phrase available for recovery. Changing a listener or the origin
 causes the process to exit so systemd can rebind it. Restart a foreground
 process manually. SIGTERM and Ctrl-C allow the appender to finish submitted
 blocks. An exchange may lose its reply during shutdown.
@@ -64,8 +79,12 @@ sudo ./opendeploy-node install primary --origin https://primary.example.org \
 ```
 
 The [Rust installer](../node/src/install.rs) creates genesis before enabling
-`opendeploy-node.service`. The first root key goes to the terminal. Save it
-offline. The service reads `run.json` in the data directory. The node of
+`opendeploy-node.service`. Without `--root-bundle` it prints the root
+phrase once, before it writes the first block, and stores it nowhere.
+Write it down and keep it offline. To keep the phrase off the server, make the root on another
+device with `opendeploy-node root create` and pass its bundle file as
+`--root-bundle`. See [creating a root](../../../docs/engineering/secrets.md#creating-a-root).
+The service reads `run.json` in the data directory. The node of
 the primary runs the [agent](../worker) in the same Rust process, which
 uses an ordinary mTLS connection to the bound cluster listener and starts
 the Go reconciler as a child. By default the node holds the containers
@@ -75,7 +94,9 @@ Use `--no-local-worker` to found the cluster with a node that runs no
 containers and installs no container runtime.
 
 For a private web CA, supply `--web-ca /path/to/ca.pem` and configure
-browser trust. The cluster CA remains separate. Invite each remote worker
+browser trust. The founding decision states the fingerprint of the
+separate internal CA. Startup checks the stored CA against the control
+state. Invite each remote worker
 from the cluster page, use its install command, and approve the enrollment.
 The primary serves the node executable at `/download/opendeploy-node-<uname -m>`
 and the files in `/usr/local/lib/opendeploy/releases` at `/releases/`.
@@ -87,48 +108,62 @@ SHA-256 files in the directory. Only complete pairs appear.
 
 ## Write trust
 
-Use `--write-trust verified-writes` (default) or `--write-trust trusted-primary`
-when creating a tenant. After genesis the [control chain](../../../docs/engineering/signed-core.md#trust-by-epoch)
-determines the policy. Restart flags cannot change it.
+Use `--write-trust verified-writes` (default) or `--write-trust trusted-leader`
+when creating a cluster. After genesis the verification policy of the
+control state names the [trust mode](../../../docs/engineering/signed-core.md#trust-modes).
+Restart flags cannot change it. A control decision does, with
+`opendeploy-node root propose trust`.
 
-Local startup checks historical control signatures with
-`--control-verification required` by default. A pinned unsigned
-TrustedPrimary genesis is valid. For offline recovery, `warn` logs invalid
-or missing authorisation and `disabled` skips historical control signatures.
-Either option trusts the supplied decision history. Both retain structural
-checks and the current epoch's seal requirements. New control changes
-always require valid authorisation. Independent verifiers remain strict.
+Local startup replays the log under the
+[control sequence](../../../spec/index.html#control-sequence). It checks
+the founding decision against the cluster ID of the log, the
+authorisation of every later decision and the seal that each block
+requires. Both trust modes require the authorisation and no flag relaxes
+it. The founding decision carries no signature. The leader logs
+`control checkpoint <seq>:<digest>` at its start and after each
+decision. A worker can pin that value with `--trusted-checkpoint`.
 
 ## State and disaster recovery
 
 The default data directory is `/var/lib/opendeploy`. The private file
-`master.key` (mode 0600) unlocks the primary and keeper machine slots.
-Local custody material lives under `custody/`. Treat the entire data
-directory as sensitive. Offline recovery uses the active root code with
-the recovery slots and epoch records in a restored log.
-The agent of the node has a distinct client key. Its identity derives from the independent node seed
-wrapped alongside the primary master key. Standby transfers exclude the seed. Cluster server certificate renewal reuses the existing
+`node.seed` (mode 0600) derives the signing key, TLS key and WireGuard
+key of the node and the machine key of its local store. The local store
+under `custody/` holds the guard key versions and the custody material,
+each sealed under the machine key. A start removes the material that no
+record names or that the leader may not hold under its control state. Treat the entire data directory as
+sensitive. The seed has no recovery copy and never leaves the machine.
+The node's agent connects with the TLS key of the same seed. A
+[leader replacement](../../../docs/engineering/secrets.md#replacing-the-leaders-identity)
+gives the node a new seed.
+Cluster server certificate renewal reuses the existing
 cluster CA and primary key. A supervisor restart occurs before expiry.
+[Cluster CA rotation](../../../docs/engineering/secrets.md#rotating-the-internal-cluster-ca)
+replaces both keys on commit. The host retires the old member TLS
+connections, renews its own worker certificate locally and reschedules
+the renewal deadline. The public listener stays available for recovery.
 
 The primary follows committed S3 settings unless `--backup-directory DIR`
 overrides the log destination. The Replication panel reports durable and
 uploaded outer blocks. The [backup scheme](../../../docs/engineering/primary-log-backup.md)
 stores objects under `physical-v1/<log-id>/`. After a disaster, copy one
 complete history prefix, including compacted objects, into a directory.
-Use a trusted source and check the expected tenant ID. Startup authenticates
-the control chain and the seals required by each epoch. A valid prefix alone cannot show that
+Use a trusted source and check the expected cluster ID. Startup authenticates
+the control sequence and the seal that each block requires. A valid prefix alone cannot show that
 the backup contains the latest block.
 
 ```sh
-opendeploy-node restore /srv/history /srv/restored --single
-opendeploy-node init --data /srv/restored --root-key-file /run/private/root-key
+opendeploy-node restore /srv/history /srv/restored --tenant "$CLUSTER_ID"
 ```
 
 The output directory must be new. A successful restore starts a new physical
-history. Start the primary against the restored directory with the same
-origin, TLS and web settings. The capabilities of the node come from the
-restored history.
-Keep the restored primary isolated from any previous live primary.
+history. The restored directory holds no `node.seed` and no local store.
+Startup never replaces an identity, and a machine without the leader's
+`node.seed` refuses to start. `root replace-leader-identity` with
+`--accept-head` refuses a history with another core head. The restore of a lost leader on such a
+directory with the root is **planned**. See
+[leader identity and root recovery](../../../docs/future-work/leader-identity-and-root-recovery.md#restore-of-a-lost-leader).
+The capabilities of the node come from the restored history.
+Keep a restored primary isolated from any previous live primary.
 Asset **content** needs its own copy. Preserve the local `assets/` directory
 for local-only uploads or keep the referenced object bucket available.
 A physical log backup contains asset records and hashes. It does not include
@@ -148,6 +183,6 @@ storage and protocol independently.
 The [integration differences](../../../docs/go-divergences.md)
 include operation ID changes and retired endpoints. Host-supplied web
 certificates are supported. Workload certificates, shared unlock schemes,
-general user operation signatures, historical pruning and checkpointing
-are outside this build. Genesis records `Forever` for all five retention
+general user operation signatures, historical pruning and replay from a
+checkpoint are outside this build. Genesis records `Forever` for all five retention
 classes.

@@ -1,145 +1,114 @@
-//! A link carries an ordinary issuer-signed key create. Resolve its ID and
-//! recheck live authority against staged state on every redemption.
+//! The issuer registers a copy before sharing its private key. Later uses
+//! check the permanent credential, current permissions and parent policy.
 use super::*;
 use crate::{
-    Entity, Mutation,
-    verifier::proof::{decode_proof, ed, require, valid_public, verify_key_create},
+    Change, EntityView, Mutation,
+    verifier::proof::{decode_proof, ed, require},
 };
 use datamodel::{
     authority::{CopyKey, redemption},
+    block::WriteEvent,
     operation_id::client,
-    protocols::{AuthoredWrite, RecoveryPlan, RedemptionContext},
+    protocols::{RecoveryPlan, RedemptionContext},
     wire::CoreEvent,
 };
 
-fn signed(write: &AuthoredWrite, operation: u32) -> Result<CoreEvent> {
-    let mut event = write.signing_event(operation, None)?;
-    event.signature = Some(write.signature.as_ref().ok_or(Error::Denied)?.0.clone());
-    Ok(event)
+fn signed(proposal: &WriteEvent, operation: u32) -> Result<CoreEvent> {
+    require(proposal.header.operation_id == operation && proposal.signature.is_some())?;
+    Ok(CoreEvent::from_full(proposal))
 }
 
 impl State<'_> {
     fn stored_copy(&self, operation: u32, id: u64) -> Result<CopyKey> {
         match operation {
             client::ENROLLMENT_REQUEST => Ok(CopyKey::Node(self.require(id)?)),
+            client::REQUEST_AGENT_SESSION => Ok(CopyKey::Agent(self.require(id)?)),
             client::ACCEPT_INVITE => Ok(CopyKey::Invite(self.require(id)?)),
             client::REDEEM_RECOVERY => Ok(CopyKey::Recovery(self.require(id)?)),
             _ => Err(Error::Denied),
         }
     }
 
-    /// An exact retry may resolve an existing key, but the public key must
-    /// never acquire a different parent, issuer, purpose or recovery target.
-    fn registered_copy(&self, c: &CopyKey) -> Result<Option<u64>> {
-        let id = match self {
-            Self::Committed(e) => e.indexes().laws.access.copy_key(c.public_key()),
-            Self::Writer(w) => w.view().laws().access.copy_key(c.public_key()),
-        };
-        if let Some(id) = id {
-            require(self.stored_copy(c.operation_id(), id)?.assigned(id) == c.assigned(id))?;
-        } else {
-            require(valid_public(c.public_key()))?;
+    /// A registered copy outlives its issuer's temporary signing key.
+    /// The binding to a permanent key and user is immutable.
+    pub(super) fn check_copy_issuer(&self, copy: &CopyKey) -> Result<()> {
+        let issuer = self.require_view::<UserSigningKey>(copy.issuer_id())?;
+        let parent = self.require_view::<UserKey>(issuer.user_key_id())?;
+        require(
+            parent.status() == UserKeyStatus::Active
+                && issuer.user_id() == parent.user_id()
+                && self
+                    .require_view::<User>(issuer.user_id())?
+                    .unredacted()
+                    .status()
+                    == UserStatus::Active,
+        )?;
+        if let CopyKey::Agent(k) = copy {
+            let link = self.require_view::<AgentSessionInvite>(k.invite_id)?;
+            return require(link.unredacted().user_id() == issuer.user_id());
         }
-        Ok(id)
+        let rights = Permissions::load(self, Subject::User(issuer.user_id()), false)?;
+        require(match copy {
+            CopyKey::Node(_) => rights.node(AuthzNodePermission::Enrol),
+            _ => rights.is_cluster_admin(),
+        })
     }
 
-    fn redemption_context(
-        &self,
-        at: i64,
-        rp: &str,
-        c: &CopyKey,
-        create: Option<&CoreEvent>,
-    ) -> Result<RedemptionContext> {
-        let tenant = self.require::<ControlRecord>(1)?.statement.digest();
-        let issuer = self.require::<UserSigningKey>(c.issuer_id())?;
-        let parent = self.require::<UserKey>(issuer.user_key_id)?;
-        require(
-            issuer.revoked_at.is_none()
-                && issuer.expires_at > at
-                && parent.revoked_at.is_none()
-                && issuer.user_id == parent.user_id
-                && self.require::<User>(issuer.user_id)?.unredacted.status == UserStatus::Active
-                && {
-                    let rights = Permissions::load(self, Subject::User(issuer.user_id), false)?;
-                    match c {
-                        CopyKey::Node(_) => rights.node(AuthzNodePermission::Enrol),
-                        _ => rights.is_cluster_admin(),
-                    }
-                },
-        )?;
-        if let Some(event) = create {
-            verify_key_create(&tenant, event, &issuer, at)?;
-        }
-        let recovery = match c.operation_id() {
-            client::ENROLLMENT_REQUEST => {
-                let invite = self.require::<NodeInvite>(c.parent_id())?;
-                let u = &invite.unredacted;
+    fn check_copy(&self, at: i64, copy: &CopyKey) -> Result<Option<UserRecovery>> {
+        self.check_copy_issuer(copy)?;
+        match copy {
+            CopyKey::Node(k) => {
+                let link = self.require_view::<NodeInvite>(k.invite_id)?;
+                let u = link.unredacted();
                 require(
-                    invite.redacted.link_key.is_empty()
-                        && u.expires_at.is_none_or(|t| t > at)
-                        && u.revoked_at.is_none()
-                        && u.max_uses.is_none_or(|m| u.uses < m.0),
+                    u.expires_at().is_none_or(|t| t > at)
+                        && u.status() == NodeInviteStatus::Active
+                        && u.max_uses().is_none_or(|m| u.uses() < m.0),
                 )?;
-                None
             }
-            client::ACCEPT_INVITE => {
-                let link = self.require::<UserInvite>(c.parent_id())?;
-                let u = &link.unredacted;
+            CopyKey::Agent(k) => {
+                let link = self.require_view::<AgentSessionInvite>(k.invite_id)?;
+                require(crate::submission::agent_invite_open(link.unredacted(), at))?;
+            }
+            CopyKey::Invite(k) => {
+                let link = self.require_view::<UserInvite>(k.invite_id)?;
+                let u = link.unredacted();
                 require(
-                    c.target_user_id() == 0
-                        && link.redacted.link_key.is_empty()
-                        && u.expires_at > at
-                        && u.revoked_at.is_none()
-                        && u.max_uses.is_none_or(|m| u.uses < m.0),
+                    u.expires_at() > at
+                        && u.status() == UserInviteStatus::Active
+                        && u.max_uses().is_none_or(|m| u.uses() < m.0),
                 )?;
-                None
             }
-            client::REDEEM_RECOVERY => {
-                let record = self.require::<UserRecovery>(c.parent_id())?;
-                let r = &record.unredacted;
-                let user = c.target_user_id();
+            CopyKey::Recovery(k) => {
+                let r = self.require::<UserRecovery>(k.recovery_id)?;
                 require(
-                    user == r.user_id
+                    k.target_user_id == r.user_id
                         && r.expires_at > at
-                        && r.revoked_at.is_none()
-                        && r.redeemed_at.is_none()
-                        && record.redacted.link_key.is_empty(),
+                        && r.status == UserRecoveryStatus::Active
+                        && self.require_view::<User>(r.user_id)?.unredacted().status()
+                            == UserStatus::Active,
                 )?;
-                let row = self.latest::<User>(user)?;
-                let u = row.value.ok_or(Error::Denied)?;
-                require(
-                    matches!(
-                        u.unredacted.status,
-                        UserStatus::Active | UserStatus::RecoveringLocked
-                    ) && u.redacted.password_hash.is_none(),
-                )?;
-                let refs: Vec<_> = match self {
-                    Self::Committed(e) => {
-                        e.indexes().laws.referring_to(series::USER, user).collect()
-                    }
-                    Self::Writer(w) => w.view().referring_to(series::USER, user).collect(),
-                };
-                let mut credentials = vec![];
-                for (_, id) in refs.into_iter().filter(|(ty, _)| *ty == series::USER_KEY) {
-                    let k = self.require::<UserKey>(id)?;
-                    if k.revoked_at.is_none() {
-                        credentials.push(k);
-                    }
-                }
-                require(!credentials.is_empty())?;
-                credentials.sort_by_key(|k| k.id);
-                Some(RecoveryPlan {
-                    record,
-                    user_version: row.metadata.authorship.version.0,
-                    invite: u.unredacted.invite,
-                    credentials,
-                })
+                return Ok(Some(r));
             }
-            _ => return Err(Error::Denied),
+        }
+        Ok(None)
+    }
+
+    fn redemption_context(&self, at: i64, rp: &str, copy: CopyKey) -> Result<RedemptionContext> {
+        let recovery = if let Some(record) = self.check_copy(at, &copy)? {
+            let row = self.latest::<User>(record.user_id)?;
+            Some(RecoveryPlan {
+                credentials: self.live_keys(record.user_id)?,
+                record,
+                user_version: row.metadata.authorship.version.0,
+                user: row.value.ok_or(Error::Denied)?,
+            })
+        } else {
+            None
         };
         Ok(RedemptionContext {
-            tenant,
-            issuer_key: issuer.public_key,
+            tenant: self.tenant(),
+            copy_key: copy,
             issued_at: at,
             relying_party_id: rp.into(),
             recovery,
@@ -153,86 +122,107 @@ impl WriteContext<'_> {
         let proof = decode_proof(&event, self.time())?;
         let state = State::Writer(self);
         let key = state.stored_copy(client::ENROLLMENT_REQUEST, proof.key_id)?;
-        require(key.parent_id() == op.header.author && proof.assertion.is_none())?;
-        let ctx = state.redemption_context(self.time(), "", &key, None)?;
+        require(
+            key.parent_id() == op.header.author
+                && proof.scheme == datamodel::authority::ProofScheme::Ed25519,
+        )?;
+        // request_enrollment reports a closed parent with its own refusal code.
+        state.check_copy_issuer(&key)?;
+        let tenant = state.tenant();
         ed(
             key.public_key(),
-            &proof.challenge(&ctx.tenant, &event, None)?,
+            &proof.challenge(&tenant, &event, None)?,
             &proof.signature,
-        )
+        )?;
+        let [Change::Create(EntityView::Node(node))] = op.changes.as_slice() else {
+            return Err(Error::Rule(crate::Rule::NodeEnrollmentShape));
+        };
+        crate::verifier::proof::check_enrollment(&tenant, &node.unredacted())
     }
 }
 
 impl Engine {
-    pub fn check_signed_link(
+    /// Only a holder may read the target's complete recovery plan.
+    pub fn check_link_holder(
         &self,
         at: i64,
         rp: &str,
-        create: &AuthoredWrite,
+        request: &datamodel::protocols::SignedLinkCheck,
     ) -> Result<RedemptionContext> {
-        let key = CopyKey::from_create(create)?;
-        let event = signed(create, client::ENTITY_WRITES)?;
         let state = State::Committed(self);
-        state.registered_copy(&key)?;
-        state.redemption_context(at, rp, &key, Some(&event))
+        let key = state.stored_copy(request.operation_id, request.key_id)?;
+        ed(
+            key.public_key(),
+            &datamodel::protocols::SignedLinkCheck::digest(request.operation_id, request.key_id),
+            &request.proof,
+        )?;
+        state.redemption_context(at, rp, key)
     }
 
-    /// A retry returns the original ID without adding another event.
-    /// Registration by itself consumes no use and grants no account access.
-    pub fn register_link_key(&mut self, now: i64, create: AuthoredWrite) -> Result<u64> {
-        let key = CopyKey::from_create(&create)?;
-        let event = signed(&create, client::ENTITY_WRITES)?;
+    /// A copy is an ordinary issuer-signed create. It consumes no use.
+    pub fn register_link_key(&mut self, now: i64, create: Operation) -> Result<u64> {
+        let [change] = create.changes.as_slice() else {
+            return Err(Error::Form(datamodel::wire::MalformedReason::Body));
+        };
+        let key = crate::body(CopyKey::created(&create.header, change))?;
+        let event = signed(&create.proposal(), client::REGISTER_LINK_KEY)?;
         self.write(now, |w| {
-            let state = State::Writer(w);
-            state.redemption_context(w.time(), "", &key, Some(&event))?;
-            if let Some(id) = state.registered_copy(&key)? {
-                return Ok(id);
-            }
-            w.record_copy_key(event.header, create.signature.ok_or(Error::Denied)?, &key)
+            require(decode_proof(&event, w.time())?.key_id == key.issuer_id())?;
+            State::Writer(w).check_copy(w.time(), &key)?;
+            let id = w.next_id(match key {
+                CopyKey::Invite(_) => series::USER_INVITE_KEY,
+                CopyKey::Node(_) => series::NODE_INVITE_KEY,
+                CopyKey::Recovery(_) => series::USER_RECOVERY_KEY,
+                CopyKey::Agent(_) => series::AGENT_INVITE_KEY,
+            });
+            let delta = w.prepare_changes([Mutation::Create(key.assigned(id))])?;
+            w.apply(event.header, create.signature, delta)?;
+            Ok(id)
         })
     }
 
-    pub fn redeem_signed_link(&mut self, now: i64, write: AuthoredWrite) -> Result<u64> {
-        let op = match write.author_kind {
+    pub fn redeem_signed_link(&mut self, now: i64, write: Operation) -> Result<u64> {
+        let op = match write.header.author_kind {
             AuthorKind::UserInvite => client::ACCEPT_INVITE,
             AuthorKind::UserRecovery => client::REDEEM_RECOVERY,
             _ => return Err(Error::Denied),
         };
-        let event = signed(&write, op)?;
+        let proposal = write.proposal();
+        let event = signed(&proposal, op)?;
+        let mut changes = write.changes;
         self.write(now, |w| {
             let h = &event.header;
             let proof = decode_proof(&event, w.time())?;
             let state = State::Writer(w);
             let c = state.stored_copy(op, proof.key_id)?;
-            require(h.session.is_none() && h.author == c.parent_id() && proof.assertion.is_none())?;
-            let ctx = state.redemption_context(w.time(), "", &c, None)?;
-            let mut changes = write
-                .mutations
-                .iter()
-                .cloned()
-                .map(Mutation::try_from)
-                .collect::<std::result::Result<Vec<_>, _>>()?;
-            let Some(Mutation::Create(Entity::UserKey(key))) = changes.last() else {
+            require(
+                h.session.is_none()
+                    && h.author == c.parent_id()
+                    && proof.scheme == datamodel::authority::ProofScheme::Ed25519,
+            )?;
+            let ctx = state.redemption_context(w.time(), "", c)?;
+            let c = &ctx.copy_key;
+            let Some(Change::Create(EntityView::UserKey(key))) = changes.last() else {
                 return Err(Error::Denied);
             };
-            let UserKeyMaterial::WebAuthnKey(material) = &key.material else {
-                return Err(Error::Denied);
-            };
+            crate::verifier::proof::validate_credential_view(key.material())?;
             let (name, handle) = match changes.first() {
-                Some(Mutation::Create(Entity::User(u))) => (
-                    u.redacted.name.clone(),
-                    u.redacted.web_authn_id.clone(),
+                Some(Change::Create(EntityView::User(u))) => (
+                    u.redacted().name().map(|n| NonEmptyString(n.into())),
+                    u.redacted().web_authn_id().to_vec(),
                 ),
-                Some(Mutation::Update {
-                    entity: Entity::User(_),
+                Some(Change::Update {
+                    entity: EntityView::User(_),
                     ..
                 }) => (None, vec![]),
                 _ => return Err(Error::Denied),
             };
-            let expected = redemption(&c, &ctx, h.author_time, name, handle, material.clone())
+            let material = key.material().to_owned_record()?;
+            let expected = redemption(c, &ctx, h.author_time, name, handle, material)
                 .map_err(|_| Error::Denied)?;
             require(
-                expected.author_kind == h.author_kind && expected.mutations == write.mutations,
+                expected.header.author_kind == h.author_kind
+                    && expected.mutations == proposal.mutations,
             )?;
             ed(
                 c.public_key(),
@@ -242,29 +232,23 @@ impl Engine {
                 &proof.signature,
             )?;
             let id = if ctx.recovery.is_some() {
-                let id = c.target_user_id();
-                let Mutation::Update {
-                    entity: Entity::User(u),
-                    ..
-                } = &mut changes[0]
-                else {
-                    unreachable!()
-                };
-                u.redacted = w.view().require::<User>(id)?.redacted;
-                id
+                c.target_user_id()
             } else {
                 let id = w.next_id(series::USER);
-                let Mutation::Create(u) = &mut changes[0] else {
+                let Change::Create(u) = &mut changes[0] else {
                     unreachable!()
                 };
                 u.assign(id)?;
                 id
             };
-            let Mutation::Create(Entity::UserKey(k)) = changes.last_mut().unwrap() else {
+            let Change::Create(EntityView::UserKey(k)) = changes.last_mut().unwrap() else {
                 unreachable!()
             };
-            k.id = w.next_id(series::USER_KEY);
-            k.user_id = id;
+            let key = w.next_id(series::USER_KEY);
+            *k = k.with(|e| {
+                e.id(key);
+                e.user_id(id);
+            })?;
             let delta = w.prepare_changes(changes)?;
             w.apply(event.header, write.signature, delta)?;
             if ctx.recovery.is_some() {

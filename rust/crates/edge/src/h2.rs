@@ -1,11 +1,12 @@
 //! A tunnel on one HTTP/2 request. Each body carries counted messages.
-use crate::{Body, Tenant, status};
+use crate::{Body, Tenant, cluster::Connections, status};
 use bytes::Bytes;
 use futures_util::stream;
 use http_body_util::{BodyExt, StreamBody};
 use hyper::{
     Request, Response, StatusCode,
     body::{Frame, Incoming},
+    rt::Executor,
 };
 use protocol::framing::{GUEST_LIMIT, StreamDecoder, prefix};
 use runtime::{
@@ -27,12 +28,13 @@ pub(crate) async fn open(
     tenant: Tenant,
     peer: Peer,
     source: IpAddr,
+    tunnels: Connections,
 ) -> Response<Body> {
     let Ok(connection) = gateway.connect_from(tenant, peer, Some(source)).await else {
         return status(StatusCode::SERVICE_UNAVAILABLE);
     };
     let (tx, rx) = mpsc::channel(WRITES);
-    tokio::spawn(drive(req.into_body(), tx, connection));
+    tunnels.execute(drive(req.into_body(), tx, connection));
     let frames = stream::unfold(rx, |mut rx| async move {
         let bytes = rx.recv().await?;
         Some((Ok::<_, io::Error>(Frame::data(bytes)), rx))

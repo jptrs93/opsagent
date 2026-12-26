@@ -15,7 +15,7 @@
 /// a deployment, a service account or a grant template that a suggestion
 /// names may be deleted or changed later, and no delete law lists an
 /// invite. The suggestion is then not offered.
-/// - For signed links link_key is empty. The administrator pre-signs a
+/// - The administrator signs a
 /// UserInviteKey create for each copy. Registration records the create
 /// without consuming a use. The private seed stays in the URL fragment.
 /// - A create states a max_uses of 1 to 1000.
@@ -27,11 +27,15 @@ type UserInvite@R27 {
     /// the users created with the invite
     uses@4: u32
     expires_at@5: i64
-    revoked_at@6: ?i64
+    status@6: enum UserInviteStatus@E9 {
+        Active@1
+        Revoked@2
+        transitions {
+            start -> Active
+            Active -> Revoked
+        }
+    }
     grants@7: []oneof { AuthzRules@1 | AuthzGrant.AuthzTemplateGrant@2 }
-    /// Legacy bearer. An empty value disables bearer redemption. Signed
-    /// redemption proves possession of the corresponding UserInviteKey.
-    link_key@8: string [redact]
     laws value {
         uses_within_limit@1 {
             assert max_uses is absent || uses <= max_uses ?? 0
@@ -42,13 +46,13 @@ type UserInvite@R27 {
             assert before.uses <= after.uses
         }
         revoked_once@3 on update {
-            assert before.revoked_at is absent || before.revoked_at == after.revoked_at
+            assert before.status != Revoked || after.status == Revoked
         }
         never_deleted@4 on delete {
             forbid true
         }
         fixed_after_creation@5 on update {
-            immutable (link_key, max_uses, expires_at)
+            immutable (max_uses, expires_at)
         }
     }
     laws access {

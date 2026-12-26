@@ -236,7 +236,7 @@ test("a refusal reads as a sentence with the entities it names", () => {
     });
     assert.equal(refusalView({code: "move_pins_old_version", entities: []}, context).text.endsWith("first."), true);
     assert.equal(refusalView({code: "secrets_locked", message: "Secrets store is locked"}, context).text,
-        "The secrets store is locked. Unlock it with the root key first: the new secret has to be sealed again.");
+        "The secrets store is locked. The leader does not hold the guard key, and the new secret cannot be sealed without it.");
     assert.equal(refusalView({code: "secret_name_exists"}, context).text,
         "The destination folder already holds a secret, plain value or folder named postgres_password.");
 });

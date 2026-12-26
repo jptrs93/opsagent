@@ -55,7 +55,7 @@ credentials through Rust's permanent login and signing paths. Omit
 - [apigen2](../../apigen2) generates the persistent entities, partition
   metadata, write headers and operation IDs from the shared spec. From the
   repository root, regenerate with
-  `e2e inspect datamodel | python3 -B backend/apigen2/generate.py`.
+  `bunait inspect datamodel | python3 -B backend/apigen2/generate.py`.
 - [schema.sql](schema.sql) keeps blocks, per-stream events, immutable
   mutations and the current per-series sums and next IDs. A unique index
   supports latest and historical reads. The transaction that appends a

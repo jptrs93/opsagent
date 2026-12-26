@@ -2,15 +2,18 @@
 //! accesses these, including while the tenant has a block in flight.
 use crate::{
     ConnectionId, Output, Reply, RequestId,
+    decisions::Decisions,
     node_subscription::{Data, Publication, Read, Subscription},
 };
 use blocklog::TenantId;
 use datamodel::protocols::SubscriptionMode;
 use datamodel::{
-    entities::core::{ControlRecord, ControlStatementParent},
-    protocols::NetworkProgress,
+    Record,
+    entities::core::Node,
+    protocols::{NetworkProgress, NodeHello},
+    wire::CheckpointPin,
 };
-use engine::{Engine, Error, Result};
+use engine::{Engine, Error, Result, series::NODE};
 use projection::{Delta, EntityScope, Forest, NodeForest};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -52,13 +55,15 @@ impl Tracker {
 #[derive(Debug, Default)]
 pub(super) struct Nodes {
     pub(super) seq: u64,
-    pub(super) control: Vec<ControlRecord>,
+    pub(super) decisions: Decisions,
+    /// The nodes of the standbys, as of the last decision.
+    pub(super) standbys: BTreeSet<u64>,
     pub(super) members: BTreeMap<u64, ConnectionId>,
     pub(super) sessions: BTreeMap<ConnectionId, u64>,
     pub(super) streams: BTreeMap<u64, Subscription>,
     pub(super) primary: u64,
     projection: Option<NodeForest>,
-    // Initialised at the handoff. Reconnect always gets a fresh scope.
+    // Initialised at the welcome. Reconnect always gets a fresh scope.
     entities: BTreeMap<u64, EntityScope>,
     tracker: Tracker,
 }
@@ -108,11 +113,15 @@ impl Nodes {
         self.select(engine, node, entities)
     }
 
+    pub(super) fn refresh(&mut self, engine: &Engine) {
+        let state = &engine.control().expect("a founded cluster").state;
+        self.standbys = control::standbys(state)
+            .map(|p| engine.bound_node(p.id).expect("a standby has a node"))
+            .collect();
+    }
+
     fn select(&self, engine: &Engine, node: u64, entities: bool) -> Result<SubscriptionMode> {
-        if engine
-            .control()?
-            .is_some_and(|r| r.statement.standbys.iter().any(|m| m.node_id == node))
-        {
+        if self.standbys.contains(&node) {
             return Ok(SubscriptionMode::Full);
         }
         // member_opening checks admission. Worker participation is
@@ -129,7 +138,7 @@ impl Nodes {
         }
         // The local worker shares a host with the primary's own key store.
         Ok(
-            if node != self.primary && engine.assignment(node)?.is_some() {
+            if node != self.primary && crate::secrets::seat(engine, node)?.is_some() {
                 SubscriptionMode::Redacted
             } else {
                 SubscriptionMode::Projection
@@ -142,18 +151,9 @@ impl Nodes {
         self.streams.get_mut(node)
     }
 
-    /// A successor takes effect immediately after its signed resume point.
-    fn epoch_at(&self, seq: u64) -> Option<&ControlRecord> {
-        if seq == 0 || seq > self.seq {
-            return None;
-        }
-        self.control
-            .iter()
-            .rev()
-            .find(|record| match &record.statement.parent {
-                ControlStatementParent::ControlGenesis(_) => true,
-                ControlStatementParent::ControlSuccessor(p) => seq > p.resume_from.block_seq.0,
-            })
+    pub(super) fn rebase(&self, engine: &Engine, pin: Option<&CheckpointPin>) -> Result<Reply> {
+        let sequence = self.decisions.sequence(engine, pin)?;
+        Ok(Reply::Rebase(Box::new(sequence)))
     }
 
     pub(super) fn welcome(
@@ -161,7 +161,7 @@ impl Nodes {
         engine: &Engine,
         connection: ConnectionId,
         id: RequestId,
-        hello: datamodel::protocols::NodeHello,
+        hello: NodeHello,
     ) -> Result<Reply> {
         let &node = self.sessions.get(&connection).ok_or(Error::Denied)?;
         if hello.cluster_protocol_version != crate::enrollment::PROTOCOL_VERSION
@@ -172,40 +172,45 @@ impl Nodes {
         let opening = engine.member_opening(node)?;
         let mode = self.select(engine, node, hello.entities)?;
         let through = match mode {
-            SubscriptionMode::Redacted | SubscriptionMode::Entities => match hello.redacted_through
-            {
+            SubscriptionMode::Redacted | SubscriptionMode::Entities => {
+                match &hello.redacted_through {
+                    None => 0,
+                    Some(c) if self.decisions.head_at(c.block_seq.0) == Some(&c.control_head) => {
+                        c.block_seq.0
+                    }
+                    Some(_) => return self.rebase(engine, hello.checkpoint.as_ref()),
+                }
+            }
+            SubscriptionMode::Full => match &hello.full_through {
                 None => 0,
                 Some(c)
-                    if self
-                        .epoch_at(c.block_seq.0)
-                        .is_some_and(|r| r.statement.digest() == c.control_hash) =>
+                    if c.block_seq > 0
+                        && (c.block_seq != self.seq
+                            || engine.block_reference().as_ref() == Some(c)) =>
                 {
-                    c.block_seq.0
+                    c.block_seq
                 }
-                Some(_) => return Ok(Reply::Rebase(self.control.clone())),
-            },
-            SubscriptionMode::Full => match hello.full_through {
-                None => 0,
-                Some(c)
-                    if self
-                        .epoch_at(c.block_seq.0)
-                        .is_some_and(|r| r.statement.sequence == c.epoch)
-                        && (c.block_seq.0 != self.seq
-                            || engine.block_reference().as_ref() == Some(&c)) =>
-                {
-                    c.block_seq.0
-                }
-                Some(_) => return Ok(Reply::Rebase(self.control.clone())),
+                Some(_) => return self.rebase(engine, hello.checkpoint.as_ref()),
             },
             SubscriptionMode::Projection => self.seq,
         };
         if through > self.seq {
-            return Ok(Reply::Rebase(self.control.clone()));
+            return self.rebase(engine, hello.checkpoint.as_ref());
         }
-        self.streams.insert(
-            node,
-            Subscription::new(connection, id, mode, through, self.seq),
-        );
+        if mode == SubscriptionMode::Entities {
+            let mut scope = EntityScope::default();
+            for row in engine.history::<Node>(node)? {
+                if let Some(value) = row.value {
+                    scope.record(row.metadata.authorship.version.0, value.encoded());
+                }
+            }
+            self.entities.insert(node, scope);
+        }
+        let mut stream = Subscription::new(connection, id, mode, through, self.seq);
+        if mode == SubscriptionMode::Projection {
+            stream.control = Some(self.decisions.sequence(engine, hello.checkpoint.as_ref())?);
+        }
+        self.streams.insert(node, stream);
         Ok(Reply::Welcome(Box::new(
             datamodel::protocols::NodeWelcome {
                 cluster_protocol_version: crate::enrollment::PROTOCOL_VERSION,
@@ -235,20 +240,18 @@ impl Nodes {
         stream.advance(
             tenant,
             self.seq,
-            || {
+            |control| {
                 // All live workers participate in route withdrawals, even
                 // when they derive their own projections from entities.
                 let projection = self
                     .projection
                     .get_or_insert_with(|| NodeForest::build(forest));
                 if mode == SubscriptionMode::Entities {
-                    let scope = self.entities.entry(node).or_default();
+                    let scope = self.entities.get_mut(&node).unwrap();
                     return Data::EntitySnapshot(scope.snapshot(forest, node, self.seq));
                 }
                 let mut frame = projection.snapshot(node, self.seq).unwrap();
-                if mode == SubscriptionMode::Projection {
-                    frame.control = self.control.clone();
-                }
+                frame.control = control;
                 Data::Projection(frame, None)
             },
             out,
@@ -256,7 +259,7 @@ impl Nodes {
     }
 
     pub(super) fn report(&mut self, connection: ConnectionId, progress: NetworkProgress) {
-        if progress.reconciliation_error.is_none() {
+        if !progress.reconciliation_error {
             self.tracker.clear(connection, Some(progress.applied_seq));
         }
     }
@@ -269,7 +272,7 @@ impl Nodes {
         block: &datamodel::block::Block,
         bytes: u64,
         out: &mut VecDeque<Output>,
-    ) -> Vec<(u64, ConnectionId)> {
+    ) -> Result<Vec<(u64, ConnectionId)>> {
         let seq = block.block_seq.0;
         self.seq = seq;
         let drains = &engine.indexes().drains;
@@ -308,25 +311,33 @@ impl Nodes {
                 .collect();
             self.tracker.start(instance, seq, awaiting);
         }
-        let changed = block
-            .core
-            .as_ref()
-            .and_then(|c| c.events.first())
+        let decides = block
+            .writes
+            .first()
             .is_some_and(|e| e.header.operation_id == engine::control::APPLY_CONTROL);
+        let decision = decides.then(|| self.decisions.delta(engine)).transpose()?;
+        let has_core = block.writes.iter().any(|w| w.touches_core());
+        for m in block.writes.iter().flat_map(|w| &w.mutations) {
+            if m.header.entity_type == NODE
+                && let Some(body) = &m.body.payload
+                && let Some(scope) = self.entities.get_mut(&m.header.entity_id)
+            {
+                scope.record(m.header.version, body.clone());
+            }
+        }
         let published = Publication::new(block, bytes);
         let mut slow = vec![];
         for (&node, stream) in &mut self.streams {
             let mut frame = publication.frames.remove(&node);
-            if changed
-                && stream.mode == SubscriptionMode::Projection
+            if stream.mode == SubscriptionMode::Projection
                 && let Some(f) = &mut frame
             {
-                f.control.push(self.control.last().unwrap().clone());
+                f.control = decision.clone();
             }
             let entities = || {
                 // Only core can change this scope. Reported-only blocks
                 // still advance every member's cursor with an empty delta.
-                if block.core.is_none() {
+                if !has_core {
                     return datamodel::protocols::EntityFrame {
                         block_seq: seq,
                         entries: vec![],
@@ -341,7 +352,7 @@ impl Nodes {
                 slow.push((node, stream.connection));
             }
         }
-        slow
+        Ok(slow)
     }
 }
 
@@ -383,11 +394,11 @@ mod tests {
             applied_seq,
             reconciliation_error,
         };
-        nodes.report(b, progress(110, None));
-        nodes.report(a, progress(110, Some("failed".into())));
-        nodes.report(a, progress(99, None));
+        nodes.report(b, progress(110, false));
+        nodes.report(a, progress(110, true));
+        nodes.report(a, progress(99, false));
         assert!(!nodes.ready());
-        nodes.report(a, progress(100, None));
+        nodes.report(a, progress(100, false));
         assert_eq!(nodes.take_releases(), [42]);
         nodes.connect(1, next);
         assert_eq!(nodes.take_releases(), [43]);
@@ -397,7 +408,7 @@ mod tests {
         );
         nodes.tracker.start(44, 108, BTreeSet::from([next, b]));
         assert!(!nodes.disconnect(1, a));
-        nodes.report(a, progress(110, None));
+        nodes.report(a, progress(110, false));
         assert!(nodes.disconnect(2, b));
         assert!(!nodes.ready());
         assert!(nodes.disconnect(1, next));

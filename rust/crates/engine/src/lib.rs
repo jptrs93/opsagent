@@ -32,8 +32,8 @@ mod validation;
 pub mod verifier;
 mod writer;
 
-pub use commit::{Committed, Committer, EntityChange, EntityChanges, record};
-pub use datamodel::operations::{Entity, EntityRecord, EntityType, Mutation};
+pub use commit::{BLOCK_VERSION, Committed, Committer, EntityChange, EntityChanges, record};
+pub use datamodel::operations::{Change, Entity, EntityRecord, EntityType, EntityView, Mutation};
 pub(crate) use datamodel::wire::MalformedReason as Form;
 pub use datamodel::{laws as law, wire::OperationRule as Rule};
 pub use delta::View;
@@ -41,11 +41,12 @@ pub use deployments::node as placement_node;
 pub use deployments::pins as deployment_pins;
 pub use deployments::{DeploymentNames, Deployments};
 pub use entity_index::EntityIndex;
-pub(crate) use error::hold;
 pub use error::{Error, Result};
+pub(crate) use error::{body, hold, permit};
 pub use history::{
     DeletedDeployment, DeletedFilter, DeletedPage, DeploymentChange, DeploymentChanges,
 };
+pub use hosting::public_origin;
 pub use ingress::{ingress_pins, publish_addresses, publishes};
 pub use laws::{Access, AssetEntry, Files, LawIndexes, Names, Reports, VaultEntry};
 pub use permissions::{Caller, Identity, Permissions, account, builtin, root};
@@ -57,13 +58,20 @@ pub use store::{Engine, Version};
 pub use writer::{BlockLog, Operation, Proposal, WriteContext};
 
 use datamodel::{
-    Record as _, entities::core::Deployment, materialised::WriteMetadata, storage::Element,
+    Record as _, materialised::WriteMetadata, storage::Element, views::core::DeploymentView,
 };
 use matstate::{
     Error as StorageError, Index, Indexes, KeyIndex, KeyIndexes, MatState, Record, ResolvedChanges,
     SeriesSpec,
 };
 use std::cmp::Reverse;
+
+/// The value laws of an entity and the laws of its change from the version
+/// before it. A test of another crate calls this.
+#[doc(hidden)]
+pub fn check_value(value: &Entity, before: Option<&Entity>) -> Result<()> {
+    validation::validate_value(&value.into(), before.map(Into::into).as_ref())
+}
 
 pub fn key(id: u64, version: u32) -> [u8; 12] {
     let mut bytes = [0; 12];
@@ -118,35 +126,24 @@ impl TenantIndexes {
         series: u32,
         record: &Record,
     ) -> std::result::Result<(), StorageError> {
-        let element = Element::decode(&record.bytes).expect("stored element");
+        let (metadata, body) = store::element(&record.bytes).expect("stored element");
         let entity = id(&record.key);
         let version = u32::from_be_bytes(record.key[8..].try_into().unwrap());
         self.entities.versions.insert((series, entity), version);
-        if let Some(value) = element.value {
-            let v = Entity::decode(series, &value.0).expect("stored entity");
-            if let Entity::Instance(i) = &v {
-                if i.state == datamodel::entities::core::InstanceTarget::RunDraining {
-                    let meta = WriteMetadata::decode(&element.metadata.0)
-                        .expect("stored instance metadata");
-                    self.drains.insert(entity, meta.acceptance);
-                }
-                self.entities
-                    .instances
-                    .insert((i.deployment.deployment_id, entity));
-            }
-            self.laws.stage_mutation(&v, true);
+        if let Some(bytes) = body {
+            self.stage_stored(series, entity, metadata, bytes, true);
         } else {
             self.entities.deleted.insert((series, entity));
             if series == series::DEPLOYMENT {
                 // The deletion has no space. Read its predecessor once, including
                 // when creation and deletion were published in the same block.
                 let last = self.version(state, series, entity, version - 1)?.unwrap();
-                let deployment =
-                    Deployment::decode(&last.value.unwrap().0).expect("stored deployment");
-                let deleted = WriteMetadata::decode(&element.metadata.0).expect("stored deletion");
+                let deployment = DeploymentView::trusted_ref(&last.value.as_ref().unwrap().0)
+                    .expect("stored deployment");
+                let deleted = WriteMetadata::decode(metadata).expect("stored deletion");
                 self.entities.deleted_deployments.insert(
                     (Reverse(deleted.acceptance.write_seq), entity),
-                    deployment.unredacted.space_id.0,
+                    deployment.unredacted().space_id().0,
                 );
             }
         }
@@ -212,17 +209,72 @@ impl Index for TenantIndexes {
 }
 
 impl TenantIndexes {
-    fn release(&mut self, s: u32, record: &Record) {
-        let e = Element::decode(&record.bytes).expect("stored element");
-        let value = e.value.expect("updates follow a live version");
-        let old = Entity::decode(s, &value.0).expect("stored entity");
-        if let Entity::Instance(i) = &old {
-            self.drains.remove(&i.id);
-            self.entities
-                .instances
-                .remove(&(i.deployment.deployment_id, i.id));
+    // Status rows contribute just the reference to their subject. Deployment
+    // indexes use only the public fields. Never build the hidden image spec,
+    // environment map or status details during index rebuild and replacement.
+    fn stage_stored(&mut self, s: u32, id: u64, metadata: &[u8], bytes: &[u8], add: bool) {
+        use datamodel::views::reported::*;
+        use series::*;
+        let source = (s, id);
+        let mut edge = |target| self.laws.references.stage_edge(source, target, add);
+        match s {
+            INSTANCE_STATUS => edge((
+                INSTANCE,
+                InstanceStatusView::trusted_ref(bytes)
+                    .expect("stored status")
+                    .unredacted()
+                    .instance_id(),
+            )),
+            NODE_OBSERVED_STATUS => edge((
+                NODE,
+                NodeObservedStatusView::trusted_ref(bytes)
+                    .expect("stored observation")
+                    .unredacted()
+                    .node_id(),
+            )),
+            NODE_REPORTED_STATUS => edge((
+                NODE,
+                NodeReportedStatusView::trusted_ref(bytes)
+                    .expect("stored report")
+                    .unredacted()
+                    .node_id(),
+            )),
+            DEPLOYMENT => {
+                let d = DeploymentView::trusted_ref(bytes).expect("stored deployment");
+                let public = d.unredacted();
+                self.laws.deployments.stage_deployment(&public, add);
+                references::deployment_view(&public, edge);
+            }
+            _ => {
+                let v = EntityView::trusted(s, bytes.to_vec().into()).expect("stored entity");
+                if let EntityView::Instance(i) = &v {
+                    let placement = (i.deployment().deployment_id(), id);
+                    if add {
+                        if i.state() == datamodel::entities::core::InstanceTarget::RunDraining {
+                            let meta =
+                                WriteMetadata::decode(metadata).expect("stored instance metadata");
+                            self.drains.insert(id, meta.acceptance);
+                        }
+                        self.entities.instances.insert(placement);
+                    } else {
+                        self.drains.remove(&id);
+                        self.entities.instances.remove(&placement);
+                    }
+                }
+                self.laws.stage_mutation(&v, add);
+            }
         }
-        self.laws.stage_mutation(&old, false);
+    }
+
+    fn release(&mut self, s: u32, record: &Record) {
+        let (metadata, body) = store::element(&record.bytes).expect("stored element");
+        self.stage_stored(
+            s,
+            id(&record.key),
+            metadata,
+            body.expect("updates follow a live version"),
+            false,
+        );
     }
 
     fn refresh(

@@ -24,9 +24,9 @@ section { padding:18px 0; border-top:1px solid #dce0e8; break-inside:avoid }
 </header>
 <section id="expansion">
 <h2>From the log to a single mutation</h2>
-<p>Follow the first core write in block 42. The agent signs the proposal and the leader seals the accepted result. The mutation body shows the decoded fields of the stored record. Times are in UTC.</p>
+<p>The example expands write 146 in block 42. The agent signs the proposal and the leader seals the accepted result. The mutation body shows the decoded fields of the stored record. Times are in UTC.</p>
 <figure id="od-block-detail">
-  <div class="od-layers" role="group" aria-label="Example of a signed write in block 42. The first core write updates the plain value LOG_LEVEL to info.">
+  <div class="od-layers" role="group" aria-label="Example of a signed write in block 42. Write 146 updates the plain value LOG_LEVEL to info.">
     <div class="od-log">
       <div class="od-neighbour">…&ensp; Block 41</div>
       <div class="od-record">
@@ -37,21 +37,20 @@ section { padding:18px 0; border-top:1px solid #dce0e8; break-inside:avoid }
           <div class="od-field">Leader time <b>12:04:07</b></div>
         </div>
         <div class="od-group">
-          <div class="od-label">Core(3) stream</div>
-          <div class="od-open">Write 1</div>
-          <div class="od-field">Write 2 &nbsp; …</div>
-        </div>
-        <div class="od-group">
-          <div class="od-reported">Reported(4) stream</div>
-          <div class="od-field">Write 1, write 2 &nbsp; …</div>
+          <div class="od-label">Writes</div>
+          <div class="od-open">Write 146 · Core-only</div>
+          <div class="od-field">Write 147 <b>Reported-only</b></div>
+          <div class="od-field">Write 148 <b>Mixed</b></div>
+          <div class="od-field">Write 149 <b>Reported-only</b></div>
         </div>
         <div class="od-group">
           <div class="od-label">Block seal</div>
-          <div class="od-head">Core head <span>write_seq = 92</span></div>
-          <div class="od-field">Hash <b>32 bytes</b></div>
+          <div class="od-field">Last write <b>149</b></div>
+          <div class="od-head">Core head</div>
+          <div class="od-field">History hash <b>32 bytes</b></div>
           <div class="od-field">State root <b>32 bytes</b></div>
-          <div class="od-head">Reported head <span>write_seq = 57</span></div>
-          <div class="od-field">Hash <b>32 bytes</b></div>
+          <div class="od-head">Reported head</div>
+          <div class="od-field">History hash <b>32 bytes</b></div>
           <div class="od-field">State root <b>32 bytes</b></div>
         </div>
         <div class="od-group">
@@ -62,15 +61,15 @@ section { padding:18px 0; border-top:1px solid #dce0e8; break-inside:avoid }
     </div>
     <div class="od-write">
       <div class="od-record">
-        <h4>Core write 1</h4>
+        <h4>Write 146</h4>
         <div class="od-group">
           <div class="od-label">Write header</div>
-          <div class="od-field">Author kind <b>User(1)</b></div>
+          <div class="od-field">Author kind <b>Agent(9)</b></div>
           <div class="od-field">Author <b>User(7)</b></div>
-          <div class="od-field">Session <b>AgentSession(12)</b></div>
           <div class="od-field">Author time <b>12:04:06</b></div>
           <div class="od-field">Client operation <b>EntityWrites(28)</b></div>
           <div class="od-note">Encoded as operation_id = 0x0001001c</div>
+          <div class="od-field">Request nonce <b>8 bytes</b></div>
         </div>
         <div class="od-group">
           <div class="od-label">Mutations</div>
@@ -81,7 +80,6 @@ section { padding:18px 0; border-top:1px solid #dce0e8; break-inside:avoid }
           <div class="od-label">Write proof</div>
           <div class="od-note">Encoded in the write’s signature field</div>
           <div class="od-field">Key <b>AgentSigningKey(5)</b></div>
-          <div class="od-field">Nonce <b>32 bytes</b></div>
           <div class="od-field">Agent signature <b>Ed25519</b></div>
         </div>
       </div>
@@ -117,10 +115,10 @@ section { padding:18px 0; border-top:1px solid #dce0e8; break-inside:avoid }
   </div>
   <details>
     <summary>How to read the fields</summary>
-    <p>The header identifies the author as user 7. The agent used session 12 and signed the proposal with key 5. The client partition (1) and operation number (28) together form the operation ID.</p>
+    <p>The agent acts for user 7 and signs the proposal with key 5. The client partition (1) and operation number (28) together form the operation ID.</p>
     <p>Entity type 5 identifies <code>PlainValue</code>. This update produces version 4 of entity 18. The optional directory ID is absent.</p>
     <p>The diagram shows the full record. In redacted history, the ID and space ID remain visible. A commitment replaces the key and value together.</p>
-    <p>Each stream head records its last write sequence number, stream hash and state root. The leader signs a digest of the cluster ID, epoch, block sequence and both stream head digests.</p>
+    <p>Write numbers follow from the last write in the seal and the order of the list. Write 148 contributes its complete hash to both histories. The leader signs a digest of the cluster ID, epoch, block number, last write number and both head digests.</p>
   </details>
 <script>
 (() => {
@@ -156,9 +154,140 @@ section { padding:18px 0; border-top:1px solid #dce0e8; break-inside:avoid }
   draw();
 })();
 </script>
-  <figcaption><strong>Figure 1.</strong> The first core write in block 42, expanded to show one mutation. In <code>VerifiedWrites</code> mode, an agent acting for user 7 updates <code>LOG_LEVEL</code> to <code>info</code>. Times are in UTC.</figcaption>
+  <figcaption><strong>Figure 1.</strong> Write 146 in block 42, expanded to show one mutation. In <code>VerifiedWrites</code> mode, an agent acting for user 7 updates <code>LOG_LEVEL</code> to <code>info</code>. Times are in UTC.</figcaption>
 </figure>
 
+</section>
+<section>
+<h2>Principals and appointments</h2>
+<figure id="od-principal">
+  <div class="od-links">
+    <div class="od-record">
+      <h4>ControlPrincipal · 42</h4>
+      <div class="od-group">Signing key of principal 42</div>
+    </div>
+    <div class="od-roles">
+      <div><b>Node</b>Same signing key in Core</div>
+      <div><b>StandbyAssignment</b>May take over as leader</div>
+      <div><b>CustodyEntitlement · 17</b>May hold keys for space 7</div>
+      <div><b>ControlGrant</b>May authorise promotions</div>
+    </div>
+  </div>
+  <figcaption><strong>Figure 4.</strong> Principal 42 serves as both a standby and a custodian. Revoking its grant removes permission to approve promotions while leaving both roles intact.</figcaption>
+</figure>
+</section>
+<section>
+<h2>From a control decision to its materialised state</h2>
+<figure id="od-control-write">
+  <div class="od-decision">
+    <div class="od-record od-block">
+      <h4>Block 21 <span>Epoch 1</span></h4>
+      <div class="od-record od-event">
+        <h4>WriteEvent <span>Write 69</span></h4>
+        <div class="od-group">
+          <div class="od-field">Operation <b>System.ApplyControl</b></div>
+          <div class="od-field">Author <b>Node of A</b></div>
+          <div class="od-field">Outer signature <b>Absent</b></div>
+        </div>
+        <div class="od-group">
+          <div class="od-field">Mutation 1 <b>Update · version 3</b></div>
+          <div class="od-record od-inner">
+            <h4>ControlWrite</h4>
+            <div class="od-group">
+              <div class="od-field">Operation <b>Control.EntityWrites</b></div>
+            </div>
+            <div class="od-group">
+              <div class="od-label">Changes · 3 mutations</div>
+              <div class="od-change"><b>Create</b> ControlPrincipal(12) <span>v1</span></div>
+              <div class="od-change"><b>Delete</b> DistributorAssignment(4) <span>v2</span></div>
+              <div class="od-change"><b>Create</b> DistributorAssignment(5) <span>v1</span></div>
+              <div class="od-note">Assignment 5 names the new principal, 12.</div>
+            </div>
+            <div class="od-group">
+              <div class="od-field">Signatures <b>1 · Grantee</b></div>
+              <div class="od-note">The signer holds the ManageDistributors permission.</div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="od-sibling"><b>Write 70</b> Client.EntityWrites</div>
+      <div class="od-sibling"><b>Write 71</b> Cluster.NodeReport</div>
+      <div class="od-seal">Block seal</div>
+    </div>
+    <div class="od-replay" aria-hidden="true">Replay</div>
+    <div class="od-record od-result">
+      <h4>ControlState</h4>
+      <table aria-label="Materialised control state before and after write 69">
+        <thead>
+          <tr><td></td><th scope="col">Before</th><th scope="col">After</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row">Control sequence</th><td>2</td><td>3</td></tr>
+          <tr><th scope="row">Leadership epoch</th><td>1</td><td>1</td></tr>
+        </tbody>
+        <tbody>
+          <tr><th scope="rowgroup" colspan="3">Control principals</th></tr>
+          <tr><th scope="row">Last allocated ID</th><td>11</td><td>12</td></tr>
+        </tbody>
+        <tbody>
+          <tr><th scope="rowgroup" colspan="3">Distributor assignment</th></tr>
+          <tr><th scope="row">ID</th><td>4</td><td>5</td></tr>
+          <tr><th scope="row">Principal</th><td>7</td><td>12</td></tr>
+          <tr><th scope="row">Version</th><td>1</td><td>1</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+  <figcaption><strong>Figure 5.</strong> Principal 7 remains registered after its appointment ends. Principal 12 takes over as distributor with a new assignment at version 1. A continues to lead.</figcaption>
+</figure>
+</section>
+<section>
+<h2>Leadership and handover</h2>
+<figure id="od-handover">
+  <div class="od-epochs">
+    <div class="od-record">
+      <h4>Block 21 <span>Epoch 1 · Leader A</span></h4>
+      <div class="od-group">
+        <div class="od-label">Last block of epoch 1</div>
+        <div class="od-field">Write 69 <b>System.ApplyControl</b></div>
+        <div class="od-field">Write 70 <b>Client.EntityWrites</b></div>
+        <div class="od-field">Write 71 <b>Cluster.NodeReport</b></div>
+      </div>
+      <div class="od-group od-boundary">
+        <div class="od-label">Sealed block reference</div>
+        <div class="od-field">Block sequence <b>21</b></div>
+        <div class="od-field">Final write sequence <b>71</b></div>
+        <div class="od-field">Core head hash <b>C₂₁</b></div>
+        <div class="od-field">Reported head hash <b>R₂₁</b></div>
+      </div>
+      <div class="od-group">
+        <div class="od-field">Block seal <b>Signed by A</b></div>
+        <div class="od-note">Policy at control sequence 3</div>
+      </div>
+    </div>
+    <div class="od-record">
+      <h4>Block 22 <span>Epoch 2 · Leader B</span></h4>
+      <div class="od-group">
+        <div class="od-label">Only write · Promotion</div>
+        <div class="od-field">Write 72 <b>System.ApplyControl</b></div>
+        <div class="od-field">ControlWrite v4 <b>Control.EntityWrites</b></div>
+        <div class="od-field">Signer <b>Grantee with Promote at control seq 3</b></div>
+      </div>
+      <div class="od-group od-boundary od-resume">
+        <div class="od-label">LeaderAssignment v2 · B · resume_from</div>
+        <div class="od-field">block_seq <b>21</b></div>
+        <div class="od-field">write_seq <b>71</b></div>
+        <div class="od-field">core_head_hash <b>C₂₁</b></div>
+        <div class="od-field">reported_head_hash <b>R₂₁</b></div>
+      </div>
+      <div class="od-group">
+        <div class="od-field">Block seal <b>Signed by B</b></div>
+        <div class="od-note">Policy at control sequence 4</div>
+      </div>
+    </div>
+  </div>
+  <figcaption><strong>Figure 6.</strong> A handover in <code>VerifiedWrites</code>. B’s new leader assignment points back to A’s last sealed block. The same decision ends B’s standby appointment and appoints A as a standby.</figcaption>
+</figure>
 </section>
 </body>
 </html>

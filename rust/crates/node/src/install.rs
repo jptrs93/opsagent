@@ -46,6 +46,21 @@ enum Node {
         cluster_addr: String,
         #[arg(long)]
         invite: Option<String>,
+        /// Public wss://host/tunnel for certificate recovery, overriding the saved endpoint.
+        #[arg(long, value_parser = worker::parse_recovery_endpoint)]
+        recovery_endpoint: Option<String>,
+        /// Pin the cluster's genesis digest (64 hex digits) for enrolment.
+        #[arg(long)]
+        trusted_genesis: Option<String>,
+        /// Pin a control checkpoint as SEQ:HEX, the sequence number of a
+        /// decision and the 64 hex digits of its checkpoint digest. The
+        /// node then verifies control from the checkpoint in place of
+        /// genesis.
+        #[arg(long)]
+        trusted_checkpoint: Option<String>,
+        /// Follow and verify core history against the pinned genesis.
+        #[arg(long)]
+        verify_history: bool,
         #[arg(long)]
         underlay_address: Option<IpAddr>,
         #[arg(long)]
@@ -181,17 +196,17 @@ WantedBy=multi-user.target
 }
 
 /// Moves what the migration of a Go primary made into the data directory of
-/// that primary. The master key makes the primary, so it moves last, and a
+/// that primary. The node seed makes the primary, so it moves last, and a
 /// run that stopped part way is run again.
 fn adopt(migrated: &Path, data: &Path) -> Result<()> {
     ensure!(
-        !data.join("master.key").try_exists()?,
+        !data.join("node.seed").try_exists()?,
         "the data directory holds a primary already"
     );
     let mut names = fs::read_dir(migrated)?
         .map(|entry| entry.map(|entry| entry.file_name()))
         .collect::<std::io::Result<Vec<_>>>()?;
-    names.sort_by_key(|name| name == "master.key");
+    names.sort_by_key(|name| name == "node.seed");
     for name in names {
         fs::rename(migrated.join(&name), data.join(&name))
             .with_context(|| format!("moving {} into the data directory", name.display()))?;
@@ -242,6 +257,10 @@ pub(super) async fn install(cmd: Install) -> Result<()> {
             data,
             cluster_addr,
             invite,
+            recovery_endpoint,
+            trusted_genesis,
+            trusted_checkpoint,
+            verify_history,
             underlay_address,
             web_ca,
             release_url,
@@ -256,6 +275,15 @@ pub(super) async fn install(cmd: Install) -> Result<()> {
                 invite.is_some() || data.join("member/node.id").is_file(),
                 "provide a node invite"
             );
+            worker::initialize_identity(&data).map_err(anyhow::Error::from_boxed)?;
+            worker::configure_trust(
+                &data,
+                invite.as_deref(),
+                trusted_genesis.as_deref(),
+                trusted_checkpoint.as_deref(),
+                verify_history,
+            )
+            .map_err(anyhow::Error::from_boxed)?;
             let url = match release_url {
                 Some(url) => url,
                 None => {
@@ -274,11 +302,11 @@ pub(super) async fn install(cmd: Install) -> Result<()> {
             let feed = Feed::Subscribe {
                 cluster: cluster_addr,
                 release_url: url,
+                recovery_endpoint,
                 underlay_address,
                 web_ca,
             };
             let prepared = feed.source().unwrap().prepare(base, &version, None).await?;
-            worker::initialize_identity(&data).map_err(anyhow::Error::from_boxed)?;
             if let Some(link) = invite {
                 let member = data.join("member");
                 persist(&member.join("invite"), link.as_bytes())?;

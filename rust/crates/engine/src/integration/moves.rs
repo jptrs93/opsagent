@@ -8,15 +8,23 @@ const PLACEHOLDER: u64 = 1 << 52;
 fn setup(name: &str, entities: Vec<Entity>) -> Result<(File, Engine)> {
     let (file, mut engine) = File::create(name);
     permissions::bootstrap(&mut engine)?;
-    let mut changes = vec![
+    let spaces = vec![
         Mutation::Create(space(1, "default").into()),
         Mutation::Create(space(2, "apps").into()),
         Mutation::Create(space(3, "other").into()),
-        Mutation::Create(node().into()),
-        Mutation::Create(allow_nodes().into()),
     ];
+    let mut changes = vec![Mutation::Create(allow_nodes().into())];
     changes.extend(entities.into_iter().map(Mutation::Create));
-    engine.write(1, |w| fixture(w, changes))?;
+    engine.write(1, |w| {
+        fixture(w, spaces)?;
+        if changes
+            .iter()
+            .any(|m| matches!(m, Mutation::Create(Entity::Secret(_))))
+        {
+            fixture_keys(w, 3)?;
+        }
+        fixture(w, changes)
+    })?;
     engine.commit(&mut Log::default())?;
     Ok((file, engine))
 }
@@ -116,6 +124,21 @@ fn moved_deployment(space: u64) -> Mutation {
 }
 
 #[test]
+fn a_created_deployment_states_no_volume() -> Result<()> {
+    let (_file, mut e) = setup("create-volume", vec![stopped(2, 1).into()])?;
+    for volume in [2, 3, 9] {
+        let mut d = stopped(0, 1);
+        d.unredacted.name = DeploymentName("other".into());
+        d.unredacted.volume_id = Some(volume);
+        assert!(matches!(
+            e.submit(1, ADMIN, op(vec![Mutation::Create(d.into())])),
+            Err(Error::Law(&law::DEPLOYMENT_VOLUME_FROM_MOVE))
+        ));
+    }
+    Ok(())
+}
+
+#[test]
 fn deployment_move_checks_grants_and_all_referrers_atomically_and_replays() -> Result<()> {
     let (file, mut e) = setup(
         "move-deployment",
@@ -139,7 +162,7 @@ fn deployment_move_checks_grants_and_all_referrers_atomically_and_replays() -> R
             update(policy(target, 3)),
             delete(EntityType::Deployment, 2),
         ]);
-        request(DEPLOYMENT_MOVE, changes)
+        request(DEPLOYMENT_MOVE, changes).at(2)
     };
     assert!(matches!(
         e.submit(2, ADMIN, proposal(false)),
@@ -158,7 +181,7 @@ fn deployment_move_checks_grants_and_all_referrers_atomically_and_replays() -> R
     assert!(!e.has_pending_writes());
     assert!(e.latest::<AuthzGrant>(2)?.unwrap().value.is_some());
     let mut wrong = proposal(true);
-    wrong.changes[2] = update(address(PLACEHOLDER, 2));
+    wrong.changes[2] = update(address(PLACEHOLDER, 2)).into();
     assert!(matches!(
         e.submit(2, ADMIN, wrong),
         Err(Error::Rule(Rule::MoveMutationsDiffer))
@@ -166,13 +189,13 @@ fn deployment_move_checks_grants_and_all_referrers_atomically_and_replays() -> R
     let mut extra = proposal(true);
     let mut caller = address(PLACEHOLDER + 1, 2);
     caller.unredacted.scheduling.running = true;
-    extra.changes[2] = update(caller);
+    extra.changes[2] = update(caller).into();
     assert!(matches!(
         e.submit(2, ADMIN, extra),
         Err(Error::Rule(Rule::MoveMutationsDiffer))
     ));
     let mut wrong_volume = proposal(true);
-    wrong_volume.changes[1] = copy(2, stopped(0, 2));
+    wrong_volume.changes[1] = copy(2, stopped(0, 2)).into();
     assert!(matches!(
         e.submit(2, ADMIN, wrong_volume),
         Err(Error::Rule(Rule::MoveMutationsDiffer))
@@ -182,7 +205,7 @@ fn deployment_move_checks_grants_and_all_referrers_atomically_and_replays() -> R
     assert_eq!(receipt[1].source_id, 2);
     assert_eq!(receipt[1].entity_id, 4);
     let block = e.commit(&mut Log::default())?.unwrap();
-    let events = &block.core.as_ref().unwrap().events;
+    let events = &block.writes;
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].header.operation_id, DEPLOYMENT_MOVE);
     assert_eq!(events[0].mutations.len(), 5);
@@ -302,13 +325,13 @@ fn a_move_asks_for_a_cluster_admin_in_person_or_through_an_agent() -> Result<()>
         effect: AuthzRuleEffect::AuthzAllow(AuthzAllow { delegation_allowed }),
         kind,
     };
-    let proposal = |author, session| {
+    let proposal = |author, kind| {
         let mut r = request(
             PLAIN_VALUE_MOVE,
             vec![copy(1, plain(0, 2)), delete(EntityType::PlainValue, 1)],
         );
         r.header.author = author;
-        r.header.session = Some(session);
+        r.header.author_kind = kind;
         r
     };
     let give = |user, rule| {
@@ -322,32 +345,28 @@ fn a_move_asks_for_a_cluster_admin_in_person_or_through_an_agent() -> Result<()>
     });
     e.submit(2, ADMIN, give(10, allow(false, every_value)))?;
     assert!(matches!(
-        e.submit(
-            2,
-            Caller::UserSession(8),
-            proposal(10, EventHeaderSession::UserSessionId(8))
-        ),
+        e.submit(2, Caller::UserSession(8), proposal(10, AuthorKind::User)),
         Err(Error::Denied)
     ));
 
     let agent = AgentSession::from(LogicalAgentSession {
         requested_signing_key: None,
+        signing_key_id: None,
         id: 7,
         user_id: 9,
         session_id: NonEmptyString("agent".into()),
-        status: AgentSessionStatus::Approved,
-        approved_at: Some(1),
+        status: AgentSessionStatus::Active,
         requesting_address: "local".into(),
         approval_code: None,
         token: Some(AgentToken {
-            hash: Some(NonEmptyBytes(vec![1])),
+            hash: Some(NonEmptyBytes(vec![1; 32])),
             prefix: NonEmptyString("agent".into()),
-            expires_at: 30,
+            lifetime: 30,
         }),
         invite: None,
     });
     e.write(2, |w| fixture(w, vec![Mutation::Create(agent.into())]))?;
-    let through_agent = || proposal(9, EventHeaderSession::AgentSessionId(7));
+    let through_agent = || proposal(9, AuthorKind::Agent);
     assert!(matches!(
         e.submit(2, Caller::AgentSession(7), through_agent()),
         Err(Error::Denied)
@@ -375,7 +394,6 @@ fn value_move_requires_exact_content_and_complete_repinning() -> Result<()> {
     };
     let mut bob = proposal();
     bob.header.author = 10;
-    bob.header.session = Some(EventHeaderSession::UserSessionId(8));
     assert!(matches!(
         e.submit(2, Caller::UserSession(8), bob),
         Err(Error::Denied)
@@ -393,13 +411,13 @@ fn value_move_requires_exact_content_and_complete_repinning() -> Result<()> {
     let mut changed = proposal();
     let mut value = plain(0, 2);
     value.redacted.value = "different".into();
-    changed.changes[0] = copy(1, value);
+    changed.changes[0] = copy(1, value).into();
     assert!(matches!(
         e.submit(2, ADMIN, changed),
         Err(Error::Rule(Rule::MoveMutationsDiffer))
     ));
     let mut wrong_version = proposal();
-    wrong_version.changes[1] = update(pinned(PLACEHOLDER, 2));
+    wrong_version.changes[1] = update(pinned(PLACEHOLDER, 2)).into();
     assert!(matches!(
         e.submit(2, ADMIN, wrong_version),
         Err(Error::Rule(Rule::MoveMutationsDiffer))
@@ -550,7 +568,8 @@ fn move_requires_a_fresh_source_and_a_legal_destination() -> Result<()> {
         entity_type: EntityType::PlainValue,
         id: 1,
         version: 3,
-    };
+    }
+    .into();
     assert!(matches!(
         e.submit(2, ADMIN, stale),
         Err(Error::Version { .. })
@@ -576,7 +595,6 @@ fn failed_resealing_and_client_ciphertext_leave_the_source_intact() -> Result<()
             key: FileName("token".into()),
             directory_id: None,
             sealed,
-            value: None,
         })
     };
     let source = secret(1, 1, Some(ciphertext.clone()));
@@ -625,7 +643,6 @@ fn moving_an_ingress_certificate_requires_the_exact_pin_and_keeps_the_deployment
         space_id: Some(SpaceNumber(1)),
         directory_id: None,
         key: FileName("cert".into()),
-        value: None,
         sealed: Some(crate::tests::content(Some(SpaceNumber(1)))),
     });
     let mut policy = domain_policy(1);
